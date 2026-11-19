@@ -235,6 +235,39 @@ func TestBanAndPurgeUserRollsBackWhenBlacklistWriteFails(t *testing.T) {
 	}
 }
 
+func TestRestoreBannedUserAndClearBlacklistRollsBackTogether(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("restore-atomic", "!", "Restore Atomic", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`UPDATE users SET banned_at = 1, banned_by = 99 WHERE id = ?`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddBlacklist("username", "restore-hmac", user.ID, "test ban", 99); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`CREATE TRIGGER reject_blacklist_restore BEFORE UPDATE ON admin_blacklist
+		BEGIN SELECT RAISE(FAIL, 'simulated blacklist restore failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	err = st.RestoreBannedUserAndClearBlacklist(user.ID, 99, "temporary-password-hash")
+	if err == nil {
+		t.Fatal("expected blacklist restore failure")
+	}
+	current, err := st.UserByID(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.BannedAt == 0 || current.PasswordHash != "!" {
+		t.Fatalf("account restored despite blacklist failure: %+v", current)
+	}
+	if blocked, err := st.IsBlacklisted("username", "restore-hmac"); err != nil || !blocked {
+		t.Fatalf("blacklist changed despite failed restore: blocked=%v err=%v", blocked, err)
+	}
+}
+
 func TestAdminChannelListAndPrivacy(t *testing.T) {
 	st := newStore(t)
 	owner, _ := st.CreateUser("owner", "scrypt$x$y", "Владелец", "#0090ff")

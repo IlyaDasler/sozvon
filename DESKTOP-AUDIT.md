@@ -504,3 +504,9 @@
 - Found that the ban handler discarded every `AddBlacklist` error and still purged the account. A failed write could therefore leave a banned and erased account with some identifiers still reusable.
 - Replaced the split writes with `BanAndPurgeUser`: all identifier HMACs and account purge now share one SQLite transaction. A failed blacklist write or purge rolls back the entire ban. Added a database-trigger regression that forces blacklist insertion to fail and verifies the user's profile and password remain intact and no blacklist row persists.
 - Verification: Go `go test ./...`, `go vet ./...`, `go build ./...`, and `git diff --check` pass. No production data or release was changed.
+
+### Atomic account restoration and blacklist release — 2026-11-19
+
+- Found that unban restored the account first and ignored errors from clearing its blacklist. A storage failure could leave a restored account unable to reuse its username or other identifiers.
+- Account restoration and release of that user's active blacklist rows now happen in one transaction. Storage failures return 500 and roll back the account restoration; missing/already restored accounts retain the 404 response. Added a trigger-based regression for rollback.
+- Verification: Go `go test ./...` passes. No production data or release was changed.

@@ -766,11 +766,14 @@ func (a *server) adminUnban(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Не удалось создать пароль").write(w)
 		return
 	}
-	if err := a.store.RestoreBannedUser(targetID, hash); err != nil {
-		fail(http.StatusNotFound, "Пользователь не найден").write(w)
+	if err := a.store.RestoreBannedUserAndClearBlacklist(targetID, info.User.ID, hash); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(http.StatusNotFound, "Пользователь не найден").write(w)
+			return
+		}
+		fail(http.StatusInternalServerError, "Не удалось восстановить пользователя").write(w)
 		return
 	}
-	_ = a.store.ClearBlacklistForUser(targetID, info.User.ID)
 	a.audit(r, "user.unban", "user", targetID, "", nil)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "temporaryPassword": password, "historyRestored": false})
 }

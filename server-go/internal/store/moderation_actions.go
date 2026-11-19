@@ -204,6 +204,32 @@ func (s *Store) RestoreBannedUser(userID int64, passwordHash string) error {
 	return nil
 }
 
+// RestoreBannedUserAndClearBlacklist atomically restores the account and its identifiers.
+func (s *Store) RestoreBannedUserAndClearBlacklist(userID, restoredBy int64, passwordHash string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE users SET banned_at = NULL, banned_by = NULL, ban_reason = '',
+		restored_at = unixepoch() * 1000, password_hash = ?, deleted_at = NULL,
+		public_key = NULL, email = NULL, phone_hmac = NULL,
+		totp_secret = NULL, totp_pending = NULL, totp_recovery = NULL, totp_last_step = 0,
+		avatar = NULL, banner = NULL, bio = '', game = '', status = 'offline'
+		WHERE id = ? AND banned_at IS NOT NULL`, passwordHash, userID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.Exec(`UPDATE admin_blacklist SET restored_at = ?, restored_by = ? WHERE user_id = ? AND restored_at IS NULL`, time.Now().UnixMilli(), restoredBy, userID); err != nil {
+		return fmt.Errorf("clear user blacklist: %w", err)
+	}
+	return tx.Commit()
+}
+
 func (s *Store) DeleteChannel(kind string, id int64) error {
 	var res sql.Result
 	var err error
