@@ -1398,10 +1398,12 @@ async function refreshPinned(chat) {
 
 /** Сообщения нет среди загруженных — листаем историю назад, пока не дойдём до него */
 async function seekMessage(box, id) {
+  if (!Number.isSafeInteger(Number(id)) || Number(id) <= 0) return false;
   const first = () => Number(box.querySelector('[data-msg-id]')?.dataset.msgId);
-  while (first() > id && (await box.older()));
-  if (box.querySelector(`[data-msg-id="${id}"]`)) jumpToMessage(box, id);
-  else toast('Сообщение удалено');
+  while (Number.isFinite(first()) && first() > id && (await box.older()));
+  if (box.querySelector(`[data-msg-id="${Number(id)}"]`)) return jumpToMessage(box, Number(id));
+  toast('Сообщение удалено');
+  return false;
 }
 
 /** Пролистать ленту к сообщению и подсветить его; false — перейти некуда */
@@ -1412,10 +1414,13 @@ function jumpToMessage(box, id) {
     seekMessage(box, id);
     return true;
   }
-  // Человек сам ушёл от низа — лента больше не держится внизу, видна плашка «Перейти к последним»
-  box.stick = false;
-  box.userScrolled = true;
-  syncJumpBar(box);
+  const isMessageFeed = box.id === 'messages' || box.id === 'room-messages';
+  if (isMessageFeed) {
+    // Человек сам ушёл от низа — лента больше не держится внизу, видна плашка «Перейти к последним»
+    box.stick = false;
+    box.userScrolled = true;
+    syncJumpBar(box);
+  }
   // Прокручиваем только саму ленту. scrollIntoView мог утащить за собой
   // горизонтальную прокрутку всего окна, из-за чего интерфейс уезжал вбок.
   const boxRect = box.getBoundingClientRect();
@@ -1956,7 +1961,7 @@ function showNewMessage(m, peerId) {
     noteUnread(`dm:${peerId}`, m.id);
     renderContacts();
     renderRail();
-    notify(state.contacts.get(peerId)?.displayName || 'Новое сообщение', messageSummary(m), { kind: 'message', open: { contact: peerId } });
+    notify(state.contacts.get(peerId)?.displayName || 'Новое сообщение', messageSummary(m), { kind: 'message', open: { contact: peerId, message: m.id } });
   }
 }
 

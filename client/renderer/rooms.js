@@ -566,7 +566,7 @@ function selectRoom(id) {
   renderRoomView();
   renderRoomMessages();
   roomComposer.focus();
-  if (!state.roomHistory.has(room.id)) loadHistory(roomHistory(room.id));
+  if (!state.roomHistory.has(room.id)) return loadHistory(roomHistory(room.id));
 }
 
 function renderRoomView() {
@@ -704,7 +704,7 @@ function showNewRoomMessage(m) {
         hub: room?.hubId,
       });
     } else {
-      notify(title, `${who}: ${messageSummary(m)}`, { kind: 'room', open: { room: m.roomId }, hub: room?.hubId });
+      notify(title, `${who}: ${messageSummary(m)}`, { kind: 'room', open: { room: m.roomId, message: m.id }, hub: room?.hubId });
     }
   }
 }
@@ -804,7 +804,7 @@ function handleRoomEvent(msg) {
         notify(
           mentioned ? `${who} упоминает вас в обсуждении` : `${who} ответил в обсуждении`,
           room?.name || 'Комната',
-          { kind: 'message', open: { room: msg.roomId, thread: msg.rootId }, hub: room?.hubId }
+          { kind: 'message', open: { room: msg.roomId, thread: msg.rootId, message: msg.message.id }, hub: room?.hubId }
         );
       }
       return;

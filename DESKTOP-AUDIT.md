@@ -593,3 +593,9 @@
 
 - Read-only inspection of installed Sozvon 3.8.7 at 3422×1044: the Friends screen showed 10 contacts and an active server indicator. Settings opened to Profile with the side navigation, form, and save/cancel footer visible; it was closed without saving. The notification panel opened on a follow-up click, displayed its saved items, and closed back to Friends.
 - This verifies only the installed 3.8.7 build and the currently selected theme/ultrawide window. It does not verify the unreleased `main` build, other themes, or runtime flows such as opening notification targets. No profile settings or notification contents were modified, and no release or installer was built.
+
+### Notification message navigation — 2026-11-19
+
+- Found that desktop notifications for room messages and thread replies carried only the room/root target, so clicking them could not open the exact message or apply the existing brief themed highlight. Direct-message desktop toast clicks had the same missing message ID.
+- Notification targets now retain the message ID. Clicking waits for the contact/room to open, loads the latest room history if needed, seeks older pages when the target is not loaded, and uses the existing two-second message flash. Thread notifications open the root thread and flash the specific reply. IDs are required to be positive safe integers before they reach a message selector.
+- Added four navigation regressions for DM, room history, thread replies, and malformed IDs. Verification: client tests 178/178, desktop lint passes, `npm audit --audit-level=low` reports 0 vulnerabilities; Go tests and vet pass; JS syntax checks and `git diff --check` pass. Packaged Electron runtime navigation remains unverified on this host; no installer, version bump, deployment, or release was made.

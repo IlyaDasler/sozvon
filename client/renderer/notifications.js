@@ -169,7 +169,7 @@ function renderNotifPanel() {
       markNotifsRead((item) => item.id === n.id);
       if (n.serverNoticeId != null) void markModerationNotifsRead([n.serverNoticeId]);
       closeNotifPanel();
-      openNotifTarget(n.open, n);
+      void openNotifTarget(n.open, n);
     };
     list.append(row);
   }
@@ -181,8 +181,19 @@ function formatNotifTime(at) {
   return today ? d.toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('ru', { day: 'numeric', month: 'short' });
 }
 
-function openNotifTarget(open, notification = null) {
+async function openNotifTarget(open, notification = null) {
   window.desktop?.focus();
+  if (await window.SozvonNotificationMessageNavigation?.navigate(open, {
+    state,
+    selectContact,
+    selectRoom,
+    roomHistory,
+    loadHistory,
+    seekMessage,
+    openThread: window.openThread,
+    jumpToMessage,
+    element: (id) => $(id),
+  })) return;
   if (open?.reportDecision) {
     toast(notification?.body || notification?.title || 'Жалоба рассмотрена', 6500);
   } else if (open?.moderationReport != null) {
@@ -304,7 +315,7 @@ function notify(title, body, { kind = 'message', open = null, hub = null, server
     const n = new Notification(title, { body: s.preview || (kind !== 'message' && kind !== 'room') ? body : 'Новое сообщение', silent: true });
     n.onclick = () => {
       if (serverNoticeId != null) void markModerationNotifsRead([serverNoticeId]);
-      openNotifTarget(open, { kind, title, body, open });
+      void openNotifTarget(open, { kind, title, body, open });
     };
   };
   if (Notification.permission === 'granted') show();
