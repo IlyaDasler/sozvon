@@ -398,3 +398,10 @@
 - Re-ran the current local source checks: client tests 157/157, client lint clean, Go tests and `go vet ./...` pass, and `git diff --check` is clean. The initial Go invocation from the repository root was invalid because the Go module is under `server-go`; rerunning from that module passed.
 - Local `main` is six audit commits ahead of the shared handoff base; `origin/main` has two later key-transparency witness commits only. No source changes were fetched into the working tree, and no commits were pushed. The existing untracked `_e2ee-cross-device-audit` artifacts remain untouched.
 - No new reproducible source defect was found in this follow-up slice. Packaged Electron E2E, cross-install room-history runtime verification, and broader theme/window-size visual checks remain open. No version bump, installer, deployment, or release was made.
+
+### Desktop audit continuation — 2026-11-19
+
+- Early Electron EPIPE logging now resolves `app.getPath('userData')` when writing. This keeps startup diagnostics inside the active `--profile`/beta profile instead of the default profile directory. It does not change the EPIPE suppression behavior or show dialogs.
+- Merged the two `origin/main` key-history witness commits into local `main`, preserving the signed transparency updates alongside the audit fixes. No push was made.
+- Verification: `node --check client/main.js`, client `npm test` 157/157, and repository `git diff --check` pass.
+- No release, installer, deployment, or version bump was made. Packaged Electron runtime, cross-install room-history verification, and broad visual checks remain open.
