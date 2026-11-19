@@ -6,6 +6,7 @@ const { argon2id } = require('hash-wasm');
 const x3dh = require('./renderer/x3dh');
 const ratchet = require('./renderer/ratchet-dh');
 const ratchets = new Map();
+const backupCandidates = new Map();
 
 const subtle = webcrypto.subtle;
 const enc = new TextEncoder();
@@ -172,7 +173,26 @@ async function unwrapBackup(context, backup, password, userId) {
     { name: 'AES-GCM', iv, additionalData: AAD(userId) },
     key, ct
   );
-  return store(context, JSON.parse(dec.decode(plain)));
+  const identity = JSON.parse(dec.decode(plain));
+  // Decrypting a server backup is only a preview until the renderer verifies
+  // it against the account's published identity. Keep the private key inside
+  // this worker and leave the active vault untouched until explicit accept.
+  const opened = await importIdentity(identity);
+  const token = b64(random(24));
+  backupCandidates.set(token, { contextKey: contextKey(context), identity: opened.identity });
+  while (backupCandidates.size > 8) backupCandidates.delete(backupCandidates.keys().next().value);
+  return { publicKey: opened.identity.publicKey, candidateToken: token };
+}
+
+async function acceptBackup(context, candidateToken) {
+  const candidate = backupCandidates.get(String(candidateToken));
+  if (!candidate || candidate.contextKey !== contextKey(context)) throw new Error('Резервная копия ключа больше недоступна');
+  backupCandidates.delete(String(candidateToken));
+  return store(context, candidate.identity);
+}
+
+function discardBackup(candidateToken) {
+  return backupCandidates.delete(String(candidateToken));
 }
 
 function ratchetKey(context, conv) {
@@ -346,11 +366,13 @@ async function handleMessage(event) {
     else if (op === 'open') result = await open(message.context, message.sealed);
     else if (op === 'wrap') result = await wrapBackup(message.context, message.password, message.userId);
     else if (op === 'unwrap') result = await unwrapBackup(message.context, message.backup, message.password, message.userId);
+    else if (op === 'accept-backup') result = await acceptBackup(message.context, message.candidateToken);
+    else if (op === 'discard-backup') result = discardBackup(message.candidateToken);
     else if (op === 'cache-seal') result = await cacheSeal(message.context, message.text);
     else if (op === 'cache-open') result = await cacheOpen(message.context, message.blob);
     else if (op === 'exportAll') result = await exportAll();
     else if (op === 'vault-replace-all') result = await replaceAll(message.entries);
-    else if (op === 'clear') { vaults.clear(); result = true; }
+    else if (op === 'clear') { vaults.clear(); backupCandidates.clear(); result = true; }
     else throw new Error('unknown identity op');
     parentPort.postMessage({ id, ok: true, result });
   } catch (err) {

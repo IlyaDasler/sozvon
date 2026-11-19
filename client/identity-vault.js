@@ -222,7 +222,17 @@ async function wrapBackup(context, password, userId) {
 }
 
 async function unwrapBackup(context, backup, password, userId) {
-  return mutateIdentity('unwrap', context, { backup, password, userId });
+  await loadFile();
+  return rpc('unwrap', { context, backup, password, userId });
+}
+
+async function acceptBackup(context, candidateToken) {
+  return mutateIdentity('accept-backup', context, { candidateToken });
+}
+
+async function discardBackup(candidateToken) {
+  await loadFile();
+  return rpc('discard-backup', { candidateToken });
 }
 
 function registerIdentityVault(ipc = ipcMain) {
@@ -244,6 +254,8 @@ function registerIdentityVault(ipc = ipcMain) {
   ipc.handle('identity-vault:cache-open', (_event, context, blob) => cacheOpen(context || {}, String(blob)));
   ipc.handle('identity-vault:wrap-backup', (_event, context, password, userId) => wrapBackup(context || {}, String(password), Number(userId)));
   ipc.handle('identity-vault:unwrap-backup', (_event, context, backup, password, userId) => unwrapBackup(context || {}, backup, String(password), Number(userId)));
+  ipc.handle('identity-vault:accept-backup', (_event, context, candidateToken) => acceptBackup(context || {}, String(candidateToken)));
+  ipc.handle('identity-vault:discard-backup', (_event, candidateToken) => discardBackup(String(candidateToken)));
   ipc.handle('identity-vault:clear', async () => {
     await loadFile();
     await rpc('clear');

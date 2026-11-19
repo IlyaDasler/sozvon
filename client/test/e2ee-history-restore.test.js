@@ -70,6 +70,9 @@ test('restored identity decrypts an account-wrapped v4 room message on a clean w
   );
   const restored = await destination.call('unwrap', { context, backup, password, userId: context.userId });
   assert.equal(restored.publicKey, identity.publicKey);
+  assert.ok(restored.candidateToken);
+  assert.equal(await destination.call('load', { context }), null, 'decrypting a backup must not change the active identity');
+  await destination.call('accept-backup', { context, candidateToken: restored.candidateToken });
   const restoredKey = await destination.call('open', { context, sealed: envelope.accountCopies[0].sealedKey });
   const restoredAesKey = await globalThis.crypto.subtle.importKey(
     'raw', Buffer.from(restoredKey, 'base64'), 'AES-GCM', false, ['decrypt']
@@ -80,6 +83,22 @@ test('restored identity decrypts an account-wrapped v4 room message on a clean w
     Buffer.from(envelope.payload.ct, 'base64')
   );
   assert.deepEqual(JSON.parse(new TextDecoder().decode(decoded)), plain);
+});
+
+test('an unaccepted backup candidate cannot replace an existing local identity', async (t) => {
+  const source = identityWorker();
+  const destination = identityWorker();
+  t.after(async () => Promise.all([source.worker.terminate(), destination.worker.terminate()]));
+  const context = { server: 'https://audit.invalid', userId: 42 };
+  const backupIdentity = await source.call('generate', { context });
+  const backup = await source.call('wrap', { context, password: 'fixture password', userId: context.userId });
+  const localIdentity = await destination.call('generate', { context });
+
+  const candidate = await destination.call('unwrap', { context, backup, password: 'fixture password', userId: context.userId });
+  assert.equal(candidate.publicKey, backupIdentity.publicKey);
+  assert.equal((await destination.call('load', { context })).publicKey, localIdentity.publicKey);
+  await destination.call('discard-backup', { candidateToken: candidate.candidateToken });
+  assert.equal((await destination.call('load', { context })).publicKey, localIdentity.publicKey);
 });
 
 test('identity worker rejects hostile key-backup KDF parameters before deriving a key', async (t) => {

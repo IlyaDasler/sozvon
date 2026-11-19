@@ -1,5 +1,12 @@
 # Desktop UI audit — 2026-11-13
 
+## E2EE backup recovery safety follow-up — 2026-11-19
+
+- Found a state mutation ordering issue in desktop key recovery: decrypting a server backup imported it into the active identity vault before the recovery policy checked that its public key matched the account's server-published key. The policy could correctly block a mismatched backup while the local key had already been replaced.
+- Backup decryption now creates a worker-local candidate and returns only its public key plus an opaque candidate token. The renderer accepts and persists the candidate only after the recovery policy chooses it; rejected candidates are discarded. The private key remains inside the identity worker throughout.
+- Added regressions proving backup inspection does not replace the active key, rejection leaves the original key intact, and explicit acceptance still restores history. Desktop client suite: 179/179; Go tests and vet pass; `npm audit --audit-level=low` reports zero vulnerabilities; JS syntax and `git diff --check` pass.
+- This fixes the source-level unsafe replacement path. The handoff's user-specific “backup found but did not open” report still needs the affected client version and redacted `main.log` to confirm whether the particular account failure has the same cause. No secrets, release, installer, or production data were accessed or changed.
+
 ## Current desktop + mobile security recheck — 2026-11-15
 
 - Rechecked the separate desktop `main` and mobile `mobile-stage3` source trees on 2026-11-15. Desktop client tests pass 100/100; mobile client tests pass 126/126. `npm audit --audit-level=info` reports zero advisories across both dependency trees.

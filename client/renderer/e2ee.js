@@ -267,10 +267,12 @@ async function setupE2EE(password = '') {
         backupReadFailed: keyBackupReadFailed,
       });
       if (recovery === 'backup') {
+        await window.desktop.identity.acceptBackup(identityContext(), fromBackup.candidateToken);
         await useIdentity(fromBackup);
         if (!server) await publishIdentity(fromBackup, password);
         return;
       }
+      if (fromBackup?.candidateToken) await window.desktop.identity.discardBackup(fromBackup.candidateToken).catch(() => {});
       if (recovery === 'local') {
         await useIdentity(local);
         if (!server) await publishIdentity(local, password);

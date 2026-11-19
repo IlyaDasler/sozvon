@@ -72,6 +72,8 @@ contextBridge.exposeInMainWorld('desktop', {
     open: (context, sealed) => ipcRenderer.invoke('identity-vault:open', context, String(sealed)),
     wrapBackup: (context, password, userId) => ipcRenderer.invoke('identity-vault:wrap-backup', context, String(password), Number(userId)),
     unwrapBackup: (context, backup, password, userId) => ipcRenderer.invoke('identity-vault:unwrap-backup', context, backup, String(password), Number(userId)),
+    acceptBackup: (context, candidateToken) => ipcRenderer.invoke('identity-vault:accept-backup', context, String(candidateToken)),
+    discardBackup: (candidateToken) => ipcRenderer.invoke('identity-vault:discard-backup', String(candidateToken)),
     cacheSeal: (context, text) => ipcRenderer.invoke('identity-vault:cache-seal', context, String(text)),
     cacheOpen: (context, blob) => ipcRenderer.invoke('identity-vault:cache-open', context, String(blob)),
     clear: () => ipcRenderer.invoke('identity-vault:clear'),
