@@ -546,3 +546,9 @@
 - Found that desktop key restore trusted Argon2id memory/iteration/parallelism values embedded in a server-provided salt string and passed them directly to the worker. The legacy PBKDF2 path likewise accepted an unbounded iteration count. A malformed or poisoned backup could make restore consume excessive resources.
 - Restore now accepts only the exact Argon2id profile emitted by the writer, bounds legacy PBKDF2 iterations to the server's supported range, and validates Base64, salt/IV sizes, and ciphertext size before running crypto.
 - Added a worker-level regression proving oversized Argon2 and PBKDF2 parameters fail before derivation. Client `npm test` passes 163/163. No release or installer was built.
+
+### E2EE ratchet message-gap bound — 2026-11-19
+
+- Found that the live v3 DH-ratchet decryptor used the untrusted message counter to advance the receive chain in an unbounded loop. A malformed/poisoned envelope with a very high counter could monopolize the identity worker and stall E2EE operations.
+- The decryptor now rejects non-integer, negative, unsafe, and over-2000 skipped-key gaps before mutating ratchet state. The 2,000-key bound still permits ordinary reordering and lets history sync recover missing messages in order.
+- Regression tests confirm malformed/oversized counters fail without changing ratchet state. Full client `npm test` passes 164/164; JS syntax and `git diff --check` pass. No release or installer was built.

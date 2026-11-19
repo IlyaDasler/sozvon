@@ -3,6 +3,9 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 const subtle = globalThis.crypto.subtle;
 const ECDH = { name: 'ECDH', namedCurve: 'P-256' };
+// Bound skipped message keys like the Signal double-ratchet MAX_SKIP limit.
+// History is fetched in order, so a larger gap is not needed for normal sync.
+const MAX_SKIPPED_KEYS = 2000;
 
 const b64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
 const raw = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -103,6 +106,10 @@ async function encrypt(state, payload, aad) {
 }
 
 async function deriveUntil(state, target) {
+  const gap = target - state.recvN;
+  if (!Number.isSafeInteger(gap) || gap < 0 || state.skipped.size + gap > MAX_SKIPPED_KEYS) {
+    throw new Error('dh message gap is too large');
+  }
   while (state.recvN < target) {
     const step = await chainStep(state.recvChain);
     state.skipped.set(state.recvN, b64(step.messageKey));
@@ -113,7 +120,13 @@ async function deriveUntil(state, target) {
 
 async function decrypt(state, envelope, aad) {
   if (!state.remote) throw new Error('dh handshake is not complete');
-  if (envelope.v !== 3) throw new Error('unsupported dh version');
+  if (!envelope || envelope.v !== 3) throw new Error('unsupported dh version');
+  const n = Number(envelope.n);
+  if (!Number.isSafeInteger(n) || n < 0) throw new Error('invalid dh message number');
+  const initialRecvN = envelope.dh !== state.remote ? 0 : state.recvN;
+  if (n >= initialRecvN && (state.skipped.size + n - initialRecvN > MAX_SKIPPED_KEYS)) {
+    throw new Error('dh message gap is too large');
+  }
   if (envelope.dh !== state.remote) {
     // Входящий DH-шаг: обновляем root и цепочку приёма.
     const inbound = await deriveRoot(state.root, state.local.privateKey, envelope.dh, state.role);
@@ -129,7 +142,6 @@ async function decrypt(state, envelope, aad) {
     state.sendChain = outbound.send;
     state.sendN = 0;
   }
-  const n = Number(envelope.n);
   let messageKey;
   if (n < state.recvN) {
     messageKey = state.skipped.get(n);

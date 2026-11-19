@@ -26,6 +26,24 @@ test('dh ratchet handles rotation', async () => {
   const reply = await encrypt(b, { text: 'reply' }, 'dm:1-2|1');
   assert.deepEqual(await decrypt(a, reply, 'dm:1-2|1'), { text: 'reply' });
 });
+
+test('dh ratchet rejects malformed or oversized message gaps without changing state', async () => {
+  const root = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64');
+  const a = await createState(root, 'a');
+  const b = await createState(root, 'b');
+  await handshake(a, b.local.publicKey);
+  await handshake(b, a.local.publicKey);
+  const before = exportState(b);
+
+  for (const n of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, 2001]) {
+    await assert.rejects(
+      decrypt(b, { v: 3, dh: a.local.publicKey, n, iv: '', ct: '' }, 'dm-gap'),
+      /invalid dh message number|dh message gap is too large/
+    );
+    assert.deepEqual(exportState(b), before);
+  }
+});
+
 test('dh ratchet state survives export/import', async () => {
   const root = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64');
   const a = await createState(root, 'a');
