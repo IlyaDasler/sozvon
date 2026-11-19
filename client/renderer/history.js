@@ -3,6 +3,7 @@
 
 const HISTORY_PAGE = 50;
 const historyLoading = new Set(); // переписки, чьи старые сообщения сейчас грузятся
+const historyLoadGate = createHistoryLoadGate();
 
 // Где лежит история переписки и как её показать
 const dmHistory = (peerId) => ({
@@ -40,17 +41,21 @@ async function decryptPageAfterIdentityReady(page, conv) {
 
 /** Последняя страница: при открытии чата и после обрыва связи */
 async function loadHistory(h) {
+  const requestId = historyLoadGate.begin(h.conv);
+  const isCurrent = () => historyLoadGate.isCurrent(h.conv, requestId);
   try {
     const knownBeforeFetch = [...(h.map.get(h.key) || [])];
     const page = await fetchPage(h);
+    if (!isCurrent()) return;
     const { list, older } = mergeLatestHistory(h.map.get(h.key) || [], page, knownBeforeFetch);
     h.map.set(h.key, list);
     await decryptPageAfterIdentityReady(list, h.conv);
+    if (!isCurrent()) return;
     if (page.length < HISTORY_PAGE) state.historyEnd.add(h.conv);
     else if (!older) state.historyEnd.delete(h.conv);
     if (h.open()) h.render();
   } catch (err) {
-    toast(err.message);
+    if (isCurrent()) toast(err.message);
   }
 }
 

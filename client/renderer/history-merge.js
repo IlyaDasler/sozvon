@@ -15,6 +15,21 @@
     return { list: [...older, ...page, ...known.filter((message) => message.id > last)], older: older.length > 0 };
   }
 
+  function createHistoryLoadGate() {
+    const latest = new Map();
+    return {
+      begin(key) {
+        const id = (latest.get(key) || 0) + 1;
+        latest.set(key, id);
+        return id;
+      },
+      isCurrent(key, id) {
+        return latest.get(key) === id;
+      },
+    };
+  }
+
   globalThis.mergeLatestHistory = mergeLatestHistory;
-  if (typeof module !== 'undefined' && module.exports) module.exports = mergeLatestHistory;
+  globalThis.createHistoryLoadGate = createHistoryLoadGate;
+  if (typeof module !== 'undefined' && module.exports) module.exports = { mergeLatestHistory, createHistoryLoadGate };
 })();

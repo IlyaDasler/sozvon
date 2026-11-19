@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const mergeLatestHistory = require('../renderer/history-merge');
+const { mergeLatestHistory, createHistoryLoadGate } = require('../renderer/history-merge');
 
 test('empty authoritative history removes cached messages', () => {
   const cached = [{ id: 10 }, { id: 11 }];
@@ -17,4 +17,13 @@ test('latest short page drops stale cached messages that are no longer on the se
   const known = [{ id: 1 }, { id: 2 }, { id: 5 }, { id: 6 }];
   const page = [{ id: 5 }, { id: 6 }];
   assert.deepEqual(mergeLatestHistory(known, page, known), { list: [{ id: 5 }, { id: 6 }], older: false });
+});
+
+test('a slow stale history response cannot replace a newer refresh', () => {
+  const gate = createHistoryLoadGate();
+  const first = gate.begin('dm:9-42');
+  const second = gate.begin('dm:9-42');
+  assert.equal(gate.isCurrent('dm:9-42', first), false);
+  assert.equal(gate.isCurrent('dm:9-42', second), true);
+  assert.equal(gate.isCurrent('room:73', second), false);
 });
