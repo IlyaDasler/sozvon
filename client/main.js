@@ -3,6 +3,7 @@ const { app, BrowserWindow, Menu, Tray, clipboard, desktopCapturer, dialog, glob
 const path = require('node:path');
 const fs = require('node:fs');
 const { guardConsoleMethods, guardConsoleStream, writeMainError } = require('./main-log');
+const { profileUserDataPath } = require('./profile-path');
 
 // Electron can route console.warn/error through a launcher pipe that is already closed.
 // Install the guards before loading app modules so a harmless EPIPE cannot trigger a modal.
@@ -60,7 +61,9 @@ applyChromiumFlags(app);
 
 // --profile=имя запускает отдельный экземпляр со своим входом (удобно, чтобы проверить звонок на одном ПК)
 const profileArg = process.argv.find((a) => a.startsWith('--profile='));
-if (profileArg) app.setPath('userData', path.join(app.getPath('appData'), `Sozvon-${profileArg.split('=')[1]}`));
+const profilePath = profileUserDataPath(app.getPath('appData'), profileArg);
+if (profilePath) app.setPath('userData', profilePath);
+else if (profileArg) console.warn('Ignoring invalid --profile argument');
 
 const mainLogFile = path.join(app.getPath('userData'), 'main.log');
 const reportMainError = (context, error) => writeMainError(mainLogFile, context, error);

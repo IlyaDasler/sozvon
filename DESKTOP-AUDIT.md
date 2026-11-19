@@ -414,3 +414,9 @@
 - The test runner also logs missing `system:theme`/`games:running` IPC handlers in its custom E2E host. The production main process registers both handlers; these messages are a harness gap, not evidence of a missing production handler.
 - Electron 45 emits deprecation warnings for the sync `safeStorage` APIs. Migration to the async APIs is a forward-compatibility follow-up; no storage-format change was made in this audit slice.
 - A second empty probe profile was also left at `%APPDATA%\Sozvon-AuditProbe-a68a892fa2784280b28c5c257774e9c5`; no real account data was used. Automatic review rejected removal of both isolated probe directories, so they remain for manual cleanup if desired.
+
+### Profile argument path confinement — 2026-11-19
+
+- The `--profile=` command-line value was interpolated directly into the Electron `userData` path. A crafted name containing path separators could select a directory outside the intended `Sozvon-*` profile namespace.
+- Profile names are now restricted to 1–40 ASCII letters, digits, `_` and `-`; invalid values are ignored and leave the normal profile in use. Existing documented names such as `friend` and `e2e-tray` remain valid. Added traversal and malformed-input regression coverage.
+- Verification: client `npm test` 159/159, `node --check` on `main.js` and `profile-path.js`, and `git diff --check` pass. This is a local source fix; no installation or release was made.
