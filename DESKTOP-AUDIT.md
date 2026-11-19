@@ -456,3 +456,9 @@
 - Two unnecessary interpolations in `glass-controls.js` were avoidable: unit text and collapsible section headings were inserted into HTML strings. Replaced these with DOM node construction and `textContent`, preserving the control structure while preventing text from being parsed as markup.
 - Security boundary spot-check: primary window disables Node integration, enables context isolation and sandboxing; application IPC handlers are wrapped to accept only the trusted top-level local renderer; external navigation is denied in-app and constrained to HTTP(S)/mailto; OS permissions are allowlisted and restricted to trusted main-frame renderer requests. PiP IPC has separate sender checks.
 - Electron packaged runtime testing is still inconclusive on this host because isolated profile writes fail with `EPERM`; this source review does not substitute for runtime verification.
+
+### Cross-device automatic presence — 2026-11-19
+
+- Found an account-wide presence race: each WebSocket client independently wrote `online`/`idle` to the shared user row. An idle event from one device could mark the account inactive while another device remained active; a late active event could also override the last device becoming idle.
+- Realtime connections now track activity independently, and the shared status changes to idle only when all connected devices report idle; it returns to online when any connection reports activity. Explicit Do Not Disturb and Invisible statuses remain untouched by auto-presence. Auto and manual status writes are serialized to avoid stale concurrent updates.
+- Verification: Go tests and `go vet ./...` pass; no schema migration is required. Live multi-device validation remains open until the desktop runtime can be exercised against a reachable test account.

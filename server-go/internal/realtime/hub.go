@@ -17,6 +17,7 @@ type Hub struct {
 type Conn struct {
 	UserID int64
 	SID    string
+	idle   bool // accessed under Hub.mu
 	ws     *websocket.Conn
 	mu     sync.Mutex
 }
@@ -56,6 +57,39 @@ func (h *Hub) IsOnline(userID int64) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.users[userID]) > 0
+}
+
+// SetIdle records one live connection's activity. A single device must not
+// mark a user idle while another connected device is active.
+func (h *Hub) SetIdle(conn *Conn, idle bool) {
+	if h == nil || conn == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	set := h.users[conn.UserID]
+	if _, exists := set[conn]; !exists || len(set) == 0 {
+		return
+	}
+	conn.idle = idle
+}
+
+// Activity reports whether an account has live connections and whether any
+// of them is active. The account is considered idle only when all are idle.
+func (h *Hub) Activity(userID int64) (connected, active bool) {
+	if h == nil {
+		return false, false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	set := h.users[userID]
+	for conn := range set {
+		connected = true
+		if !conn.idle {
+			active = true
+		}
+	}
+	return connected, active
 }
 
 func (h *Hub) Send(userID int64, message any) {

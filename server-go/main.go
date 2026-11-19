@@ -40,6 +40,7 @@ type server struct {
 	store         *store.Store
 	secret        []byte
 	mu            sync.Mutex
+	statusMu      sync.Mutex
 	tickets       map[string]ticket
 	hub           *realtime.Hub
 	mail          *mail.Mailer

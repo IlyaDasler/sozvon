@@ -54,18 +54,33 @@ func (a *server) broadcastPresence(userID int64) {
 }
 
 // handleAutoStatus — клиент сообщает, что человек давно не активен (или вернулся)
-func (a *server) handleAutoStatus(user *store.User, message map[string]any) {
-	idle, _ := message["idle"].(bool)
-	current, err := a.store.UserByID(user.ID)
-	if err != nil {
+func (a *server) handleAutoStatus(conn *realtime.Conn, user *store.User, message map[string]any) {
+	idle, ok := message["idle"].(bool)
+	if !ok || conn == nil {
 		return
 	}
-	if idle && current.Status == "online" {
-		_ = a.store.UpdateUserStatus(user.ID, "idle")
-	} else if !idle && current.Status == "idle" {
-		_ = a.store.UpdateUserStatus(user.ID, "online")
-	}
+	a.hub.SetIdle(conn, idle)
+	a.reconcileAutoStatus(user.ID)
 	a.broadcastPresence(user.ID)
+}
+
+// reconcileAutoStatus stores the aggregate activity of all live devices.
+// Explicit DND and Invisible states are deliberately not auto-overwritten.
+func (a *server) reconcileAutoStatus(userID int64) bool {
+	a.statusMu.Lock()
+	defer a.statusMu.Unlock()
+	current, err := a.store.UserByID(userID)
+	if err != nil {
+		return false
+	}
+	connected, active := a.hub.Activity(userID)
+	allIdle := connected && !active
+	if allIdle && current.Status == "online" {
+		return a.store.UpdateUserStatus(userID, "idle") == nil
+	} else if active && current.Status == "idle" {
+		return a.store.UpdateUserStatus(userID, "online") == nil
+	}
+	return false
 }
 
 // ---------- WebSocket ----------
@@ -113,7 +128,8 @@ func (a *server) websocket(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadLimit(64 * 1024)
 	conn := realtime.NewConn(user.ID, sid, ws)
 	first := a.hub.Add(conn)
-	if first {
+	statusChanged := a.reconcileAutoStatus(user.ID)
+	if first || statusChanged {
 		a.broadcastPresence(user.ID)
 	}
 
@@ -155,7 +171,7 @@ func (a *server) websocket(w http.ResponseWriter, r *http.Request) {
 		case "me:status":
 			a.handleStatus(user, message)
 		case "status:auto":
-			a.handleAutoStatus(user, message)
+			a.handleAutoStatus(conn, user, message)
 		case "room:join":
 			a.roomJoin(conn, user, message)
 		case "room:leave":
@@ -192,8 +208,12 @@ func (a *server) websocket(w http.ResponseWriter, r *http.Request) {
 	// Место в голосовой комнате и в звонке держим, пока идёт окно ожидания:
 	// короткий обрыв сети не должен рвать разговор (как pauseMember в Node)
 	a.voicePause(conn, user)
-	if a.hub.Remove(conn) {
+	last := a.hub.Remove(conn)
+	if last {
 		a.userDisconnected(user.ID)
+	}
+	statusChanged = a.reconcileAutoStatus(user.ID)
+	if last || statusChanged {
 		a.broadcastPresence(user.ID)
 	}
 }
@@ -266,9 +286,12 @@ func (a *server) handleStatus(user *store.User, message map[string]any) {
 	if !statuses[status] {
 		return
 	}
+	a.statusMu.Lock()
 	if err := a.store.UpdateUserStatus(user.ID, status); err != nil {
+		a.statusMu.Unlock()
 		return
 	}
+	a.statusMu.Unlock()
 	a.broadcastPresence(user.ID)
 }
 

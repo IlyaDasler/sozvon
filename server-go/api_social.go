@@ -894,10 +894,13 @@ func (a *server) setMyStatus(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неизвестный статус").write(w)
 		return
 	}
+	a.statusMu.Lock()
 	if err := a.store.UpdateUserStatus(user.ID, request.Status); err != nil {
+		a.statusMu.Unlock()
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
+	a.statusMu.Unlock()
 	// Как в Node: текущее устройство сразу узнаёт, что статус применился
 	a.hub.Send(user.ID, map[string]any{"type": "me:status", "status": request.Status})
 	a.broadcastPresence(user.ID)
