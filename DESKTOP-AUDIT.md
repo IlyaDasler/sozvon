@@ -575,3 +575,9 @@
 
 - Traced desktop DM, room, and thread history from renderer loaders through the authenticated Go endpoints into SQLite queries. DM and room history are server-backed and fetched in ID-cursor pages; room history checks membership, thread reads verify the root belongs to the room, and the latest-page merge retains realtime messages arriving during refresh while dropping stale cached rows when the server returns an empty authoritative page.
 - No new data-loss or authorization defect was reproduced in this source pass. Client `mergeLatestHistory` regressions and Go API/store coverage exist; Go tests, vet, build and vulnerability scan pass on this checkout. Runtime verification across two live installations remains open because isolated Electron profile writes previously failed with `EPERM`.
+
+### YouTube oEmbed response bound — 2026-11-19
+
+- Found that general link-preview HTML was bounded, but the YouTube oEmbed fallback used `response.json()` and could buffer an unbounded third-party response before parsing.
+- Added a bounded stream reader, capped oEmbed JSON at 64 KiB before parsing, and used the same exact-size reader for HTML (512 KiB). Added coverage that verifies oversized response cancellation and that normal oEmbed metadata still works.
+- Verification: client tests 168/168, focused link-preview tests 10/10, lint, JS syntax checks, `npm audit --audit-level=low` (0 vulnerabilities), and `git diff --check` pass. No release or installer was built.

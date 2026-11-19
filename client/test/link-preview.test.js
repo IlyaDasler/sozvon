@@ -2,7 +2,7 @@
 // Разбор страницы тот же, что был на сервере: Open Graph или <title>, описание, картинка, сайт
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { parsePreview, previewableUrl, fetchPreviewAsset, parseMediaRange } = require('../link-preview');
+const { parsePreview, previewableUrl, fetchPreview, fetchPreviewAsset, parseMediaRange } = require('../link-preview');
 
 test('Open Graph: заголовок, описание, картинка по относительному адресу, название сайта', () => {
   const html = `<html><head>
@@ -80,6 +80,41 @@ test('Range для видео ограничен одним корректным
   assert.equal(parseMediaRange('bytes=-500'), false);
   assert.equal(parseMediaRange('bytes=0-99999999'), false);
   assert.equal(parseMediaRange('bytes=0-1,4-5'), false);
+});
+
+test('YouTube oEmbed response body is capped before JSON parsing', async () => {
+  const previous = process.env.LINK_PREVIEW_ALLOW_PRIVATE;
+  process.env.LINK_PREVIEW_ALLOW_PRIVATE = '1';
+  let cancelled = false;
+  let requestCount = 0;
+  const largeBody = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(32 * 1024).fill(32));
+    },
+    cancel() { cancelled = true; },
+  });
+  const fetchImpl = async () => {
+    requestCount += 1;
+    if (requestCount === 1) return new Response('<html><body>no title</body></html>', { headers: { 'Content-Type': 'text/html' } });
+    return new Response(largeBody, { headers: { 'Content-Type': 'application/json' } });
+  };
+  try {
+    assert.equal(await fetchPreview('https://youtu.be/abc12345', fetchImpl), null);
+    assert.equal(requestCount, 2);
+    assert.equal(cancelled, true);
+
+    requestCount = 0;
+    const validPreview = await fetchPreview('https://youtu.be/abc12345', async () => {
+      requestCount += 1;
+      if (requestCount === 1) return new Response('<html><body>no title</body></html>', { headers: { 'Content-Type': 'text/html' } });
+      return Response.json({ title: 'Safe title', author_name: 'Creator' });
+    });
+    assert.equal(validPreview.title, 'Safe title');
+    assert.equal(validPreview.description, 'Канал: Creator');
+  } finally {
+    if (previous === undefined) delete process.env.LINK_PREVIEW_ALLOW_PRIVATE;
+    else process.env.LINK_PREVIEW_ALLOW_PRIVATE = previous;
+  }
 });
 
 test('медиа прокси повторно проверяет редиректы и разрешает только растровые картинки', async () => {

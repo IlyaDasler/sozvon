@@ -5,6 +5,7 @@
 
 const TIMEOUT_MS = 5000;
 const MAX_BYTES = 512 * 1024;
+const MAX_OEMBED_BYTES = 64 * 1024;
 const MAX_REDIRECTS = 3;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 64 * 1024 * 1024;
@@ -265,19 +266,31 @@ function parsePreview(html, url) {
   };
 }
 
-/** Читаем не больше MAX_BYTES и угадываем кодировку по заголовку или <meta charset> */
-async function readHtml(res) {
+/** Ограничиваем тело до разбора, даже если сервер продолжает бесконечно его передавать. */
+async function readLimitedBody(res, maxBytes) {
+  if (!res.body) return Buffer.alloc(0);
+  const reader = res.body.getReader();
   const chunks = [];
   let size = 0;
-  const reader = res.body.getReader();
-  while (size < MAX_BYTES) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    size += value.length;
+  try {
+    while (size < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = maxBytes - size;
+      const chunk = Buffer.from(value.subarray(0, remaining));
+      if (chunk.length) chunks.push(chunk);
+      size += chunk.length;
+      if (value.byteLength > remaining) break;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
   }
-  reader.cancel().catch(() => {});
-  const body = Buffer.concat(chunks);
+  return Buffer.concat(chunks, size);
+}
+
+/** Читаем не больше MAX_BYTES и угадываем кодировку по заголовку или <meta charset> */
+async function readHtml(res) {
+  const body = await readLimitedBody(res, MAX_BYTES);
   const type = res.headers.get('content-type') || '';
   const charset = (/charset=["']?([\w-]+)/i.exec(type) || /<meta[^>]+charset=["']?([\w-]+)/i.exec(body.subarray(0, 2048).toString('latin1')) || [])[1];
   try {
@@ -301,7 +314,12 @@ async function youtubePreview(start, fetchImpl) {
     signal: AbortSignal.timeout(TIMEOUT_MS),
     headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SozvonPreview/1.0)', Accept: 'application/json' },
   }).catch(() => null);
-  const data = res?.ok ? await res.json().catch(() => null) : null;
+  let data = null;
+  if (res?.ok) {
+    try {
+      data = JSON.parse((await readLimitedBody(res, MAX_OEMBED_BYTES)).toString('utf8'));
+    } catch {}
+  }
   if (!data?.title) return null;
   return {
     url: start.toString(),
