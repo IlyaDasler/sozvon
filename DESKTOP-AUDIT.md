@@ -660,4 +660,10 @@
 
 - Source trace found that clicking a new-report notification opened Settings and started the default Users tab request, then started the Reports request without waiting for Settings. A slower Users response could overwrite the report list after the target row was opened/highlighted.
 - Settings navigation now has an explicit option to suppress the default admin-tab load. The notification route waits until the Settings surface is ready, suppresses that competing Users request, then awaits opening the report. Added regression coverage for async ordering and malformed report IDs.
-- Verification: client tests 182/182, lint, JS syntax checks and `git diff --check` pass. A full moderator-account Electron E2E was not run; the Windows app-inventory helper is timing out. No installer, version bump, deployment, or release was made.
+- Initial verification: client tests 182/182, lint, JS syntax checks and `git diff --check` pass. The full moderator-account Electron E2E was still pending at that point; the Windows app-inventory helper timeout was unrelated to the source regression.
+
+### Moderation notification full-flow runtime — 2026-11-19
+
+- Added an explicit `skipE2EE` option to the disposable Electron E2E helper for scenarios that do not exercise encryption. This avoids opening the interactive key-recovery/2FA prompt during moderation-only UI tests; normal E2E behavior remains unchanged unless a scenario opts out.
+- Ran `e2e-moderation-notifications` against an isolated local Go API and disposable SQLite database with a test super-admin protected by TOTP. A new report generated the moderator notification; clicking it opened the exact report and remained on Reports after the async window, with zero competing Users-tab loads. Resolving the report persisted the response, delivered the reporter notification, and clicking it displayed the decision.
+- Verification: full client suite 182/182, desktop lint, Biome on the new scenario, JavaScript syntax checks, and `git diff --check` pass. Electron emitted only known synchronous `safeStorage` deprecation warnings; no EPIPE dialog appeared. The local API was stopped. No installed application, release, production data, or production server was changed.
