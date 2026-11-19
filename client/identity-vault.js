@@ -8,6 +8,8 @@ const { createSerialQueue, persistMutation } = require('./ratchet-mutation');
 
 const filePath = () => path.join(app.getPath('userData'), 'e2ee-identity-v2.bin');
 const ratchetPath = () => path.join(app.getPath('userData'), 'e2ee-ratchet-v1.bin');
+const MAX_IDENTITY_FILE_BYTES = 16 * 1024 * 1024;
+const MAX_RATCHET_FILE_BYTES = 64 * 1024 * 1024;
 let worker = null;
 let seq = 0;
 let initialization = null;
@@ -76,6 +78,14 @@ function rpc(op, data = {}) {
   });
 }
 
+function readEncryptedJson(file, maxBytes, label) {
+  const stat = fs.statSync(file);
+  if (!stat.isFile() || stat.size > maxBytes) throw new Error(`Файл ${label} слишком большой или повреждён`);
+  const json = safeStorage.decryptString(fs.readFileSync(file));
+  if (Buffer.byteLength(json, 'utf8') > maxBytes) throw new Error(`Файл ${label} слишком большой или повреждён`);
+  return JSON.parse(json);
+}
+
 async function loadFile() {
   if (initialization) return initialization;
   initialization = (async () => {
@@ -83,14 +93,14 @@ async function loadFile() {
     let entries = [];
     const identityFile = filePath();
     if (fs.existsSync(identityFile)) {
-      const packed = JSON.parse(safeStorage.decryptString(fs.readFileSync(identityFile)));
+      const packed = readEncryptedJson(identityFile, MAX_IDENTITY_FILE_BYTES, 'ключей устройства');
       if (!Array.isArray(packed.entries)) throw new Error('Некорректный файл ключей устройства');
       entries = packed.entries;
     }
     await rpc('init', { entries });
     const ratchetsFile = ratchetPath();
     if (fs.existsSync(ratchetsFile)) {
-      const packed = JSON.parse(safeStorage.decryptString(fs.readFileSync(ratchetsFile)));
+      const packed = readEncryptedJson(ratchetsFile, MAX_RATCHET_FILE_BYTES, 'состояния шифрования');
       if (!Array.isArray(packed.entries)) throw new Error('Некорректный файл состояния шифрования');
       await rpc('ratchet-import', { entries: packed.entries });
     }

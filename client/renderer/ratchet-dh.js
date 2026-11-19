@@ -6,6 +6,8 @@ const ECDH = { name: 'ECDH', namedCurve: 'P-256' };
 // Bound skipped message keys like the Signal double-ratchet MAX_SKIP limit.
 // History is fetched in order, so a larger gap is not needed for normal sync.
 const MAX_SKIPPED_KEYS = 2000;
+const MAX_RATCHET_STATES = 10_000;
+const MAX_TOTAL_SKIPPED_KEYS = 100_000;
 
 const b64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
 const raw = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -177,7 +179,70 @@ function exportState(state) {
   };
 }
 
+function decodeStateBase64(value, byteLength, field) {
+  if (typeof value !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
+    throw new Error(`Некорректное состояние ratchet: ${field}`);
+  }
+  const bytes = Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
+  if (bytes.length !== byteLength || btoa(String.fromCharCode(...bytes)) !== value) {
+    throw new Error(`Некорректное состояние ratchet: ${field}`);
+  }
+  return bytes;
+}
+
+function validateState(saved) {
+  if (!saved || typeof saved !== 'object' || !['a', 'b'].includes(saved.role)) {
+    throw new Error('Некорректная роль ratchet');
+  }
+  if (!Number.isSafeInteger(saved.sendN) || saved.sendN < 0 || !Number.isSafeInteger(saved.recvN) || saved.recvN < 0) {
+    throw new Error('Некорректные счётчики ratchet');
+  }
+  decodeStateBase64(saved.root, 32, 'root');
+  const jwk = saved.localPrivateJwk;
+  if (jwk?.kty !== 'EC' || jwk?.crv !== 'P-256' || typeof jwk.d !== 'string' || typeof jwk.x !== 'string' || typeof jwk.y !== 'string') {
+    throw new Error('Некорректный закрытый ключ ratchet');
+  }
+  const decodeCoordinate = (value) => {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(value)) throw new Error('Некорректный закрытый ключ ratchet');
+    const encoded = value.replace(/-/g, '+').replace(/_/g, '/') + '=';
+    const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
+    if (bytes.length !== 32) throw new Error('Некорректный закрытый ключ ratchet');
+    return bytes;
+  };
+  const x = decodeCoordinate(jwk.x);
+  const y = decodeCoordinate(jwk.y);
+  decodeCoordinate(jwk.d);
+  const expectedPublic = new Uint8Array(65);
+  expectedPublic[0] = 4;
+  expectedPublic.set(x, 1);
+  expectedPublic.set(y, 33);
+  const localPublic = decodeStateBase64(saved.localPublic, 65, 'local public key');
+  if (localPublic.some((byte, index) => byte !== expectedPublic[index])) {
+    throw new Error('Открытый и закрытый ключи ratchet не совпадают');
+  }
+  if (saved.remote != null) decodeStateBase64(saved.remote, 65, 'remote public key');
+  if (saved.sendChain != null) decodeStateBase64(saved.sendChain, 32, 'send chain');
+  if (saved.recvChain != null) decodeStateBase64(saved.recvChain, 32, 'receive chain');
+  if (saved.remote == null && (saved.sendChain != null || saved.recvChain != null || saved.sendN !== 0 || saved.recvN !== 0)) {
+    throw new Error('Неполное состояние handshake ratchet');
+  }
+  if (saved.remote != null && saved.recvChain == null) throw new Error('Отсутствует receive chain ratchet');
+  if (!Array.isArray(saved.skipped) || saved.skipped.length > MAX_SKIPPED_KEYS) {
+    throw new Error('Слишком много пропущенных ключей ratchet');
+  }
+  const seen = new Set();
+  for (const entry of saved.skipped) {
+    if (!Array.isArray(entry) || entry.length !== 2 || !Number.isSafeInteger(entry[0]) || entry[0] < 0 || entry[0] >= saved.recvN || seen.has(entry[0])) {
+      throw new Error('Некорректный список пропущенных ключей ratchet');
+    }
+    seen.add(entry[0]);
+    decodeStateBase64(entry[1], 32, 'skipped message key');
+  }
+  return true;
+}
+
 async function importState(saved) {
+  validateState(saved);
   const privateKey = await importPrivate(saved.localPrivateJwk);
   return {
     root: saved.root,
@@ -192,4 +257,7 @@ async function importState(saved) {
   };
 }
 
-module.exports = { createState, createStaticState, handshake, rotate, encrypt, decrypt, exportState, importState };
+module.exports = {
+  MAX_RATCHET_STATES, MAX_SKIPPED_KEYS, MAX_TOTAL_SKIPPED_KEYS,
+  createState, createStaticState, handshake, rotate, encrypt, decrypt, exportState, importState,
+};

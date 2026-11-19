@@ -217,10 +217,14 @@ async function ratchetRestoreOne(context, conv, entry) {
 }
 
 async function ratchetImportAll(entries) {
-  if (!Array.isArray(entries)) throw new Error('Некорректный список ratchet');
+  if (!Array.isArray(entries) || entries.length > ratchet.MAX_RATCHET_STATES) throw new Error('Некорректный список ratchet');
   const restored = new Map();
+  let skippedTotal = 0;
   for (const entry of entries) {
     if (!entry || typeof entry.key !== 'string' || !entry.key || !entry.state) throw new Error('Некорректное состояние ratchet');
+    if (entry.key.length > 4096 || restored.has(entry.key)) throw new Error('Повторяющийся или слишком длинный ключ ratchet');
+    skippedTotal += Array.isArray(entry.state.skipped) ? entry.state.skipped.length : ratchet.MAX_SKIPPED_KEYS + 1;
+    if (skippedTotal > ratchet.MAX_TOTAL_SKIPPED_KEYS) throw new Error('Слишком много пропущенных ключей ratchet');
     restored.set(entry.key, await ratchet.importState(entry.state));
   }
   ratchets.clear();

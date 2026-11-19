@@ -57,6 +57,27 @@ test('dh ratchet state survives export/import', async () => {
   assert.deepEqual(await decrypt(restored, m, 'dm:1-2|1'), { text: 'after' });
 });
 
+test('dh ratchet refuses malformed persisted state before importing it', async () => {
+  const root = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64');
+  const local = await createState(root, 'a');
+  const remote = await createState(root, 'b');
+  await handshake(local, remote.local.publicKey);
+  const saved = exportState(local);
+
+  const mismatchedPublic = structuredClone(saved);
+  mismatchedPublic.localPublic = remote.local.publicKey;
+  await assert.rejects(importState(mismatchedPublic), /ключи ratchet не совпадают/);
+
+  const oversizedSkipped = structuredClone(saved);
+  oversizedSkipped.skipped = Array.from({ length: 2001 }, (_, index) => [index, root]);
+  oversizedSkipped.recvN = 2001;
+  await assert.rejects(importState(oversizedSkipped), /пропущенных ключей ratchet/);
+
+  const malformedCounter = structuredClone(saved);
+  malformedCounter.sendN = Number.MAX_SAFE_INTEGER + 1;
+  await assert.rejects(importState(malformedCounter), /счётчики ratchet/);
+});
+
 test('static identity ratchet derives matching chains', async () => {
   const root = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64');
   const a = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);

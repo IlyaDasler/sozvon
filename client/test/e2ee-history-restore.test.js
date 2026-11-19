@@ -97,6 +97,21 @@ test('identity worker rejects hostile key-backup KDF parameters before deriving 
   );
 });
 
+test('identity worker keeps current ratchets when a persisted snapshot is malformed', async (t) => {
+  const { worker, call } = identityWorker();
+  t.after(() => worker.terminate());
+  const context = { server: 'https://audit.invalid', userId: 42 };
+  const conv = 'ratchet-snapshot-atomicity';
+  const root = Buffer.alloc(32, 11).toString('base64');
+  await call('ratchet-init', { context, conv, root, role: 'a' });
+  const before = await call('ratchet-export');
+  const corrupted = structuredClone(before);
+  corrupted[0].state.sendN = Number.MAX_SAFE_INTEGER + 1;
+
+  await assert.rejects(call('ratchet-import', { entries: corrupted }), /счётчики ratchet/i);
+  assert.deepEqual(await call('ratchet-export'), before);
+});
+
 test('identity worker serializes concurrent DH-ratchet operations in request order', async (t) => {
   const sender = identityWorker();
   const receiver = identityWorker();
