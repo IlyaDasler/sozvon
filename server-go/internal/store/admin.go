@@ -557,9 +557,26 @@ func (s *Store) SetUserSuspended(userID, by int64, until int64, reason string) e
 	return tx.Commit()
 }
 
-func (s *Store) ClearUserSuspension(userID int64) error {
-	_, err := s.db.Exec(`UPDATE users SET suspended_at = NULL, suspended_by = NULL, suspended_reason = '' WHERE id = ?`, userID)
-	return err
+func (s *Store) ClearUserSuspension(userID, by int64, superAdmin bool) error {
+	now := time.Now().UnixMilli()
+	res, err := s.db.Exec(`UPDATE users SET suspended_at = NULL, suspended_by = NULL, suspended_reason = ''
+		WHERE id = ? AND suspended_at IS NOT NULL AND (
+			? = 1 OR (suspended_by = ? AND NOT EXISTS (
+				SELECT 1 FROM admin_role_grants r WHERE r.user_id = users.id AND r.revoked_at IS NULL
+				AND (r.expires_at IS NULL OR r.expires_at > ?)
+			))
+		)`, userID, superAdmin, by, now)
+	if err != nil {
+		return err
+	}
+	changed, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) MarkLogin(userID int64) error {

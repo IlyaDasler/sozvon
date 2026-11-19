@@ -492,3 +492,9 @@
 - Traced report creation through the desktop client, Go API, storage transaction, realtime event, push notification, notification panel, and moderator resolution UI.
 - Report and moderator notices commit atomically; resolution and reporter feedback commit atomically. Push payload excludes report reason and resolution text. The client escapes moderation table values and renders notification title/body with `textContent`; moderator notifications open the corresponding report and briefly highlight its row.
 - Existing store, push-payload, and Go API suite coverage passed in the latest `go test ./...` run. No new defect found in this source/test review; a live push-provider/moderator multi-device check remains outside this slice.
+
+### Moderator suspension permissions — 2026-11-19
+
+- A regression test reproduced that a moderator could remove a suspension imposed by a super admin and could thereby reactivate a suspended moderator account; the endpoint returned 200 without checking the target's current role or who imposed the suspension.
+- The API now allows super admins to lift any suspension and moderators to lift only their own suspension of a non-admin account. The store update enforces those conditions atomically, checks that the suspension still exists, and cannot clear a role that became active during the request.
+- Regression coverage confirms the moderator is denied without changing state, the super admin can still lift the suspension, and the moderator can clear their own suspension of an ordinary account. The pre-fix test failed with the reproduced 200; after the fix, Go tests, `go vet ./...`, and `git diff --check` pass.

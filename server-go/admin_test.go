@@ -369,6 +369,57 @@ func TestSuperAdminBanAndRestoreEmptyAccount(t *testing.T) {
 	}
 }
 
+func TestModeratorCannotLiftAdminSuspensionButCanLiftOwn(t *testing.T) {
+	c := newAdminTestClient(t)
+	target, err := c.store.UserByUsername("target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moderator, err := c.store.UserByUsername("moder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.EnsureAdminRole(moderator.ID, "moderator", store.AdminPermAllModerator, c.owner.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.EnsureAdminRole(target.ID, "moderator", store.AdminPermAllModerator, c.owner.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.SetUserSuspended(target.ID, c.owner.ID, 0, "review required"); err != nil {
+		t.Fatal(err)
+	}
+
+	moderatorClient := &adminTestClient{t: t, server: c.server, client: &http.Client{Jar: mustJar(t)}, store: c.store}
+	moderatorClient.login("moder")
+	resp, body := moderatorClient.do(http.MethodDelete, "/api/admin/users/"+strconv.FormatInt(target.ID, 10)+"/suspend", nil, true)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("moderator lifted another admin's suspension: status=%d body=%v", resp.StatusCode, body)
+	}
+
+	stillSuspended, err := c.store.UserByID(target.ID)
+	if err != nil || stillSuspended.SuspendedAt == 0 || stillSuspended.SuspendedBy != c.owner.ID {
+		t.Fatalf("denied request changed suspension: user=%+v err=%v", stillSuspended, err)
+	}
+
+	c.login("admin")
+	resp, body = c.do(http.MethodDelete, "/api/admin/users/"+strconv.FormatInt(target.ID, 10)+"/suspend", nil, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("super admin could not lift suspension: status=%d body=%v", resp.StatusCode, body)
+	}
+
+	ordinary, err := c.store.CreateUser("ordinary-suspended", "hash", "Ordinary", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.SetUserSuspended(ordinary.ID, moderator.ID, 0, "own action"); err != nil {
+		t.Fatal(err)
+	}
+	resp, body = moderatorClient.do(http.MethodDelete, "/api/admin/users/"+strconv.FormatInt(ordinary.ID, 10)+"/suspend", nil, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("moderator could not lift own ordinary-user suspension: status=%d body=%v", resp.StatusCode, body)
+	}
+}
+
 func TestModeratorChannelDeleteNeedsSuperApproval(t *testing.T) {
 	c := newAdminTestClient(t)
 	c.login("admin")

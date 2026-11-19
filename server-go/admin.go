@@ -449,7 +449,30 @@ func (a *server) adminUnsuspend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID, _ := strconv.ParseInt(chiURLParam(r, "id"), 10, 64)
-	if err := a.store.ClearUserSuspension(userID); err != nil {
+	if userID <= 0 {
+		fail(http.StatusBadRequest, "Неверный пользователь").write(w)
+		return
+	}
+	target, err := a.store.UserByID(userID)
+	if err != nil || target.SuspendedAt == 0 {
+		fail(http.StatusNotFound, "Приостановленная учётная запись не найдена").write(w)
+		return
+	}
+	info := adminInfo(r)
+	targetRole, roleErr := a.store.ActiveAdminRole(userID)
+	if roleErr != nil && !errors.Is(roleErr, store.ErrNotFound) {
+		fail(http.StatusInternalServerError, "Не удалось проверить роль пользователя").write(w)
+		return
+	}
+	if !info.Role.IsSuper() && (targetRole != nil || target.SuspendedBy != info.User.ID) {
+		fail(http.StatusForbidden, "Снять приостановку может только установивший её модератор или super admin").write(w)
+		return
+	}
+	if err := a.store.ClearUserSuspension(userID, info.User.ID, info.Role.IsSuper()); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(http.StatusNotFound, "Приостановленная учётная запись не найдена").write(w)
+			return
+		}
 		fail(http.StatusInternalServerError, "Не удалось снять заморозку").write(w)
 		return
 	}
