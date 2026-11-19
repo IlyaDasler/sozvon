@@ -94,6 +94,33 @@ func TestCreateRoomWithMembersPersistsGroupAndInvites(t *testing.T) {
 	}
 }
 
+func TestUpdateHubSettingsUpdatesAllFieldsTogether(t *testing.T) {
+	st := newStore(t)
+	owner, err := st.CreateUser("hub-settings-owner", "hash", "Owner", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := st.CreateHub(owner.ID, "Before", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, color, privacy := "After", "#e5484d", "hidden"
+	visible := false
+	if err := st.UpdateHubSettings(hub.ID, &name, &color, &privacy, &visible); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := st.HubByID(hub.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Name != name || updated.IconColor != color || updated.Privacy != privacy || updated.ReactionsVisible != visible {
+		t.Fatalf("hub settings mismatch: name=%q color=%q privacy=%q reactions=%v", updated.Name, updated.IconColor, updated.Privacy, updated.ReactionsVisible)
+	}
+	if err := st.UpdateHubSettings(hub.ID, &name, &color, &privacy, &visible); err != nil {
+		t.Fatalf("idempotent settings update failed: %v", err)
+	}
+}
+
 func TestSetPublicKeyWithHistoryIsAtomic(t *testing.T) {
 	st := newStore(t)
 	signer := func(string) string { return "test-signature" }

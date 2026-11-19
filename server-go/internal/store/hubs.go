@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -521,6 +522,47 @@ type HubInvite struct {
 func (s *Store) RenameHub(id int64, name string) error {
 	_, err := s.db.Exec(`UPDATE hubs SET name = ? WHERE id = ?`, name, id)
 	return err
+}
+
+// UpdateHubSettings applies one API patch in a single SQL statement so a failed
+// write cannot leave a channel with only some of the requested settings changed.
+func (s *Store) UpdateHubSettings(id int64, name, iconColor, privacy *string, reactionsVisible *bool) error {
+	sets := make([]string, 0, 4)
+	args := make([]any, 0, 5)
+	if name != nil {
+		sets = append(sets, "name = ?")
+		args = append(args, *name)
+	}
+	if iconColor != nil {
+		sets = append(sets, "icon_color = ?")
+		args = append(args, *iconColor)
+	}
+	if privacy != nil {
+		sets = append(sets, "privacy = ?")
+		args = append(args, *privacy)
+	}
+	if reactionsVisible != nil {
+		sets = append(sets, "reactions_visible = ?")
+		value := 0
+		if *reactionsVisible {
+			value = 1
+		}
+		args = append(args, value)
+	}
+	if len(sets) == 0 {
+		return nil
+	}
+	args = append(args, id)
+	result, err := s.db.Exec(`UPDATE hubs SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
+	if err != nil {
+		return err
+	}
+	if affected, err := result.RowsAffected(); err != nil {
+		return err
+	} else if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) HubInvitesOf(userID int64) ([]HubInvite, error) {

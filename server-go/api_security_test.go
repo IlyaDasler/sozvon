@@ -147,6 +147,48 @@ func TestRejectedLegacyRoomInviteDoesNotCreateDefaultHub(t *testing.T) {
 	}
 }
 
+func TestHubPatchValidatesBeforeChangingAnySettings(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	user, err := st.CreateUser("hub-patch-owner", "", "Owner", "#336699")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := st.CreateHub(user.ID, "Original", "#336699")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &server{store: st}
+	for _, body := range []string{
+		`{"name":"` + strings.Repeat("x", 41) + `","privacy":"hidden"}`,
+		`{"iconColor":"#GGGGGG","privacy":"hidden"}`,
+	} {
+		request := httptest.NewRequest(http.MethodPatch, "/api/hubs/"+itoa(hub.ID), strings.NewReader(body))
+		routeContext := chi.NewRouteContext()
+		routeContext.URLParams.Add("id", itoa(hub.ID))
+		ctx := context.WithValue(request.Context(), chi.RouteCtxKey, routeContext)
+		request = request.WithContext(context.WithValue(ctx, userKey, user))
+		response := httptest.NewRecorder()
+		app.patchHub(response, request)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("patch %s status=%d body=%s, want 400", body, response.Code, response.Body.String())
+		}
+		current, err := st.HubByID(hub.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.Name != "Original" || current.Privacy != "public" {
+			t.Fatalf("rejected patch changed hub: name=%q privacy=%q", current.Name, current.Privacy)
+		}
+	}
+}
+
 func TestLinkPreviewIsRateLimitedPerUser(t *testing.T) {
 	app := &server{limits: newLimiter()}
 	user := &store.User{ID: 456}

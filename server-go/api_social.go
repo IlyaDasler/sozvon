@@ -427,6 +427,9 @@ func (a *server) createHub(w http.ResponseWriter, r *http.Request) {
 	color := request.IconColor
 	if color == "" {
 		color = colors[time.Now().UnixNano()%int64(len(colors))]
+	} else if !isHexColor(color) {
+		fail(http.StatusBadRequest, "Неверный цвет канала").write(w)
+		return
 	}
 	hub, err := a.store.CreateHub(user.ID, name, color)
 	if err != nil {
@@ -434,6 +437,18 @@ func (a *server) createHub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, a.hubJSON(hub))
+}
+
+func isHexColor(value string) bool {
+	if len(value) != 7 || value[0] != '#' {
+		return false
+	}
+	for _, char := range value[1:] {
+		if !((char >= '0' && char <= '9') || (char >= 'a' && char <= 'f') || (char >= 'A' && char <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *server) patchHub(w http.ResponseWriter, r *http.Request) {
@@ -458,33 +473,36 @@ func (a *server) patchHub(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
 	}
+	name := strings.TrimSpace(request.Name)
+	if len([]rune(name)) > 40 {
+		fail(http.StatusBadRequest, "Название канала: не более 40 символов").write(w)
+		return
+	}
+	var nameValue *string
+	if name != "" {
+		nameValue = &name
+	}
+	var colorValue *string
+	if request.IconColor != nil && *request.IconColor != "" {
+		if !isHexColor(*request.IconColor) {
+			fail(http.StatusBadRequest, "Неверный цвет канала").write(w)
+			return
+		}
+		colorValue = request.IconColor
+	}
 	if request.Privacy != nil {
 		if *request.Privacy != "public" && *request.Privacy != "hidden" {
 			fail(http.StatusBadRequest, "Неверная приватность").write(w)
 			return
 		}
-		if err := a.store.SetChannelPrivacy("hub", id, *request.Privacy); err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-			return
-		}
 	}
-	if request.ReactionsVisible != nil {
-		if err := a.store.SetHubReactionsVisible(id, *request.ReactionsVisible); err != nil {
+	if err := a.store.UpdateHubSettings(id, nameValue, colorValue, request.Privacy, request.ReactionsVisible); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(http.StatusNotFound, "Канал не найден").write(w)
+		} else {
 			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-			return
 		}
-	}
-	if request.IconColor != nil && *request.IconColor != "" {
-		if err := a.store.SetHubIconColor(id, *request.IconColor); err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-			return
-		}
-	}
-	if name := strings.TrimSpace(request.Name); name != "" {
-		if err := a.store.RenameHub(id, name); err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-			return
-		}
+		return
 	}
 	updated, err := a.store.HubByID(id)
 	if err != nil {
