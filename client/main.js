@@ -1,5 +1,7 @@
 const { exec, execFile, spawn } = require('node:child_process');
 const { app, BrowserWindow, Menu, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeTheme, powerMonitor, protocol, screen, session, shell, systemPreferences } = require('electron');
+const { applyRuntimeSecurityPolicy } = require('./runtime-security-policy');
+applyRuntimeSecurityPolicy(process.env, app.isPackaged);
 const path = require('node:path');
 const fs = require('node:fs');
 const { guardConsoleMethods, guardConsoleStream, writeMainError } = require('./main-log');

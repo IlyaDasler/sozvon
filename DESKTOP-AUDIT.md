@@ -462,3 +462,9 @@
 - Found an account-wide presence race: each WebSocket client independently wrote `online`/`idle` to the shared user row. An idle event from one device could mark the account inactive while another device remained active; a late active event could also override the last device becoming idle.
 - Realtime connections now track activity independently, and the shared status changes to idle only when all connected devices report idle; it returns to online when any connection reports activity. Explicit Do Not Disturb and Invisible statuses remain untouched by auto-presence. Auto and manual status writes are serialized to avoid stale concurrent updates.
 - Verification: Go tests and `go vet ./...` pass; no schema migration is required. Live multi-device validation remains open until the desktop runtime can be exercised against a reachable test account.
+
+### Packaged runtime ignores local E2E security overrides — 2026-11-19
+
+- Found that inherited `SOZVON_UPDATE_TEST=1` bypassed signed-update checks and `LINK_PREVIEW_ALLOW_PRIVATE=1` allowed link previews to access private network addresses. These are intended only for local E2E runs, but were honored by packaged clients if present in their launch environment.
+- Packaged startup now removes both test-only switches before loading updater and preview modules; unpackaged test runs preserve them. Added focused regression tests.
+- Verification: client `npm test` 161/161, `node --check` for `main.js` and the policy module, and `git diff --check` pass. No update or release was built or published.
