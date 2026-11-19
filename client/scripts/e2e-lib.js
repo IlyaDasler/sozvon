@@ -1,6 +1,7 @@
 process.env.SOZVON_E2E = '1';
 // Общее для сквозных тестов: окна приложения с виртуальными микрофоном и камерой, вход, ожидание условий
 const { app, BrowserWindow, desktopCapturer, ipcMain, session } = require('electron');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -114,12 +115,28 @@ ipcMain.handle('screen:choose', (_e, id) => {
 });
 ipcMain.handle('update:status', () => ({ state: 'idle', current: 'e2e' }));
 ipcMain.handle('update:public-key', () => process.env.SOZVON_UPDATE_PUBLIC_KEY || require('../update-signature').PUBLIC_KEY);
+ipcMain.handle('update:verify-key-history', (_event, entryHash, signature) => {
+  try {
+    const encodedKey = process.env.SOZVON_UPDATE_PUBLIC_KEY || require('../update-signature').PUBLIC_KEY;
+    const key = crypto.createPublicKey({ key: Buffer.from(encodedKey, 'base64'), format: 'der', type: 'spki' });
+    return crypto.verify(null, Buffer.from(String(entryHash)), key, Buffer.from(String(signature), 'base64'));
+  } catch {
+    return false;
+  }
+});
 // Renderer initialization invokes these even though E2E does not load main.js.
 // Keep the harness quiet and deterministic instead of emitting false missing-handler errors.
 ipcMain.handle('system:theme', () => ({ accent: '', dark: false }));
 ipcMain.handle('games:running', () => []);
 ipcMain.handle('ptt:names', () => []);
-ipcMain.handle('preview:fetch', (_e, url) => fetchPreview(String(url)));
+ipcMain.handle('preview:fetch', (_e, url) => {
+  // Deterministic public-looking fixture: renderer URL policy must stay strict
+  // and reject private addresses even when E2E enables loopback fetching.
+  if (String(url) === 'https://preview.e2e.invalid/page') {
+    return { url: String(url), siteName: 'E2E', title: 'Тестовая страница', description: 'Описание для превью' };
+  }
+  return fetchPreview(String(url));
+});
 
 // root — папка с preload.js и renderer/ (по умолчанию текущая версия; для проверки совместимости — старая)
 // opts.waitReady=false — не ждать подключения (тест запуска без сети)

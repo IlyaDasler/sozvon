@@ -1,6 +1,5 @@
 // Сквозной тест чата: разметка, ссылки, смайлики, файлы и картинки, предпросмотр ссылок.
 // Запуск (сервер должен работать, для локального превью E2E-серверу нужны SOZVON_E2E=1 и LINK_PREVIEW_ALLOW_PRIVATE=1): npx electron scripts/e2e-chat.js [адрес сервера]
-const http = require('node:http');
 const { api, befriend, register, js, waitFor, sleep, openClient, screenshot, runTest } = require('./e2e-lib');
 
 const check = (condition, message) => { if (!condition) throw new Error(message); };
@@ -91,12 +90,7 @@ runTest(async () => {
   console.log('✔ картинки и файлы отправляются, картинка открывается крупно, файл скачивается');
 
   // Превью ссылки: появляется в поле ввода, уходит с сообщением; крестик убирает его — уходит только ссылка
-  const site = http.createServer((_req, res) => {
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    res.end('<title>Тестовая страница</title><meta property="og:description" content="Описание для превью">');
-  });
-  await new Promise((r) => site.listen(0, '127.0.0.1', r));
-  const page = `http://127.0.0.1:${site.address().port}/page`;
+  const page = 'https://preview.e2e.invalid/page';
   const typeText = (text) =>
     js(winA, `(() => { const a = document.getElementById('message-input'); a.value = ${JSON.stringify(text)}; a.dispatchEvent(new Event('input')); return true; })()`);
   await typeText(`глянь ${page}`);
@@ -114,7 +108,6 @@ runTest(async () => {
   // со ссылкой при этом остаётся — так показываются сайты без полного превью
   if (await js(winB, `Boolean([...document.querySelectorAll('#messages .msg-content')].at(-1).querySelector('.link-card:not(.bare-card)'))`))
     throw new Error('Превью ушло, хотя его убрали');
-  site.close();
   console.log('✔ превью ссылки показывается и отправляется, крестик убирает его');
 
   // Профиль: Аня пишет «О себе» и выбирает баннер в настройках, Боря видит это в карточке по щелчку на аватарку

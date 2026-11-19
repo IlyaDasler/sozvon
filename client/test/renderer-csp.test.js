@@ -18,4 +18,10 @@ test('renderer CSP limits insecure connections to loopback', () => {
   assert.match(connectSrc, /ws:\/\/localhost:\*/);
   assert.doesNotMatch(connectSrc, /(?:^|\s)http:(?:\s|$)/);
   assert.doesNotMatch(connectSrc, /(?:^|\s)ws:(?:\s|$)/);
+  const imgSrc = /(?:^|;\s*)img-src ([^;]+)/.exec(csp)?.[1];
+  assert.ok(imgSrc, 'main renderer must declare img-src');
+  assert.match(imgSrc, /(?:^|\s)https:/);
+  assert.match(imgSrc, /http:\/\/localhost:\*/);
+  assert.match(imgSrc, /http:\/\/127\.0\.0\.1:\*/);
+  assert.doesNotMatch(imgSrc, /(?:^|\s)http:(?:\s|$)/);
 });
