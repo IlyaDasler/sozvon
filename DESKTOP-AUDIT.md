@@ -406,3 +406,10 @@
 - Verification: `node --check client/main.js`, client `npm test` 157/157, and repository `git diff --check` pass.
 - No release, installer, deployment, or version bump was made. Packaged Electron runtime, cross-install room-history verification, and broad visual checks remain open.
 - Verified the merged transparency snapshot against the client-pinned Ed25519 key: all 14 published entry signatures are valid. This verifies file contents/signatures, not GitHub branch protection or the provenance of repository access.
+
+### E2EE desktop runtime verification attempt — 2026-11-19
+
+- Started the Go API on loopback with a newly created temporary database and ran the actual `e2e-e2ee` Electron scenario in isolated profiles. The scenario could register test accounts, but device-key creation failed before history verification: `safeStorage.isEncryptionAvailable()` was true, while Electron `fs.writeFileSync` to the test profile returned `EPERM`. A minimal Electron safeStorage/file-write probe reproduced the same failure in separate temporary and new Roaming profiles. Windows Defender Controlled Folder Access is disabled and no matching Defender block event was found; the host-level reason remains unknown.
+- E2E is therefore **inconclusive**, not a confirmed product storage defect. The installed Sozvon profile was not used or modified; its existing processes were left running. The isolated API was stopped. The generated temporary test database and key remain under `%TEMP%\sozvon-desktop-audit-runtime-20261119` because automatic review rejected cleanup commands.
+- The test runner also logs missing `system:theme`/`games:running` IPC handlers in its custom E2E host. The production main process registers both handlers; these messages are a harness gap, not evidence of a missing production handler.
+- Electron 45 emits deprecation warnings for the sync `safeStorage` APIs. Migration to the async APIs is a forward-compatibility follow-up; no storage-format change was made in this audit slice.
