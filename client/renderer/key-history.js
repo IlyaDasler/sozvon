@@ -4,6 +4,7 @@
   /** Validate a newest-first server page before it is used as a key-history record. */
   async function validateKeyHistory(userId, items, { hashEntry, verifySignature } = {}) {
     if (!Array.isArray(items)) return { valid: false, reason: 'malformed-history' };
+    if (items.length > 100) return { valid: false, reason: 'oversized-history' };
     if (items.length === 0) return { valid: true, ordered: [], latest: '' };
     if (typeof hashEntry !== 'function' || typeof verifySignature !== 'function') return { valid: false, reason: 'signature-unavailable' };
     const ordered = [...items].reverse();

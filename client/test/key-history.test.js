@@ -63,6 +63,17 @@ test('key history exposes the predecessor checkpoint for a full truncated page',
   assert.equal(result.oldestPreviousHash, 'b'.repeat(64));
 });
 
+test('key history rejects pages larger than the server limit before verifying signatures', async () => {
+  let verificationCalls = 0;
+  const result = await validateKeyHistory(73, Array(101).fill({}), {
+    hashEntry,
+    verifySignature: async () => { verificationCalls += 1; return true; },
+  });
+  assert.equal(result.valid, false);
+  assert.equal(result.reason, 'oversized-history');
+  assert.equal(verificationCalls, 0);
+});
+
 test('an empty legacy key-history page needs no signature verifier', async () => {
   const result = await validateKeyHistory(73, []);
   assert.equal(result.valid, true);
