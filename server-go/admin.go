@@ -717,12 +717,13 @@ func (a *server) executeBan(target *store.User, by int64, reason string) error {
 	if err != nil {
 		return err
 	}
+	entries := make([]store.BlacklistEntry, 0, 4+len(ids.OAuthIDs)+len(ids.Devices)+len(ids.IPHashes))
 	add := func(kind, value string) {
 		value = strings.TrimSpace(value)
 		if value == "" {
 			return
 		}
-		_ = a.store.AddBlacklist(kind, a.adminValueHMAC(kind, value), target.ID, reason, by)
+		entries = append(entries, store.BlacklistEntry{Kind: kind, ValueHMAC: a.adminValueHMAC(kind, value)})
 	}
 	add("username", ids.Username)
 	add("email", ids.Email)
@@ -736,7 +737,7 @@ func (a *server) executeBan(target *store.User, by int64, reason string) error {
 	for _, value := range ids.IPHashes {
 		add("ip", value)
 	}
-	if err := a.store.PurgeUser(target.ID, by, reason); err != nil {
+	if err := a.store.BanAndPurgeUser(target.ID, by, reason, entries); err != nil {
 		return err
 	}
 	a.hub.CloseUserSessions(target.ID)

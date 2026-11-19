@@ -498,3 +498,9 @@
 - A regression test reproduced that a moderator could remove a suspension imposed by a super admin and could thereby reactivate a suspended moderator account; the endpoint returned 200 without checking the target's current role or who imposed the suspension.
 - The API now allows super admins to lift any suspension and moderators to lift only their own suspension of a non-admin account. The store update enforces those conditions atomically, checks that the suspension still exists, and cannot clear a role that became active during the request.
 - Regression coverage confirms the moderator is denied without changing state, the super admin can still lift the suspension, and the moderator can clear their own suspension of an ordinary account. The pre-fix test failed with the reproduced 200; after the fix, Go tests, `go vet ./...`, and `git diff --check` pass.
+
+### Atomic ban and identifier blacklist — 2026-11-19
+
+- Found that the ban handler discarded every `AddBlacklist` error and still purged the account. A failed write could therefore leave a banned and erased account with some identifiers still reusable.
+- Replaced the split writes with `BanAndPurgeUser`: all identifier HMACs and account purge now share one SQLite transaction. A failed blacklist write or purge rolls back the entire ban. Added a database-trigger regression that forces blacklist insertion to fail and verifies the user's profile and password remain intact and no blacklist row persists.
+- Verification: Go `go test ./...`, `go vet ./...`, `go build ./...`, and `git diff --check` pass. No production data or release was changed.

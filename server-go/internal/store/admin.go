@@ -76,6 +76,12 @@ type AdminBlacklist struct {
 	RestoredBy int64
 }
 
+// BlacklistEntry is a normalized identifier to block as part of an atomic ban.
+type BlacklistEntry struct {
+	Kind      string
+	ValueHMAC string
+}
+
 type AdminUser struct {
 	ID            int64
 	Username      string

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -75,12 +76,45 @@ func (s *Store) UserIdentifiers(userID int64) (*UserIdentifiers, error) {
 // Сообщения пользователя в чужих каналах сохраняются: удаляются только его
 // личные переписки, принадлежащие ему каналы и служебные записи.
 func (s *Store) PurgeUser(userID, by int64, reason string) error {
-	now := time.Now().UnixMilli()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := purgeUserTx(tx, userID, by, reason); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// BanAndPurgeUser atomically writes all blacklist identifiers and purges the account.
+// If any blacklist write or purge step fails, neither the blacklist nor account changes persist.
+func (s *Store) BanAndPurgeUser(userID, by int64, reason string, entries []BlacklistEntry) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().UnixMilli()
+	for _, entry := range entries {
+		if strings.TrimSpace(entry.Kind) == "" || strings.TrimSpace(entry.ValueHMAC) == "" {
+			return fmt.Errorf("invalid blacklist entry")
+		}
+		if _, err := tx.Exec(`INSERT INTO admin_blacklist (kind, value_hmac, user_id, reason, created_by, created_at)
+			SELECT ?, ?, ?, ?, ?, ?
+			WHERE NOT EXISTS (SELECT 1 FROM admin_blacklist WHERE kind = ? AND value_hmac = ? AND restored_at IS NULL)`,
+			entry.Kind, entry.ValueHMAC, userID, reason, by, now, entry.Kind, entry.ValueHMAC); err != nil {
+			return fmt.Errorf("blacklist %s: %w", entry.Kind, err)
+		}
+	}
+	if err := purgeUserTx(tx, userID, by, reason); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func purgeUserTx(tx *sql.Tx, userID, by int64, reason string) error {
+	now := time.Now().UnixMilli()
 	// Личные переписки пользователя на сервере.
 	if _, err := tx.Exec(`DELETE FROM messages WHERE from_id = ? OR to_id = ?`, userID, userID); err != nil {
 		return err
@@ -132,7 +166,7 @@ func (s *Store) PurgeUser(userID, by int64, reason string) error {
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
 
 func userRoomIDs(tx *sql.Tx, userID int64) ([]int64, error) {

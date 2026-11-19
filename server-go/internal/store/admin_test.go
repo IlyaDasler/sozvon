@@ -204,6 +204,37 @@ func TestPurgeUserKeepsMessagesInForeignChannels(t *testing.T) {
 	}
 }
 
+func TestBanAndPurgeUserRollsBackWhenBlacklistWriteFails(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("ban-atomic", "password-hash", "Ban Atomic", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`CREATE TRIGGER reject_admin_blacklist BEFORE INSERT ON admin_blacklist
+		BEGIN SELECT RAISE(FAIL, 'simulated blacklist failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	err = st.BanAndPurgeUser(user.ID, 99, "test ban", []BlacklistEntry{{Kind: "username", ValueHMAC: "username-hmac"}})
+	if err == nil {
+		t.Fatal("expected blacklist write failure")
+	}
+	current, err := st.UserByID(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.BannedAt != 0 || current.PasswordHash != "password-hash" || current.Username != "ban-atomic" {
+		t.Fatalf("account changed despite failed blacklist insert: %+v", current)
+	}
+	var count int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM admin_blacklist WHERE kind = 'username' AND value_hmac = 'username-hmac'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("partial blacklist write persisted: %d rows", count)
+	}
+}
+
 func TestAdminChannelListAndPrivacy(t *testing.T) {
 	st := newStore(t)
 	owner, _ := st.CreateUser("owner", "scrypt$x$y", "Владелец", "#0090ff")
