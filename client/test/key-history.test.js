@@ -34,7 +34,33 @@ test('key history requires a valid signature for every entry and verifies the ha
   });
   assert.equal(result.valid, true);
   assert.equal(result.latest, items[0].entryHash);
+  assert.equal(result.oldestPreviousHash, '');
   assert.deepEqual(result.ordered.map((item) => item.publicKey), ['first-public-key', 'second-public-key']);
+});
+
+test('key history exposes the predecessor checkpoint for a full truncated page', async () => {
+  const oldestPreviousHash = 'b'.repeat(64);
+  const ordered = [];
+  let prevHash = oldestPreviousHash;
+  for (let index = 0; index < 100; index += 1) {
+    const timestamp = 1_700_000_000 + index;
+    const publicKey = `public-key-${index}`;
+    const entry = {
+      publicKey,
+      prevHash,
+      changedAt: new Date(timestamp * 1000).toISOString(),
+      signature: `signed-${index}`,
+    };
+    entry.entryHash = await hashEntry(prevHash, 73, publicKey, timestamp);
+    ordered.push(entry);
+    prevHash = entry.entryHash;
+  }
+  const result = await validateKeyHistory(73, ordered.reverse(), {
+    hashEntry,
+    verifySignature: async () => true,
+  });
+  assert.equal(result.valid, true);
+  assert.equal(result.oldestPreviousHash, 'b'.repeat(64));
 });
 
 test('an empty legacy key-history page needs no signature verifier', async () => {

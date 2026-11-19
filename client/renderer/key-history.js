@@ -31,7 +31,7 @@
       if (!signatureValid) return { valid: false, reason: 'invalid-signature' };
       previousHash = item.entryHash;
     }
-    return { valid: true, ordered, latest: previousHash };
+    return { valid: true, ordered, latest: previousHash, oldestPreviousHash: ordered[0].prevHash };
   }
 
   globalThis.validateKeyHistory = validateKeyHistory;

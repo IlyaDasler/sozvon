@@ -830,10 +830,10 @@ async function verifyKeyHistory(userId, items) {
     toast(`${detail} Не доверяйте новому ключу без сверки кода.`, 10000);
     return [];
   }
-  const { ordered, latest } = result;
+  const { ordered, latest, oldestPreviousHash } = result;
   if (latest) {
     const cached = store.get(keyHistoryRootKey(userId), '');
-    if (cached && !ordered.some((item) => item.entryHash === cached)) {
+    if (cached && !ordered.some((item) => item.entryHash === cached) && oldestPreviousHash !== cached) {
       toast('История ключей переписана сервером — сверьте ключ вручную.', 10000);
       return [];
     }
