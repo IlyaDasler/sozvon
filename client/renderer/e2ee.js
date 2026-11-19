@@ -16,6 +16,7 @@ const e2ee = {
   files: new Map(), // id вложения -> Promise<адрес расшифрованного файла>
   accountCopySync: new Set(), // legacy v4 message keys currently being migrated
 };
+const serializeRatchetDecrypt = createRatchetDecryptQueue();
 
 // Ключи храним отдельно для каждого сервера: id пользователей уникальны только внутри сервера,
 // и на двух серверах под одним номером могут быть разные люди. Без привязки к серверу при его
@@ -679,7 +680,7 @@ async function decryptMessages(list, conv) {
     for (const m of encrypted) m.locked = 'no-identity';
     return;
   }
-  const v2 = encrypted.filter((m) => m.enc.v === 2 || m.enc.v === 3);
+  const v2 = encrypted.filter((m) => m.enc.v === 2 || m.enc.v === 3).sort((a, b) => Number(a.id) - Number(b.id));
   const v4 = encrypted.filter((m) => m.enc.v === 4);
   const v1 = encrypted.filter((m) => m.enc.v !== 2 && m.enc.v !== 4);
   let c = await loadConv(conv).catch(() => null);
@@ -712,7 +713,7 @@ async function decryptMessages(list, conv) {
             localStorage.removeItem(cacheKey);
           }
         }
-        const plain = await decryptV2(m, conv);
+        const plain = await serializeRatchetDecrypt(conv, () => decryptV2(m, conv));
         try {
           const blob = await window.desktop.identity.cacheSeal(identityContext(), JSON.stringify(plain));
           localStorage.setItem(cacheKey, blob);

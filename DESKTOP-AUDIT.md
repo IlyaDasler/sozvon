@@ -385,3 +385,9 @@
 - No wire-format change is indicated by this source review. Add a cross-client runtime scenario when the E2E environment is available; until then treat runtime parity as unverified, not as a confirmed protocol gap.
 - History refresh requests are now generation-gated per conversation. If an older request resolves after a newer reconnect/open refresh, its response and error are ignored instead of overwriting the newer authoritative state. Regression coverage checks stale request suppression per conversation.
 - Verification after this race fix: desktop client `npm test` 155/155, lint clean, and `node --check` passes for the history modules.
+
+### Ordered legacy ratchet decryption — 2026-11-19
+
+- Source comparison showed mobile serializes legacy v3 ratchet decrypt operations per conversation and sorts by message id, while desktop launched them concurrently via `Promise.all`. Concurrent page and realtime decrypts could advance the same persisted ratchet out of order.
+- Desktop now sorts the v2/v3 batch and feeds decrypt operations through a per-conversation queue. Independent conversations still proceed concurrently; a failed message does not poison the queue. Added regressions for ordering, parallel conversations, and recovery after a rejected decrypt.
+- Verification: client `npm test` 157/157, lint clean, `node --check` passes for the affected modules. Electron runtime E2E remains unavailable on this host.
