@@ -405,3 +405,4 @@
 - Merged the two `origin/main` key-history witness commits into local `main`, preserving the signed transparency updates alongside the audit fixes. No push was made.
 - Verification: `node --check client/main.js`, client `npm test` 157/157, and repository `git diff --check` pass.
 - No release, installer, deployment, or version bump was made. Packaged Electron runtime, cross-install room-history verification, and broad visual checks remain open.
+- Verified the merged transparency snapshot against the client-pinned Ed25519 key: all 14 published entry signatures are valid. This verifies file contents/signatures, not GitHub branch protection or the provenance of repository access.
