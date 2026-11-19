@@ -420,3 +420,8 @@
 - The `--profile=` command-line value was interpolated directly into the Electron `userData` path. A crafted name containing path separators could select a directory outside the intended `Sozvon-*` profile namespace.
 - Profile names are now restricted to 1–40 ASCII letters, digits, `_` and `-`; invalid values are ignored and leave the normal profile in use. Existing documented names such as `friend` and `e2e-tray` remain valid. Added traversal and malformed-input regression coverage.
 - Verification: client `npm test` 159/159, `node --check` on `main.js` and `profile-path.js`, and `git diff --check` pass. This is a local source fix; no installation or release was made.
+
+### Installed desktop visual spot check — 2026-11-19
+
+- Read-only inspection of installed Sozvon 3.8.7 at 3440×1040: app remained connected and showed 10 friends. Notifications and Account settings opened and closed; no settings were changed. The phone login method displayed “linked through Telegram”, and device rows identified Windows, macOS, and Android correctly. Returned the app to Friends.
+- This validates only the installed build at this size and current theme; other themes/window sizes and the unreleased `main` source remain unverified.
