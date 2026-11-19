@@ -485,3 +485,9 @@
 
 - The Electron-side packaged-process guard did not affect the separately running Go API. Its `LINK_PREVIEW_ALLOW_PRIVATE=1` switch could allow preview fetches to private addresses if accidentally inherited by a production service.
 - Go now requires both `SOZVON_E2E=1` and `LINK_PREVIEW_ALLOW_PRIVATE=1`; the CI E2E server sets both explicitly. Updated developer docs and added coverage for the gate.
+
+### Moderation report notification flow review — 2026-11-19
+
+- Traced report creation through the desktop client, Go API, storage transaction, realtime event, push notification, notification panel, and moderator resolution UI.
+- Report and moderator notices commit atomically; resolution and reporter feedback commit atomically. Push payload excludes report reason and resolution text. The client escapes moderation table values and renders notification title/body with `textContent`; moderator notifications open the corresponding report and briefly highlight its row.
+- Existing store, push-payload, and Go API suite coverage passed in the latest `go test ./...` run. No new defect found in this source/test review; a live push-provider/moderator multi-device check remains outside this slice.
