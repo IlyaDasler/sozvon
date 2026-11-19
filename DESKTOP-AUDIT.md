@@ -1,4 +1,4 @@
-﻿# Desktop UI audit — 2026-11-13
+# Desktop UI audit — 2026-11-13
 
 ## Current desktop + mobile security recheck — 2026-11-15
 
@@ -378,10 +378,10 @@
 - Latest-page reconciliation now treats an empty page as authoritative and removes stale cached entries, while preserving realtime messages that arrived during the in-flight fetch. The logic is isolated in a pure helper and covered for empty history, the realtime race, and a short authoritative page.
 - Client `npm test` passes 154/154. This is a source-level fix; packaged Electron runtime verification remains unavailable on this host as documented above.
 
-### Direct-message history on devices added later — 2026-11-19 (open parity item)
+### Direct-message cross-device decryption parity — 2026-11-19 (source path confirmed)
 
-- The desktop v2/v3 direct-message envelope contains ratchet copies for recipient devices known at send time and a sender-side conversation-key copy. Unlike room v4, it has no account-identity-wrapped per-message recovery copy. A device added later, or one whose device ratchet state was lost, cannot decrypt those old direct messages from server history and only sees the locked placeholder.
-- This is a real cross-device history gap relative to the stated “history follows the account” behavior. A protocol update should add an account-wrapped recovery path while keeping per-device ratchet copies for live delivery, and must land in desktop and mobile together. No desktop-only wire-format change was made because current mobile clients may not implement the recovery path.
-- Required follow-up: inspect the mobile envelope and identity restore code, agree on a versioned backwards-compatible format, then add cross-client history/recovery tests before release.
+- Corrected an initial audit hypothesis after inspecting both clients: desktop v3 DMs include `enc.self`, encrypted with the conversation epoch key distributed through `/keys/{conv}` to participant account identities. Desktop and mobile both try this copy before requiring a device-specific ratchet copy (`decryptV2` desktop; `decryptV3` mobile). A later device can therefore decrypt these DMs if it restores the same account identity and can open the saved conversation epoch key. The earlier claim that DM v3 lacked an account recovery path was incorrect and is withdrawn.
+- Evidence: desktop `encryptV2Outgoing` creates `self` after `sendKey`; both client decrypt paths branch on `m.enc.self`. The desktop E2E scenario verifies that a clean second desktop installation restores the account identity from the password backup and reads prior DM history. Mobile source has the same `self` fallback, but an actual desktop-to-mobile later-device runtime scenario remains unverified because Electron runtime fails to launch on this host.
+- No wire-format change is indicated by this source review. Add a cross-client runtime scenario when the E2E environment is available; until then treat runtime parity as unverified, not as a confirmed protocol gap.
 - History refresh requests are now generation-gated per conversation. If an older request resolves after a newer reconnect/open refresh, its response and error are ignored instead of overwriting the newer authoritative state. Regression coverage checks stale request suppression per conversation.
 - Verification after this race fix: desktop client `npm test` 155/155, lint clean, and `node --check` passes for the history modules.
