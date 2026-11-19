@@ -911,6 +911,9 @@ function enterMain(user, password = '') {
     return;
   }
   state.me = user;
+  // The moderation panel can request /moderation/me before a restored or newly
+  // entered session has a token. Retry access once the authenticated session is live.
+  window.refreshModerationAccess?.();
   renderMe();
   if (!state.providers.length) loadProviders(Api.base);
   applyAudioState();
@@ -925,6 +928,7 @@ function enterMain(user, password = '') {
       net.socketOk = ok;
       renderConnDot();
       if (ok) {
+        retryFailedKeyShares();
         catchUpHistory();
         refreshUnread();
         refreshContacts();
@@ -2635,10 +2639,11 @@ async function pollPhoneLink() {
       const password = phoneLink.password;
       state.me = result.user;
       resetPhoneLink();
-      if (needsPassword) await backupKeyWithPassword(password);
+      const backupSaved = !needsPassword || await backupKeyWithPassword(password);
       renderIdentities();
       renderPasswordSection();
-      toast('Телефон привязан');
+      if (backupSaved) toast('Телефон привязан');
+      else notifyKeyBackupFailure('Телефон привязан');
       return;
     }
     if (result.status === 'expired') {
@@ -2855,10 +2860,11 @@ $('link-confirm').onclick = async () => {
   $('settings-error').textContent = '';
   try {
     state.me = await Api.put('/me/email', { email, code, ...(state.me.hasPassword ? {} : { newPassword }) });
-    if (needsPassword) await backupKeyWithPassword(newPassword);
+    const backupSaved = !needsPassword || await backupKeyWithPassword(newPassword);
     $('email-link').classList.add('hidden');
     renderIdentities();
-    toast('Почта привязана');
+    if (backupSaved) toast('Почта привязана');
+    else notifyKeyBackupFailure('Почта привязана');
   } catch (err) {
     $('settings-error').textContent = err.message;
   } finally {

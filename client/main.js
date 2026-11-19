@@ -1,5 +1,5 @@
 const { exec, execFile, spawn } = require('node:child_process');
-const { app, BrowserWindow, Menu, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeTheme, powerMonitor, screen, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeTheme, powerMonitor, protocol, screen, session, shell, systemPreferences } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { guardConsoleMethods, guardConsoleStream, writeMainError } = require('./main-log');
@@ -34,7 +34,7 @@ const { listenForOAuth, openOAuthWindow, opensInApp } = require('./oauth-loopbac
 const { parseBinding } = require('./renderer/ptt-keys');
 const { offerRemoveOldCopy, repairShortcuts } = require('./install-repair');
 const { applyPermissions } = require('./permissions');
-const { fetchPreview } = require('./link-preview');
+const { fetchPreview, fetchPreviewAsset } = require('./link-preview');
 const { restoreBounds, readState, trackWindow } = require('./window-state');
 const { runStartup, CHECK_TIMEOUT_MS, canAutoInstall } = require('./startup');
 const { registerNativeScreen } = require('./screen-native');
@@ -48,6 +48,11 @@ const { fetchSignedManifest, manifestHashForFile, fileSha512Base64, verifyKeyHis
 const { isTrustedLocalNavigation } = require('./navigation-policy');
 const { canOpenPip, canSendPipFrame, canClosePip } = require('./pip-bridge-policy');
 const { validateTelegramBotLink } = require('./renderer/telegram-link');
+
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'sozvon-preview',
+  privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
+}]);
 
 applyChromiumFlags(app);
 
@@ -230,6 +235,15 @@ function createTray() {
 
 app.whenReady().then(() => {
   if (!primary) return;
+  protocol.handle('sozvon-preview', (request) => {
+    if (request.method !== 'GET') return new Response(null, { status: 405, headers: { Allow: 'GET' } });
+    let parsed;
+    try { parsed = new URL(request.url); } catch { return new Response(null, { status: 400 }); }
+    if (parsed.hostname !== 'media' || parsed.pathname !== '/') return new Response(null, { status: 404 });
+    const target = parsed.searchParams.get('url');
+    const kind = parsed.searchParams.get('kind');
+    return fetchPreviewAsset(target, kind, request.headers.get('range'));
+  });
   // Запустили из образа: просим перетащить в «Программы», иначе обновления не заработают
   if (TRANSLOCATED) {
     dialog
@@ -352,7 +366,21 @@ async function verifyUpdateFeed() {
   if (process.env.SOZVON_UPDATE_TEST === '1') return;
   const name = process.platform === 'darwin' ? 'latest-mac.yml' : 'latest.yml';
   const dir = process.platform === 'darwin' ? 'mac' : 'win';
-  await fetchSignedManifest(`${UPDATE_SERVER}/updates/${dir}`, name);
+  return fetchSignedManifest(`${UPDATE_SERVER}/updates/${dir}`, name);
+}
+
+async function verifyDownloadedUpdate(info) {
+  if (process.env.SOZVON_UPDATE_TEST === '1') return true;
+  const text = await verifyUpdateFeed();
+  const signedVersion = /^version:\s*['"]?([^'"\s]+)['"]?\s*$/m.exec(text)?.[1];
+  const file = String(info?.downloadedFile || '');
+  const fileName = path.basename(file);
+  const expected = manifestHashForFile(text, fileName);
+  if (!signedVersion || signedVersion !== String(info?.version) || !fileName || !expected || fileSha512Base64(file) !== expected) {
+    throw new Error('Скачанное обновление не совпало с подписанным манифестом');
+  }
+  updateDownloadVerified = true;
+  return true;
 }
 
 function checkForUpdates() {
@@ -436,14 +464,7 @@ function setupUpdater({ checkNow = true } = {}) {
     // macOS ставит обновление только через mac-update; Squirrel здесь не источник ready.
     if (process.platform === 'darwin') return;
     try {
-      if (process.env.SOZVON_UPDATE_TEST !== '1') {
-        const text = await fetchSignedManifest(`${UPDATE_SERVER}/updates/win`, 'latest.yml');
-        const name = path.basename(String(info.downloadedFile || ''));
-        const expected = manifestHashForFile(text, name);
-        if (!name || !expected || fileSha512Base64(info.downloadedFile) !== expected) {
-          throw new Error('Скачанный установщик не совпал с подписанным манифестом');
-        }
-      }
+      await verifyDownloadedUpdate(info);
       updateDownloadVerified = true;
       setUpdateStatus({ state: 'ready', version: info.version });
     } catch (err) {
@@ -501,7 +522,12 @@ function showSplashStatus(status) {
 }
 
 async function startWithSplash() {
-  const result = await runStartup(autoUpdater, { onStatus: showSplashStatus, timeoutMs: app.isPackaged ? CHECK_TIMEOUT_MS : 1500, platform: process.platform });
+  const result = await runStartup(autoUpdater, {
+    onStatus: showSplashStatus,
+    timeoutMs: app.isPackaged ? CHECK_TIMEOUT_MS : 1500,
+    platform: process.platform,
+    verifyDownloaded: process.platform === 'darwin' ? undefined : verifyDownloadedUpdate,
+  });
   // Страховка: что бы ни случилось с обновлением, приложение обязано открыться
   const showWindow = () => {
     if (quitting) return;

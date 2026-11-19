@@ -42,6 +42,16 @@ func TestRevokeOtherSessionsRejectsFreshDeviceButAllowsAfter24Hours(t *testing.T
 		app.revokeOtherSessions(response, request)
 		return response
 	}
+	missingCurrent := httptest.NewRequest(http.MethodPost, "/api/sessions/revoke-others", nil)
+	missingCurrent = missingCurrent.WithContext(context.WithValue(missingCurrent.Context(), userKey, user))
+	missingResponse := httptest.NewRecorder()
+	app.revokeOtherSessions(missingResponse, missingCurrent)
+	if missingResponse.Code != http.StatusForbidden {
+		t.Fatalf("missing current session revoke status = %d, want 403; body=%s", missingResponse.Code, missingResponse.Body.String())
+	}
+	if sessions, err := st.SessionsOf(user.ID); err != nil || len(sessions) != 2 {
+		t.Fatalf("missing current session must not revoke devices: sessions=%+v err=%v", sessions, err)
+	}
 
 	fresh := call(time.Now().UnixMilli())
 	if fresh.Code != http.StatusForbidden {

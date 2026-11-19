@@ -2,10 +2,91 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"time"
 )
+
+var ErrRoomMessageKeyCopyUnavailable = errors.New("room message has no key copy for this user")
+
+// AddRoomMessageAccountCopy adds an account-key-encrypted copy for a member who
+// can already decrypt a legacy v4 device copy. The compare-and-swap update keeps
+// concurrent devices from overwriting each other's opaque key copies.
+func (s *Store) AddRoomMessageAccountCopy(roomID, messageID, userID int64, sealedKey string) error {
+	for attempt := 0; attempt < 5; attempt++ {
+		message, err := s.RoomMessageByID(messageID)
+		if err != nil {
+			return err
+		}
+		if message.RoomID != roomID {
+			return ErrNotFound
+		}
+		var envelope map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(message.Enc), &envelope); err != nil {
+			return err
+		}
+		var version int
+		if err := json.Unmarshal(envelope["v"], &version); err != nil || version != 4 {
+			return ErrRoomMessageKeyCopyUnavailable
+		}
+		var copies []struct {
+			UserID int64 `json:"userId"`
+		}
+		if err := json.Unmarshal(envelope["copies"], &copies); err != nil {
+			return err
+		}
+		hasDeviceCopy := false
+		for _, copy := range copies {
+			if copy.UserID == userID {
+				hasDeviceCopy = true
+				break
+			}
+		}
+		if !hasDeviceCopy {
+			return ErrRoomMessageKeyCopyUnavailable
+		}
+		var accountCopies []struct {
+			UserID    int64  `json:"userId"`
+			SealedKey string `json:"sealedKey"`
+		}
+		if raw := envelope["accountCopies"]; len(raw) != 0 && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &accountCopies); err != nil {
+				return err
+			}
+		}
+		for _, copy := range accountCopies {
+			if copy.UserID == userID {
+				return nil
+			}
+		}
+		accountCopies = append(accountCopies, struct {
+			UserID    int64  `json:"userId"`
+			SealedKey string `json:"sealedKey"`
+		}{UserID: userID, SealedKey: sealedKey})
+		raw, err := json.Marshal(accountCopies)
+		if err != nil {
+			return err
+		}
+		envelope["accountCopies"] = raw
+		updated, err := json.Marshal(envelope)
+		if err != nil {
+			return err
+		}
+		result, err := s.db.Exec(`UPDATE room_messages SET enc = ? WHERE id = ? AND room_id = ? AND enc = ?`, string(updated), messageID, roomID, message.Enc)
+		if err != nil {
+			return err
+		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if changed == 1 {
+			return nil
+		}
+	}
+	return errors.New("room message key copy update conflicted repeatedly")
+}
 
 type Message struct {
 	ID          int64
@@ -75,13 +156,19 @@ func scanMessage(row interface{ Scan(...any) error }) (*Message, error) {
 }
 
 func (s *Store) CreateRoomMessage(roomID, fromID int64, text string, mentionAll bool, threadRoot, replyTo *int64) (*Message, error) {
+	return s.CreateRoomMessageWithData(roomID, fromID, text, mentionAll, threadRoot, replyTo, "", "", "")
+}
+
+// CreateRoomMessageWithData persists the message body and its metadata in one
+// insert so an encrypted message can never be acknowledged without its envelope.
+func (s *Store) CreateRoomMessageWithData(roomID, fromID int64, text string, mentionAll bool, threadRoot, replyTo *int64, attachments, preview, enc string) (*Message, error) {
 	mention := 0
 	if mentionAll {
 		mention = 1
 	}
 	result, err := s.db.Exec(
-		`INSERT INTO room_messages (room_id, from_id, text, created_at, thread_root, reply_to, mention_all) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		roomID, fromID, text, time.Now().UnixMilli(), threadRoot, replyTo, mention,
+		`INSERT INTO room_messages (room_id, from_id, text, created_at, attachments, preview, enc, thread_root, reply_to, mention_all) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		roomID, fromID, text, time.Now().UnixMilli(), attachments, preview, enc, threadRoot, replyTo, mention,
 	)
 	if err != nil {
 		return nil, err

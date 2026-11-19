@@ -36,10 +36,14 @@ let failed = 0;
 
 for (const name of names) {
   const started = Date.now();
+  const userData = path.join(tmp, `profile-${name}`);
+  const sessionData = path.join(tmp, `session-${name}`);
+  fs.mkdirSync(userData, { recursive: true });
+  fs.mkdirSync(sessionData, { recursive: true });
   const gpu = process.env.E2E_NO_GPU ? ['--disable-gpu'] : [];
   const res = spawnSync(electron, ['--no-sandbox', ...gpu, `scripts/${name}.js`], {
     cwd: client,
-    env,
+    env: { ...env, SOZVON_E2E_USER_DATA: userData, SOZVON_E2E_SESSION_DATA: sessionData },
     stdio: 'inherit',
     timeout: 600_000
   });
@@ -54,4 +58,9 @@ for (const name of names) {
   }
 }
 fs.writeFileSync(path.join(logs, '_summary.txt'), summary.join('\n'));
+try {
+  fs.rmSync(tmp, { recursive: true, force: true });
+} catch (error) {
+  console.warn(`Не удалось очистить временные данные E2E: ${error.message}`);
+}
 process.exit(failed ? 1 : 0);

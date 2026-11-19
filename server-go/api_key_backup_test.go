@@ -1,8 +1,18 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
+	"time"
+
+	"sozvon/server/internal/auth"
+	"sozvon/server/internal/realtime"
+	"sozvon/server/internal/store"
 )
 
 func TestKeyBackupClientCompatibilityUsesExplicitAndroidCapability(t *testing.T) {
@@ -33,5 +43,98 @@ func TestKeyBackupClientCompatibilityUsesExplicitAndroidCapability(t *testing.T)
 				t.Fatalf("keyBackupClientTooOld() = %v, want %v", got, tc.tooOld)
 			}
 		})
+	}
+}
+
+func TestKeyBackupOverwriteRequiresFreshTotpWhenEnabled(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	passwordHash, err := auth.HashPassword("test-pass-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := st.CreateUser("backup-owner", passwordHash, "Backup owner", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := totpSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EnableTotp(user.ID, secret, "[]"); err != nil {
+		t.Fatal(err)
+	}
+	user, err = st.UserByID(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &server{store: st, limits: newLimiter(), hub: realtime.NewHub()}
+	put := func(totpCode string) int {
+		body, _ := json.Marshal(keyBackupBody{Password: "test-pass-1", TotpCode: totpCode, Salt: "salt", IV: "iv", CT: "ciphertext", Iterations: 310_000})
+		req := httptest.NewRequest(http.MethodPut, "/api/key-backup", bytes.NewReader(body))
+		req.Header.Set("X-Client-Version", "3.8.7")
+		req = req.WithContext(context.WithValue(req.Context(), userKey, user))
+		rec := httptest.NewRecorder()
+		app.keyBackupPut(rec, req)
+		return rec.Code
+	}
+	if code := put(""); code != http.StatusForbidden {
+		t.Fatalf("missing TOTP: got %d, want 403", code)
+	}
+	code, err := totpCode(secret, uint64(time.Now().Unix()/30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := put(code); status != http.StatusOK {
+		t.Fatalf("backup with TOTP: got %d, want 200", status)
+	}
+	if status := put(code); status != http.StatusUnauthorized {
+		t.Fatalf("replayed TOTP: got %d, want 401", status)
+	}
+}
+
+func TestKeyBackupReadRateLimitIsPerAccountAcrossClientIPs(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := auth.HashPassword("correct-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := st.CreateUser("backup-limit", hash, "Backup Limit", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &server{store: st, limits: newLimiter()}
+	for i := 1; i <= 10; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/key-backup/read", bytes.NewBufferString(`{"password":"wrong-password"}`))
+		req.RemoteAddr = "203.0.113." + strconv.Itoa(i) + ":1234"
+		req.Header.Set("X-Client-Version", "3.8.7")
+		req = req.WithContext(context.WithValue(req.Context(), userKey, user))
+		rec := httptest.NewRecorder()
+		app.keyBackupRead(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d from distinct IP: got %d, want 401", i, rec.Code)
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/key-backup/read", bytes.NewBufferString(`{"password":"correct-password"}`))
+	req.RemoteAddr = "203.0.113.99:1234"
+	req.Header.Set("X-Client-Version", "3.8.7")
+	req = req.WithContext(context.WithValue(req.Context(), userKey, user))
+	rec := httptest.NewRecorder()
+	app.keyBackupRead(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("11th read across distinct IPs: got %d, want 429", rec.Code)
 	}
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"sozvon/server/internal/version"
 
@@ -15,6 +16,7 @@ import (
 
 type keyBackupBody struct {
 	Password         string `json:"password"`
+	TotpCode         string `json:"totpCode"`
 	Salt             string `json:"salt"`
 	IV               string `json:"iv"`
 	CT               string `json:"ct"`
@@ -39,6 +41,12 @@ func (a *server) keyBackupRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := r.Context().Value(userKey).(*store.User)
+	// The IP limit above can be bypassed by distributing password guesses
+	// across addresses, so also bind backup reads to the authenticated account.
+	if !a.userLimit(user.ID, "key-backup-read", 10, time.Minute) {
+		fail(http.StatusTooManyRequests, "Слишком много попыток, подождите минуту").write(w)
+		return
+	}
 	if user.PasswordHash == "" {
 		fail(http.StatusForbidden, "Резервная копия ключа доступна для аккаунтов с паролем").write(w)
 		return
@@ -125,6 +133,16 @@ func (a *server) keyBackupPut(w http.ResponseWriter, r *http.Request) {
 	if !auth.VerifyPassword(body.Password, user.PasswordHash) {
 		fail(http.StatusUnauthorized, "Неверный пароль").write(w)
 		return
+	}
+	if user.TotpSecret != "" {
+		if strings.TrimSpace(body.TotpCode) == "" {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "Введите код двухфакторной аутентификации", "needTotp": true})
+			return
+		}
+		if !a.secondFactorOK(user, body.TotpCode) {
+			fail(http.StatusUnauthorized, "Неверный код двухфакторной аутентификации").write(w)
+			return
+		}
 	}
 	if err := a.store.PutKeyBackup(user.ID, store.KeyBackup{
 		Salt: body.Salt, IV: body.IV, CT: body.CT, Iterations: body.Iterations,

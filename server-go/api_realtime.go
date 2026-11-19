@@ -95,9 +95,14 @@ func (a *server) websocket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	session, err := a.store.SessionByID(sid)
+	if err != nil || session.UserID != userID {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
 
 	user, err := a.store.UserByID(userID)
-	if err != nil {
+	if err != nil || user.BannedAt != 0 || user.SuspendedAt != 0 || user.DeletedAt != 0 {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}

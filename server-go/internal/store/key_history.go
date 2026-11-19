@@ -2,9 +2,16 @@ package store
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
+)
+
+var (
+	ErrPublicKeyChanged            = errors.New("published key changed during confirmation")
+	ErrKeyHistorySignerUnavailable = errors.New("key-history signing is unavailable")
 )
 
 type KeyHistoryEvent struct {
@@ -22,18 +29,107 @@ func keyHistoryHash(prev string, userID int64, publicKey string, at int64) strin
 
 func (s *Store) RecordKeyHistory(userID int64, publicKey string, sign func(entryHash string) string) error {
 	var prev string
-	_ = s.db.QueryRow(`SELECT entry_hash FROM user_key_history WHERE user_id = ? ORDER BY id DESC LIMIT 1`, userID).Scan(&prev)
+	err := s.db.QueryRow(`SELECT entry_hash FROM user_key_history WHERE user_id = ? ORDER BY id DESC LIMIT 1`, userID).Scan(&prev)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
 	at := time.Now().Unix()
 	hash := keyHistoryHash(prev, userID, publicKey, at)
 	signature := ""
 	if sign != nil {
 		signature = sign(hash)
 	}
-	_, err := s.db.Exec(
+	if signature == "" {
+		return ErrKeyHistorySignerUnavailable
+	}
+	_, err = s.db.Exec(
 		`INSERT INTO user_key_history (user_id, public_key, prev_hash, entry_hash, signature, changed_at) VALUES (?, ?, ?, ?, ?, ?)`,
 		userID, publicKey, prev, hash, signature, at,
 	)
 	return err
+}
+
+// SetPublicKeyWithHistory commits the account key, signed transparency entry,
+// and account security event together. A key must never become visible without
+// the append-only history that clients use to detect unexpected key changes.
+func (s *Store) SetPublicKeyWithHistory(userID int64, expectedKey, publicKey, ip, keepSessionID string, sign func(entryHash string) string) (string, bool, []string, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", false, nil, err
+	}
+	defer tx.Rollback()
+
+	var previousKeyValue sql.NullString
+	if err := tx.QueryRow(`SELECT public_key FROM users WHERE id = ?`, userID).Scan(&previousKeyValue); err != nil {
+		return "", false, nil, err
+	}
+	previousKey := previousKeyValue.String
+	if previousKey != expectedKey {
+		return "", false, nil, ErrPublicKeyChanged
+	}
+	if previousKey == publicKey {
+		return previousKey, false, nil, tx.Commit()
+	}
+
+	var prevHash string
+	err = tx.QueryRow(`SELECT entry_hash FROM user_key_history WHERE user_id = ? ORDER BY id DESC LIMIT 1`, userID).Scan(&prevHash)
+	if err != nil && err != sql.ErrNoRows {
+		return "", false, nil, err
+	}
+	at := time.Now().Unix()
+	hash := keyHistoryHash(prevHash, userID, publicKey, at)
+	signature := ""
+	if sign != nil {
+		signature = sign(hash)
+	}
+	if signature == "" {
+		return "", false, nil, ErrKeyHistorySignerUnavailable
+	}
+	if _, err := tx.Exec(`UPDATE users SET public_key = ? WHERE id = ?`, publicKey, userID); err != nil {
+		return "", false, nil, err
+	}
+	if _, err := tx.Exec(`INSERT INTO user_key_history (user_id, public_key, prev_hash, entry_hash, signature, changed_at) VALUES (?, ?, ?, ?, ?, ?)`, userID, publicKey, prevHash, hash, signature, at); err != nil {
+		return "", false, nil, err
+	}
+	kind := "key.change"
+	if previousKey == "" {
+		kind = "key.publish"
+	}
+	if _, err := tx.Exec(`INSERT INTO security_events (user_id, kind, detail, ip, created_at) VALUES (?, ?, '', ?, ?)`, userID, kind, ip, at); err != nil {
+		return "", false, nil, err
+	}
+	var revoked []string
+	if previousKey != "" {
+		if keepSessionID == "" {
+			return "", false, nil, fmt.Errorf("current session is required to rotate the account key")
+		}
+		rows, err := tx.Query(`SELECT id FROM sessions WHERE user_id = ? AND id <> ?`, userID, keepSessionID)
+		if err != nil {
+			return "", false, nil, err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return "", false, nil, err
+			}
+			revoked = append(revoked, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return "", false, nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return "", false, nil, err
+		}
+		if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ? AND id <> ?`, userID, keepSessionID); err != nil {
+			return "", false, nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "", false, nil, err
+	}
+	return previousKey, true, revoked, nil
 }
 
 func (s *Store) KeyHistory(userID int64) ([]KeyHistoryEvent, error) {

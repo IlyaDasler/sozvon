@@ -26,6 +26,24 @@ const (
 	cacheSize    = 300
 )
 
+var blockedPreviewPrefixes = func() []*net.IPNet {
+	blocks := make([]*net.IPNet, 0, 24)
+	for _, raw := range []string{
+		"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+		"172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16",
+		"198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+		"::/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/32", "2001:db8::/32",
+		"2002::/16", "3fff::/20", "fec0::/10",
+	} {
+		_, block, err := net.ParseCIDR(raw)
+		if err != nil {
+			panic("invalid link-preview IP range: " + raw)
+		}
+		blocks = append(blocks, block)
+	}
+	return blocks
+}()
+
 type Preview struct {
 	URL         string  `json:"url"`
 	Title       string  `json:"title"`
@@ -92,25 +110,20 @@ func isPublicIP(ip net.IP) bool {
 		return false
 	}
 	if ip4 := ip.To4(); ip4 != nil {
-		a, b := ip4[0], ip4[1]
-		switch {
-		case a == 0, a == 10, a == 127, a >= 224:
-			return false
-		case a == 100 && b >= 64 && b <= 127:
-			return false
-		case a == 169 && b == 254:
-			return false
-		case a == 172 && b >= 16 && b <= 31:
-			return false
-		case a == 192 && b == 168:
-			return false
-		case a == 198 && (b == 18 || b == 19):
-			return false
+		for _, block := range blockedPreviewPrefixes {
+			if block.IP.To4() != nil && block.Contains(ip4) {
+				return false
+			}
 		}
 		return true
 	}
-	if ip.IsLoopback() || ip.IsUnspecified() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 		return false
+	}
+	for _, block := range blockedPreviewPrefixes {
+		if block.IP.To4() == nil && block.Contains(ip) {
+			return false
+		}
 	}
 	return true
 }

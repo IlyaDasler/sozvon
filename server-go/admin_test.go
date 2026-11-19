@@ -2,14 +2,20 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
 
 	"sozvon/server/internal/auth"
 	"sozvon/server/internal/config"
@@ -32,6 +38,7 @@ type adminTestClient struct {
 	csrf   string
 	store  *store.Store
 	owner  *store.User
+	app    *server
 }
 
 func newAdminTestClient(t *testing.T) *adminTestClient {
@@ -50,6 +57,9 @@ func newAdminTestClient(t *testing.T) *adminTestClient {
 	}
 	owner, err := st.CreateUser("admin", hash, "Админ", "#0090ff")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EnableTotp(owner.ID, "JBSWY3DPEHPK3PXP", ""); err != nil {
 		t.Fatal(err)
 	}
 	moderator, err := st.CreateUser("moder", hash, "Модератор", "#12a594")
@@ -73,7 +83,7 @@ func newAdminTestClient(t *testing.T) *adminTestClient {
 	server := httptest.NewServer(app.routes())
 	t.Cleanup(server.Close)
 	jar, _ := cookiejar.New(nil)
-	return &adminTestClient{t: t, server: server, client: &http.Client{Jar: jar}, store: st, owner: owner}
+	return &adminTestClient{t: t, server: server, client: &http.Client{Jar: jar}, store: st, owner: owner, app: app}
 }
 
 func (c *adminTestClient) do(method, path string, body any, csrf bool) (*http.Response, map[string]any) {
@@ -103,13 +113,112 @@ func (c *adminTestClient) do(method, path string, body any, csrf bool) (*http.Re
 
 func (c *adminTestClient) login(username string) {
 	c.t.Helper()
-	resp, body := c.do(http.MethodPost, "/api/admin/login", map[string]any{"username": username, "password": "password123"}, false)
+	request := map[string]any{"username": username, "password": "password123"}
+	if username == "admin" {
+		code, err := totpCode("JBSWY3DPEHPK3PXP", uint64(time.Now().Unix()/30))
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		request["totpCode"] = code
+	}
+	resp, body := c.do(http.MethodPost, "/api/admin/login", request, false)
 	if resp.StatusCode != http.StatusOK {
 		c.t.Fatalf("login %s: %d %v", username, resp.StatusCode, body)
 	}
 	c.csrf, _ = body["csrfToken"].(string)
 	if c.csrf == "" {
 		c.t.Fatal("csrf token missing")
+	}
+}
+
+func TestBanRequestFailsClosedWhenTargetRoleLookupFails(t *testing.T) {
+	dataDir := t.TempDir()
+	st, err := store.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	moderator, err := st.CreateUser("role-check-moderator", "hash", "Moderator", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := st.CreateUser("role-check-target", "hash", "Target", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherDB, err := sql.Open("sqlite", "file:"+filepath.Join(dataDir, "sozvon.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer otherDB.Close()
+	if _, err := otherDB.Exec(`DROP TABLE admin_role_grants`); err != nil {
+		t.Fatal(err)
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/admin/users/"+strconv.FormatInt(target.ID, 10)+"/ban", strings.NewReader(`{"reason":"test reason"}`))
+	request.Header.Set("Content-Type", "application/json")
+	routeCtx := chi.NewRouteContext()
+	routeCtx.URLParams.Add("id", strconv.FormatInt(target.ID, 10))
+	request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeCtx))
+	request = request.WithContext(contextWithAdmin(request, &adminSessionInfo{
+		User: moderator,
+		Role: &store.AdminRole{Role: "moderator", Permissions: store.AdminPermUsersBan},
+	}))
+	response := httptest.NewRecorder()
+	(&server{store: st}).adminBan(response, request)
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("ban request status=%d, want 500 when target-role lookup fails; body=%s", response.Code, response.Body.String())
+	}
+	approvals, err := st.AdminApprovals("open", 20)
+	if err != nil || len(approvals) != 0 {
+		t.Fatalf("role lookup failure created a ban approval: approvals=%+v err=%v", approvals, err)
+	}
+}
+
+func TestSuperAdminCannotLoginWithoutTwoFactor(t *testing.T) {
+	c := newAdminTestClient(t)
+	if err := c.store.DisableTotp(c.owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := c.do(http.MethodPost, "/api/admin/login", map[string]any{"username": "admin", "password": "password123"}, false)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body["error"].(string), "двухфакторный вход") {
+		t.Fatalf("login without 2FA: %d %v", resp.StatusCode, body)
+	}
+	if cookie := resp.Header.Get("Set-Cookie"); strings.Contains(cookie, adminCookieName+"=") {
+		t.Fatalf("created admin session without 2FA: %q", cookie)
+	}
+}
+
+func TestAdminLoginLocksAccountAfterFailedSecondFactor(t *testing.T) {
+	c := newAdminTestClient(t)
+	for attempt := 0; attempt < maxLoginFails; attempt++ {
+		resp, _ := c.do(http.MethodPost, "/api/admin/login", map[string]any{
+			"username": "admin", "password": "password123", "totpCode": "000000",
+		}, false)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("попытка неверного второго фактора %d: %d", attempt+1, resp.StatusCode)
+		}
+	}
+	resp, _ := c.do(http.MethodPost, "/api/admin/login", map[string]any{
+		"username": "admin", "password": "password123", "totpCode": "000000",
+	}, false)
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("после лимита попыток вход не заблокирован: %d", resp.StatusCode)
+	}
+}
+
+func TestExistingSuperAdminSessionIsRevokedWhenTwoFactorIsDisabled(t *testing.T) {
+	c := newAdminTestClient(t)
+	c.login("admin")
+	if err := c.store.DisableTotp(c.owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := c.do(http.MethodGet, "/api/admin/me", nil, false)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body["error"].(string), "двухфакторный вход") {
+		t.Fatalf("admin session without 2FA: %d %v", resp.StatusCode, body)
 	}
 }
 

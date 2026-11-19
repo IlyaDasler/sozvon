@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+var ErrAdminAuditHeadChanged = errors.New("admin audit head changed")
+
 // AdminRole — активная глобальная роль. Пока поддерживаются super_admin и moderator.
 type AdminRole struct {
 	ID          int64
@@ -260,12 +262,34 @@ func (s *Store) LastAdminAuditHash() (string, error) {
 
 func (s *Store) AppendAdminAudit(actorID int64, action, targetType string, targetID int64, reason, details, ipHash, prevHash, hash string) (int64, error) {
 	now := time.Now().UnixMilli()
-	res, err := s.db.Exec(`INSERT INTO admin_audit (actor_id, action, target_type, target_id, reason, details, ip_hash, created_at, prev_hash, hash)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var currentHead string
+	err = tx.QueryRow(`SELECT hash FROM admin_audit ORDER BY id DESC LIMIT 1`).Scan(&currentHead)
+	if errors.Is(err, sql.ErrNoRows) {
+		currentHead = ""
+	} else if err != nil {
+		return 0, err
+	}
+	if currentHead != prevHash {
+		return 0, ErrAdminAuditHeadChanged
+	}
+	res, err := tx.Exec(`INSERT INTO admin_audit (actor_id, action, target_type, target_id, reason, details, ip_hash, created_at, prev_hash, hash)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, actorID, action, targetType, targetID, reason, details, ipHash, now, prevHash, hash)
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 func (s *Store) AdminAudit(actorID int64, limit int) ([]AdminAudit, error) {
@@ -508,15 +532,29 @@ func boolInt(value bool) int {
 
 func (s *Store) SetUserSuspended(userID, by int64, until int64, reason string) error {
 	_ = until
-	res, err := s.db.Exec(`UPDATE users SET suspended_at = unixepoch() * 1000, suspended_by = ?, suspended_reason = ? WHERE id = ? AND banned_at IS NULL`, by, reason, userID)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE users SET suspended_at = unixepoch() * 1000, suspended_by = ?, suspended_reason = ? WHERE id = ? AND banned_at IS NULL`, by, reason, userID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
 		return ErrNotFound
 	}
-	return nil
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM admin_sessions WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) ClearUserSuspension(userID int64) error {

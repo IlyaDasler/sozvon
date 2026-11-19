@@ -70,6 +70,10 @@ type ticket struct {
 }
 
 func (a *server) backfillKeyHistory() {
+	if len(a.keySigningKey) == 0 {
+		slog.Warn("подпись истории ключей недоступна; новые записи не будут создаваться до настройки UPDATE_SIGNING_KEY")
+		return
+	}
 	unsigned, err := a.store.UnsignedKeyHistory()
 	if err == nil {
 		for _, entry := range unsigned {
@@ -168,8 +172,12 @@ func main() {
 
 	router := app.routes()
 
+	listenAddr := strings.TrimSpace(os.Getenv("LISTEN_ADDR"))
+	if listenAddr == "" {
+		listenAddr = ":" + cfg.Port
+	}
 	httpServer := &http.Server{
-		Addr:              ":" + cfg.Port,
+		Addr:              listenAddr,
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
@@ -226,7 +234,7 @@ func (a *server) mobileCORS(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Client-Version")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Client-Version, X-Device-Key")
 			w.Header().Set("Access-Control-Max-Age", "600")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
@@ -321,6 +329,7 @@ func (a *server) routes() http.Handler {
 			r.Post("/admin/approvals/{id}/reject", a.adminReject)
 			r.Get("/admin/audit", a.adminAudit)
 			r.Get("/admin/reports", a.adminReports)
+			r.Get("/admin/reports/{id}", a.adminReportByID)
 			r.Post("/admin/reports/{id}/resolve", a.adminResolveReport)
 			r.Get("/admin/appeals", a.adminAppeals)
 			r.Post("/admin/appeals/{id}/resolve", a.adminResolveAppeal)
@@ -354,6 +363,7 @@ func (a *server) routes() http.Handler {
 				mr.Post("/approvals/{id}/reject", a.adminReject)
 				mr.Get("/audit", a.adminAudit)
 				mr.Get("/reports", a.adminReports)
+				mr.Get("/reports/{id}", a.adminReportByID)
 				mr.Post("/reports/{id}/resolve", a.adminResolveReport)
 				mr.Get("/appeals", a.adminAppeals)
 				mr.Post("/appeals/{id}/resolve", a.adminResolveAppeal)
@@ -432,6 +442,7 @@ func (a *server) routes() http.Handler {
 			r.Delete("/rooms/{id}/background", a.roomBackground)
 			r.Get("/rooms/{id}/messages", a.roomMessages)
 			r.Post("/rooms/{id}/messages", a.sendRoomMessage)
+			r.Post("/rooms/{id}/messages/{messageId}/account-copy", a.roomMessageAccountCopy)
 			r.Get("/rooms/{id}/messages/{messageId}/thread", a.threadMessages)
 			r.Get("/rooms/{id}/pins", a.roomPinsList)
 			r.Post("/rooms/{id}/events", a.roomEventCreate)
@@ -543,7 +554,11 @@ func (e *apiError) Error() string {
 }
 
 func decode(r *http.Request, target any) error {
-	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 16<<10))
+	return decodeLimit(r, target, 16<<10)
+}
+
+func decodeLimit(r *http.Request, target any, maxBytes int64) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBytes))
 	return decoder.Decode(target)
 }
 
@@ -864,10 +879,18 @@ func (a *server) requireAuth(next http.Handler) http.Handler {
 				return
 			}
 		} else if deviceKey != "" {
-			// Старую сессию привязываем при первом запросе с ключом устройства.
-			if err := a.store.SetSessionDeviceKeyHash(session.ID, auth.HashDeviceKey(deviceKey)); err == nil {
-				session.DeviceKeyHash = auth.HashDeviceKey(deviceKey)
+			// Привязываем legacy-сессию только один раз. При конкурентном запросе
+			// другого устройства сравниваем с ключом, который записался первым.
+			bound, err := a.store.BindSessionDeviceKey(session.ID, auth.HashDeviceKey(deviceKey))
+			if err != nil {
+				fail(http.StatusServiceUnavailable, "Не удалось проверить привязку устройства. Повторите запрос.").write(w)
+				return
 			}
+			if !auth.CheckDeviceKey(bound, deviceKey) {
+				fail(http.StatusUnauthorized, "Сессия привязана к другому устройству").write(w)
+				return
+			}
+			session.DeviceKeyHash = bound
 		}
 		user, err := a.store.UserByID(session.UserID)
 		if err != nil {
@@ -943,22 +966,15 @@ func (a *server) patchMe(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 			return
 		}
-		if err := a.store.UpdatePassword(user.ID, hash); err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-			return
-		}
-		// Пароль сменили — остальные устройства выходят, текущее остаётся
 		current := ""
 		if session, ok := r.Context().Value(sessionKey).(*store.Session); ok && session != nil {
 			current = session.ID
 		}
-		if sessions, err := a.store.SessionsOf(user.ID); err == nil {
-			for _, session := range sessions {
-				if session.ID != current {
-					_ = a.store.DeleteSession(session.ID)
-				}
-			}
+		if err := a.store.ChangePasswordAndRevokeOtherSessions(user.ID, current, hash); err != nil {
+			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+			return
 		}
+		// Сессии уже отозваны в транзакции смены пароля; закрываем их живые сокеты.
 		a.hub.CloseOtherSessions(user.ID, current)
 	}
 	if request.DisplayName != nil {
@@ -1050,25 +1066,20 @@ func (a *server) deleteSession(w http.ResponseWriter, r *http.Request) {
 
 func (a *server) revokeOtherSessions(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
-	current := ""
-	if session, ok := r.Context().Value(sessionKey).(*store.Session); ok && session != nil {
-		const minimumAge = 24 * time.Hour
-		if time.Since(time.UnixMilli(session.CreatedAt)) < minimumAge {
-			fail(http.StatusForbidden, "Нельзя завершить другие сессии в течение 24 часов после входа на этом устройстве. Попробуйте позже.").write(w)
-			return
-		}
-		current = session.ID
-	}
-	list, err := a.store.SessionsOf(user.ID)
-	if err != nil {
-		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+	session, ok := r.Context().Value(sessionKey).(*store.Session)
+	if !ok || session == nil || session.ID == "" || session.CreatedAt <= 0 {
+		fail(http.StatusForbidden, "Не удалось проверить время входа на этом устройстве. Обновите список устройств и попробуйте снова.").write(w)
 		return
 	}
-	for _, session := range list {
-		if session.ID == current {
-			continue
-		}
-		_ = a.store.DeleteSession(session.ID)
+	const minimumAge = 24 * time.Hour
+	if time.Since(time.UnixMilli(session.CreatedAt)) < minimumAge {
+		fail(http.StatusForbidden, "Нельзя завершить другие сессии в течение 24 часов после входа на этом устройстве. Попробуйте позже.").write(w)
+		return
+	}
+	current := session.ID
+	if err := a.store.DeleteOtherSessions(user.ID, current); err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
 	}
 	a.hub.CloseOtherSessions(user.ID, current)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

@@ -6,10 +6,11 @@
 const CHECK_TIMEOUT_MS = 8000;
 
 /** Чем кончился запуск: 'install' — обновление скачано, ставим; 'start' — открываем приложение */
-function runStartup(updater, { onStatus, timeoutMs = CHECK_TIMEOUT_MS, platform = process.platform }) {
+function runStartup(updater, { onStatus, timeoutMs = CHECK_TIMEOUT_MS, platform = process.platform, verifyDownloaded }) {
   return new Promise((resolve) => {
     let version = null;
     let timer = null;
+    let settled = false;
     const handlers = {
       'update-available': (info) => {
         clearTimeout(timer);
@@ -21,11 +22,20 @@ function runStartup(updater, { onStatus, timeoutMs = CHECK_TIMEOUT_MS, platform 
         updater.downloadUpdate().catch(() => {}); // ошибка придёт событием 'error'
       },
       'download-progress': (p) => onStatus({ state: 'downloading', version, percent: Math.round(p.percent) }),
-      'update-downloaded': () => finish('install'),
+      'update-downloaded': async (info) => {
+        try {
+          if (verifyDownloaded) await verifyDownloaded(info);
+          finish('install');
+        } catch {
+          finish('start');
+        }
+      },
       'update-not-available': () => finish('start'),
       error: () => finish('start'),
     };
     function finish(result) {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       for (const [event, fn] of Object.entries(handlers)) updater.removeListener(event, fn);
       onStatus(result === 'install' ? { state: 'installing', version } : { state: 'starting' });

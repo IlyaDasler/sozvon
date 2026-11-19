@@ -323,6 +323,18 @@ log "Настраиваю HTTPS для $DOMAIN (Caddy сам получит и �
 cat > /etc/caddy/Caddyfile <<EOF
 $DOMAIN {
 	encode gzip
+	# Одна серверная политика: заменяем возможные значения от backend/провайдера,
+	# чтобы в ответе не оставались конфликтующие дубли security headers.
+	header {
+		-Strict-Transport-Security
+		>Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-X-Frame-Options
+		>X-Frame-Options "DENY"
+		-X-Content-Type-Options
+		>X-Content-Type-Options "nosniff"
+		-Referrer-Policy
+		>Referrer-Policy "no-referrer"
+	}
 	# Медиасервер LiveKit: приложения подключаются к wss://$DOMAIN/livekit
 	handle_path /livekit/* {
 		reverse_proxy 127.0.0.1:7880

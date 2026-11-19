@@ -3,12 +3,16 @@
 const { app, ipcMain, safeStorage, utilityProcess } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const { atomicReplaceFile } = require('./atomic-file');
+const { createSerialQueue, persistMutation } = require('./ratchet-mutation');
 
 const filePath = () => path.join(app.getPath('userData'), 'e2ee-identity-v2.bin');
 const ratchetPath = () => path.join(app.getPath('userData'), 'e2ee-ratchet-v1.bin');
 let worker = null;
 let seq = 0;
-let initialized = false;
+let initialization = null;
+const serializeRatchetMutation = createSerialQueue();
+const serializeIdentityMutation = createSerialQueue();
 const pending = new Map();
 
 function workerPath() {
@@ -36,7 +40,10 @@ function startWorker() {
       item.reject(err);
     }
     pending.clear();
-    if (worker === child) worker = null;
+    if (worker === child) {
+      worker = null;
+      initialization = null;
+    }
   });
   child.on('exit', (code) => {
     if (worker !== child) return;
@@ -45,7 +52,10 @@ function startWorker() {
       item.reject(new Error('identity worker stopped'));
     }
     pending.clear();
-    if (worker === child) worker = null;
+    if (worker === child) {
+      worker = null;
+      initialization = null;
+    }
   });
   return child;
 }
@@ -67,25 +77,28 @@ function rpc(op, data = {}) {
 }
 
 async function loadFile() {
-  if (initialized) return;
-  initialized = true;
-  let entries = [];
-  try {
-    if (safeStorage.isEncryptionAvailable()) {
-      const file = filePath();
-      if (fs.existsSync(file)) {
-        const packed = JSON.parse(safeStorage.decryptString(fs.readFileSync(file)));
-        entries = Array.isArray(packed.entries) ? packed.entries : [];
-      }
+  if (initialization) return initialization;
+  initialization = (async () => {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('Зашифрованное хранилище недоступно');
+    let entries = [];
+    const identityFile = filePath();
+    if (fs.existsSync(identityFile)) {
+      const packed = JSON.parse(safeStorage.decryptString(fs.readFileSync(identityFile)));
+      if (!Array.isArray(packed.entries)) throw new Error('Некорректный файл ключей устройства');
+      entries = packed.entries;
     }
-  } catch {}
-  await rpc('init', { entries });
-  try {
-    if (safeStorage.isEncryptionAvailable() && fs.existsSync(ratchetPath())) {
-      const packed = JSON.parse(safeStorage.decryptString(fs.readFileSync(ratchetPath())));
-      await rpc('ratchet-import', { entries: packed.entries || [] });
+    await rpc('init', { entries });
+    const ratchetsFile = ratchetPath();
+    if (fs.existsSync(ratchetsFile)) {
+      const packed = JSON.parse(safeStorage.decryptString(fs.readFileSync(ratchetsFile)));
+      if (!Array.isArray(packed.entries)) throw new Error('Некорректный файл состояния шифрования');
+      await rpc('ratchet-import', { entries: packed.entries });
     }
-  } catch {}
+  })().catch((error) => {
+    initialization = null;
+    throw error;
+  });
+  return initialization;
 }
 
 async function persist() {
@@ -94,14 +107,22 @@ async function persist() {
     const entries = await rpc('exportAll');
     const packed = JSON.stringify({ entries });
     const file = filePath();
-    const temp = `${file}.tmp`;
-    fs.writeFileSync(temp, safeStorage.encryptString(packed), { mode: 0o600 });
-    try { fs.unlinkSync(file); } catch {}
-    fs.renameSync(temp, file);
+    atomicReplaceFile(file, safeStorage.encryptString(packed));
     return true;
   } catch {
     return false;
   }
+}
+
+async function mutateIdentity(op, context, data = {}) {
+  await loadFile();
+  return serializeIdentityMutation(() => persistMutation({
+    snapshot: () => rpc('exportAll'),
+    mutate: () => rpc(op, { context, ...data }),
+    persist,
+    restore: (entries) => rpc('vault-replace-all', { entries }),
+    failureMessage: 'Не удалось безопасно сохранить ключ устройства. Повторите действие.',
+  }));
 }
 
 async function persistRatchets() {
@@ -109,12 +130,9 @@ async function persistRatchets() {
   try {
     const entries = await rpc('ratchet-export');
     const file = ratchetPath();
-    const temp = `${file}.tmp`;
-    fs.writeFileSync(temp, safeStorage.encryptString(JSON.stringify({ entries })), { mode: 0o600 });
-    try { fs.unlinkSync(file); } catch {}
-    fs.renameSync(temp, file);
+    atomicReplaceFile(file, safeStorage.encryptString(JSON.stringify({ entries })));
     return true;
-  } catch (err) {
+  } catch {
       return false;
   }
 }
@@ -125,19 +143,28 @@ async function load(context) {
 }
 
 async function importFor(context, identity) {
-  await loadFile();
-  const result = await rpc('import', { context, identity });
-  await persist();
+  const result = await mutateIdentity('import', context, { identity });
   try { fs.unlinkSync(path.join(app.getPath('userData'), 'e2ee-identity.bin')); } catch {}
   return result;
 }
 
-async function ratchetInit(context, conv, root, role) { const result = await rpc('ratchet-init', { context, conv, root, role }); await persistRatchets(); return result; }
-async function ratchetEnsureStatic(context, conv, root, role, remotePublic) { const result = await rpc('ratchet-ensure-static', { context, conv, root, role, remotePublic }); await persistRatchets(); return result; }
-async function ratchetHandshake(context, conv, remotePublic) { return rpc('ratchet-handshake', { context, conv, remotePublic }); }
-async function ratchetRotate(context, conv) { const result = await rpc('ratchet-rotate', { context, conv }); await persistRatchets(); return result; }
-async function ratchetEncrypt(context, conv, payload, aad) { const result = await rpc('ratchet-encrypt', { context, conv, payload, aad }); await persistRatchets(); return result; }
-async function ratchetDecrypt(context, conv, envelope, aad) { const result = await rpc('ratchet-decrypt', { context, conv, envelope, aad }); await persistRatchets(); return result; }
+async function mutateRatchet(op, context, conv, data = {}) {
+  await loadFile();
+  return serializeRatchetMutation(() => persistMutation({
+    snapshot: () => rpc('ratchet-export-one', { context, conv }),
+    mutate: () => rpc(op, { context, conv, ...data }),
+    persist: persistRatchets,
+    restore: (entry) => rpc('ratchet-restore-one', { context, conv, entry }),
+    failureMessage: 'Не удалось безопасно сохранить состояние шифрования. Повторите действие.',
+  }));
+}
+
+function ratchetInit(context, conv, root, role) { return mutateRatchet('ratchet-init', context, conv, { root, role }); }
+function ratchetEnsureStatic(context, conv, root, role, remotePublic) { return mutateRatchet('ratchet-ensure-static', context, conv, { root, role, remotePublic }); }
+function ratchetHandshake(context, conv, remotePublic) { return mutateRatchet('ratchet-handshake', context, conv, { remotePublic }); }
+function ratchetRotate(context, conv) { return mutateRatchet('ratchet-rotate', context, conv); }
+function ratchetEncrypt(context, conv, payload, aad) { return mutateRatchet('ratchet-encrypt', context, conv, { payload, aad }); }
+function ratchetDecrypt(context, conv, envelope, aad) { return mutateRatchet('ratchet-decrypt', context, conv, { envelope, aad }); }
 
 async function verifyX3dhBundle(bundle, serverPublicKey) {
   return rpc('x3dh-verify', { bundle, serverPublicKey });
@@ -154,17 +181,11 @@ async function x3dhResponder(context, initiatorIdentityPublic, initiatorEphemera
 }
 
 async function ensurePrekey(context) {
-  await loadFile();
-  const result = await rpc('prekey', { context });
-  await persist();
-  return result;
+  return mutateIdentity('prekey', context);
 }
 
 async function generateFor(context) {
-  await loadFile();
-  const result = await rpc('generate', { context });
-  await persist();
-  return result;
+  return mutateIdentity('generate', context);
 }
 
 const openEvents = new Map();
@@ -191,10 +212,7 @@ async function wrapBackup(context, password, userId) {
 }
 
 async function unwrapBackup(context, backup, password, userId) {
-  await loadFile();
-  const result = await rpc('unwrap', { context, backup, password, userId });
-  await persist();
-  return result;
+  return mutateIdentity('unwrap', context, { backup, password, userId });
 }
 
 function registerIdentityVault(ipc = ipcMain) {

@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -29,7 +30,7 @@ func TestMobileCORSHealthAndPreflight(t *testing.T) {
 	preflight := httptest.NewRequest(http.MethodOptions, "/api/me", nil)
 	preflight.Header.Set("Origin", "https://localhost")
 	preflight.Header.Set("Access-Control-Request-Method", "GET")
-	preflight.Header.Set("Access-Control-Request-Headers", "authorization")
+	preflight.Header.Set("Access-Control-Request-Headers", "authorization, x-device-key")
 	preflightResponse := httptest.NewRecorder()
 	handler.ServeHTTP(preflightResponse, preflight)
 	if preflightResponse.Code != http.StatusNoContent {
@@ -38,8 +39,8 @@ func TestMobileCORSHealthAndPreflight(t *testing.T) {
 	if got := preflightResponse.Header().Get("Access-Control-Allow-Origin"); got != "https://localhost" {
 		t.Fatalf("preflight CORS origin = %q, want https://localhost", got)
 	}
-	if got := preflightResponse.Header().Get("Access-Control-Allow-Headers"); got == "" {
-		t.Fatal("preflight is missing Access-Control-Allow-Headers")
+	if got := preflightResponse.Header().Get("Access-Control-Allow-Headers"); !strings.Contains(strings.ToLower(got), "x-device-key") {
+		t.Fatalf("preflight CORS headers = %q, want X-Device-Key", got)
 	}
 }
 

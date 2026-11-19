@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self' http: https: ws: wss: blob:; media-src 'self' blob: mediastream: http: https:; img-src 'self' data: blob: http: https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://www.instagram.com https://www.tiktok.com">
+        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self' http: https: ws: wss: blob:; media-src 'self' blob: mediastream: sozvon-preview:; img-src 'self' data: blob: sozvon-preview:; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://www.instagram.com https://www.tiktok.com">
   <title>Созвон</title>
   <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="themes.css">
@@ -740,6 +740,7 @@
             </div>
             <div class="set-block" id="devices-section">
               <h4>Устройства</h4>
+              <div id="devices-load-error" class="error small hidden" role="alert" aria-live="polite"></div>
               <div id="device-list" class="identity-list"></div>
               <button type="button" class="btn danger-outline hidden" id="devices-revoke">Выйти на всех других устройствах</button>
               <div id="devices-revoke-error" class="error small hidden" role="alert" aria-live="polite"></div>
@@ -1550,6 +1551,9 @@
   <script src="two-factor.js"></script>
   <script src="chat-content.js"></script>
   <script src="e2ee-crypto.js"></script>
+  <script src="e2ee-share-retry.js"></script>
+  <script src="account-copy-queue.js"></script>
+    <script src="e2ee-recovery-policy.js"></script>
   <script src="e2ee.js"></script>
   <script src="appearance.js"></script>
   <script src="profile-card.js"></script>

@@ -3,10 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 
 	"sozvon/server/internal/store"
 )
@@ -25,6 +29,35 @@ func TestDecodeRejectsOversizedJSON(t *testing.T) {
 	}
 	if payload["value"] != "ok" {
 		t.Fatalf("decoded value = %q, want ok", payload["value"])
+	}
+}
+
+func TestValidateRoomEnvelopeSupportsV4WithoutEpoch(t *testing.T) {
+	validV4 := json.RawMessage(`{"v":4,"conv":"room:42","from":9,"payload":{"iv":"iv","ct":"ct"},"copies":[{}],"accountCopies":[]}`)
+	if err := validateRoomEnvelope(validV4, 42, 9, 0); err != nil {
+		t.Fatalf("valid v4 room envelope rejected: %v", err)
+	}
+	if err := validateRoomEnvelope(validV4, 43, 9, 0); err == nil {
+		t.Fatal("v4 envelope for another room was accepted")
+	}
+	if err := validateRoomEnvelope(validV4, 42, 10, 0); err == nil {
+		t.Fatal("v4 envelope with a mismatched sender was accepted")
+	}
+	if err := validateRoomEnvelope(json.RawMessage(`{"v":4,"conv":"room:42","from":9,"payload":{"iv":"iv","ct":"ct"},"copies":[]}`), 42, 9, 0); err == nil {
+		t.Fatal("v4 envelope without recipient key copies was accepted")
+	}
+}
+
+func TestValidateRoomEnvelopeChecksLegacyEpoch(t *testing.T) {
+	valid := json.RawMessage(`{"v":1,"epoch":2,"iv":"iv","ct":"ct"}`)
+	if err := validateRoomEnvelope(valid, 42, 9, 2); err != nil {
+		t.Fatalf("known legacy epoch rejected: %v", err)
+	}
+	if err := validateRoomEnvelope(valid, 42, 9, 1); !errors.Is(err, errRoomEnvelopeEpoch) {
+		t.Fatalf("future legacy epoch error = %v, want unknown epoch", err)
+	}
+	if err := validateRoomEnvelope(json.RawMessage(`{"v":1,"iv":"iv","ct":"ct"}`), 42, 9, 2); err == nil {
+		t.Fatal("legacy envelope without epoch was accepted")
 	}
 }
 
@@ -98,6 +131,43 @@ func TestLinkPreviewIsRateLimitedPerUser(t *testing.T) {
 		}
 		if response.Code != want {
 			t.Fatalf("attempt %d: status = %d, want %d", i+1, response.Code, want)
+		}
+	}
+}
+
+func TestRoomHistoryRejectsMalformedBeforeCursor(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	user, err := st.CreateUser("roomcursor", "", "Room Cursor", "#336699")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.CreateHub(user.ID, "Cursor test", "#336699")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rooms, err := st.RoomsOf(user.ID)
+	if err != nil || len(rooms) == 0 {
+		t.Fatalf("rooms = %v, err = %v", rooms, err)
+	}
+	app := &server{store: st}
+	for _, cursor := range []string{"not-a-number", "0", "-1"} {
+		request := httptest.NewRequest(http.MethodGet, "/api/rooms/"+itoa(rooms[0].ID)+"/messages?before="+cursor, nil)
+		routeContext := chi.NewRouteContext()
+		routeContext.URLParams.Add("id", itoa(rooms[0].ID))
+		ctx := context.WithValue(request.Context(), chi.RouteCtxKey, routeContext)
+		ctx = context.WithValue(ctx, userKey, user)
+		request = request.WithContext(ctx)
+		response := httptest.NewRecorder()
+		app.roomMessages(response, request)
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("cursor %q: status = %d, want 400", cursor, response.Code)
 		}
 	}
 }

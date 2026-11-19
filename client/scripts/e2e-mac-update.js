@@ -1,4 +1,3 @@
-'use strict';
 // Реальный e2e автообновления macOS: скачиваем предыдущий релиз, ставим его
 // во временную папку, затем текущим updater'ом (локальный фид) заменяем .app
 // и проверяем CFBundleShortVersionString. Запускается только на macOS после dist:mac.
@@ -41,26 +40,27 @@ function getJson(url) {
           headers: {
             'User-Agent': 'Sozvon-E2E',
             Accept: 'application/vnd.github+json',
-            ...(GH_TOKEN && { Authorization: `Bearer ${GH_TOKEN}` }),
-          },
+            ...(GH_TOKEN && { Authorization: `Bearer ${GH_TOKEN}` })
+          }
         },
         (res) => {
-        if (res.statusCode !== 200) {
-          res.resume();
-          reject(new Error(`GitHub API ${res.statusCode}`));
-          return;
-        }
-        let body = '';
-        res.setEncoding('utf8');
-        res.on('data', (c) => (body += c));
-        res.on('end', () => {
-          try {
-            resolve(JSON.parse(body));
-          } catch (err) {
-            reject(err);
+          if (res.statusCode !== 200) {
+            res.resume();
+            reject(new Error(`GitHub API ${res.statusCode}`));
+            return;
           }
-        });
-      })
+          let body = '';
+          res.setEncoding('utf8');
+          res.on('data', (c) => (body += c));
+          res.on('end', () => {
+            try {
+              resolve(JSON.parse(body));
+            } catch (err) {
+              reject(err);
+            }
+          });
+        }
+      )
       .on('error', reject);
   });
 }
@@ -117,9 +117,16 @@ function plistVersion(app) {
   const previousDir = path.join(root, 'previous');
   const unpack = spawnSync('ditto', ['-x', '-k', previousZip, previousDir], { encoding: 'utf8' });
   assert.equal(unpack.status, 0, `не распаковали предыдущий релиз: ${unpack.stderr}`);
-  const oldApp = fs.readdirSync(previousDir).map((n) => path.join(previousDir, n)).find((p) => p.endsWith('.app'));
+  const oldApp = fs
+    .readdirSync(previousDir)
+    .map((n) => path.join(previousDir, n))
+    .find((p) => p.endsWith('.app'));
   assert.ok(oldApp, 'в предыдущем релизе нет .app');
-  assert.equal(plistVersion(oldApp), previousVersion, `старая версия ${plistVersion(oldApp)}, ждали ${previousVersion}`);
+  assert.equal(
+    plistVersion(oldApp),
+    previousVersion,
+    `старая версия ${plistVersion(oldApp)}, ждали ${previousVersion}`
+  );
 
   // Локальный фид отдаёт собранный текущий архив. prepare проверяет sha512.
   const server = http.createServer((req, res) => {
@@ -140,7 +147,7 @@ function plistVersion(app) {
     const newApp = await mac.prepare({
       version,
       base,
-      onProgress: (p) => process.stdout.write(`\rскачано ${p}%`),
+      onProgress: (p) => process.stdout.write(`\rскачано ${p}%`)
     });
     console.log('\nраспаковано:', newApp);
     assert.equal(plistVersion(newApp), version, `в новом архиве ${plistVersion(newApp)}, ждали ${version}`);
@@ -155,7 +162,7 @@ function plistVersion(app) {
     );
     const applied = spawnSync(process.execPath, [driver, newApp, oldApp], {
       env: { ...process.env, SOZVON_UPDATE_TEST: '1' },
-      encoding: 'utf8',
+      encoding: 'utf8'
     });
     assert.equal(applied.status, 0, `apply упал: ${applied.stderr || applied.stdout}`);
 

@@ -4,6 +4,7 @@ const { app, ipcMain, safeStorage } = require('electron');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { atomicReplaceFile } = require('./atomic-file');
 
 const filePath = () => path.join(app.getPath('userData'), 'device-key.bin');
 let cached = '';
@@ -22,10 +23,7 @@ function read() {
   try {
     if (safeStorage.isEncryptionAvailable()) {
       const file = filePath();
-      const temp = `${file}.tmp`;
-      fs.writeFileSync(temp, safeStorage.encryptString(cached), { mode: 0o600 });
-      try { fs.unlinkSync(file); } catch {}
-      fs.renameSync(temp, file);
+      atomicReplaceFile(file, safeStorage.encryptString(cached));
     }
   } catch {}
   return cached;

@@ -38,6 +38,259 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 	}
 }
 
+func TestSetPublicKeyWithHistoryIsAtomic(t *testing.T) {
+	st := newStore(t)
+	signer := func(string) string { return "test-signature" }
+	user, err := st.CreateUser("key-history-atomic", "hash", "Key History", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "public-key-material-0123456789"
+	if _, changed, revoked, err := st.SetPublicKeyWithHistory(user.ID, "", key, "127.0.0.1", "current", signer); err != nil || !changed || len(revoked) != 0 {
+		t.Fatalf("publish key: changed=%v err=%v", changed, err)
+	}
+	fresh, err := st.UserByID(user.ID)
+	if err != nil || fresh.PublicKey != key {
+		t.Fatalf("published key=%q err=%v", fresh.PublicKey, err)
+	}
+	items, err := st.KeyHistory(user.ID)
+	if err != nil || len(items) != 1 || items[0].PublicKey != key {
+		t.Fatalf("key history=%+v err=%v", items, err)
+	}
+	events, err := st.SecurityEvents(user.ID)
+	if err != nil || len(events) != 1 || events[0].Kind != "key.publish" {
+		t.Fatalf("security events=%+v err=%v", events, err)
+	}
+	for _, id := range []string{"current", "old-device"} {
+		if err := st.CreateSession(id, user.ID, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	otherUser, err := st.CreateUser("key-history-other", "hash", "Other", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession("other-account", otherUser.ID, "Other device"); err != nil {
+		t.Fatal(err)
+	}
+	newKey := "replacement-public-key-material-987654"
+	_, changed, revoked, err := st.SetPublicKeyWithHistory(user.ID, key, newKey, "127.0.0.1", "current", signer)
+	if err != nil || !changed || len(revoked) != 1 || revoked[0] != "old-device" {
+		t.Fatalf("rotate key: changed=%v revoked=%v err=%v", changed, revoked, err)
+	}
+	sessions, err := st.SessionsOf(user.ID)
+	if err != nil || len(sessions) != 1 || sessions[0].ID != "current" {
+		t.Fatalf("remaining sessions=%+v err=%v", sessions, err)
+	}
+	otherSessions, err := st.SessionsOf(otherUser.ID)
+	if err != nil || len(otherSessions) != 1 || otherSessions[0].ID != "other-account" {
+		t.Fatalf("other account sessions=%+v err=%v", otherSessions, err)
+	}
+}
+
+func TestSetPublicKeyWithHistoryRollsBackOnAuditWriteFailure(t *testing.T) {
+	st := newStore(t)
+	signer := func(string) string { return "test-signature" }
+	user, err := st.CreateUser("key-history-rollback", "hash", "Key History", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`DROP TABLE security_events`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := st.SetPublicKeyWithHistory(user.ID, "", "public-key-material-0123456789", "127.0.0.1", "current", signer); err == nil {
+		t.Fatal("key update succeeded without its security event")
+	}
+	fresh, err := st.UserByID(user.ID)
+	if err != nil || fresh.PublicKey != "" {
+		t.Fatalf("key update was not rolled back: key=%q err=%v", fresh.PublicKey, err)
+	}
+	items, err := st.KeyHistory(user.ID)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("history was not rolled back: items=%+v err=%v", items, err)
+	}
+}
+
+func TestSetPublicKeyWithHistoryRejectsStaleConfirmation(t *testing.T) {
+	st := newStore(t)
+	signer := func(string) string { return "test-signature" }
+	user, err := st.CreateUser("key-history-stale", "hash", "Key History", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := st.SetPublicKeyWithHistory(user.ID, "", "original-public-key-0123456789", "127.0.0.1", "current", signer); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := st.SetPublicKeyWithHistory(user.ID, "", "stale-request-key-0123456789", "127.0.0.1", "current", nil); err != ErrPublicKeyChanged {
+		t.Fatalf("stale key confirmation err=%v, want ErrPublicKeyChanged", err)
+	}
+	fresh, err := st.UserByID(user.ID)
+	if err != nil || fresh.PublicKey != "original-public-key-0123456789" {
+		t.Fatalf("stale confirmation changed key: key=%q err=%v", fresh.PublicKey, err)
+	}
+}
+
+func TestSetPublicKeyWithHistoryRequiresSignature(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("key-history-no-signer", "hash", "Key History", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := st.SetPublicKeyWithHistory(user.ID, "", "public-key-material-0123456789", "127.0.0.1", "current", nil); err != ErrKeyHistorySignerUnavailable {
+		t.Fatalf("missing signer err=%v, want ErrKeyHistorySignerUnavailable", err)
+	}
+	fresh, err := st.UserByID(user.ID)
+	if err != nil || fresh.PublicKey != "" {
+		t.Fatalf("missing signer changed key: key=%q err=%v", fresh.PublicKey, err)
+	}
+}
+
+func TestDeleteOtherSessionsPreservesCurrentAndOtherAccounts(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("session-revoke", "hash", "Session", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherUser, err := st.CreateUser("session-other", "hash", "Other", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range []struct {
+		id     string
+		userID int64
+	}{
+		{"current", user.ID}, {"second-device", user.ID}, {"other-account", otherUser.ID},
+	} {
+		if err := st.CreateSession(session.id, session.userID, "test device"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.DeleteOtherSessions(user.ID, ""); err == nil {
+		t.Fatal("empty current session must fail closed")
+	}
+	if err := st.DeleteOtherSessions(user.ID, "current"); err != nil {
+		t.Fatal(err)
+	}
+	current, err := st.SessionsOf(user.ID)
+	if err != nil || len(current) != 1 || current[0].ID != "current" {
+		t.Fatalf("current account sessions=%+v err=%v", current, err)
+	}
+	other, err := st.SessionsOf(otherUser.ID)
+	if err != nil || len(other) != 1 || other[0].ID != "other-account" {
+		t.Fatalf("other account sessions=%+v err=%v", other, err)
+	}
+}
+
+func TestBindSessionDeviceKeyIsFirstWriterWins(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("device-key-bind-race", "hash", "Device", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession("legacy-device-session", user.ID, "legacy"); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		requested string
+		bound     string
+		err       error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	for _, hash := range []string{"device-key-hash-a", "device-key-hash-b"} {
+		go func(requested string) {
+			<-start
+			bound, err := st.BindSessionDeviceKey("legacy-device-session", requested)
+			results <- result{requested: requested, bound: bound, err: err}
+		}(hash)
+	}
+	close(start)
+	firstMatched, secondMatched := false, false
+	for i := 0; i < 2; i++ {
+		got := <-results
+		if got.err != nil {
+			t.Fatalf("bind %q: %v", got.requested, got.err)
+		}
+		matched := got.bound == got.requested
+		if i == 0 {
+			firstMatched = matched
+		} else {
+			secondMatched = matched
+		}
+		if got.bound != "device-key-hash-a" && got.bound != "device-key-hash-b" {
+			t.Fatalf("unexpected committed binding %q", got.bound)
+		}
+	}
+	if firstMatched == secondMatched {
+		t.Fatalf("exactly one concurrent device should win, matched=(%v,%v)", firstMatched, secondMatched)
+	}
+	if _, err := st.BindSessionDeviceKey("missing-session", "device-key-hash"); err != ErrNotFound {
+		t.Fatalf("missing session error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestResetPasswordAndRevokeSessionsIsAtomic(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("password-reset-atomic", "old-hash", "Reset", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession("reset-session", user.ID, "test device"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResetPasswordAndRevokeSessions(user.ID, "new-hash"); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := st.UserByID(user.ID)
+	if err != nil || updated.PasswordHash != "new-hash" {
+		t.Fatalf("password not reset: user=%+v err=%v", updated, err)
+	}
+	sessions, err := st.SessionsOf(user.ID)
+	if err != nil || len(sessions) != 0 {
+		t.Fatalf("reset should revoke all sessions: sessions=%+v err=%v", sessions, err)
+	}
+}
+
+func TestChangePasswordKeepsCurrentAndAtomicallyRevokesOtherSessions(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("password-change-atomic", "old-hash", "Reset", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherUser, err := st.CreateUser("password-change-other", "other-hash", "Other", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range []struct {
+		id     string
+		userID int64
+	}{
+		{"current-session", user.ID}, {"other-device", user.ID}, {"unrelated-session", otherUser.ID},
+	} {
+		if err := st.CreateSession(session.id, session.userID, "test device"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.ChangePasswordAndRevokeOtherSessions(user.ID, "", "new-hash"); err == nil {
+		t.Fatal("empty current session must fail closed")
+	}
+	if err := st.ChangePasswordAndRevokeOtherSessions(user.ID, "current-session", "new-hash"); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := st.UserByID(user.ID)
+	if err != nil || updated.PasswordHash != "new-hash" {
+		t.Fatalf("password not changed: user=%+v err=%v", updated, err)
+	}
+	sessions, err := st.SessionsOf(user.ID)
+	if err != nil || len(sessions) != 1 || sessions[0].ID != "current-session" {
+		t.Fatalf("current device should remain and other sessions should be revoked: sessions=%+v err=%v", sessions, err)
+	}
+	unrelated, err := st.SessionsOf(otherUser.ID)
+	if err != nil || len(unrelated) != 1 || unrelated[0].ID != "unrelated-session" {
+		t.Fatalf("unrelated account changed: sessions=%+v err=%v", unrelated, err)
+	}
+}
+
 func TestHubSeedsAdminRoleAndRooms(t *testing.T) {
 	store := newStore(t)
 	owner, err := store.CreateUser("owner", "scrypt$x$y", "Владелец", "#0090ff")
@@ -117,6 +370,13 @@ func TestMessagesAndThread(t *testing.T) {
 	if !root.MentionAll || root.Replies != 0 || root.ThreadRoot != nil {
 		t.Fatalf("корневое сообщение: %+v", root)
 	}
+	full, err := store.CreateRoomMessageWithData(room.ID, owner.ID, "", false, nil, nil, `[{"id":"file-1"}]`, `{"title":"preview"}`, `{"epoch":1,"ct":"ciphertext"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.Attachments != `[{"id":"file-1"}]` || full.Preview != `{"title":"preview"}` || full.Enc != `{"epoch":1,"ct":"ciphertext"}` {
+		t.Fatalf("сообщение должно сохранять вложения, превью и конверт атомарно: %+v", full)
+	}
 	reply, err := store.CreateRoomMessage(room.ID, owner.ID, "ответ", false, &root.ID, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +392,7 @@ func TestMessagesAndThread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(feed) != 1 || feed[0].Replies != 1 {
+	if len(feed) != 2 || feed[0].Replies != 1 {
 		t.Fatalf("лента: %+v", feed)
 	}
 	thread, err := store.ThreadMessages(room.ID, root.ID)

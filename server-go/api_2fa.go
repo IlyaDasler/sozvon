@@ -123,8 +123,8 @@ func (a *server) secondFactorOK(user *store.User, code string) bool {
 		return false
 	}
 	if updated, ok := spendRecovery(recovery, code); ok {
-		_ = a.store.SetTotpRecovery(user.ID, updated)
-		return true
+		consumed, err := a.store.ConsumeTotpRecovery(user.ID, recovery, updated)
+		return err == nil && consumed
 	}
 	return false
 }

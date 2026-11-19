@@ -13,14 +13,19 @@ const https = require('node:https');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
+const { fetchSignedManifest } = require('./update-signature');
 
 // НЕРУШИМЫЙ ИНВАРИАНТ (с 3.3.5): автообновление macOS обязано работать.
 // Нельзя выпускать релиз, если падает тест mac-update или ломается установка.
 const MAC_UPDATE_INVARIANT = Object.freeze({
   mustWork: true,
   since: '3.3.5',
-  covers: ['feed', 'download', 'sha512', 'unpack', 'permissions', 'swap', 'relaunch', 'ui-recovery', 'e2e'],
+  covers: ['feed', 'download', 'sha512', 'unpack', 'permissions', 'swap', 'relaunch', 'ui-recovery', 'e2e', 'privileged-staging'],
 });
+
+const MAX_MANIFEST_BYTES = 256 * 1024;
+const MAX_UPDATE_BYTES = 1024 * 1024 * 1024;
+const preparedUpdates = new Map();
 
 const REPO = 'IlyaDasler/sozvon';
 const RELEASES_API = `https://api.github.com/repos/${REPO}/releases/latest`;
@@ -136,13 +141,22 @@ function download(url, dest, onProgress = () => {}, expectedSize = 0) {
   const TOTAL_MS = 15 * 60_000;
   return new Promise((resolve, reject) => {
     let watchdog = null;
+    let response = null;
+    let out = null;
+    let settled = false;
     const totalTimer = setTimeout(() => fail(new Error('Загрузка обновления заняла слишком много времени')), TOTAL_MS);
     const finish = (fn, arg) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(watchdog);
       clearTimeout(totalTimer);
       fn(arg);
     };
-    const fail = (err) => finish(reject, err);
+    const fail = (err) => {
+      response?.destroy();
+      out?.destroy();
+      finish(reject, err);
+    };
     const arm = () => {
       clearTimeout(watchdog);
       watchdog = setTimeout(() => fail(new Error('Загрузка остановилась: сервер перестал отвечать')), STALL_MS);
@@ -150,10 +164,12 @@ function download(url, dest, onProgress = () => {}, expectedSize = 0) {
     const go = (target, hops = 0) => {
       if (hops > 5) return fail(new Error('Слишком много перенаправлений'));
       if (!updateUrlAllowed(target)) return fail(new Error('Обновление должно скачиваться по HTTPS'));
+      if (expectedSize <= 0 || expectedSize > MAX_UPDATE_BYTES) return fail(new Error('Некорректный размер архива обновления'));
       arm();
       const client = target.startsWith('http:') ? http : https;
       client
         .get(target, { headers: { 'User-Agent': 'Sozvon-Updater' } }, (res) => {
+          response = res;
           if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
             res.resume();
             const next = redirectTarget(res.headers.location, target);
@@ -165,10 +181,14 @@ function download(url, dest, onProgress = () => {}, expectedSize = 0) {
             return fail(new Error(`Не удалось скачать обновление: ${res.statusCode}`));
           }
           const total = Number(res.headers['content-length']) || expectedSize || 0;
+          if (total > MAX_UPDATE_BYTES || (res.headers['content-length'] && total !== expectedSize)) {
+            return fail(new Error('Размер архива не совпадает со списком обновлений'));
+          }
           let got = 0;
-          const out = fs.createWriteStream(dest);
+          out = fs.createWriteStream(dest, { flags: 'wx', mode: 0o600 });
           res.on('data', (chunk) => {
             got += chunk.length;
+            if (got > expectedSize || got > MAX_UPDATE_BYTES) return fail(new Error('Архив превышает заявленный размер'));
             arm();
             if (total) onProgress(Math.min(100, Math.round((got / total) * 100)));
           });
@@ -234,19 +254,86 @@ echo "готово"
 `;
 }
 
+/** Для установки в защищённую папку: скрипт передаётся в памяти, а архив повторно
+ *  проверяется и распаковывается уже в каталоге, созданном root с правами 0700. */
+function privilegedSwapScript({ pid, appDir, archive, size, sha512, version }) {
+  const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+  return `#!/bin/sh
+set -eu
+STAGE=$(/usr/bin/mktemp -d /private/tmp/sozvon-update.XXXXXX)
+/bin/chmod 700 "$STAGE"
+trap '/bin/rm -rf "$STAGE"' EXIT
+exec >> "$STAGE/swap.log" 2>&1
+PID=${Number(pid)}
+APP=${q(appDir)}
+ARCHIVE=${q(archive)}
+EXPECTED_SIZE=${q(size)}
+EXPECTED_SHA512=${q(sha512)}
+EXPECTED_VERSION=${q(version)}
+echo "=== обновление запущено; pid=$PID"
+/bin/cp "$ARCHIVE" "$STAGE/archive.zip"
+ACTUAL_SIZE=$(/usr/bin/stat -f %z "$STAGE/archive.zip")
+ACTUAL_SHA512=$(/usr/bin/openssl dgst -sha512 -binary "$STAGE/archive.zip" | /usr/bin/base64 | /usr/bin/tr -d '\\n')
+[ "$ACTUAL_SIZE" = "$EXPECTED_SIZE" ] || { echo "размер архива не совпадает"; exit 1; }
+[ "$ACTUAL_SHA512" = "$EXPECTED_SHA512" ] || { echo "контрольная сумма архива не совпадает"; exit 1; }
+/bin/mkdir "$STAGE/unpacked"
+/usr/bin/ditto -x -k "$STAGE/archive.zip" "$STAGE/unpacked"
+NEW=$(/usr/bin/find "$STAGE/unpacked" -maxdepth 4 -type d -name '*.app' -print -quit)
+[ -n "$NEW" ] || { echo "в архиве нет приложения"; exit 1; }
+ACTUAL_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$NEW/Contents/Info.plist")
+[ "$ACTUAL_VERSION" = "$EXPECTED_VERSION" ] || { echo "версия приложения не совпадает"; exit 1; }
+echo "архив проверен и распакован в защищённый каталог"
+i=0
+while /bin/kill -0 "$PID" 2>/dev/null; do
+  i=$((i+1))
+  if [ "$i" -gt 100 ]; then
+    echo "приложение не закрылось за 30 секунд — оставляем старую версию"
+    /usr/bin/open "$APP" 2>/dev/null || true
+    exit 1
+  fi
+  /bin/sleep 0.3
+done
+OLD="$APP.old"
+/usr/bin/xattr -dr com.apple.quarantine "$NEW" 2>/dev/null || true
+/bin/rm -rf "$OLD"
+if [ -d "$APP" ]; then
+  /bin/mv "$APP" "$OLD" || { echo "не удалось отодвинуть старую копию"; /usr/bin/open "$OLD" 2>/dev/null || true; exit 1; }
+fi
+if ! /bin/mv "$NEW" "$APP"; then
+  echo "не удалось поставить новую копию — возвращаем старую"
+  [ -d "$OLD" ] && /bin/mv "$OLD" "$APP"
+  /usr/bin/open "$APP" 2>/dev/null || true
+  exit 1
+fi
+/usr/bin/xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
+/usr/bin/codesign --force --deep --sign - "$APP" 2>/dev/null || { echo "не удалось обновить подпись"; exit 1; }
+CONSOLE_UID=$(/usr/bin/stat -f %u /dev/console 2>/dev/null || true)
+/bin/launchctl asuser "$CONSOLE_UID" /usr/bin/open "$APP" 2>/dev/null || /usr/bin/open "$APP"
+echo "новая версия запущена"
+/bin/sleep 2
+/bin/rm -rf "$OLD"
+echo "готово"
+`;
+}
+
 const workDir = () => path.join(os.tmpdir(), 'sozvon-update');
 const swapLog = () => path.join(workDir(), 'swap.log');
 
 /** Скачиваем файл и проверяем, что он совпал с latest-mac.yml: без этого можно исполнить
  *  подменённый архив. Проверка по sha512 — как у electron-updater на Windows */
 async function downloadVerified(name, url, dest, manifest, onProgress) {
+  if (!Number.isSafeInteger(manifest?.size) || manifest.size < 1_048_576 || manifest.size > MAX_UPDATE_BYTES) {
+    throw new Error('Некорректный размер архива в списке обновлений');
+  }
+  if (!/^[A-Za-z0-9+/]{86}==$/.test(manifest?.sha512 || '')) {
+    throw new Error('Некорректная контрольная сумма обновления');
+  }
   let lastError = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      await download(url, dest, onProgress, manifest?.size || 0);
+      await download(url, dest, onProgress, manifest.size);
       const size = fs.statSync(dest).size;
-      if (manifest?.size && size !== manifest.size) throw new Error('Архив скачался не полностью');
-      if (!manifest?.sha512) throw new Error('Не удалось проверить целостность обновления');
+      if (size !== manifest.size) throw new Error('Архив скачался не полностью');
       const hash = crypto.createHash('sha512').update(fs.readFileSync(dest)).digest('base64');
       if (hash !== manifest.sha512) throw new Error('Обновление повреждено: контрольная сумма не совпала');
       return size;
@@ -281,9 +368,18 @@ function getText(url) {
           return reject(new Error(`Сервер ответил ${res.statusCode}`));
         }
         let body = '';
+        let bytes = 0;
         res.setEncoding('utf8');
-        res.on('data', (chunk) => (body += chunk));
+        res.on('data', (chunk) => {
+          bytes += Buffer.byteLength(chunk, 'utf8');
+          if (bytes > MAX_MANIFEST_BYTES) {
+            res.destroy(new Error('Список обновлений слишком большой'));
+            return;
+          }
+          body += chunk;
+        });
         res.on('end', () => resolve(body));
+        res.on('error', reject);
       });
       req.on('error', reject);
       req.setTimeout(15000, () => req.destroy(new Error('Не дождались ответа сервера')));
@@ -307,9 +403,14 @@ async function prepare({ version, onProgress, onStage = () => {}, base: clientBa
   const feed = feedBase(clientBase);
   const downloadBase = feed ? `${feed}/${name}` : `${DOWNLOAD_PREFIX}v${version}/${name}`;
   const manifestUrl = feed ? `${feed}/latest-mac.yml` : `${DOWNLOAD_PREFIX}v${version}/latest-mac.yml`;
-  const manifest = await getText(manifestUrl)
-    .then((text) => manifestEntry(text, name))
-    .catch(() => null);
+  const manifestText = feed
+    ? await fetchSignedManifest(feed, 'latest-mac.yml')
+    : process.env.SOZVON_UPDATE_TEST === '1'
+      ? await getText(manifestUrl)
+      : null;
+  const manifest = manifestText
+    ? manifestEntry(manifestText, name)
+    : null;
   if (!manifest?.sha512) throw new Error('Не удалось получить подписанный список файлов релиза');
 
   const zip = path.join(dir, name);
@@ -332,6 +433,7 @@ async function prepare({ version, onProgress, onStage = () => {}, base: clientBa
 
   const app = fs.readdirSync(unpacked).map((n) => path.join(unpacked, n)).find((p) => p.endsWith('.app'));
   if (!app) throw new Error('В архиве нет приложения');
+  preparedUpdates.set(app, { zip, size: manifest.size, sha512: manifest.sha512, version });
   return app;
 }
 
@@ -346,22 +448,35 @@ function apply({ newApp, app, onQuit }) {
     needsAdmin = true;
   }
   fs.mkdirSync(workDir(), { recursive: true });
-  const script = path.join(workDir(), 'swap.sh');
   const log = swapLog();
-  fs.writeFileSync(log, `обновление запущено ${new Date().toISOString()}\n`);
-  fs.writeFileSync(script, swapScript({ pid: process.pid, appDir: app, newApp, log }), { mode: 0o755 });
 
   // Из /Applications обычный пользователь не может заменить .app. Показываем
-  // системный запрос пароля и выполняем тот же скрипт от администратора.
+  // системный запрос пароля. Привилегированный код не читается из папки, которую
+  // текущий пользователь может менять: его base64 передаётся прямо в AppleScript.
   if (needsAdmin) {
-    const command = `/bin/sh ${script.replace(/'/g, `'\\''`)}`;
+    const prepared = preparedUpdates.get(newApp);
+    if (!prepared) return { ok: false, reason: 'Не найдены данные для повторной проверки архива' };
+    const script = privilegedSwapScript({
+      pid: process.pid,
+      appDir: app,
+      archive: prepared.zip,
+      size: prepared.size,
+      sha512: prepared.sha512,
+      version: prepared.version,
+    });
+    const encoded = Buffer.from(script, 'utf8').toString('base64');
+    const command = `/bin/sh -c 'printf %s ${encoded} | /usr/bin/base64 -D | /bin/sh'`;
     const apple = `do shell script ${JSON.stringify(command)} with administrator privileges`;
     const child = spawn('/usr/bin/osascript', ['-e', apple], { detached: true, stdio: 'ignore' });
     child.unref();
   } else {
+    const script = path.join(workDir(), 'swap.sh');
+    fs.writeFileSync(log, `обновление запущено ${new Date().toISOString()}\n`);
+    fs.writeFileSync(script, swapScript({ pid: process.pid, appDir: app, newApp, log }), { mode: 0o700 });
     const child = spawn('/bin/sh', [script], { detached: true, stdio: 'ignore' });
     child.unref();
   }
+  preparedUpdates.delete(newApp);
   onQuit?.();
   return { ok: true, log, needsAdmin };
 }

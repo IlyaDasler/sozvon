@@ -14,6 +14,7 @@ const e2ee = {
   privateKey: null,
   convs: new Map(), // переписка -> { keys: Map<epoch, ключ>, epoch, missing, rotate, loading }
   files: new Map(), // id вложения -> Promise<адрес расшифрованного файла>
+  accountCopySync: new Set(), // legacy v4 message keys currently being migrated
 };
 
 // Ключи храним отдельно для каждого сервера: id пользователей уникальны только внутри сервера,
@@ -26,6 +27,7 @@ const serverScope = () => {
     .toLowerCase();
   return base || 'local';
 };
+const enqueueRoomAccountCopy = window.SozvonAccountCopyQueue.create({ intervalMs: 550 });
 const scopedKey = (name, id = state.me.id) => `e2ee:${serverScope()}:${name}:${id}`;
 const legacyKey = (name, id = state.me.id) => `e2ee:${name}:${id}`;
 
@@ -189,27 +191,42 @@ async function publishIdentity(identity, password = '', totpCode = '') {
 
 /** При входе: свой ключ есть и совпадает — работаем; нет нигде — создаём; на сервере другой — спрашиваем */
 let lastKeyBackupError = '';
+let keyBackupReadFailed = false;
 
 async function fetchKeyBackup(password) {
   if (!password || !state.me?.hasPassword) return null;
   lastKeyBackupError = '';
+  keyBackupReadFailed = false;
   try {
     return await Api.post('/key-backup/read', { password });
   } catch (err) {
+    if (err.status === 404) return null;
+    keyBackupReadFailed = true;
     if (err.status === 401) lastKeyBackupError = 'Неверный пароль аккаунта.';
-    else if (err.status !== 404) console.warn('Резервная копия ключа:', err.message);
+    else {
+      lastKeyBackupError = 'Не удалось проверить резервную копию ключа. Проверьте соединение и попробуйте снова.';
+      console.warn('Резервная копия ключа:', err.message);
+    }
     return null;
   }
 }
 
 /** Сохранить ключ профиля на сервере, запечатав его паролем. Сервер не может его открыть. */
-async function uploadKeyBackup(password) {
+async function uploadKeyBackup(password, totpCode = '') {
   if (!password || !state.me?.hasPassword) return false;
   try {
     const blob = await window.desktop.identity.wrapBackup(identityContext(), password, state.me.id);
-    await Api.put('/key-backup', { password, ...blob });
+    await Api.put('/key-backup', { password, totpCode, ...blob });
     return true;
   } catch (err) {
+    if (err.data?.needTotp && !totpCode && typeof askText === 'function') {
+      const code = await askText('Подтвердите резервную копию ключа', '', {
+        hint: 'Введите код двухфакторной аутентификации',
+        maxlength: 12,
+      });
+      if (!code) return false;
+      return uploadKeyBackup(password, code);
+    }
     console.warn('Не удалось сохранить резервную копию ключа:', err.message);
     return false;
   }
@@ -218,6 +235,11 @@ async function uploadKeyBackup(password) {
 /** Смена пароля: старый blob больше не откроется, сразу перезапечатываем текущий ключ. */
 async function backupKeyWithPassword(password) {
   return uploadKeyBackup(password);
+}
+
+function notifyKeyBackupFailure(context = '') {
+  const prefix = context ? `${context}: ` : '';
+  toast(`${prefix}ключ шифрования работает на этом устройстве, но резервная копия не сохранена. Откройте Настройки → Аккаунт → Сквозное шифрование и нажмите «Сохранить под текущим паролем».`, 10000);
 }
 
 async function setupE2EE(password = '') {
@@ -236,36 +258,47 @@ async function setupE2EE(password = '') {
           lastKeyBackupError = 'Резервная копия найдена, но не открылась. Если пароль менялся, введите прежний пароль.';
         }
       }
-      if (fromBackup?.publicKey && (!server || server === fromBackup.publicKey)) {
+      const recovery = chooseIdentityRecovery({
+        serverKey: server,
+        backup: fromBackup,
+        local,
+        backupPresent: Boolean(backup?.ct),
+        backupReadFailed: keyBackupReadFailed,
+      });
+      if (recovery === 'backup') {
         await useIdentity(fromBackup);
         if (!server) await publishIdentity(fromBackup, password);
         return;
       }
-      if (local && (!server || server === local.publicKey)) {
+      if (recovery === 'local') {
         await useIdentity(local);
         if (!server) await publishIdentity(local, password);
         // Обновляем/создаём копию: при следующем входе новое устройство
         // подхватит ключ само.
-        await uploadKeyBackup(password);
+        if (!await uploadKeyBackup(password)) notifyKeyBackupFailure();
         return;
       }
-      if (!local && !server) {
+      if (recovery === 'generate') {
         const generated = await window.desktop.identity.generate(identityContext());
         const identity = { publicKey: generated.publicKey };
         await useIdentity(identity);
         await publishIdentity(identity, password);
-        await uploadKeyBackup(password);
+        if (!await uploadKeyBackup(password)) notifyKeyBackupFailure();
         return;
       }
-      // На этом устройстве есть ключ, а на сервере другой и копия не открылась.
-      // После проверенного пароля возвращаем ключ этого устройства на сервер —
-      // без кода переноса и без ручного «отправить ключ».
-      if (local && password) {
-        await useIdentity(local);
-        await publishIdentity(local, password);
-        await uploadKeyBackup(password);
-        return;
+      // Пароль аккаунта сам по себе не доказывает, что другой локальный ключ
+      // относится к опубликованной идентичности. Preserve both key and backup.
+      if (!lastKeyBackupError) {
+        lastKeyBackupError = server
+          ? 'Локальный ключ не совпадает с ключом аккаунта. Восстановите резервную копию, прежде чем продолжить.'
+          : 'Резервную копию не удалось открыть. Введите пароль, которым она была создана.';
       }
+      if (state.me.hasPassword) {
+        openKeyUnlock();
+        $('e2ee-setup-error').textContent = lastKeyBackupError;
+      }
+      else toast(lastKeyBackupError, 8000);
+      return;
     }
     // Пароля нет (вход через Яндекс) или серверная копия не открылась.
     // Локальный ключ всё равно используем — он уже есть на этом устройстве.
@@ -331,7 +364,7 @@ function loadConv(conv) {
       } catch {}
     }
     Object.assign(c, { epoch: data.epoch, missing: data.missing, rotate: data.rotate });
-    shareKeys(conv, c).catch(() => {});
+    E2EEShareRetry.sendTracked(conv, c, shareKeys).catch(() => {});
     return c;
   })();
   c.loading.catch(() => e2ee.convs.delete(conv));
@@ -346,7 +379,7 @@ async function shareKeys(conv, c) {
   for (const [epoch, key] of c.keys) {
     const sealed = {};
     for (const id of targets) sealed[id] = await E2EE.seal(key, publicKeyOf(id));
-    await Api.post(`/keys/${conv}`, { epoch, sealed }).catch(() => {});
+    await Api.post(`/keys/${conv}`, { epoch, sealed });
   }
 }
 
@@ -443,6 +476,39 @@ async function unwrapWithRoot(rootB64, sealed) {
   ));
 }
 
+function backfillRoomAccountCopy(m, conv, rawKey) {
+  const userId = Number(state.me?.id);
+  const identityPublic = e2ee.identity?.publicKey;
+  if (!m?.id || !userId || !identityPublic || (m.enc.accountCopies || []).some((copy) => copy.userId === userId)) return;
+  const syncKey = `${serverScope()}:${userId}:${conv}:${m.id}`;
+  if (e2ee.accountCopySync.has(syncKey)) return;
+  e2ee.accountCopySync.add(syncKey);
+  const keyB64 = btoa(String.fromCharCode(...rawKey));
+  const sealedKeyPromise = E2EE.seal(keyB64, identityPublic);
+  const roomId = Number(conv.slice(5));
+  const isCurrent = () => Number(state.me?.id) === userId && e2ee.identity?.publicKey === identityPublic;
+  const task = enqueueRoomAccountCopy(async () => {
+    const sealedKey = await sealedKeyPromise;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (!isCurrent()) throw new Error('Account changed during room-key migration');
+      try {
+        await Api.post(`/rooms/${roomId}/messages/${m.id}/account-copy`, { sealedKey });
+        if (!isCurrent()) throw new Error('Account changed during room-key migration');
+        m.enc.accountCopies ||= [];
+        if (!m.enc.accountCopies.some((copy) => copy.userId === userId)) {
+          m.enc.accountCopies.push({ userId, sealedKey });
+        }
+        return;
+      } catch (error) {
+        const retryable = error?.network || error?.status === 429 || error?.status >= 500;
+        if (!retryable || attempt === 2) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+      }
+    }
+  });
+  task.finally(() => e2ee.accountCopySync.delete(syncKey)).catch(() => {});
+}
+
 async function encryptV4Room(conv, room, plain) {
   if (!window.desktop?.identity?.x3dhInitiator) return null;
   const members = room?.members?.map((m) => Number(m.id)).filter(Boolean) || [];
@@ -460,10 +526,13 @@ async function encryptV4Room(conv, room, plain) {
     new TextEncoder().encode(JSON.stringify(plain))
   );
   const copies = [];
+  const accountCopies = [];
+  const msgKeyB64 = btoa(String.fromCharCode(...msgKey));
   for (const memberId of members) {
     let list;
     try { list = await Api.get(`/users/${memberId}/prekeys`); } catch { return null; }
     if (!list?.identityPublic || !Array.isArray(list.devices) || !list.devices.length) return null;
+    accountCopies.push({ userId: memberId, sealedKey: await E2EE.seal(msgKeyB64, list.identityPublic) });
     for (const device of list.devices) {
       if (!device?.deviceHash || !device?.signature || !device?.signedPrekeyPublic) return null;
       const bundle = { identityPublic: list.identityPublic, signedPrekeyPublic: device.signedPrekeyPublic, signature: device.signature, createdAt: device.createdAt };
@@ -486,6 +555,7 @@ async function encryptV4Room(conv, room, plain) {
     fromDevice: myDevice,
     payload: { iv: btoa(String.fromCharCode(...iv)), ct: btoa(String.fromCharCode(...new Uint8Array(payloadCT))) },
     copies,
+    accountCopies,
   };
 }
 
@@ -581,10 +651,18 @@ async function decryptV2(m, conv) {
 
 async function decryptV4Room(m, conv) {
   const myHash = await deviceHash();
-  const copy = (m.enc.copies || []).find((c) => c.userId === state.me.id && c.deviceHash === myHash);
-  if (!copy) throw new Error('Нет копии для этого устройства');
-  const root = await window.desktop.identity.x3dhResponder(identityContext(), copy.x3dh.identityPublic, copy.x3dh.ephemeralPublic);
-  const msgKey = await unwrapWithRoot(root.root, copy.sealedKey);
+  const deviceCopy = (m.enc.copies || []).find((c) => c.userId === state.me.id && c.deviceHash === myHash);
+  let msgKey;
+  if (deviceCopy) {
+    const root = await window.desktop.identity.x3dhResponder(identityContext(), deviceCopy.x3dh.identityPublic, deviceCopy.x3dh.ephemeralPublic);
+    msgKey = await unwrapWithRoot(root.root, deviceCopy.sealedKey);
+    backfillRoomAccountCopy(m, conv, msgKey);
+  } else {
+    const accountCopy = (m.enc.accountCopies || []).find((c) => c.userId === state.me.id && c.sealedKey);
+    if (!accountCopy) throw new Error('Нет копии сообщения для этого аккаунта');
+    const rawKey = await window.desktop.identity.open(identityContext(), accountCopy.sealedKey);
+    msgKey = Uint8Array.from(atob(rawKey), (character) => character.charCodeAt(0));
+  }
   const key = await crypto.subtle.importKey('raw', msgKey, 'AES-GCM', false, ['decrypt']);
   const plain = await crypto.subtle.decrypt(
     { name: 'AES-GCM', iv: Uint8Array.from(atob(m.enc.payload.iv), (c) => c.charCodeAt(0)), additionalData: new TextEncoder().encode(`${conv}|v4`) },
@@ -654,6 +732,9 @@ async function decryptMessages(list, conv) {
           try {
             m.plain = JSON.parse(await window.desktop.identity.cacheOpen(identityContext(), cached));
             delete m.locked;
+            const hasAccountCopy = (m.enc.accountCopies || []).some((copy) => copy.userId === state.me.id);
+            const hasDeviceCopy = (m.enc.copies || []).some((copy) => copy.userId === state.me.id);
+            if (!hasAccountCopy && hasDeviceCopy) decryptV4Room(m, conv).catch(() => {});
             return;
           } catch {
             localStorage.removeItem(cacheKey);
@@ -835,10 +916,17 @@ function refreshConv(conv) {
     sendKey(conv).then(({ key }) => sfu.setKey(key), () => {});
 }
 
+/** Повторно делимся ключами переписок, если сеть оборвалась во время отправки. */
+function retryFailedKeyShares() {
+  if (!e2eeReady()) return;
+  E2EEShareRetry.retryFailed(e2ee.convs, shareKeys);
+}
+
 /** Выход из аккаунта: ключи и расшифрованные файлы — из памяти */
 function resetE2EE() {
   e2ee.identity = e2ee.privateKey = null;
   e2ee.convs.clear();
+  e2ee.accountCopySync.clear();
   for (const p of e2ee.files.values()) p.then(URL.revokeObjectURL, () => {});
   e2ee.files.clear();
   $('e2ee-setup').classList.add('hidden');

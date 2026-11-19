@@ -169,13 +169,32 @@ func (a *server) hubInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, invited := range request.UserIDs {
-		if banned, _ := a.store.IsHubBanned(hubID, invited); banned {
+		banned, err := a.store.IsHubBanned(hubID, invited)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Не удалось проверить ограничения канала").write(w)
+			return
+		}
+		if banned {
 			fail(http.StatusBadRequest, "Забаненного нельзя позвать в этот канал").write(w)
 			return
 		}
 		// Личная настройка: приглашения только от друзей
-		if target, err := a.store.UserByID(invited); err == nil && target.InvitePolicy == "friends" {
-			if friends, _ := a.store.AreFriends(user.ID, invited); !friends {
+		target, err := a.store.UserByID(invited)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				fail(http.StatusBadRequest, "Пользователь не найден").write(w)
+			} else {
+				fail(http.StatusInternalServerError, "Не удалось проверить настройки приглашений").write(w)
+			}
+			return
+		}
+		if target.InvitePolicy == "friends" {
+			friends, err := a.store.AreFriends(user.ID, invited)
+			if err != nil {
+				fail(http.StatusInternalServerError, "Не удалось проверить список друзей").write(w)
+				return
+			}
+			if !friends {
 				fail(http.StatusForbidden, target.DisplayName+" принимает приглашения только от друзей").write(w)
 				return
 			}

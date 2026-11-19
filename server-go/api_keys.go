@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,21 +14,29 @@ import (
 
 // Ключи сквозного шифрования: сервер хранит только запечатанные конверты.
 
-func (a *server) convMembers(conv string, userID int64) ([]int64, bool) {
+var (
+	errInvalidConversation  = errors.New("invalid conversation")
+	errConversationNotFound = errors.New("conversation not found")
+)
+
+func (a *server) convMembers(conv string, userID int64) ([]int64, error) {
 	if strings.HasPrefix(conv, "room:") {
 		roomID, err := strconv.ParseInt(strings.TrimPrefix(conv, "room:"), 10, 64)
 		if err != nil {
-			return nil, false
+			return nil, errInvalidConversation
 		}
 		member, err := a.store.IsRoomMember(roomID, userID)
-		if err != nil || !member {
-			return nil, false
+		if err != nil {
+			return nil, err
+		}
+		if !member {
+			return nil, errConversationNotFound
 		}
 		ids, err := a.store.RoomMemberIDs(roomID)
 		if err != nil {
-			return nil, false
+			return nil, err
 		}
-		return ids, true
+		return ids, nil
 	}
 	if strings.HasPrefix(conv, "dm:") {
 		// Формат клиента: dm:<id>-<id>; на всякий случай принимаем и dm:<id>:<id>
@@ -35,33 +44,53 @@ func (a *server) convMembers(conv string, userID int64) ([]int64, bool) {
 		raw = strings.ReplaceAll(raw, ":", "-")
 		parts := strings.Split(raw, "-")
 		if len(parts) != 2 {
-			return nil, false
+			return nil, errInvalidConversation
 		}
 		first, err1 := strconv.ParseInt(parts[0], 10, 64)
 		second, err2 := strconv.ParseInt(parts[1], 10, 64)
 		if err1 != nil || err2 != nil || (userID != first && userID != second) {
-			return nil, false
+			return nil, errConversationNotFound
 		}
-		if friends, _ := a.store.AreFriends(first, second); !friends {
-			return nil, false
+		friends, err := a.store.AreFriends(first, second)
+		if err != nil {
+			return nil, err
 		}
-		return []int64{first, second}, true
+		if !friends {
+			return nil, errConversationNotFound
+		}
+		return []int64{first, second}, nil
 	}
-	return nil, false
+	return nil, errInvalidConversation
 }
 
 func (a *server) convKeys(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
 	conv := chi.URLParam(r, "conv")
-	members, ok := a.convMembers(conv, user.ID)
-	if !ok {
-		fail(http.StatusNotFound, "Переписка не найдена").write(w)
+	members, err := a.convMembers(conv, user.ID)
+	if err != nil {
+		if errors.Is(err, errConversationNotFound) || errors.Is(err, errInvalidConversation) {
+			fail(http.StatusNotFound, "Переписка не найдена").write(w)
+		} else {
+			fail(http.StatusInternalServerError, "Не удалось проверить доступ к переписке").write(w)
+		}
 		return
 	}
-	epoch, _ := a.store.ConvEpoch(conv)
+	epoch, err := a.store.ConvEpoch(conv)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось загрузить ключи переписки").write(w)
+		return
+	}
 	if r.Method == http.MethodGet {
-		mine, _ := a.store.ConvKeysMine(conv, user.ID)
-		holders, _ := a.store.ConvKeyHolders(conv, epoch)
+		mine, err := a.store.ConvKeysMine(conv, user.ID)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Не удалось загрузить ключи переписки").write(w)
+			return
+		}
+		holders, err := a.store.ConvKeyHolders(conv, epoch)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Не удалось загрузить участников ключа переписки").write(w)
+			return
+		}
 		missing := make([]int64, 0)
 		for _, id := range members {
 			holder := false
@@ -72,7 +101,12 @@ func (a *server) convKeys(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if !holder {
-				if member, err := a.store.UserByID(id); err == nil && member.PublicKey != "" {
+				member, err := a.store.UserByID(id)
+				if err != nil {
+					fail(http.StatusInternalServerError, "Не удалось загрузить участников переписки").write(w)
+					return
+				}
+				if member.PublicKey != "" {
 					missing = append(missing, id)
 				}
 			}
@@ -102,7 +136,11 @@ func (a *server) convKeys(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверные ключи").write(w)
 		return
 	}
-	current, _ := a.store.ConvEpoch(conv)
+	current, err := a.store.ConvEpoch(conv)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось проверить версию ключа переписки").write(w)
+		return
+	}
 	if request.Epoch > current+1 {
 		fail(http.StatusConflict, "Версия ключа устарела — обновите ключи").write(w)
 		return
@@ -138,7 +176,11 @@ func (a *server) convKeys(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		mine, _ := a.store.ConvKeyMine(conv, user.ID, request.Epoch)
+		mine, err := a.store.ConvKeyMine(conv, user.ID, request.Epoch)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Не удалось проверить ключ переписки").write(w)
+			return
+		}
 		if mine == "" {
 			fail(http.StatusForbidden, "Поделиться можно только ключом, который есть у вас").write(w)
 			return

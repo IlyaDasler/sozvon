@@ -143,6 +143,15 @@ func (h *Hub) CloseOtherSessions(userID int64, sid string) {
 	h.closeMatching(userID, func(conn *Conn) bool { return conn.SID != sid })
 }
 
+// CloseUserSessions immediately drops every live socket for an account whose
+// sessions have been revoked or whose access has been suspended.
+func (h *Hub) CloseUserSessions(userID int64) {
+	if h == nil {
+		return
+	}
+	h.closeMatching(userID, func(*Conn) bool { return true })
+}
+
 func (h *Hub) closeMatching(userID int64, match func(*Conn) bool) {
 	h.mu.Lock()
 	set := h.users[userID]

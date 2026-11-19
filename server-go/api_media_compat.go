@@ -104,8 +104,7 @@ func (a *server) contactWallpaper(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный собеседник").write(w)
 		return
 	}
-	if _, ok := a.dmPeer(peerID, user.ID); !ok {
-		fail(http.StatusNotFound, "Этого человека нет в друзьях").write(w)
+	if !a.requireDMPeer(w, peerID, user.ID, "Этого человека нет в друзьях") {
 		return
 	}
 	old, _ := a.store.ChatWallpaperOf(user.ID, peerID)

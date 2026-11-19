@@ -1,0 +1,110 @@
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { Worker } = require('node:worker_threads');
+const { test } = require('node:test');
+const E2EE = require('../renderer/e2ee-crypto');
+
+function identityWorker() {
+  const worker = new Worker(path.join(__dirname, '../identity-worker.js'));
+  let nextId = 0;
+  const pending = new Map();
+  worker.on('message', ({ id, ok, result, error }) => {
+    const request = pending.get(id);
+    if (!request) return;
+    pending.delete(id);
+    if (ok) request.resolve(result);
+    else request.reject(new Error(error));
+  });
+  worker.on('error', (error) => {
+    for (const request of pending.values()) request.reject(error);
+    pending.clear();
+  });
+  return {
+    worker,
+    call(op, fields = {}) {
+      const id = ++nextId;
+      return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        worker.postMessage({ id, op, ...fields });
+      });
+    },
+  };
+}
+
+test('restored identity decrypts an account-wrapped v4 room message on a clean worker', async (t) => {
+  const source = identityWorker();
+  const destination = identityWorker();
+  t.after(async () => {
+    await Promise.all([source.worker.terminate(), destination.worker.terminate()]);
+  });
+
+  const context = { server: 'https://audit.invalid', userId: 42 };
+  const identity = await source.call('generate', { context });
+  const password = 'audit-only local secret';
+  const backup = await source.call('wrap', { context, password, userId: context.userId });
+
+  const messageKey = globalThis.crypto.getRandomValues(new Uint8Array(32));
+  const messageKeyB64 = Buffer.from(messageKey).toString('base64');
+  const sealedKey = await E2EE.seal(messageKeyB64, identity.publicKey);
+  const conv = 'room:73';
+  const plain = { text: 'history recovery fixture', files: [], preview: null, reply: null };
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const aesKey = await globalThis.crypto.subtle.importKey('raw', messageKey, 'AES-GCM', false, ['encrypt']);
+  const ct = await globalThis.crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(`${conv}|v4`) },
+    aesKey,
+    new TextEncoder().encode(JSON.stringify(plain))
+  );
+  const envelope = {
+    v: 4,
+    conv,
+    from: 9,
+    payload: { iv: Buffer.from(iv).toString('base64'), ct: Buffer.from(ct).toString('base64') },
+    copies: [{ userId: 42, deviceHash: 'previous-device' }],
+    accountCopies: [{ userId: 42, sealedKey }],
+  };
+
+  await assert.rejects(
+    destination.call('unwrap', { context, backup, password, userId: 43 }),
+    /decrypt|operation|data/i
+  );
+  const restored = await destination.call('unwrap', { context, backup, password, userId: context.userId });
+  assert.equal(restored.publicKey, identity.publicKey);
+  const restoredKey = await destination.call('open', { context, sealed: envelope.accountCopies[0].sealedKey });
+  const restoredAesKey = await globalThis.crypto.subtle.importKey(
+    'raw', Buffer.from(restoredKey, 'base64'), 'AES-GCM', false, ['decrypt']
+  );
+  const decoded = await globalThis.crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: Buffer.from(envelope.payload.iv, 'base64'), additionalData: new TextEncoder().encode(`${envelope.conv}|v4`) },
+    restoredAesKey,
+    Buffer.from(envelope.payload.ct, 'base64')
+  );
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(decoded)), plain);
+});
+
+test('identity worker serializes concurrent DH-ratchet operations in request order', async (t) => {
+  const sender = identityWorker();
+  const receiver = identityWorker();
+  t.after(async () => {
+    await Promise.all([sender.worker.terminate(), receiver.worker.terminate()]);
+  });
+  const context = { server: 'https://audit.invalid', userId: 42 };
+  const conv = 'ratchet-queue-audit';
+  const root = Buffer.alloc(32, 7).toString('base64');
+  const senderKey = await sender.call('ratchet-init', { context, conv, root, role: 'a' });
+  const receiverKey = await receiver.call('ratchet-init', { context, conv, root, role: 'b' });
+  await Promise.all([
+    sender.call('ratchet-handshake', { context, conv, remotePublic: receiverKey.publicKey }),
+    receiver.call('ratchet-handshake', { context, conv, remotePublic: senderKey.publicKey }),
+  ]);
+
+  const [first, second] = await Promise.all([
+    sender.call('ratchet-encrypt', { context, conv, payload: { text: 'first' }, aad: 'audit' }),
+    sender.call('ratchet-encrypt', { context, conv, payload: { text: 'second' }, aad: 'audit' }),
+  ]);
+  assert.deepEqual([first.n, second.n], [0, 1]);
+  assert.deepEqual(await receiver.call('ratchet-decrypt', { context, conv, envelope: first, aad: 'audit' }), { text: 'first' });
+  assert.deepEqual(await receiver.call('ratchet-decrypt', { context, conv, envelope: second, aad: 'audit' }), { text: 'second' });
+  const saved = await sender.call('ratchet-export-one', { context, conv });
+  assert.equal(saved.state.sendN, 2);
+});

@@ -128,12 +128,25 @@ func (a *server) addContact(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Это вы").write(w)
 		return
 	}
-	if blocked, _ := a.store.AreBlocked(target.ID, user.ID); blocked {
+	blocked, err := a.store.AreBlocked(target.ID, user.ID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
+	if blocked {
 		fail(http.StatusForbidden, "Пользователь ограничил переписку").write(w)
 		return
 	}
-	alreadyFriends, _ := a.store.AreFriends(user.ID, target.ID)
-	reverse, _ := a.store.FriendRequestFrom(target.ID, user.ID)
+	alreadyFriends, err := a.store.AreFriends(user.ID, target.ID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
+	reverse, err := a.store.FriendRequestFrom(target.ID, user.ID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
 	friendship := "pending"
 	switch {
 	case alreadyFriends:
@@ -934,9 +947,12 @@ func (a *server) setMyKey(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
 	// Сверяемся со свежей записью: ключ могли сменить с другого устройства
 	// между запросами, и решение о пароле нельзя принимать по старым данным.
-	if fresh, err := a.store.UserByID(user.ID); err == nil {
-		user = fresh
+	fresh, err := a.store.UserByID(user.ID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось проверить текущий ключ").write(w)
+		return
 	}
+	user = fresh
 	var request struct {
 		PublicKey string `json:"publicKey"`
 		Password  string `json:"password"`
@@ -970,41 +986,48 @@ func (a *server) setMyKey(w http.ResponseWriter, r *http.Request) {
 				fail(http.StatusUnauthorized, "Неверный код").write(w)
 				return
 			}
-			if used, err := a.store.UseTotpStep(user.ID, step); err == nil && !used {
+			used, err := a.store.UseTotpStep(user.ID, step)
+			if err != nil {
+				fail(http.StatusInternalServerError, "Не удалось проверить код подтверждения").write(w)
+				return
+			}
+			if !used {
 				fail(http.StatusUnauthorized, "Код уже использован").write(w)
 				return
 			}
 		}
 	}
-	keyChanged := user.PublicKey != "" && user.PublicKey != request.PublicKey
-	if err := a.store.SetPublicKey(user.ID, request.PublicKey); err != nil {
-		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+	currentSession, ok := r.Context().Value(sessionKey).(*store.Session)
+	if !ok || currentSession == nil || currentSession.ID == "" {
+		fail(http.StatusUnauthorized, "Не удалось проверить текущую сессию").write(w)
 		return
 	}
-	if user.PublicKey != request.PublicKey {
-		_ = a.store.RecordKeyHistory(user.ID, request.PublicKey, a.signKeyHistory)
-		kind := "key.change"
-		if user.PublicKey == "" {
-			kind = "key.publish"
+	previousKey, keyWasChanged, revokedSessions, err := a.store.SetPublicKeyWithHistory(user.ID, user.PublicKey, request.PublicKey, clientIP(r), currentSession.ID, a.signKeyHistory)
+	if err != nil {
+		if errors.Is(err, store.ErrPublicKeyChanged) {
+			fail(http.StatusConflict, "Ключ аккаунта уже изменился на другом устройстве. Обновите данные и подтвердите смену заново.").write(w)
+			return
 		}
-		_ = a.store.AddSecurityEvent(user.ID, kind, "", clientIP(r))
+		if errors.Is(err, store.ErrKeyHistorySignerUnavailable) {
+			fail(http.StatusServiceUnavailable, "Смена ключа временно недоступна: серверная подпись истории не настроена.").write(w)
+			return
+		}
+		fail(http.StatusInternalServerError, "Не удалось безопасно сохранить ключ и историю его изменений").write(w)
+		return
 	}
+	keyChanged := keyWasChanged && previousKey != ""
 	if keyChanged {
-		// Смена ключа — событие уровня аккаунта: остальные сессии должны
-		// заново войти, чтобы подтвердить пароль и получить новый ключ.
-		current := ""
-		if session, ok := r.Context().Value(sessionKey).(*store.Session); ok && session != nil {
-			current = session.ID
-		}
-		if sessions, err := a.store.SessionsOf(user.ID); err == nil {
-			for _, session := range sessions {
-				if session.ID != current {
-					_ = a.store.DeleteSession(session.ID)
-				}
-			}
+		// Key rotation and session deletion committed together. Close matching
+		// live sockets only after the database transaction has succeeded.
+		for _, id := range revokedSessions {
+			a.hub.CloseSession(user.ID, id)
 		}
 	}
-	fresh, _ := a.store.UserByID(user.ID)
+	fresh, err = a.store.UserByID(user.ID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Ключ сохранён, но не удалось обновить профиль").write(w)
+		return
+	}
 	// Друзья должны узнать ключ, иначе не смогут запечатать для нас сообщение
 	event := map[string]any{"type": "user:updated", "user": a.publicUser(fresh)}
 	if ids, err := a.store.RelatedUserIDs(fresh.ID); err == nil {
@@ -1027,8 +1050,7 @@ func (a *server) contactTheme(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный собеседник").write(w)
 		return
 	}
-	if _, ok := a.dmPeer(peerID, user.ID); !ok {
-		fail(http.StatusNotFound, "Этого человека нет в друзьях").write(w)
+	if !a.requireDMPeer(w, peerID, user.ID, "Этого человека нет в друзьях") {
 		return
 	}
 	var request struct {

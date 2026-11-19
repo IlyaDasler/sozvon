@@ -267,16 +267,11 @@ func (a *server) passwordReset(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	if err := a.store.UpdatePassword(user.ID, hash); err != nil {
+	if err := a.store.ResetPasswordAndRevokeSessions(user.ID, hash); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
 	_ = a.store.AddSecurityEvent(user.ID, "password.reset", "", clientIP(r))
-	// Пароль сменили — остальные устройства выходят
-	list, _ := a.store.SessionsOf(user.ID)
-	for _, session := range list {
-		_ = a.store.DeleteSession(session.ID)
-	}
 	if user.TotpSecret != "" {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "needLogin": true})
 		return

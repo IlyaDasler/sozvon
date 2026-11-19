@@ -222,8 +222,9 @@
   }
 
   async function act(action, dataset) {
-    const reason = ['suspend', 'ban', 'delete-channel', 'reject', 'report-resolve', 'appeal-resolve'].includes(action) ? prompt('Причина действия:') : null;
-    if (['suspend', 'ban', 'delete-channel'].includes(action) && !reason) return;
+    const reason = ['suspend', 'ban', 'delete-channel', 'reject', 'report-resolve', 'appeal-resolve'].includes(action)
+      ? prompt(action === 'report-resolve' ? 'Ответ автору жалобы:' : 'Причина действия:') : null;
+    if (['suspend', 'ban', 'delete-channel', 'report-resolve'].includes(action) && (!reason || reason.trim().length < 3)) return;
     try {
       if (action === 'suspend') await api(`/api/admin/users/${dataset.id}/suspend`, { method: 'POST', body: JSON.stringify({ reason }) });
       if (action === 'unsuspend') await api(`/api/admin/users/${dataset.id}/suspend`, { method: 'DELETE' });

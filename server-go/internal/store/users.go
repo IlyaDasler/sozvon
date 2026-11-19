@@ -3,6 +3,8 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -212,13 +214,46 @@ func (s *Store) SetSessionDevice(id, device string) error {
 	return err
 }
 
-func (s *Store) SetSessionDeviceKeyHash(id, hash string) error {
-	_, err := s.db.Exec(`UPDATE sessions SET device_key_hash = ? WHERE id = ?`, hash, id)
-	return err
+// BindSessionDeviceKey attaches a legacy session to its first presented device
+// key without allowing a concurrent request to overwrite the winning binding.
+// The returned value is the binding that must be checked by the caller.
+func (s *Store) BindSessionDeviceKey(id, hash string) (string, error) {
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(hash) == "" {
+		return "", errors.New("session and device key are required")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE sessions SET device_key_hash = ? WHERE id = ? AND COALESCE(device_key_hash, '') = ''`, hash, id); err != nil {
+		return "", err
+	}
+	var bound string
+	if err := tx.QueryRow(`SELECT COALESCE(device_key_hash, '') FROM sessions WHERE id = ?`, id).Scan(&bound); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return bound, nil
 }
 
 func (s *Store) DeleteSession(id string) error {
 	_, err := s.db.Exec(`DELETE FROM sessions WHERE id = ?`, id)
+	return err
+}
+
+// DeleteOtherSessions revokes every authorization except the trusted current
+// session in one statement, so a storage failure cannot leave a partial result.
+func (s *Store) DeleteOtherSessions(userID int64, keepID string) error {
+	if keepID == "" {
+		return errors.New("current session is required")
+	}
+	_, err := s.db.Exec(`DELETE FROM sessions WHERE user_id = ? AND id <> ?`, userID, keepID)
 	return err
 }
 
@@ -268,9 +303,18 @@ func (s *Store) TotpRecovery(userID int64) (string, error) {
 	return value.String, err
 }
 
-func (s *Store) SetTotpRecovery(userID int64, recovery string) error {
-	_, err := s.db.Exec(`UPDATE users SET totp_recovery = ? WHERE id = ?`, recovery, userID)
-	return err
+// ConsumeTotpRecovery updates the recovery-code list only if it has not changed
+// since it was read, preventing the same single-use code from passing in parallel.
+func (s *Store) ConsumeTotpRecovery(userID int64, previous, updated string) (bool, error) {
+	result, err := s.db.Exec(`UPDATE users SET totp_recovery = ? WHERE id = ? AND totp_recovery = ?`, updated, userID, previous)
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return changed > 0, nil
 }
 
 // UseTotpStep фиксирует успешный TOTP-шаг. Повторный код в том же окне
@@ -354,15 +398,80 @@ func (s *Store) SetEmail(userID int64, email, shown string) error {
 }
 
 func (s *Store) UpdatePassword(userID int64, hash string) error {
+	return s.updatePasswordAndRevokeSessions(userID, hash, false)
+}
+
+// ResetPasswordAndRevokeSessions changes the password and invalidates all
+// existing sessions atomically, so a reset cannot succeed while old sessions survive.
+func (s *Store) ResetPasswordAndRevokeSessions(userID int64, hash string) error {
+	return s.updatePasswordAndRevokeSessions(userID, hash, true)
+}
+
+// ChangePasswordAndRevokeOtherSessions keeps the authenticated device alive,
+// while making the password change and revoking every other session atomic.
+func (s *Store) ChangePasswordAndRevokeOtherSessions(userID int64, currentSessionID, hash string) error {
+	if userID <= 0 || strings.TrimSpace(currentSessionID) == "" {
+		return fmt.Errorf("current session is required")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	var previous string
-	_ = s.db.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&previous)
+	if err := tx.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&previous); err != nil {
+		return err
+	}
 	if previous != "" {
-		if err := s.rememberPasswordHash(userID, previous); err != nil {
+		if _, err := tx.Exec(`INSERT INTO password_history (user_id, password_hash, changed_at) VALUES (?, ?, ?)`, userID, previous, time.Now().Unix()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM password_history WHERE user_id = ? AND id NOT IN (SELECT id FROM password_history WHERE user_id = ? ORDER BY id DESC LIMIT 5)`, userID, userID); err != nil {
 			return err
 		}
 	}
-	_, err := s.db.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, hash, userID)
-	return err
+	result, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, hash, userID)
+	if err != nil {
+		return err
+	}
+	if changed, err := result.RowsAffected(); err != nil {
+		return err
+	} else if changed != 1 {
+		return ErrNotFound
+	}
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ? AND id <> ?`, userID, currentSessionID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) updatePasswordAndRevokeSessions(userID int64, hash string, revoke bool) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var previous string
+	if err := tx.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&previous); err != nil {
+		return err
+	}
+	if previous != "" {
+		if _, err := tx.Exec(`INSERT INTO password_history (user_id, password_hash, changed_at) VALUES (?, ?, ?)`, userID, previous, time.Now().Unix()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM password_history WHERE user_id = ? AND id NOT IN (SELECT id FROM password_history WHERE user_id = ? ORDER BY id DESC LIMIT 5)`, userID, userID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, hash, userID); err != nil {
+		return err
+	}
+	if revoke {
+		if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // AddIdentity — привязать аккаунт сервиса; у профиля один аккаунт на сервис.

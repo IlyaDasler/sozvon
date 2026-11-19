@@ -68,3 +68,22 @@ func TestTotpStepCannotBeReplayed(t *testing.T) {
 		t.Fatalf("следующий шаг не принят: used=%v err=%v", used, err)
 	}
 }
+
+func TestTotpRecoveryCodeCannotBeConsumedTwiceFromSameSnapshot(t *testing.T) {
+	store := newStore(t)
+	user, err := store.CreateUser("totprecovery", "hash", "Код", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const previous = `[{"code":"ABCDE-12345","used":false}]`
+	const updated = `[{"code":"ABCDE-12345","used":true}]`
+	if err := store.EnableTotp(user.ID, "secret", previous); err != nil {
+		t.Fatal(err)
+	}
+	if consumed, err := store.ConsumeTotpRecovery(user.ID, previous, updated); err != nil || !consumed {
+		t.Fatalf("первое списание не прошло: consumed=%v err=%v", consumed, err)
+	}
+	if consumed, err := store.ConsumeTotpRecovery(user.ID, previous, updated); err != nil || consumed {
+		t.Fatalf("повторное списание из устаревшего состояния прошло: consumed=%v err=%v", consumed, err)
+	}
+}

@@ -166,12 +166,32 @@ async function ratchetExportAll() {
   return [...ratchets.entries()].map(([key, state]) => ({ key, state: ratchet.exportState(state) }));
 }
 
-async function ratchetImportAll(entries) {
-  for (const entry of entries || []) {
-    try {
-      ratchets.set(String(entry.key), await ratchet.importState(entry.state));
-    } catch {}
+async function ratchetExportOne(context, conv) {
+  const key = ratchetKey(context, conv);
+  const state = ratchets.get(key);
+  return state ? { key, state: ratchet.exportState(state) } : null;
+}
+
+async function ratchetRestoreOne(context, conv, entry) {
+  const key = ratchetKey(context, conv);
+  if (!entry) {
+    ratchets.delete(key);
+    return true;
   }
+  if (String(entry.key) !== key || !entry.state) throw new Error('Некорректный снимок ratchet');
+  ratchets.set(key, await ratchet.importState(entry.state));
+  return true;
+}
+
+async function ratchetImportAll(entries) {
+  if (!Array.isArray(entries)) throw new Error('Некорректный список ratchet');
+  const restored = new Map();
+  for (const entry of entries) {
+    if (!entry || typeof entry.key !== 'string' || !entry.key || !entry.state) throw new Error('Некорректное состояние ratchet');
+    restored.set(entry.key, await ratchet.importState(entry.state));
+  }
+  ratchets.clear();
+  for (const [key, state] of restored) ratchets.set(key, state);
   return true;
 }
 
@@ -230,7 +250,19 @@ async function exportAll() {
   return [...vaults.entries()].map(([key, value]) => ({ context: value.context, identity: value.identity }));
 }
 
-parentPort.on('message', async (event) => {
+async function replaceAll(entries) {
+  const restored = new Map();
+  for (const entry of entries || []) {
+    const opened = await importIdentity(entry.identity);
+    if (!opened.identity.cacheKey) opened.identity.cacheKey = b64(random(32));
+    restored.set(contextKey(entry.context), { ...opened, context: contextOf(entry.context) });
+  }
+  vaults.clear();
+  for (const [key, value] of restored) vaults.set(key, value);
+  return true;
+}
+
+async function handleMessage(event) {
   const message = event?.data || event;
   const { id, op } = message;
   try {
@@ -254,6 +286,8 @@ parentPort.on('message', async (event) => {
     else if (op === 'ratchet-encrypt') result = await ratchetEncrypt(message.context, message.conv, message.payload, message.aad);
     else if (op === 'ratchet-decrypt') result = await ratchetDecrypt(message.context, message.conv, message.envelope, message.aad);
     else if (op === 'ratchet-export') result = await ratchetExportAll();
+    else if (op === 'ratchet-export-one') result = await ratchetExportOne(message.context, message.conv);
+    else if (op === 'ratchet-restore-one') result = await ratchetRestoreOne(message.context, message.conv, message.entry);
     else if (op === 'ratchet-import') result = await ratchetImportAll(message.entries);
     else if (op === 'open') result = await open(message.context, message.sealed);
     else if (op === 'wrap') result = await wrapBackup(message.context, message.password, message.userId);
@@ -261,10 +295,18 @@ parentPort.on('message', async (event) => {
     else if (op === 'cache-seal') result = await cacheSeal(message.context, message.text);
     else if (op === 'cache-open') result = await cacheOpen(message.context, message.blob);
     else if (op === 'exportAll') result = await exportAll();
+    else if (op === 'vault-replace-all') result = await replaceAll(message.entries);
     else if (op === 'clear') { vaults.clear(); result = true; }
     else throw new Error('unknown identity op');
     parentPort.postMessage({ id, ok: true, result });
   } catch (err) {
     parentPort.postMessage({ id, ok: false, error: String(err?.message || err) });
   }
+}
+
+// Worker operations mutate shared vault and ratchet maps. Keep their completion
+// order aligned with IPC request order, including recovery after a timed-out call.
+let messageQueue = Promise.resolve();
+parentPort.on('message', (event) => {
+  messageQueue = messageQueue.then(() => handleMessage(event)).catch(() => {});
 });

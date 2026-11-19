@@ -823,6 +823,10 @@ function handleRoomEvent(msg) {
           if (msg.message.roomId === state.selectedRoomId) renderRoomMessages();
         });
       }
+      // Ответы треда не входят в основной roomHistory, а открытая панель
+      // держит собственный кеш. Передаём событие независимо от наличия строки
+      // в ленте комнаты, чтобы миграция ключа обновила и открытое обсуждение.
+      window.threadMessageEdited?.(msg.message);
       return;
     }
     case 'room:message:reactions': {

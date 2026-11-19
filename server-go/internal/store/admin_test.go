@@ -43,6 +43,85 @@ func TestAdminRolesAndUserMetadata(t *testing.T) {
 	}
 }
 
+func TestSuspendUserAtomicallyRevokesSessions(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("suspend-atomic", "hash", "Suspend", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession("suspend-session", user.ID, "test device"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`INSERT INTO admin_sessions (token_hash, user_id, created_at, expires_at, last_seen, ip_hash, csrf_hash) VALUES ('admin-session', ?, 1, 2, 1, '', 'csrf')`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetUserSuspended(user.ID, 99, 0, "test reason"); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := st.UserByID(user.ID)
+	if err != nil || updated.SuspendedAt == 0 {
+		t.Fatalf("user was not suspended: user=%+v err=%v", updated, err)
+	}
+	sessions, err := st.SessionsOf(user.ID)
+	if err != nil || len(sessions) != 0 {
+		t.Fatalf("suspended user's sessions remain: %+v err=%v", sessions, err)
+	}
+	var adminSessions int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM admin_sessions WHERE user_id = ?`, user.ID).Scan(&adminSessions); err != nil || adminSessions != 0 {
+		t.Fatalf("admin sessions remain: count=%d err=%v", adminSessions, err)
+	}
+}
+
+func TestSuspendUserRollsBackIfSessionRevocationFails(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("suspend-rollback", "hash", "Suspend", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession("suspend-rollback-session", user.ID, "test device"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`DROP TABLE admin_sessions`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetUserSuspended(user.ID, 99, 0, "test reason"); err == nil {
+		t.Fatal("suspension succeeded despite failed admin-session revocation")
+	}
+	updated, err := st.UserByID(user.ID)
+	if err != nil || updated.SuspendedAt != 0 {
+		t.Fatalf("failed suspension changed user: user=%+v err=%v", updated, err)
+	}
+	sessions, err := st.SessionsOf(user.ID)
+	if err != nil || len(sessions) != 1 || sessions[0].ID != "suspend-rollback-session" {
+		t.Fatalf("transaction did not restore session: %+v err=%v", sessions, err)
+	}
+}
+
+func TestAppendAdminAuditRejectsStaleHeadAndKeepsLinearChain(t *testing.T) {
+	st := newStore(t)
+	firstID, err := st.AppendAdminAudit(1, "first", "user", 2, "", "null", "", "", "hash-first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AppendAdminAudit(1, "stale", "user", 3, "", "null", "", "", "hash-stale"); err != ErrAdminAuditHeadChanged {
+		t.Fatalf("stale append error=%v, want ErrAdminAuditHeadChanged", err)
+	}
+	secondID, err := st.AppendAdminAudit(1, "second", "user", 4, "", "null", "", "hash-first", "hash-second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secondID <= firstID {
+		t.Fatalf("audit IDs are not ordered: first=%d second=%d", firstID, secondID)
+	}
+	items, err := st.AdminAudit(0, 10)
+	if err != nil || len(items) != 2 {
+		t.Fatalf("audit entries=%+v err=%v", items, err)
+	}
+	if items[0].Hash != "hash-second" || items[0].PrevHash != "hash-first" || items[1].Hash != "hash-first" || items[1].PrevHash != "" {
+		t.Fatalf("audit chain is not linear: %+v", items)
+	}
+}
+
 func TestPurgeUserKeepsMessagesInForeignChannels(t *testing.T) {
 	st := newStore(t)
 	alice, _ := st.CreateUser("alice", "scrypt$x$y", "Алиса", "#0090ff")

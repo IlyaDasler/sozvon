@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -37,19 +38,35 @@ func (a *server) dmJSON(message *store.DMMessage) map[string]any {
 	return body
 }
 
-func (a *server) dmPeer(peerID, userID int64) (*store.User, bool) {
+func (a *server) dmPeer(peerID, userID int64) (*store.User, error) {
 	if peerID == userID {
-		return nil, false
+		return nil, store.ErrNotFound
 	}
 	friends, err := a.store.AreFriends(userID, peerID)
-	if err != nil || !friends {
-		return nil, false
+	if err != nil {
+		return nil, err
+	}
+	if !friends {
+		return nil, store.ErrNotFound
 	}
 	peer, err := a.store.UserByID(peerID)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
-	return peer, true
+	return peer, nil
+}
+
+func (a *server) requireDMPeer(w http.ResponseWriter, peerID, userID int64, message string) bool {
+	_, err := a.dmPeer(peerID, userID)
+	if err == nil {
+		return true
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		fail(http.StatusNotFound, message).write(w)
+	} else {
+		fail(http.StatusInternalServerError, "Не удалось проверить собеседника").write(w)
+	}
+	return false
 }
 
 func (a *server) dmMessages(w http.ResponseWriter, r *http.Request) {
@@ -59,13 +76,16 @@ func (a *server) dmMessages(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный собеседник").write(w)
 		return
 	}
-	if _, ok := a.dmPeer(peerID, user.ID); !ok {
-		fail(http.StatusNotFound, "Собеседник не найден").write(w)
+	if !a.requireDMPeer(w, peerID, user.ID, "Собеседник не найден") {
 		return
 	}
 	before := int64(0)
 	if value := r.URL.Query().Get("before"); value != "" {
-		before, _ = strconv.ParseInt(value, 10, 64)
+		before, err = strconv.ParseInt(value, 10, 64)
+		if err != nil || before <= 0 {
+			fail(http.StatusBadRequest, "Неверный курсор истории").write(w)
+			return
+		}
 	}
 	limit := 50
 	list, err := a.store.DMHistory(user.ID, peerID, before, limit)
@@ -87,8 +107,7 @@ func (a *server) sendDM(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный собеседник").write(w)
 		return
 	}
-	if _, ok := a.dmPeer(peerID, user.ID); !ok {
-		fail(http.StatusNotFound, "Собеседник не найден").write(w)
+	if !a.requireDMPeer(w, peerID, user.ID, "Собеседник не найден") {
 		return
 	}
 	if !a.userLimit(user.ID, "message", a.cfg.MessageRateLimit, 10*time.Second) {
@@ -108,9 +127,24 @@ func (a *server) sendDM(w http.ResponseWriter, r *http.Request) {
 	}
 	text := request.Text
 	hasEnc := len(request.Enc) > 0 && string(request.Enc) != "null"
+	if len([]rune(text)) > 4000 {
+		fail(http.StatusBadRequest, "Сообщение: не больше 4000 символов").write(w)
+		return
+	}
 	if !hasEnc && text == "" && len(request.AttachmentIDs) == 0 {
 		fail(http.StatusBadRequest, "Напишите сообщение или прикрепите файл").write(w)
 		return
+	}
+	if len(request.AttachmentIDs) > maxAttachments {
+		fail(http.StatusBadRequest, "Можно прикрепить не больше 10 файлов").write(w)
+		return
+	}
+	if request.ReplyToID != nil {
+		repliedTo, err := a.store.DMByID(*request.ReplyToID)
+		if err != nil || !((repliedTo.FromID == user.ID && repliedTo.ToID == peerID) || (repliedTo.FromID == peerID && repliedTo.ToID == user.ID)) {
+			fail(http.StatusBadRequest, "Сообщение для ответа не найдено в этой переписке").write(w)
+			return
+		}
 	}
 	envelope := ""
 	if hasEnc {
@@ -204,8 +238,7 @@ var _ = time.Now
 func (a *server) dmPins(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
 	peerID, _ := parseInt64(chi.URLParam(r, "peerId"))
-	if _, ok := a.dmPeer(peerID, user.ID); !ok {
-		fail(http.StatusNotFound, "Собеседник не найден").write(w)
+	if !a.requireDMPeer(w, peerID, user.ID, "Собеседник не найден") {
 		return
 	}
 	ids, err := a.store.DMPinnedIDs(user.ID, peerID)
@@ -228,8 +261,7 @@ func (a *server) dmPin(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
 	peerID, _ := parseInt64(chi.URLParam(r, "peerId"))
 	messageID, _ := parseInt64(chi.URLParam(r, "id"))
-	if _, ok := a.dmPeer(peerID, user.ID); !ok {
-		fail(http.StatusNotFound, "Собеседник не найден").write(w)
+	if !a.requireDMPeer(w, peerID, user.ID, "Собеседник не найден") {
 		return
 	}
 	message, err := a.store.DMByID(messageID)
@@ -255,8 +287,7 @@ func (a *server) dmReactions(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
 	peerID, _ := parseInt64(chi.URLParam(r, "peerId"))
 	messageID, _ := parseInt64(chi.URLParam(r, "id"))
-	if _, ok := a.dmPeer(peerID, user.ID); !ok {
-		fail(http.StatusNotFound, "Собеседник не найден").write(w)
+	if !a.requireDMPeer(w, peerID, user.ID, "Собеседник не найден") {
 		return
 	}
 	message, err := a.store.DMByID(messageID)

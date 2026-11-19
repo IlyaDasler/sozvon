@@ -3,7 +3,9 @@
 const seenAgo = (time) => (Date.now() - time < 10 * 60_000 ? 'сейчас в сети' : `был в сети ${formatDay(time).toLowerCase()}, ${formatTime(time)}`);
 const REVOKE_OTHERS_MIN_AGE = 24 * 60 * 60_000;
 const REVOKE_OTHERS_TOO_EARLY = 'Нельзя завершить другие сессии в течение 24 часов после входа на этом устройстве. Попробуйте позже.';
+const REVOKE_OTHERS_UNKNOWN_AGE = 'Не удалось проверить время входа на этом устройстве. Обновите список устройств и попробуйте снова.';
 let revokeOthersAllowedAt = 0;
+let revokeOthersAgeKnown = false;
 
 /** Сервер выдал новый токен (вместо токена версии до сессий) */
 function rememberToken(token) {
@@ -54,7 +56,22 @@ function deviceRow(session) {
 }
 
 async function renderDevices() {
-  const list = await Api.get('/sessions').catch(() => []);
+  const error = $('devices-load-error');
+  let list;
+  try {
+    list = await Api.get('/sessions');
+    if (!Array.isArray(list) || !list.some((session) => session.current)) {
+      throw new Error('Сервер не подтвердил текущую сессию. Обновите список устройств и проверьте подключение.');
+    }
+  } catch (err) {
+    revokeOthersAgeKnown = false;
+    revokeOthersAllowedAt = 0;
+    error.textContent = `Не удалось загрузить список устройств: ${err.message || 'ошибка сервера'}`;
+    error.classList.remove('hidden');
+    return;
+  }
+  error.textContent = '';
+  error.classList.add('hidden');
   const current = list.find((session) => session.current);
   const createdAt = Number(current?.createdAt);
   // Mirror Telegram's fresh-login restriction in the UI as well as on the
@@ -62,6 +79,7 @@ async function renderDevices() {
   revokeOthersAllowedAt = Number.isFinite(createdAt) && createdAt > 0
     ? createdAt + REVOKE_OTHERS_MIN_AGE
     : 0;
+  revokeOthersAgeKnown = Number.isFinite(createdAt) && createdAt > 0;
   $('devices-revoke-error').classList.add('hidden');
   $('device-list').replaceChildren(...list.map(deviceRow));
   $('devices-revoke').classList.toggle('hidden', !list.some((s) => !s.current));
@@ -74,6 +92,10 @@ function showRevokeOthersError(message) {
 }
 
 $('devices-revoke').onclick = async () => {
+  if (!revokeOthersAgeKnown) {
+    showRevokeOthersError(REVOKE_OTHERS_UNKNOWN_AGE);
+    return;
+  }
   if (revokeOthersAllowedAt && Date.now() < revokeOthersAllowedAt) {
     showRevokeOthersError(REVOKE_OTHERS_TOO_EARLY);
     return;

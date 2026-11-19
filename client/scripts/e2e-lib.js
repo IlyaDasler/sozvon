@@ -3,6 +3,19 @@ process.env.SOZVON_E2E = '1';
 const { app, BrowserWindow, desktopCapturer, ipcMain, session } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+
+// E2E uses real identity-vault IPC; never let its test accounts or E2EE keys
+// enter the user's normal Electron profile.
+const e2eProfile = process.env.SOZVON_E2E_USER_DATA;
+const e2eSessionData = process.env.SOZVON_E2E_SESSION_DATA;
+if (!e2eProfile || !path.isAbsolute(e2eProfile) || !e2eSessionData || !path.isAbsolute(e2eSessionData)) {
+  throw new Error('E2E must provide isolated absolute userData and sessionData paths');
+}
+for (const directory of [e2eProfile, e2eSessionData]) {
+  if (!fs.statSync(directory).isDirectory()) throw new Error('E2E profile paths must be pre-created directories');
+}
+app.setPath('userData', e2eProfile);
+app.setPath('sessionData', e2eSessionData);
 const { applyPermissions } = require('../permissions');
 const { fetchPreview } = require('../link-preview');
 const { registerNativeScreen } = require('../screen-native');

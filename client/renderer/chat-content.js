@@ -235,7 +235,7 @@ function socialCard({ label, title, thumb, embed, href, thumbClass = '', frameCl
   const cover = document.createElement('button');
   cover.type = 'button';
   cover.className = `yt-thumb${thumbClass ? ` ${thumbClass}` : ''}`;
-  const safeThumb = window.sozvonUrlPolicy.safeHttpUrl(thumb);
+  const safeThumb = window.sozvonUrlPolicy.previewMediaUrl(thumb, 'image');
   cover.title = 'Смотреть в чате';
   cover.innerHTML = '<span class="yt-play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></span>';
   if (safeThumb) {
@@ -244,7 +244,6 @@ function socialCard({ label, title, thumb, embed, href, thumbClass = '', frameCl
     image.src = safeThumb;
     image.alt = '';
     image.loading = 'lazy';
-    image.referrerPolicy = 'no-referrer';
     cover.prepend(image);
   }
   const text = document.createElement('div');
@@ -314,7 +313,7 @@ function tiktokId(url) {
 function directVideo(url) {
   try {
     const safeUrl = window.sozvonUrlPolicy.safeHttpUrl(url);
-    return !!safeUrl && /\.(mp4|webm|ogv|ogg|m4v|mov|m3u8)$/i.test(new URL(safeUrl).pathname);
+    return !!safeUrl && /\.(mp4|webm|ogv|ogg|m4v|mov)$/i.test(new URL(safeUrl).pathname);
   } catch {
     return false;
   }
@@ -326,12 +325,11 @@ function fileVideo(src, poster) {
   video.className = 'video-card';
   video.controls = true;
   video.preload = 'metadata';
-  const safeSrc = window.sozvonUrlPolicy.safeHttpUrl(src);
-  const safePoster = window.sozvonUrlPolicy.safeHttpUrl(poster);
+  const safeSrc = window.sozvonUrlPolicy.previewMediaUrl(src, 'video');
+  const safePoster = window.sozvonUrlPolicy.previewMediaUrl(poster, 'image');
   if (safePoster) video.poster = safePoster;
   if (safeSrc) {
     video.src = safeSrc;
-    video.referrerPolicy = 'no-referrer';
   }
   return video;
 }
@@ -564,14 +562,13 @@ function linkCard(p) {
     text.append(d);
   }
   card.append(text);
-  const safeImage = window.sozvonUrlPolicy.safeHttpUrl(p.image);
+  const safeImage = window.sozvonUrlPolicy.previewMediaUrl(p.image, 'image');
   if (safeImage) {
     const img = document.createElement('img');
     img.className = 'link-card-image';
     img.src = safeImage;
     img.alt = '';
     img.loading = 'lazy';
-    img.referrerPolicy = 'no-referrer';
     img.onerror = () => img.remove();
     card.append(img);
   }

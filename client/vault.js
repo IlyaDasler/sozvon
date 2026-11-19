@@ -3,6 +3,7 @@
 const { app, ipcMain, safeStorage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const { atomicReplaceFile } = require('./atomic-file');
 
 // Копия ключа шифрования на диске, отдельно от localStorage. Обычный кэш приложения
 // может быть очищен при обновлении, а файл профиля — нет, поэтому уже авторизованное
@@ -25,9 +26,7 @@ function registerVault(ipc = ipcMain) {
       if (!safeStorage.isEncryptionAvailable()) return (event.returnValue = false);
       const file = identityFile();
       const temporary = `${file}.tmp`;
-      fs.writeFileSync(temporary, safeStorage.encryptString(String(text)), { mode: 0o600 });
-      try { fs.unlinkSync(file); } catch {}
-      fs.renameSync(temporary, file);
+      atomicReplaceFile(file, safeStorage.encryptString(String(text)));
       event.returnValue = true;
     } catch {
       event.returnValue = false;

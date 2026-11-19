@@ -151,6 +151,26 @@
     else box.append(shown.row);
   }
 
+  // History-key migration and message edits arrive through the room event
+  // stream. The thread owns a separate row cache, so refresh it as well or an
+  // already-open thread can keep showing a stale locked envelope indefinitely.
+  function threadMessageEdited(message) {
+    if (!thread || Number(message?.roomId) !== Number(thread.roomId)) return;
+    const targetThread = thread;
+    const idx = rowCache.findIndex((row) => Number(row.id) === Number(message.id));
+    if (idx < 0) return;
+    const updated = { ...rowCache[idx], ...message, plain: null };
+    rowCache[idx] = updated;
+    const render = () => {
+      if (thread === targetThread) updateThreadRow(updated);
+    };
+    if (typeof decryptMessages === 'function' && typeof roomConvOf === 'function') {
+      return decryptMessages([updated], roomConvOf(targetThread.roomId)).then(render).catch(render);
+    }
+    render();
+    return Promise.resolve();
+  }
+
   /** Сообщение удалили — убираем строку из открытого обсуждения */
   function removeThreadRow(id) {
     if (!thread) return;
@@ -569,6 +589,7 @@
   window.isThreadOpen = isThreadOpen;
   window.refreshOpenThread = refreshOpenThread;
   window.threadMessageRemoved = removeThreadRow;
+  window.threadMessageEdited = threadMessageEdited;
   window.bumpThreadReplies = bumpReplies;
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);

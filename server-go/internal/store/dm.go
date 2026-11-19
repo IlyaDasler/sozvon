@@ -86,6 +86,9 @@ func (s *Store) DMHistory(a, b int64, beforeID int64, limit int) ([]*DMMessage, 
 	if beforeID == 0 {
 		beforeID = 1 << 62
 	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
 	rows, err := s.db.Query(`
 		SELECT `+dmColumns+` FROM messages
 		WHERE ((from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)) AND id < ?

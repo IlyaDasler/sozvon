@@ -30,6 +30,14 @@ async function fetchPage(h, before) {
   return page.sort((a, b) => a.id - b.id);
 }
 
+/** Ключ мог восстановиться, пока страница загружалась. Повторяем расшифровку
+ *  после помещения сообщений в общую историю, чтобы redecryptAll уже их видел. */
+async function decryptPageAfterIdentityReady(page, conv) {
+  if (!e2eeReady()) return;
+  const locked = page.filter((message) => message.enc && message.locked && !message.plain);
+  if (locked.length) await decryptMessages(locked, conv);
+}
+
 /**
  * Что держать в памяти, когда пришла последняя страница: сервер прав во всём, что она покрывает (правки и удаления),
  * новее неё — то, что успело прийти, пока она грузилась. Старое остаётся, только если стыкуется со страницей:
@@ -50,6 +58,7 @@ async function loadHistory(h) {
     const page = await fetchPage(h);
     const { list, older } = mergeLatest(h.map.get(h.key) || [], page);
     h.map.set(h.key, list);
+    await decryptPageAfterIdentityReady(list, h.conv);
     if (page.length < HISTORY_PAGE) state.historyEnd.add(h.conv);
     else if (!older) state.historyEnd.delete(h.conv);
     if (h.open()) h.render();
@@ -67,7 +76,11 @@ async function loadOlder(h) {
     const page = await fetchPage(h, first.id);
     if (page.length < HISTORY_PAGE) state.historyEnd.add(h.conv);
     const list = h.map.get(h.key);
-    if (list) list.unshift(...page.filter((m) => m.id < list[0].id));
+    if (list) {
+      const older = page.filter((m) => m.id < list[0].id);
+      list.unshift(...older);
+      await decryptPageAfterIdentityReady(older, h.conv);
+    }
     if (h.open()) h.render();
     return page.length > 0;
   } catch (err) {
