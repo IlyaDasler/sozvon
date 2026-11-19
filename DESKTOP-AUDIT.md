@@ -468,3 +468,9 @@
 - Found that inherited `SOZVON_UPDATE_TEST=1` bypassed signed-update checks and `LINK_PREVIEW_ALLOW_PRIVATE=1` allowed link previews to access private network addresses. These are intended only for local E2E runs, but were honored by packaged clients if present in their launch environment.
 - Packaged startup now removes both test-only switches before loading updater and preview modules; unpackaged test runs preserve them. Added focused regression tests.
 - Verification: client `npm test` 161/161, `node --check` for `main.js` and the policy module, and `git diff --check` pass. No update or release was built or published.
+
+### Renderer CSP transport restrictions — 2026-11-19
+
+- The main renderer CSP allowed any `http:` and `ws:` destination, although remote server configuration requires HTTPS and the only intentional cleartext use is loopback development.
+- Narrowed `connect-src` to HTTPS/WSS plus localhost, IPv4 loopback and IPv6 loopback HTTP/WS. This retains self-hosted TLS endpoints while reducing accidental cleartext exfiltration surface.
+- Verification: client tests 162/162, including a CSP policy regression, and `git diff --check` pass. Electron runtime CSP enforcement remains unverified on this host because packaged Electron could not launch against an isolated profile.
