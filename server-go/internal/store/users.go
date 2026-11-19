@@ -188,6 +188,27 @@ func (s *Store) CreateSessionWithKey(id string, userID int64, device, deviceKeyH
 	return err
 }
 
+// CreateSessionReplacingDeviceKey creates the new session before removing stale sessions
+// for the same install, in one transaction so a failed login cannot revoke the old session.
+func (s *Store) CreateSessionReplacingDeviceKey(id string, userID int64, device, deviceKeyHash string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().UnixMilli()
+	if _, err := tx.Exec(`INSERT INTO sessions (id, user_id, device, device_key_hash, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)`,
+		id, userID, device, deviceKeyHash, now, now); err != nil {
+		return err
+	}
+	if deviceKeyHash != "" {
+		if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ? AND device_key_hash = ? AND id <> ?`, userID, deviceKeyHash, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) SessionByID(id string) (*Session, error) {
 	var session Session
 	err := s.db.QueryRow(

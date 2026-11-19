@@ -671,10 +671,7 @@ func (a *server) openSession(user *store.User, r *http.Request) (string, error) 
 	if key := strings.TrimSpace(r.Header.Get("X-Device-Key")); key != "" {
 		keyHash = auth.HashDeviceKey(key)
 	}
-	if keyHash != "" {
-		_ = a.store.DeleteOtherSessionsByDeviceKey(user.ID, keyHash, sid)
-	}
-	if err := a.store.CreateSessionWithKey(sid, user.ID, device, keyHash); err != nil {
+	if err := a.store.CreateSessionReplacingDeviceKey(sid, user.ID, device, keyHash); err != nil {
 		return "", err
 	}
 	_ = a.store.SetSessionIPHash(sid, a.adminIPHash(r))

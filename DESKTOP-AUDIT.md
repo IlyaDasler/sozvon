@@ -522,3 +522,9 @@
 - Found that TOTP activation committed the secret and recovery codes, then ignored the result of recording the setup code's time step. The same code could therefore authenticate once more in the same time window.
 - TOTP activation now consumes the verified step in the same conditional update that activates the pending secret. Stale pending setup values fail closed. A store regression confirms the setup step is rejected immediately after activation while the next step remains usable.
 - Verification: Go `go test ./...` passes. No production data or release was changed.
+
+### Device-session replacement on login — 2026-11-19
+
+- Found that login deleted previous sessions for the same device key before inserting the new session, and ignored deletion errors. If session insertion failed, the user could lose the working session without receiving a new one.
+- New session creation and replacement of stale sessions for the same install now run in one transaction. Added coverage for failed insertion rollback and the successful replacement path.
+- Verification: Go `go test ./...` passes. No production data or release was changed.

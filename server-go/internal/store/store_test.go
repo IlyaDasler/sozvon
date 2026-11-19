@@ -264,6 +264,38 @@ func TestDeleteOtherSessionsPreservesCurrentAndOtherAccounts(t *testing.T) {
 	}
 }
 
+func TestCreateSessionReplacingDeviceKeyIsAtomic(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("session-replace", "hash", "Session", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherUser, err := st.CreateUser("session-replace-other", "hash", "Other", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSessionWithKey("old-install-session", user.ID, "old device", "same-install"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession("conflicting-session-id", otherUser.ID, "other device"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSessionReplacingDeviceKey("conflicting-session-id", user.ID, "new device", "same-install"); err == nil {
+		t.Fatal("expected duplicate session ID to fail")
+	}
+	userSessions, err := st.SessionsOf(user.ID)
+	if err != nil || len(userSessions) != 1 || userSessions[0].ID != "old-install-session" {
+		t.Fatalf("old session was lost after failed new session: sessions=%+v err=%v", userSessions, err)
+	}
+	if err := st.CreateSessionReplacingDeviceKey("new-install-session", user.ID, "new device", "same-install"); err != nil {
+		t.Fatal(err)
+	}
+	userSessions, err = st.SessionsOf(user.ID)
+	if err != nil || len(userSessions) != 1 || userSessions[0].ID != "new-install-session" {
+		t.Fatalf("stale install sessions were not replaced: sessions=%+v err=%v", userSessions, err)
+	}
+}
+
 func TestBindSessionDeviceKeyIsFirstWriterWins(t *testing.T) {
 	st := newStore(t)
 	user, err := st.CreateUser("device-key-bind-race", "hash", "Device", "#0090ff")
