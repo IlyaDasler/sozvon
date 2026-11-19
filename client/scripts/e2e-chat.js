@@ -1,5 +1,5 @@
 // Сквозной тест чата: разметка, ссылки, смайлики, файлы и картинки, предпросмотр ссылок.
-// Запуск (сервер должен работать, для локального превью E2E-серверу нужны SOZVON_E2E=1 и LINK_PREVIEW_ALLOW_PRIVATE=1): npx electron scripts/e2e-chat.js [адрес сервера]
+// Запуск: локальный E2E API должен работать; карточка превью использует детерминированный IPC fixture.
 const { api, befriend, register, js, waitFor, sleep, openClient, screenshot, runTest } = require('./e2e-lib');
 
 const check = (condition, message) => { if (!condition) throw new Error(message); };
