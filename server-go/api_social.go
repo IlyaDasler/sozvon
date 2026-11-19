@@ -652,18 +652,6 @@ func (a *server) createRoom(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-		if hubID == 0 {
-			hubName := "Канал " + user.DisplayName
-			if runes := []rune(hubName); len(runes) > 40 {
-				hubName = string(runes[:40])
-			}
-			hub, err := a.store.CreateHub(user.ID, hubName, user.AvatarColor)
-			if err != nil {
-				fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-				return
-			}
-			hubID = hub.ID
-		}
 		for _, memberID := range request.MemberIDs {
 			if memberID == user.ID {
 				continue
@@ -677,6 +665,18 @@ func (a *server) createRoom(w http.ResponseWriter, r *http.Request) {
 				fail(http.StatusBadRequest, "Добавлять в комнату можно только своих друзей").write(w)
 				return
 			}
+		}
+		if hubID == 0 {
+			hubName := "Канал " + user.DisplayName
+			if runes := []rune(hubName); len(runes) > 40 {
+				hubName = string(runes[:40])
+			}
+			hub, err := a.store.CreateHub(user.ID, hubName, user.AvatarColor)
+			if err != nil {
+				fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+				return
+			}
+			hubID = hub.ID
 		}
 		room, err := a.store.CreateRoomWithMembers(hubID, user.ID, name, request.Kind, request.Private, false, nil, request.MemberIDs)
 		if err != nil {

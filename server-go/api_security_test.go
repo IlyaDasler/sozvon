@@ -117,6 +117,36 @@ func TestMeResponseIsNeverCached(t *testing.T) {
 	}
 }
 
+func TestRejectedLegacyRoomInviteDoesNotCreateDefaultHub(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	user, err := st.CreateUser("legacy-room-owner", "", "Owner", "#336699")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &server{store: st}
+	request := httptest.NewRequest(http.MethodPost, "/api/rooms", strings.NewReader(`{"name":"Legacy","kind":"text","memberIds":[999999]}`))
+	request = request.WithContext(context.WithValue(request.Context(), userKey, user))
+	response := httptest.NewRecorder()
+	app.createRoom(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("invalid invite status=%d body=%s, want 400", response.Code, response.Body.String())
+	}
+	hubs, err := st.HubsOf(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hubs) != 0 {
+		t.Fatalf("rejected request created %d default hubs", len(hubs))
+	}
+}
+
 func TestLinkPreviewIsRateLimitedPerUser(t *testing.T) {
 	app := &server{limits: newLimiter()}
 	user := &store.User{ID: 456}
