@@ -516,3 +516,9 @@
 - Found that approval-backed bans and channel deletions were executed before the approval row was marked resolved. A failed status write or concurrent approval could leave a pending request after its destructive action had already run.
 - Approval status is now claimed inside the same SQLite transaction as the approved ban/blacklist/purge or channel deletion. If the action fails, the claim rolls back; if another approver already claimed it, the action cannot be repeated. Added a regression proving a failed approved ban leaves both the account and approval pending unchanged.
 - Verification: Go `go test ./...` passes. No production data or release was changed.
+
+### TOTP setup-code replay — 2026-11-19
+
+- Found that TOTP activation committed the secret and recovery codes, then ignored the result of recording the setup code's time step. The same code could therefore authenticate once more in the same time window.
+- TOTP activation now consumes the verified step in the same conditional update that activates the pending secret. Stale pending setup values fail closed. A store regression confirms the setup step is rejected immediately after activation while the next step remains usable.
+- Verification: Go `go test ./...` passes. No production data or release was changed.

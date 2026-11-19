@@ -187,12 +187,10 @@ func (a *server) totpEnable(w http.ResponseWriter, r *http.Request) {
 		list = append(list, recoveryState{Code: code})
 	}
 	raw, _ := json.Marshal(list)
-	if err := a.store.EnableTotp(user.ID, pending, string(raw)); err != nil {
+	if err := a.store.EnableTotpAtStep(user.ID, pending, string(raw), step); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	// Тот же код не должен сработать повторно при первом входе.
-	_, _ = a.store.UseTotpStep(user.ID, step)
 	fresh, _ := a.store.UserByID(user.ID)
 	self, _ := a.self(fresh)
 	writeJSON(w, http.StatusOK, map[string]any{"recoveryCodes": codes, "user": self})

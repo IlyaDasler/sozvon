@@ -69,6 +69,27 @@ func TestTotpStepCannotBeReplayed(t *testing.T) {
 	}
 }
 
+func TestEnablingTotpConsumesConfirmationStepAtomically(t *testing.T) {
+	store := newStore(t)
+	user, err := store.CreateUser("totp-enable-step", "hash", "Код", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const step = int64(812)
+	if err := store.SetTotpPending(user.ID, "pending-secret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnableTotpAtStep(user.ID, "pending-secret", "[]", step); err != nil {
+		t.Fatal(err)
+	}
+	if used, err := store.UseTotpStep(user.ID, step); err != nil || used {
+		t.Fatalf("confirmation step replayed after enabling: used=%v err=%v", used, err)
+	}
+	if used, err := store.UseTotpStep(user.ID, step+1); err != nil || !used {
+		t.Fatalf("next step rejected: used=%v err=%v", used, err)
+	}
+}
+
 func TestTotpRecoveryCodeCannotBeConsumedTwiceFromSameSnapshot(t *testing.T) {
 	store := newStore(t)
 	user, err := store.CreateUser("totprecovery", "hash", "Код", "#0090ff")

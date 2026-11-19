@@ -292,6 +292,24 @@ func (s *Store) EnableTotp(userID int64, secret, recovery string) error {
 	return err
 }
 
+// EnableTotpAtStep activates the pending secret and consumes the verification step atomically.
+func (s *Store) EnableTotpAtStep(userID int64, secret, recovery string, step int64) error {
+	result, err := s.db.Exec(`UPDATE users SET totp_secret = ?, totp_pending = NULL, totp_recovery = ?,
+		totp_last_step = CASE WHEN totp_last_step < ? THEN ? ELSE totp_last_step END
+		WHERE id = ? AND totp_pending = ?`, secret, recovery, step, step, userID, secret)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) DisableTotp(userID int64) error {
 	_, err := s.db.Exec(`UPDATE users SET totp_secret = NULL, totp_pending = NULL, totp_recovery = NULL WHERE id = ?`, userID)
 	return err
