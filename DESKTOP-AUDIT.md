@@ -7,6 +7,12 @@
 - Added regressions proving backup inspection does not replace the active key, rejection leaves the original key intact, and explicit acceptance still restores history. Desktop client suite: 179/179; Go tests and vet pass; `npm audit --audit-level=low` reports zero vulnerabilities; JS syntax and `git diff --check` pass.
 - This fixes the source-level unsafe replacement path. The handoff's user-specific “backup found but did not open” report still needs the affected client version and redacted `main.log` to confirm whether the particular account failure has the same cause. No secrets, release, installer, or production data were accessed or changed.
 
+## Super-admin TOTP enforcement in in-app moderation — 2026-11-19
+
+- Found that the separate web admin API required super admins to enroll TOTP, while the app's `/moderation` API only checked the role. A super admin with TOTP disabled could therefore use a normal app session to access the same elevated moderation actions that the web admin correctly blocked.
+- The moderation middleware now denies super-admin access until TOTP is enabled and returns actionable guidance; the desktop renderer surfaces that message instead of silently hiding the admin section. Ordinary moderators keep the existing app-session flow.
+- Added an API regression that logs in through the regular app session with a super-admin account after disabling TOTP and confirms `/moderation/me` is denied with `needsTotp`. Go tests/vet and desktop client tests (179/179) pass. The installed app and production API were not changed; no release was built.
+
 ## Current desktop + mobile security recheck — 2026-11-15
 
 - Rechecked the separate desktop `main` and mobile `mobile-stage3` source trees on 2026-11-15. Desktop client tests pass 100/100; mobile client tests pass 126/126. `npm audit --audit-level=info` reports zero advisories across both dependency trees.

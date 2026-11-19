@@ -38,6 +38,7 @@
       state.me = null;
       el('settings-admin-tab').classList.add('hidden');
       document.querySelectorAll('[data-super-only]').forEach((card) => card.classList.add('hidden'));
+      if (error?.data?.needsTotp) toast(error.message, 10000);
       // После обновления приложение может стартовать раньше, чем восстановится
       // сессия/сеть. Несколько коротких повторов не прячут меню навсегда.
       if (retry > 0 && error?.status !== 403) {

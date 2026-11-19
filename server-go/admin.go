@@ -981,6 +981,13 @@ func (a *server) moderationAuth(next http.Handler) http.Handler {
 			fail(http.StatusForbidden, "Нет доступа к модерации").write(w)
 			return
 		}
+		if role.IsSuper() && user.TotpSecret == "" {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error":     "Суперадминистратору нужно включить двухфакторный вход в приложении Sozvon: Настройки → Аккаунт → Двухфакторный вход.",
+				"needsTotp": true,
+			})
+			return
+		}
 		info := &adminSessionInfo{User: user, Role: role}
 		next.ServeHTTP(w, r.WithContext(contextWithAdmin(r, info)))
 	})

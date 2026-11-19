@@ -491,3 +491,40 @@ func TestModerationApiUsesAppSession(t *testing.T) {
 		t.Fatalf("moderation me: %d %v", res.StatusCode, me)
 	}
 }
+
+func TestSuperAdminModerationApiRequiresTwoFactorEnrollment(t *testing.T) {
+	c := newAdminTestClient(t)
+	if err := c.store.DisableTotp(c.owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	loginReq, _ := http.NewRequest(http.MethodPost, c.server.URL+"/api/login", strings.NewReader(`{"username":"admin","password":"password123"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.Header.Set("X-Client-Version", "3.8.3")
+	loginRes, err := c.client.Do(loginReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer loginRes.Body.Close()
+	var loginPayload map[string]any
+	if err := json.NewDecoder(loginRes.Body).Decode(&loginPayload); err != nil {
+		t.Fatal(err)
+	}
+	if loginRes.StatusCode != http.StatusOK {
+		t.Fatalf("ordinary app login should still allow access to account settings: %d %v", loginRes.StatusCode, loginPayload)
+	}
+
+	request, _ := http.NewRequest(http.MethodGet, c.server.URL+"/api/moderation/me", nil)
+	request.Header.Set("Authorization", "Bearer "+loginPayload["token"].(string))
+	response, err := c.client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var payload map[string]any
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusForbidden || payload["needsTotp"] != true {
+		t.Fatalf("super-admin moderation without TOTP should be denied with guidance: %d %v", response.StatusCode, payload)
+	}
+}
