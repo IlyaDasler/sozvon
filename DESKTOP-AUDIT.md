@@ -649,3 +649,9 @@
 - Extended the clean-device E2E to simulate a legacy v4 room message without an account-level sealed key copy. The test confirms the stored envelope initially lacks `accountCopies`, an existing device decrypts the message and backfills its account copy, and a clean second-device profile restores the account identity and decrypts the old room history.
 - The new device then replies and the first device receives the reply. `e2e-multidevice` passes end to end against the disposable local Go API/database. No product-code change was required; the harness delays backfill through its API request boundary to observe both states.
 - No installer, version bump, deployment, production data, or release was changed. Synchronous Electron `safeStorage` deprecation warnings remain non-fatal.
+
+### Desktop call-flow runtime matrix — 2026-11-19
+
+- Ran `e2e-call`, `e2e-call-in-room`, and `e2e-group-call` against the disposable local Go API with Electron fake media devices. All three passed.
+- The personal call verified two-way audio, noise suppression toggle, camera start/stop, mute state, connection quality, and hangup propagation. The room case verified incoming call behavior while in a voice room, confirmation, leaving the room on acceptance, and call teardown. The group case verified three-way connection, shared E2EE verification code, audio in both directions, and that one participant leaving does not end the remaining call.
+- Electron printed the known synchronous `safeStorage` deprecation warnings; no uncaught error or EPIPE dialog appeared during these runs. No source product changes, release, installer, or production data changes were made. SFU/TURN relay and screen-share call paths still need separate runtime coverage.
