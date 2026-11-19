@@ -570,3 +570,8 @@
 
 - Read-only inspection of installed Sozvon 3.8.7 at the current 3440×1040 display size: the app reported a live server connection, showed the existing 10 friends, and opened the Profile settings panel with its navigation, form, and fixed footer visible. Closed the panel and returned the app to Friends without saving or changing account data.
 - No new reproducible defect was observed in this narrow pass. This does not verify unreleased `main`, other themes or window sizes, moderation flows, calls, or the outstanding cross-device history runtime path. No installer or release was built.
+
+### Message-history persistence and pagination review — 2026-11-19
+
+- Traced desktop DM, room, and thread history from renderer loaders through the authenticated Go endpoints into SQLite queries. DM and room history are server-backed and fetched in ID-cursor pages; room history checks membership, thread reads verify the root belongs to the room, and the latest-page merge retains realtime messages arriving during refresh while dropping stale cached rows when the server returns an empty authoritative page.
+- No new data-loss or authorization defect was reproduced in this source pass. Client `mergeLatestHistory` regressions and Go API/store coverage exist; Go tests, vet, build and vulnerability scan pass on this checkout. Runtime verification across two live installations remains open because isolated Electron profile writes previously failed with `EPERM`.
