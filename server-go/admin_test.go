@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -269,6 +270,19 @@ func TestModeratorCanRequestBanAndOnlySuperApproves(t *testing.T) {
 	resp, body = c.do(http.MethodPost, "/api/admin/roles", map[string]any{"userId": moderatorID, "role": "moderator", "reason": "test"}, true)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("grant: %d %v", resp.StatusCode, body)
+	}
+	if err := c.store.SetUserSuspended(targetID, moderatorID, 0, "blocked target test"); err != nil {
+		t.Fatal(err)
+	}
+	resp, body = c.do(http.MethodPost, "/api/admin/roles", map[string]any{"userId": targetID, "role": "moderator", "reason": "blocked target"}, true)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("blocked account role grant: %d %v", resp.StatusCode, body)
+	}
+	if _, err := c.store.ActiveAdminRole(targetID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("blocked account received a role: %v", err)
+	}
+	if err := c.store.ClearUserSuspension(targetID, c.owner.ID, true); err != nil {
+		t.Fatal(err)
 	}
 
 	moderator := &adminTestClient{t: t, server: c.server, client: &http.Client{Jar: mustJar(t)}}

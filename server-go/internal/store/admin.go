@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-var ErrAdminAuditHeadChanged = errors.New("admin audit head changed")
+var (
+	ErrAdminAuditHeadChanged = errors.New("admin audit head changed")
+	ErrAdminTargetIneligible = errors.New("admin role target is blocked, suspended, or deleting")
+)
 
 // AdminRole — активная глобальная роль. Пока поддерживаются super_admin и moderator.
 type AdminRole struct {
@@ -169,6 +172,54 @@ func (s *Store) EnsureAdminRole(userID int64, role string, permissions int64, gr
 		expiry = expiresAt
 	}
 	if _, err := tx.Exec(`INSERT INTO admin_role_grants (user_id, role, permissions, granted_by, granted_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`, userID, role, permissions, grantedBy, now, expiry); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// GrantAdminRole prevents a blocked/deleting account from receiving a role in
+// the gap between an API eligibility check and the role write. Existing web
+// admin sessions are invalidated in the same transaction as the grant.
+func (s *Store) GrantAdminRole(userID int64, role string, permissions int64, grantedBy int64, expiresAt int64) error {
+	if userID <= 0 || (role != "super_admin" && role != "moderator") {
+		return fmt.Errorf("invalid admin role target")
+	}
+	if role == "super_admin" {
+		permissions = AdminPermAllModerator
+	} else if permissions == 0 {
+		permissions = AdminPermAllModerator
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var bannedAt, suspendedAt, deletedAt int64
+	err = tx.QueryRow(`SELECT COALESCE(banned_at, 0), COALESCE(suspended_at, 0), COALESCE(deleted_at, 0)
+		FROM users WHERE id = ?`, userID).Scan(&bannedAt, &suspendedAt, &deletedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if bannedAt != 0 || suspendedAt != 0 || deletedAt != 0 {
+		return ErrAdminTargetIneligible
+	}
+
+	now := time.Now().UnixMilli()
+	if _, err := tx.Exec(`UPDATE admin_role_grants SET revoked_at = ?, revoked_by = ? WHERE user_id = ? AND revoked_at IS NULL`, now, grantedBy, userID); err != nil {
+		return err
+	}
+	var expiry any
+	if expiresAt > 0 {
+		expiry = expiresAt
+	}
+	if _, err := tx.Exec(`INSERT INTO admin_role_grants (user_id, role, permissions, granted_by, granted_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`, userID, role, permissions, grantedBy, now, expiry); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM admin_sessions WHERE user_id = ?`, userID); err != nil {
 		return err
 	}
 	return tx.Commit()

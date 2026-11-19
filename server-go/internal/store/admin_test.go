@@ -43,6 +43,64 @@ func TestAdminRolesAndUserMetadata(t *testing.T) {
 	}
 }
 
+func TestGrantAdminRoleChecksEligibilityAndRevokesSessionsAtomically(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("grant-target", "hash", "Target", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EnsureAdminRole(user.ID, "moderator", AdminPermUsersView, 8, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`INSERT INTO admin_sessions (token_hash, user_id, created_at, expires_at, last_seen, ip_hash, csrf_hash) VALUES ('grant-session', ?, 1, 2, 1, '', 'csrf')`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertExistingRoleAndSession := func() {
+		t.Helper()
+		role, err := st.ActiveAdminRole(user.ID)
+		if err != nil || role.Role != "moderator" || role.Permissions != AdminPermUsersView {
+			t.Fatalf("failed grant changed existing role: role=%+v err=%v", role, err)
+		}
+		var sessions int
+		if err := st.db.QueryRow(`SELECT COUNT(*) FROM admin_sessions WHERE user_id = ?`, user.ID).Scan(&sessions); err != nil || sessions != 1 {
+			t.Fatalf("failed grant changed sessions: count=%d err=%v", sessions, err)
+		}
+	}
+	for _, column := range []string{"banned_at", "suspended_at", "deleted_at"} {
+		if _, err := st.db.Exec(`UPDATE users SET `+column+` = 1 WHERE id = ?`, user.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.GrantAdminRole(user.ID, "super_admin", 0, 9, 0); !errors.Is(err, ErrAdminTargetIneligible) {
+			t.Fatalf("grant to %s account error=%v", column, err)
+		}
+		assertExistingRoleAndSession()
+		if _, err := st.db.Exec(`UPDATE users SET `+column+` = 0 WHERE id = ?`, user.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.db.Exec(`CREATE TRIGGER fail_admin_session_revoke BEFORE DELETE ON admin_sessions BEGIN SELECT RAISE(ABORT, 'forced failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantAdminRole(user.ID, "super_admin", 0, 9, 0); err == nil {
+		t.Fatal("grant succeeded despite failing admin-session revocation")
+	}
+	assertExistingRoleAndSession()
+	if _, err := st.db.Exec(`DROP TRIGGER fail_admin_session_revoke`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantAdminRole(user.ID, "super_admin", 0, 9, 0); err != nil {
+		t.Fatal(err)
+	}
+	role, err := st.ActiveAdminRole(user.ID)
+	if err != nil || !role.IsSuper() {
+		t.Fatalf("successful super-admin grant: role=%+v err=%v", role, err)
+	}
+	var sessions int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM admin_sessions WHERE user_id = ?`, user.ID).Scan(&sessions); err != nil || sessions != 0 {
+		t.Fatalf("admin sessions remain after successful grant: count=%d err=%v", sessions, err)
+	}
+}
+
 func TestSuspendUserAtomicallyRevokesSessions(t *testing.T) {
 	st := newStore(t)
 	user, err := st.CreateUser("suspend-atomic", "hash", "Suspend", "#0090ff")

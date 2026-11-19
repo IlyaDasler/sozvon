@@ -672,3 +672,9 @@
 
 - Ran the existing `e2e-static-screen` against a fresh local API and isolated Electron profiles. The call and room setup completed, but Windows WebRTC capture returned access denied for both window (WGC) and monitor (DXGI) sources; no first screen frame was produced and the scenario timed out at “показ начался”.
 - This is an environment-limited runtime result, not evidence of a product regression: capture never became available to the Electron test window. The local API was stopped; no installed app, release, or production data was touched. Screen sharing remains open for a session where Windows permits capture.
+
+### Atomic eligibility check for moderator-role grants — 2026-11-19
+
+- Found a time-of-check/time-of-use gap: the API checked whether the target was active, then granted the role in a separate operation. A concurrent ban, suspension, or account deletion could race between those steps; granting to a deleting account was not rejected at all.
+- Role eligibility, role replacement, and revocation of the target's existing web-admin sessions now happen in one store transaction. A blocked, suspended, deleted, or missing target cannot receive a new role; failures during session revocation roll the role change back.
+- Added store coverage for banned/suspended/deleted targets, successful grants, and rollback on session-revocation failure, plus API coverage for rejecting a suspended target. Go `go test ./...` and `go vet ./...` pass. No deployment or release was made.

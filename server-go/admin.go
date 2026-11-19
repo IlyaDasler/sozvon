@@ -337,27 +337,25 @@ func (a *server) adminGrantRole(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверные данные роли").write(w)
 		return
 	}
-	if target, err := a.store.UserByID(body.UserID); err != nil || target.BannedAt != 0 || target.SuspendedAt != 0 {
-		fail(http.StatusBadRequest, "Пользователь заблокирован").write(w)
-		return
-	}
 	if body.Role == "super_admin" {
 		body.Permissions = store.AdminPermAllModerator
 	}
 	if body.Permissions == 0 {
 		body.Permissions = store.AdminPermAllModerator
 	}
-	target, err := a.store.UserByID(body.UserID)
-	if err != nil {
-		fail(http.StatusNotFound, "Пользователь не найден").write(w)
-		return
-	}
-	if err := a.store.EnsureAdminRole(target.ID, body.Role, body.Permissions, adminInfo(r).User.ID, body.ExpiresAt); err != nil {
+	if err := a.store.GrantAdminRole(body.UserID, body.Role, body.Permissions, adminInfo(r).User.ID, body.ExpiresAt); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(http.StatusNotFound, "Пользователь не найден").write(w)
+			return
+		}
+		if errors.Is(err, store.ErrAdminTargetIneligible) {
+			fail(http.StatusBadRequest, "Нельзя выдать роль заблокированному, замороженному или удаляемому аккаунту").write(w)
+			return
+		}
 		fail(http.StatusInternalServerError, "Не удалось выдать роль").write(w)
 		return
 	}
-	_ = a.store.DeleteAdminSessionsForUser(target.ID)
-	a.audit(r, "admin.role.grant", "user", target.ID, body.Reason, map[string]any{"role": body.Role, "permissions": body.Permissions, "expiresAt": body.ExpiresAt})
+	a.audit(r, "admin.role.grant", "user", body.UserID, body.Reason, map[string]any{"role": body.Role, "permissions": body.Permissions, "expiresAt": body.ExpiresAt})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
