@@ -667,3 +667,8 @@
 - Added an explicit `skipE2EE` option to the disposable Electron E2E helper for scenarios that do not exercise encryption. This avoids opening the interactive key-recovery/2FA prompt during moderation-only UI tests; normal E2E behavior remains unchanged unless a scenario opts out.
 - Ran `e2e-moderation-notifications` against an isolated local Go API and disposable SQLite database with a test super-admin protected by TOTP. A new report generated the moderator notification; clicking it opened the exact report and remained on Reports after the async window, with zero competing Users-tab loads. Resolving the report persisted the response, delivered the reporter notification, and clicking it displayed the decision.
 - Verification: full client suite 182/182, desktop lint, Biome on the new scenario, JavaScript syntax checks, and `git diff --check` pass. Electron emitted only known synchronous `safeStorage` deprecation warnings; no EPIPE dialog appeared. The local API was stopped. No installed application, release, production data, or production server was changed.
+
+### Room screen-share runtime attempt — 2026-11-19
+
+- Ran the existing `e2e-static-screen` against a fresh local API and isolated Electron profiles. The call and room setup completed, but Windows WebRTC capture returned access denied for both window (WGC) and monitor (DXGI) sources; no first screen frame was produced and the scenario timed out at “показ начался”.
+- This is an environment-limited runtime result, not evidence of a product regression: capture never became available to the Electron test window. The local API was stopped; no installed app, release, or production data was touched. Screen sharing remains open for a session where Windows permits capture.
