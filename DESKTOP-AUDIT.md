@@ -552,3 +552,4 @@
 - Found that the live v3 DH-ratchet decryptor used the untrusted message counter to advance the receive chain in an unbounded loop. A malformed/poisoned envelope with a very high counter could monopolize the identity worker and stall E2EE operations.
 - The decryptor now rejects non-integer, negative, unsafe, and over-2000 skipped-key gaps before mutating ratchet state. The 2,000-key bound still permits ordinary reordering and lets history sync recover missing messages in order.
 - Regression tests confirm malformed/oversized counters fail without changing ratchet state. Full client `npm test` passes 164/164; JS syntax and `git diff --check` pass. No release or installer was built.
+- Corrected the ratchet module header: it described this live message path as an unused 3.9 prototype, which obscured its role during review.

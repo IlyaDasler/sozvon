@@ -1,4 +1,4 @@
-// Прототип DH-ratchet для 3.9. Не подключён к переписке.
+// DH-ratchet для копий сообщений между устройствами; приватное состояние живёт в identity worker.
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 const subtle = globalThis.crypto.subtle;
