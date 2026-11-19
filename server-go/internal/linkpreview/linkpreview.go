@@ -16,7 +16,7 @@ import (
 
 // Предпросмотр ссылок: заголовок, описание и картинка страницы.
 // Сервер ходит только на публичные адреса — localhost и локальные сети закрыты,
-// кроме режима тестов LINK_PREVIEW_ALLOW_PRIVATE=1.
+// кроме явного E2E-режима с двумя флагами.
 
 const (
 	timeout      = 5 * time.Second
@@ -87,6 +87,13 @@ func New(allowPrivate bool) *Fetcher {
 		},
 	}
 	return f
+}
+
+// AllowPrivateForTests requires both the test-mode marker and the opt-in flag.
+// A stray LINK_PREVIEW_ALLOW_PRIVATE in production must not expose private
+// network targets to the preview fetcher.
+func AllowPrivateForTests(testMode, allowPrivate string) bool {
+	return testMode == "1" && allowPrivate == "1"
 }
 
 func previewable(u *url.URL) bool {
