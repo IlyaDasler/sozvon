@@ -118,6 +118,7 @@ ipcMain.handle('update:public-key', () => process.env.SOZVON_UPDATE_PUBLIC_KEY |
 // Keep the harness quiet and deterministic instead of emitting false missing-handler errors.
 ipcMain.handle('system:theme', () => ({ accent: '', dark: false }));
 ipcMain.handle('games:running', () => []);
+ipcMain.handle('ptt:names', () => []);
 ipcMain.handle('preview:fetch', (_e, url) => fetchPreview(String(url)));
 
 // root — папка с preload.js и renderer/ (по умолчанию текущая версия; для проверки совместимости — старая)

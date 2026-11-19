@@ -13,6 +13,7 @@ test('renderer CSP limits insecure connections to loopback', () => {
   assert.ok(connectSrc, 'CSP must declare connect-src');
   assert.match(connectSrc, /(?:^|\s)https:/);
   assert.match(connectSrc, /(?:^|\s)wss:/);
+  assert.doesNotMatch(connectSrc, /\[::1\]/);
   assert.match(connectSrc, /http:\/\/localhost:\*/);
   assert.match(connectSrc, /ws:\/\/localhost:\*/);
   assert.doesNotMatch(connectSrc, /(?:^|\s)http:(?:\s|$)/);

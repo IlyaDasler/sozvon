@@ -1,5 +1,17 @@
 # Desktop UI audit — 2026-11-13
 
+## Launcher-pipe EPIPE regression review — 2026-11-19
+
+- Rechecked the main-process logging path against both reported Windows dialogs (`Socket_write`, `Writable.write`, and Electron `console.warn/error`). `main.js` installs guards on stdout/stderr before loading feature modules; synchronous `EPIPE` from console writes is swallowed, while other console exceptions still surface. Asynchronous stream `EPIPE` has an error listener, so it does not become an uncaught exception dialog.
+- The focused regression suite exercises a closed stream, Electron-style console `EPIPE`, preservation of non-`EPIPE` failures, and file-based logging without stderr. The full client suite passes 180/180 on current `main`.
+- No new code change was justified by this source review. The dialogs cannot be reproduced against the installed 3.8.7 binary because its source is older than the guarded `main` snapshot; verifying the fix in a newly packaged 3.9 candidate is intentionally deferred until the user asks for a build. No release or installed app was changed.
+
+## Device-session runtime check and loopback CSP — 2026-11-19
+
+- A disposable local Go API and isolated Electron profiles now pass `e2e-sessions`: the UI lists both installations, revoking the second terminates that live session, and changing the password preserves the current session. The test had been invalid because it logged in twice with the same device key; it now creates a genuinely separate second device. The E2E runner stores disposable Electron profiles in a workspace-local directory (removed after each run), avoiding Windows `EPERM` writes under `%TEMP%` while keeping them isolated from the user's installed profile.
+- The runtime surfaced invalid CSP `http://[::1]:*` / `ws://[::1]:*` sources. Chromium ignores literal IPv6 CSP hosts, so these entries produced console errors and did not permit IPv6 loopback as intended. Development HTTP `http://[::1]` is now normalized to `http://localhost` and the invalid entries were removed; HTTPS/WSS policy and the existing HTTP loopback restrictions remain in force. Unit coverage checks this normalization and that no invalid IPv6 source remains.
+- Verification: desktop client tests 180/180, lint passes, focused `e2e-sessions` passes against a new temporary Go database, and `git diff --check` passes. E2E logs still show Electron safeStorage deprecation warnings; these are not EPIPE dialogs and are not suppressed. No installer, version bump, release, or production change was made.
+
 ## E2EE backup recovery safety follow-up — 2026-11-19
 
 - Found a state mutation ordering issue in desktop key recovery: decrypting a server backup imported it into the active identity vault before the recovery policy checked that its public key matched the account's server-published key. The policy could correctly block a mismatched backup while the local key had already been replaced.

@@ -11,9 +11,10 @@ test('remote server addresses must use HTTPS', () => {
 });
 
 test('plain HTTP is limited to explicit loopback development targets', () => {
-  for (const url of ['http://localhost:3000', 'http://127.0.0.1:3000', 'http://127.2.3.4:3000', 'http://[::1]:3000']) {
+  for (const url of ['http://localhost:3000', 'http://127.0.0.1:3000', 'http://127.2.3.4:3000']) {
     assert.equal(normalizeServerUrl(url), new URL(url).origin);
   }
+  assert.equal(normalizeServerUrl('http://[::1]:3000'), 'http://localhost:3000');
   assert.throws(() => normalizeServerUrl('http://localhost:3000', { allowLoopbackHttp: false }), /HTTPS/);
   assert.throws(() => normalizeServerUrl('http://192.168.1.20:3000'), /HTTPS/);
 });

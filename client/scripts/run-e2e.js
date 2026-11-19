@@ -24,6 +24,8 @@ const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 const tmp = path.join(os.tmpdir(), `sozvon-e2e-${process.pid}`);
 fs.mkdirSync(tmp, { recursive: true });
+const profileRoot = path.join(client, `.e2e-profile-${process.pid}`);
+fs.mkdirSync(profileRoot, { recursive: true });
 env.TEMP = tmp;
 env.TMP = tmp;
 env.MAIL_TEST_FILE = env.MAIL_TEST_FILE || path.join(tmp, 'mail.log');
@@ -36,8 +38,8 @@ let failed = 0;
 
 for (const name of names) {
   const started = Date.now();
-  const userData = path.join(tmp, `profile-${name}`);
-  const sessionData = path.join(tmp, `session-${name}`);
+  const userData = path.join(profileRoot, `profile-${name}`);
+  const sessionData = path.join(profileRoot, `session-${name}`);
   fs.mkdirSync(userData, { recursive: true });
   fs.mkdirSync(sessionData, { recursive: true });
   const gpu = process.env.E2E_NO_GPU ? ['--disable-gpu'] : [];
@@ -62,5 +64,10 @@ try {
   fs.rmSync(tmp, { recursive: true, force: true });
 } catch (error) {
   console.warn(`Не удалось очистить временные данные E2E: ${error.message}`);
+}
+try {
+  fs.rmSync(profileRoot, { recursive: true, force: true });
+} catch (error) {
+  console.warn(`Не удалось очистить профили E2E: ${error.message}`);
 }
 process.exit(failed ? 1 : 0);

@@ -5,6 +5,7 @@ deploy/.env
 *.log
 .DS_Store
 .e2e-shots/
+.e2e-profile-*/
 server-go/sozvon-server-go*
 server-go/sozvon-go*
 server-go/sozvon-backup*
