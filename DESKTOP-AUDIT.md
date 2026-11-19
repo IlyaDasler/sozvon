@@ -431,3 +431,4 @@
 - Current client lockfile: `npm audit --audit-level=low` reports zero advisories.
 - Current Go backend: `go test ./...` and `go vet ./...` pass.
 - `govulncheck` is not installed or available on PATH in this environment, so no fresh Go vulnerability database scan was completed in this slice. No tool was installed and no dependency files changed.
+- Follow-up on 2026-11-19: ran `go run golang.org/x/vuln/cmd/govulncheck@latest ./...` without changing `go.mod`/`go.sum`; it reports no vulnerabilities. This closes the missing fresh Go vulnerability scan noted above for the current checkout.
