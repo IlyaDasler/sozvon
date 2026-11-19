@@ -391,3 +391,10 @@
 - Source comparison showed mobile serializes legacy v3 ratchet decrypt operations per conversation and sorts by message id, while desktop launched them concurrently via `Promise.all`. Concurrent page and realtime decrypts could advance the same persisted ratchet out of order.
 - Desktop now sorts the v2/v3 batch and feeds decrypt operations through a per-conversation queue. Independent conversations still proceed concurrently; a failed message does not poison the queue. Added regressions for ordering, parallel conversations, and recovery after a rejected decrypt.
 - Verification: client `npm test` 157/157, lint clean, `node --check` passes for the affected modules. Electron runtime E2E remains unavailable on this host.
+
+### Follow-up desktop runtime and regression pass — 2026-11-19
+
+- Read-only inspection of the installed 3.8.7 desktop client: server connection was healthy, the Friends screen showed the existing 10 contacts, and Settings opened as an overlay with Profile controls and footer actions visible. Returned the app to its original Friends screen without saving or changing account settings. This is limited to the installed build and the current ultrawide window; it does not validate unreleased source or other window sizes/themes.
+- Re-ran the current local source checks: client tests 157/157, client lint clean, Go tests and `go vet ./...` pass, and `git diff --check` is clean. The initial Go invocation from the repository root was invalid because the Go module is under `server-go`; rerunning from that module passed.
+- Local `main` is six audit commits ahead of the shared handoff base; `origin/main` has two later key-transparency witness commits only. No source changes were fetched into the working tree, and no commits were pushed. The existing untracked `_e2ee-cross-device-audit` artifacts remain untouched.
+- No new reproducible source defect was found in this follow-up slice. Packaged Electron E2E, cross-install room-history runtime verification, and broader theme/window-size visual checks remain open. No version bump, installer, deployment, or release was made.
