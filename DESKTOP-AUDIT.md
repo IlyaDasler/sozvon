@@ -11,7 +11,7 @@
 
 - Found that the separate web admin API required super admins to enroll TOTP, while the app's `/moderation` API only checked the role. A super admin with TOTP disabled could therefore use a normal app session to access the same elevated moderation actions that the web admin correctly blocked.
 - The moderation middleware now denies super-admin access until TOTP is enabled and returns actionable guidance; the desktop renderer surfaces that message instead of silently hiding the admin section. Ordinary moderators keep the existing app-session flow.
-- Added an API regression that logs in through the regular app session with a super-admin account after disabling TOTP and confirms `/moderation/me` is denied with `needsTotp`. Go tests/vet and desktop client tests (179/179) pass. The installed app and production API were not changed; no release was built.
+- Added an API regression that logs in through the regular app session with a super-admin account after disabling TOTP and confirms `/moderation/me` is denied with `needsTotp`. The client also has a regression proving the desktop UI explains why the moderation tab is hidden. Go tests/vet and desktop client tests (180/180) pass. The installed app and production API were not changed; no release was built.
 
 ## Session deduplication ordering — 2026-11-19
 

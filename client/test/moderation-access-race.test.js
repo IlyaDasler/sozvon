@@ -14,6 +14,7 @@ function deferred() {
 function loadModeration(request) {
   const classes = new Map();
   const timers = [];
+  const notices = [];
   const document = {
     getElementById(id) {
       if (!classes.has(id)) classes.set(id, new Set());
@@ -33,9 +34,10 @@ function loadModeration(request) {
     window,
     document,
     Api: { request },
+    toast: (...args) => notices.push(args),
     setTimeout: (callback, delay) => timers.push({ callback, delay }),
   });
-  return { refresh: window.refreshModerationAccess, classes, timers };
+  return { refresh: window.refreshModerationAccess, classes, timers, notices };
 }
 
 test('a late pre-auth moderation response cannot hide access granted by the current session', async () => {
@@ -54,4 +56,15 @@ test('a late pre-auth moderation response cannot hide access granted by the curr
   assert.equal(await staleRequest, true);
   assert.equal(harness.classes.get('settings-admin-tab').has('hidden'), false);
   assert.equal(harness.timers.length, 0);
+});
+
+test('super-admin TOTP enforcement is explained instead of silently hiding moderation', async () => {
+  const message = 'Включите двухфакторный вход';
+  const harness = loadModeration(async () => {
+    throw Object.assign(new Error(message), { status: 403, data: { needsTotp: true } });
+  });
+
+  assert.equal(await harness.refresh(), false);
+  assert.deepEqual(harness.notices, [[message, 10000]]);
+  assert.equal(harness.classes.get('settings-admin-tab').has('hidden'), true);
 });
