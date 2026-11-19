@@ -377,3 +377,9 @@
 - Found that a successful latest-history fetch returning zero messages preserved the full in-memory conversation cache. After the last message was deleted on another device, reconnecting could therefore keep displaying a message that no longer exists on the server.
 - Latest-page reconciliation now treats an empty page as authoritative and removes stale cached entries, while preserving realtime messages that arrived during the in-flight fetch. The logic is isolated in a pure helper and covered for empty history, the realtime race, and a short authoritative page.
 - Client `npm test` passes 154/154. This is a source-level fix; packaged Electron runtime verification remains unavailable on this host as documented above.
+
+### Direct-message history on devices added later — 2026-11-19 (open parity item)
+
+- The desktop v2/v3 direct-message envelope contains ratchet copies for recipient devices known at send time and a sender-side conversation-key copy. Unlike room v4, it has no account-identity-wrapped per-message recovery copy. A device added later, or one whose device ratchet state was lost, cannot decrypt those old direct messages from server history and only sees the locked placeholder.
+- This is a real cross-device history gap relative to the stated “history follows the account” behavior. A protocol update should add an account-wrapped recovery path while keeping per-device ratchet copies for live delivery, and must land in desktop and mobile together. No desktop-only wire-format change was made because current mobile clients may not implement the recovery path.
+- Required follow-up: inspect the mobile envelope and identity restore code, agree on a versioned backwards-compatible format, then add cross-client history/recovery tests before release.
