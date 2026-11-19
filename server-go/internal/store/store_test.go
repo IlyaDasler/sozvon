@@ -39,6 +39,46 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 	}
 }
 
+func TestDeviceSessionDedupMigrationKeepsMostRecentlyUsedSession(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("session-dedup-latest", "hash", "Session", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range []struct {
+		id      string
+		created int64
+		seen    int64
+	}{
+		{id: "z-random-id-but-old", created: 100, seen: 200},
+		{id: "a-random-id-but-new", created: 150, seen: 300},
+		{id: "no-device-key", created: 400, seen: 400},
+	} {
+		key := ""
+		if session.id != "no-device-key" {
+			key = "same-device"
+		}
+		if _, err := st.db.Exec(`INSERT INTO sessions (id, user_id, device, device_key_hash, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)`,
+			session.id, user.ID, "test device", key, session.created, session.seen); err != nil {
+			t.Fatal(err)
+		}
+	}
+	migration, err := migrations.ReadFile("migrations/031_session_device_dedup_latest.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(string(migration)); err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := st.SessionsOf(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 2 || sessions[0].ID != "no-device-key" && sessions[1].ID != "no-device-key" || sessions[0].ID != "a-random-id-but-new" && sessions[1].ID != "a-random-id-but-new" {
+		t.Fatalf("dedup should keep the most recently used keyed session and legacy unkeyed session; got %+v", sessions)
+	}
+}
+
 func TestCreateRoomWithMembersIsAtomic(t *testing.T) {
 	st := newStore(t)
 	owner, err := st.CreateUser("room-atomic-owner", "hash", "Owner", "#0090ff")

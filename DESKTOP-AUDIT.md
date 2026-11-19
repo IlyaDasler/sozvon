@@ -13,6 +13,12 @@
 - The moderation middleware now denies super-admin access until TOTP is enabled and returns actionable guidance; the desktop renderer surfaces that message instead of silently hiding the admin section. Ordinary moderators keep the existing app-session flow.
 - Added an API regression that logs in through the regular app session with a super-admin account after disabling TOTP and confirms `/moderation/me` is denied with `needsTotp`. Go tests/vet and desktop client tests (179/179) pass. The installed app and production API were not changed; no release was built.
 
+## Session deduplication ordering — 2026-11-19
+
+- Found that migration `030_session_device_dedup.sql` kept `MAX(id)` for each device key even though session IDs are random; that can select an older session and delete the most recently used one during upgrade.
+- Added migration 031 to retain the row with greatest `last_seen`, then `created_at`, using the random ID only as a stable tie-breaker. Regression coverage also confirms unkeyed legacy sessions remain untouched. Go tests and vet pass.
+- Production already records migration 030 as applied, and the lost rows cannot be reconstructed by a later migration. Migration 031 is only staged in source; no production DB or service was changed.
+
 ## Current desktop + mobile security recheck — 2026-11-15
 
 - Rechecked the separate desktop `main` and mobile `mobile-stage3` source trees on 2026-11-15. Desktop client tests pass 100/100; mobile client tests pass 126/126. `npm audit --audit-level=info` reports zero advisories across both dependency trees.
