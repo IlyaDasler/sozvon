@@ -641,12 +641,15 @@ func (a *server) createRoom(w http.ResponseWriter, r *http.Request) {
 	// а участники — только создатель и позванные друзья.
 	if request.HubID == 0 {
 		hubID := int64(0)
-		if hubs, err := a.store.HubsOf(user.ID); err == nil {
-			for _, hub := range hubs {
-				if hub.OwnerID == user.ID {
-					hubID = hub.ID
-					break
-				}
+		hubs, err := a.store.HubsOf(user.ID)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+			return
+		}
+		for _, hub := range hubs {
+			if hub.OwnerID == user.ID {
+				hubID = hub.ID
+				break
 			}
 		}
 		if hubID == 0 {
@@ -665,20 +668,20 @@ func (a *server) createRoom(w http.ResponseWriter, r *http.Request) {
 			if memberID == user.ID {
 				continue
 			}
-			if friends, err := a.store.AreFriends(user.ID, memberID); err != nil || !friends {
+			friends, err := a.store.AreFriends(user.ID, memberID)
+			if err != nil {
+				fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+				return
+			}
+			if !friends {
 				fail(http.StatusBadRequest, "Добавлять в комнату можно только своих друзей").write(w)
 				return
 			}
 		}
-		room, err := a.store.CreateLegacyRoom(hubID, user.ID, name, request.Kind, request.Private)
+		room, err := a.store.CreateRoomWithMembers(hubID, user.ID, name, request.Kind, request.Private, false, nil, request.MemberIDs)
 		if err != nil {
 			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 			return
-		}
-		for _, memberID := range request.MemberIDs {
-			if memberID != user.ID {
-				_ = a.store.AddRoomMember(room.ID, memberID)
-			}
 		}
 		a.broadcastHub(hubID)
 		a.notifyRoom(room.ID)
@@ -701,18 +704,10 @@ func (a *server) createRoom(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	room, err := a.store.CreateRoom(request.HubID, user.ID, name, request.Kind, request.Private)
+	room, err := a.store.CreateRoomWithMembers(request.HubID, user.ID, name, request.Kind, request.Private, !request.Private, request.GroupID, request.MemberIDs)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
-	}
-	if request.GroupID != nil {
-		_ = a.store.SetRoomGroup(room.ID, request.GroupID)
-	}
-	for _, memberID := range request.MemberIDs {
-		if memberID != user.ID {
-			_ = a.store.AddRoomMember(room.ID, memberID)
-		}
 	}
 	a.notifyRoom(room.ID)
 	writeJSON(w, http.StatusOK, a.roomJSON(room))
@@ -734,7 +729,11 @@ func (a *server) deleteHub(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, "Удалить канал может только создатель").write(w)
 		return
 	}
-	rooms, _ := a.store.RoomsOfHub(hubID)
+	rooms, err := a.store.RoomsOfHub(hubID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
 	members := make([]int64, 0, len(hub.Members))
 	for _, member := range hub.Members {
 		members = append(members, member.User.ID)

@@ -38,6 +38,62 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 	}
 }
 
+func TestCreateRoomWithMembersIsAtomic(t *testing.T) {
+	st := newStore(t)
+	owner, err := st.CreateUser("room-atomic-owner", "hash", "Owner", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := st.CreateHub(owner.ID, "Atomic", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateRoomWithMembers(hub.ID, owner.ID, "Must roll back", "text", false, true, nil, []int64{999999}); err == nil {
+		t.Fatal("room creation succeeded despite invalid invited member")
+	}
+	rooms, err := st.RoomsOfHub(hub.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rooms) != 2 {
+		t.Fatalf("failed creation left %d rooms, want only the two default rooms", len(rooms))
+	}
+}
+
+func TestCreateRoomWithMembersPersistsGroupAndInvites(t *testing.T) {
+	st := newStore(t)
+	owner, err := st.CreateUser("room-atomic-owner-ok", "hash", "Owner", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite, err := st.CreateUser("room-atomic-invite", "hash", "Invite", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := st.CreateHub(owner.ID, "Atomic", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := st.db.Exec(`INSERT INTO room_groups (hub_id, name) VALUES (?, ?)`, hub.ID, "Group")
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupID, err := result.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	room, err := st.CreateRoomWithMembers(hub.ID, owner.ID, "Complete", "text", true, false, &groupID, []int64{invite.ID, invite.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if room.GroupID == nil || *room.GroupID != groupID {
+		t.Fatalf("room group=%v, want %d", room.GroupID, groupID)
+	}
+	if len(room.Members) != 2 {
+		t.Fatalf("room members=%d, want owner and one invited member", len(room.Members))
+	}
+}
+
 func TestSetPublicKeyWithHistoryIsAtomic(t *testing.T) {
 	st := newStore(t)
 	signer := func(string) string { return "test-signature" }

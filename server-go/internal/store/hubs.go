@@ -126,14 +126,42 @@ func (s *Store) CreateHub(ownerID int64, name, iconColor string) (*HubRow, error
 }
 
 func (s *Store) CreateRoom(hubID, ownerID int64, name, kind string, private bool) (*RoomRow, error) {
+	return s.CreateRoomWithMembers(hubID, ownerID, name, kind, private, !private, nil, nil)
+}
+
+// CreateRoomWithMembers persists the room, optional group, and invited members
+// together so callers never report success for a partially-created room.
+func (s *Store) CreateRoomWithMembers(hubID, ownerID int64, name, kind string, private, everyone bool, groupID *int64, memberIDs []int64) (*RoomRow, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	id, err := createRoomTx(tx, hubID, ownerID, name, kind, private, !private)
+	id, err := createRoomTx(tx, hubID, ownerID, name, kind, private, everyone)
 	if err != nil {
 		return nil, err
+	}
+	if groupID != nil {
+		result, err := tx.Exec(`UPDATE rooms SET group_id = ? WHERE id = ? AND hub_id = ? AND EXISTS (SELECT 1 FROM room_groups WHERE id = ? AND hub_id = ?)`, *groupID, id, hubID, *groupID, hubID)
+		if err != nil {
+			return nil, err
+		}
+		if affected, err := result.RowsAffected(); err != nil || affected != 1 {
+			if err != nil {
+				return nil, err
+			}
+			return nil, errors.New("room group does not belong to channel")
+		}
+	}
+	seen := map[int64]struct{}{ownerID: {}}
+	for _, memberID := range memberIDs {
+		if _, exists := seen[memberID]; exists {
+			continue
+		}
+		seen[memberID] = struct{}{}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO room_members (room_id, user_id, created_at) VALUES (?, ?, ?)`, id, memberID, time.Now().UnixMilli()); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -143,19 +171,7 @@ func (s *Store) CreateRoom(hubID, ownerID int64, name, kind string, private bool
 
 // CreateLegacyRoom — комната старых версий: только создатель и позванные, без всех участников канала.
 func (s *Store) CreateLegacyRoom(hubID, ownerID int64, name, kind string, private bool) (*RoomRow, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	id, err := createRoomTx(tx, hubID, ownerID, name, kind, private, false)
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return s.RoomByID(id)
+	return s.CreateRoomWithMembers(hubID, ownerID, name, kind, private, false, nil, nil)
 }
 
 func createRoomTx(tx *sql.Tx, hubID, ownerID int64, name, kind string, private bool, everyone bool) (int64, error) {

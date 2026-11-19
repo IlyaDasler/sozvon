@@ -437,3 +437,9 @@
 
 - The custom E2E host loaded the renderer without production `main.js`, but did not implement the `system:theme` and `games:running` IPC handlers that renderer initialization calls. This caused noisy missing-handler errors unrelated to production code.
 - Added deterministic E2E responses (`{ accent: '', dark: false }` and `[]`). Verification: E2E host syntax check, client tests 159/159, and `git diff --check` pass. Full Electron E2E remains blocked by the isolated profile `EPERM` described above.
+
+### Atomic room creation — 2026-11-19
+
+- Found that room creation reported success even when saving a selected group or invited members failed. The API ignored those persistence errors, leaving a room that did not match the user's requested membership/settings.
+- Room, optional channel group, and invited members are now written in a single store transaction. Invalid group ownership or member persistence errors roll the new room back; legacy room creation uses the same atomic path. Database read failures during legacy channel lookup/friend validation and hub deletion now stop the operation instead of silently continuing with incomplete data.
+- Added store regressions for rollback on an invalid invite and for successful persistence of the group and deduplicated invited members. Verification: Go `go test ./...`, `go vet ./...`, client `npm test` (159/159), and `git diff --check` pass. No production database or release was changed.
