@@ -565,3 +565,8 @@
 - Found that worker startup silently caught and ignored errors per identity record. A damaged entry could be treated as an absent local key, while valid records before it were already imported; this hid corruption and left partially restored state.
 - Identity imports now validate P-256 public/private key consistency and account context, build the complete replacement map first, then swap it atomically. Invalid snapshots fail explicitly and do not import a valid prefix or replace the active map.
 - Added a worker regression for a valid identity followed by a mismatched-key identity. Full client suite passes 167/167, lint passes, and `npm audit --audit-level=low` reports zero vulnerabilities. JS syntax and `git diff --check` pass. No release or installer was built.
+
+### Installed desktop visual follow-up — 2026-11-19
+
+- Read-only inspection of installed Sozvon 3.8.7 at the current 3440×1040 display size: the app reported a live server connection, showed the existing 10 friends, and opened the Profile settings panel with its navigation, form, and fixed footer visible. Closed the panel and returned the app to Friends without saving or changing account data.
+- No new reproducible defect was observed in this narrow pass. This does not verify unreleased `main`, other themes or window sizes, moderation flows, calls, or the outstanding cross-device history runtime path. No installer or release was built.
