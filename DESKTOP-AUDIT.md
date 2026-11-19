@@ -510,3 +510,9 @@
 - Found that unban restored the account first and ignored errors from clearing its blacklist. A storage failure could leave a restored account unable to reuse its username or other identifiers.
 - Account restoration and release of that user's active blacklist rows now happen in one transaction. Storage failures return 500 and roll back the account restoration; missing/already restored accounts retain the 404 response. Added a trigger-based regression for rollback.
 - Verification: Go `go test ./...` passes. No production data or release was changed.
+
+### Atomic moderation approval execution — 2026-11-19
+
+- Found that approval-backed bans and channel deletions were executed before the approval row was marked resolved. A failed status write or concurrent approval could leave a pending request after its destructive action had already run.
+- Approval status is now claimed inside the same SQLite transaction as the approved ban/blacklist/purge or channel deletion. If the action fails, the claim rolls back; if another approver already claimed it, the action cannot be repeated. Added a regression proving a failed approved ban leaves both the account and approval pending unchanged.
+- Verification: Go `go test ./...` passes. No production data or release was changed.

@@ -95,6 +95,29 @@ func (s *Store) BanAndPurgeUser(userID, by int64, reason string, entries []Black
 		return err
 	}
 	defer tx.Rollback()
+	if err := banAndPurgeUserTx(tx, userID, by, reason, entries); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ApproveBanAndPurgeUser claims a pending approval and applies its ban in one transaction.
+func (s *Store) ApproveBanAndPurgeUser(userID, by int64, reason string, entries []BlacklistEntry, approvalID, approvedBy int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := claimApprovalTx(tx, approvalID, approvedBy); err != nil {
+		return err
+	}
+	if err := banAndPurgeUserTx(tx, userID, by, reason, entries); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func banAndPurgeUserTx(tx *sql.Tx, userID, by int64, reason string, entries []BlacklistEntry) error {
 	now := time.Now().UnixMilli()
 	for _, entry := range entries {
 		if strings.TrimSpace(entry.Kind) == "" || strings.TrimSpace(entry.ValueHMAC) == "" {
@@ -110,7 +133,7 @@ func (s *Store) BanAndPurgeUser(userID, by int64, reason string, entries []Black
 	if err := purgeUserTx(tx, userID, by, reason); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
 
 func purgeUserTx(tx *sql.Tx, userID, by int64, reason string) error {
@@ -241,6 +264,48 @@ func (s *Store) DeleteChannel(kind string, id int64) error {
 	default:
 		return fmt.Errorf("invalid channel kind")
 	}
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ApproveAndDeleteChannel claims a pending approval and deletes its target atomically.
+func (s *Store) ApproveAndDeleteChannel(kind string, id, approvalID, approvedBy int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := claimApprovalTx(tx, approvalID, approvedBy); err != nil {
+		return err
+	}
+	var res sql.Result
+	switch kind {
+	case "hub":
+		res, err = tx.Exec(`DELETE FROM hubs WHERE id = ?`, id)
+	case "room":
+		res, err = tx.Exec(`DELETE FROM rooms WHERE id = ?`, id)
+	default:
+		return fmt.Errorf("invalid channel kind")
+	}
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
+}
+
+func claimApprovalTx(tx *sql.Tx, id, by int64) error {
+	res, err := tx.Exec(`UPDATE admin_approvals SET status = 'approved', approved_by = ?, approved_at = ?, resolution = 'approved'
+		WHERE id = ? AND status = 'pending'`, by, time.Now().UnixMilli(), id)
 	if err != nil {
 		return err
 	}

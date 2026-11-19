@@ -695,7 +695,7 @@ func (a *server) adminBan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if info.Role.IsSuper() {
-		if err := a.executeBan(target, info.User.ID, body.Reason); err != nil {
+		if err := a.executeBan(target, info.User.ID, body.Reason, 0, 0); err != nil {
 			fail(http.StatusInternalServerError, "Не удалось забанить").write(w)
 			return
 		}
@@ -712,7 +712,7 @@ func (a *server) adminBan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "approvalId": approval, "pending": true})
 }
 
-func (a *server) executeBan(target *store.User, by int64, reason string) error {
+func (a *server) executeBan(target *store.User, by int64, reason string, approvalID, approvedBy int64) error {
 	ids, err := a.store.UserIdentifiers(target.ID)
 	if err != nil {
 		return err
@@ -737,7 +737,12 @@ func (a *server) executeBan(target *store.User, by int64, reason string) error {
 	for _, value := range ids.IPHashes {
 		add("ip", value)
 	}
-	if err := a.store.BanAndPurgeUser(target.ID, by, reason, entries); err != nil {
+	if approvalID > 0 {
+		err = a.store.ApproveBanAndPurgeUser(target.ID, by, reason, entries, approvalID, approvedBy)
+	} else {
+		err = a.store.BanAndPurgeUser(target.ID, by, reason, entries)
+	}
+	if err != nil {
 		return err
 	}
 	a.hub.CloseUserSessions(target.ID)
@@ -831,6 +836,7 @@ func (a *server) adminApprove(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Нельзя подтвердить собственную заявку").write(w)
 		return
 	}
+	approvalResolved := false
 	switch approval.Action {
 	case "ban_user":
 		target, err := a.store.UserByID(approval.TargetID)
@@ -838,22 +844,34 @@ func (a *server) adminApprove(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusNotFound, "Пользователь не найден").write(w)
 			return
 		}
-		if err := a.executeBan(target, approval.RequestedBy, approval.Reason); err != nil {
+		if err := a.executeBan(target, approval.RequestedBy, approval.Reason, id, info.User.ID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				fail(http.StatusNotFound, "Заявка уже решена или цель не найдена").write(w)
+				return
+			}
 			fail(http.StatusInternalServerError, "Не удалось забанить").write(w)
 			return
 		}
+		approvalResolved = true
 	case "delete_channel":
-		if err := a.store.DeleteChannel(approval.TargetType, approval.TargetID); err != nil {
+		if err := a.store.ApproveAndDeleteChannel(approval.TargetType, approval.TargetID, id, info.User.ID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				fail(http.StatusNotFound, "Заявка уже решена или канал не найден").write(w)
+				return
+			}
 			fail(http.StatusNotFound, "Канал не найден").write(w)
 			return
 		}
+		approvalResolved = true
 	default:
 		fail(http.StatusBadRequest, "Неизвестное действие").write(w)
 		return
 	}
-	if err := a.store.ResolveApproval(id, true, info.User.ID, "approved"); err != nil {
-		fail(http.StatusInternalServerError, "Не удалось подтвердить заявку").write(w)
-		return
+	if !approvalResolved {
+		if err := a.store.ResolveApproval(id, true, info.User.ID, "approved"); err != nil {
+			fail(http.StatusInternalServerError, "Не удалось подтвердить заявку").write(w)
+			return
+		}
 	}
 	a.audit(r, "approval.approve", approval.TargetType, approval.TargetID, approval.Reason, map[string]any{"approvalId": id, "action": approval.Action})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

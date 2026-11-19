@@ -268,6 +268,41 @@ func TestRestoreBannedUserAndClearBlacklistRollsBackTogether(t *testing.T) {
 	}
 }
 
+func TestApprovedBanAndApprovalStatusRollbackTogether(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("approved-ban-atomic", "password-hash", "Approved Ban", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvalID, err := st.CreateApproval("ban_user", "user", user.ID, "", "test ban", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`CREATE TRIGGER reject_approved_blacklist BEFORE INSERT ON admin_blacklist
+		BEGIN SELECT RAISE(FAIL, 'simulated blacklist failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	err = st.ApproveBanAndPurgeUser(user.ID, 20, "test ban", []BlacklistEntry{{Kind: "username", ValueHMAC: "approved-hmac"}}, approvalID, 9)
+	if err == nil {
+		t.Fatal("expected blacklist write failure")
+	}
+	approval, err := st.AdminApprovalByID(approvalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if approval.Status != "pending" {
+		t.Fatalf("approval changed despite failed ban: %s", approval.Status)
+	}
+	current, err := st.UserByID(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.BannedAt != 0 || current.PasswordHash != "password-hash" {
+		t.Fatalf("account changed despite failed approved ban: %+v", current)
+	}
+}
+
 func TestAdminChannelListAndPrivacy(t *testing.T) {
 	st := newStore(t)
 	owner, _ := st.CreateUser("owner", "scrypt$x$y", "Владелец", "#0090ff")
