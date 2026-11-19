@@ -474,3 +474,9 @@
 - The main renderer CSP allowed any `http:` and `ws:` destination, although remote server configuration requires HTTPS and the only intentional cleartext use is loopback development.
 - Narrowed `connect-src` to HTTPS/WSS plus localhost, IPv4 loopback and IPv6 loopback HTTP/WS. This retains self-hosted TLS endpoints while reducing accidental cleartext exfiltration surface.
 - Verification: client tests 162/162, including a CSP policy regression, and `git diff --check` pass. Electron runtime CSP enforcement remains unverified on this host because packaged Electron could not launch against an isolated profile.
+
+### API origin and response-header review — 2026-11-19
+
+- Reviewed Go API CORS and WebSocket origin checks. Mobile CORS reflects only the three exact Capacitor localhost origins and rejects foreign origins at the browser policy layer; API auth remains bearer-based rather than ambient cookies. WebSocket accepts opaque/missing origins needed by native Electron but validates browser origins against the request host/scheme. Tickets are short-lived, single-use, and session-bound; JWT query parameters are rejected.
+- API responses set `nosniff`, frame denial and `no-referrer`; media responses additionally disable content execution. HSTS is intentionally supplied by the TLS reverse proxy, and tests assert the Go app does not emit a conflicting policy.
+- No new reproducible defect found in this slice. Evidence is source plus existing regression tests; production proxy headers and live Electron/API CORS behavior were not changed or runtime-verified here.
