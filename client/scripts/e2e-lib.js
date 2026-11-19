@@ -114,6 +114,10 @@ ipcMain.handle('screen:choose', (_e, id) => {
 });
 ipcMain.handle('update:status', () => ({ state: 'idle', current: 'e2e' }));
 ipcMain.handle('update:public-key', () => process.env.SOZVON_UPDATE_PUBLIC_KEY || require('../update-signature').PUBLIC_KEY);
+// Renderer initialization invokes these even though E2E does not load main.js.
+// Keep the harness quiet and deterministic instead of emitting false missing-handler errors.
+ipcMain.handle('system:theme', () => ({ accent: '', dark: false }));
+ipcMain.handle('games:running', () => []);
 ipcMain.handle('preview:fetch', (_e, url) => fetchPreview(String(url)));
 
 // root — папка с preload.js и renderer/ (по умолчанию текущая версия; для проверки совместимости — старая)

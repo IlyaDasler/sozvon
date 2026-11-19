@@ -432,3 +432,8 @@
 - Current Go backend: `go test ./...` and `go vet ./...` pass.
 - `govulncheck` is not installed or available on PATH in this environment, so no fresh Go vulnerability database scan was completed in this slice. No tool was installed and no dependency files changed.
 - Follow-up on 2026-11-19: ran `go run golang.org/x/vuln/cmd/govulncheck@latest ./...` without changing `go.mod`/`go.sum`; it reports no vulnerabilities. This closes the missing fresh Go vulnerability scan noted above for the current checkout.
+
+### E2E IPC harness false errors — 2026-11-19
+
+- The custom E2E host loaded the renderer without production `main.js`, but did not implement the `system:theme` and `games:running` IPC handlers that renderer initialization calls. This caused noisy missing-handler errors unrelated to production code.
+- Added deterministic E2E responses (`{ accent: '', dark: false }` and `[]`). Verification: E2E host syntax check, client tests 159/159, and `git diff --check` pass. Full Electron E2E remains blocked by the isolated profile `EPERM` described above.
