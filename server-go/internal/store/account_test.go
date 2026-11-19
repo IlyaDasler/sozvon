@@ -38,3 +38,39 @@ func TestAccountSoftDeleteRestoreAndPurge(t *testing.T) {
 		t.Fatalf("аккаунт не удалён: %v", err)
 	}
 }
+
+func TestIdentityCannotBeMovedToAnotherUser(t *testing.T) {
+	store := newStore(t)
+	first, err := store.CreateUser("identity-owner", "hash", "Owner", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.CreateUser("identity-contender", "hash", "Contender", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddIdentity("yandex", "provider-account", first.ID, "owner@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddIdentity("yandex", "provider-account", second.ID, "contender@example.com"); !errors.Is(err, ErrIdentityTaken) {
+		t.Fatalf("identity move error = %v, want ErrIdentityTaken", err)
+	}
+	userID, _, exists, err := store.FindIdentity("yandex", "provider-account")
+	if err != nil || !exists || userID != first.ID {
+		t.Fatalf("identity owner changed: user=%d exists=%v err=%v", userID, exists, err)
+	}
+}
+
+func TestOAuthUserAndIdentityCreationRollBackTogether(t *testing.T) {
+	store := newStore(t)
+	if _, err := store.db.Exec(`CREATE TRIGGER reject_new_identity BEFORE INSERT ON identities
+		BEGIN SELECT RAISE(FAIL, 'simulated identity persistence failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateUserWithIdentity("oauth-atomic", "OAuth Atomic", "#0090ff", "yandex", "provider-account", "test@example.com"); err == nil {
+		t.Fatal("expected identity persistence failure")
+	}
+	if _, err := store.UserByUsername("oauth-atomic"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("orphan user persisted after identity failure: %v", err)
+	}
+}

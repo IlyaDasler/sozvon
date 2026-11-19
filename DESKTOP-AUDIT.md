@@ -528,3 +528,9 @@
 - Found that login deleted previous sessions for the same device key before inserting the new session, and ignored deletion errors. If session insertion failed, the user could lose the working session without receiving a new one.
 - New session creation and replacement of stale sessions for the same install now run in one transaction. Added coverage for failed insertion rollback and the successful replacement path.
 - Verification: Go `go test ./...` passes. No production data or release was changed.
+
+### OAuth account and identity persistence — 2026-11-19
+
+- Found OAuth paths that ignored identity lookup errors and could treat a database failure as a new user, plus callback paths that ignored session creation errors. Separately, `AddIdentity` could transfer an existing provider identity to another user under a concurrent link/signup race, and OAuth user creation was split across two writes.
+- OAuth lookup errors now fail closed, browser callbacks return a visible error when no session/profile can be created, and linked provider identities cannot be reassigned to another account. New OAuth user plus identity creation is transactional. The shared generated-username allocator now propagates database errors and stops after a bounded collision search instead of retrying indefinitely.
+- Added store regressions for identity ownership and rollback of a partial OAuth account. Verification: Go `go test ./...` passes. No production data or release was changed.

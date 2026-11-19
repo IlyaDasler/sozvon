@@ -126,7 +126,11 @@ func (a *server) registerByEmail(w http.ResponseWriter, r *http.Request, body re
 	if !a.verifyEmailCode(w, "register", email, body.Code) {
 		return
 	}
-	username := a.makeUsername(email)
+	username, err := a.makeUsername(email)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
 	hash, err := auth.HashPassword(body.Password)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
@@ -150,7 +154,7 @@ func (a *server) registerByEmail(w http.ResponseWriter, r *http.Request, body re
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": self})
 }
 
-func (a *server) makeUsername(email string) string {
+func (a *server) makeUsername(email string) (string, error) {
 	base := strings.ToLower(strings.Split(email, "@")[0])
 	var clean strings.Builder
 	for _, symbol := range base {
@@ -168,14 +172,19 @@ func (a *server) makeUsername(email string) string {
 		value = (value + "user")[:3]
 	}
 	if _, err := a.store.UserByUsername(value); errors.Is(err, store.ErrNotFound) {
-		return value
+		return value, nil
+	} else if err != nil {
+		return "", err
 	}
-	for {
+	for attempt := 0; attempt < 100; attempt++ {
 		candidate := value + strconv.Itoa(10+int(time.Now().UnixNano()%9990))
 		if _, err := a.store.UserByUsername(candidate); errors.Is(err, store.ErrNotFound) {
-			return candidate
+			return candidate, nil
+		} else if err != nil {
+			return "", err
 		}
 	}
+	return "", errors.New("could not allocate a unique username")
 }
 
 func (a *server) passwordCode(w http.ResponseWriter, r *http.Request) {

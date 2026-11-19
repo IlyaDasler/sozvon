@@ -155,7 +155,11 @@ func (a *server) oauthAuth(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusUnauthorized, "Нужно войти заново").write(w)
 			return
 		}
-		linking, _ = a.store.UserByID(session.UserID)
+		linking, err = a.store.UserByID(session.UserID)
+		if err != nil {
+			fail(http.StatusUnauthorized, "Профиль сессии недоступен").write(w)
+			return
+		}
 	}
 
 	profile, err := a.oauth.FetchProfile(request.Code, request.CodeVerifier)
@@ -179,6 +183,10 @@ func (a *server) oauthAuth(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := a.store.AddIdentity(provider, profile.ProviderID, linking.ID, profile.Email); err != nil {
+			if errors.Is(err, store.ErrIdentityTaken) {
+				fail(http.StatusConflict, "Этот аккаунт уже привязан к другому профилю").write(w)
+				return
+			}
 			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 			return
 		}
@@ -186,7 +194,12 @@ func (a *server) oauthAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if userID, _, exists, err := a.store.FindIdentity(provider, profile.ProviderID); err == nil && exists {
+	userID, _, exists, err := a.store.FindIdentity(provider, profile.ProviderID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
+	if exists {
 		user, err := a.store.UserByID(userID)
 		if err != nil {
 			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
@@ -212,6 +225,10 @@ func (a *server) oauthAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	user, err := a.createOAuthUser(provider, profile)
 	if err != nil {
+		if errors.Is(err, store.ErrIdentityTaken) {
+			fail(http.StatusConflict, "Этот аккаунт уже привязан к другому профилю — войдите через него ещё раз").write(w)
+			return
+		}
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
@@ -223,7 +240,10 @@ func (a *server) createOAuthUser(provider string, profile *oauth.Profile) (*stor
 	if source == "" {
 		source = profile.Login
 	}
-	username := a.makeUsername(source)
+	username, err := a.makeUsername(source)
+	if err != nil {
+		return nil, err
+	}
 	display := strings.TrimSpace(profile.Name)
 	if display == "" {
 		display = username
@@ -231,14 +251,7 @@ func (a *server) createOAuthUser(provider string, profile *oauth.Profile) (*stor
 	if len([]rune(display)) > 32 {
 		display = string([]rune(display)[:32])
 	}
-	user, err := a.store.CreateUser(username, "", display, colors[time.Now().UnixNano()%int64(len(colors))])
-	if err != nil {
-		return nil, err
-	}
-	if err := a.store.AddIdentity(provider, profile.ProviderID, user.ID, profile.Email); err != nil {
-		return nil, err
-	}
-	return user, nil
+	return a.store.CreateUserWithIdentity(username, display, colors[time.Now().UnixNano()%int64(len(colors))], provider, profile.ProviderID, profile.Email)
 }
 
 func (a *server) enterUser(w http.ResponseWriter, r *http.Request, user *store.User, created bool) {
@@ -284,14 +297,26 @@ func (a *server) signupComplete(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Время на регистрацию истекло. Войдите через сервис ещё раз").write(w)
 		return
 	}
-	if userID, _, exists, _ := a.store.FindIdentity(ticket.Provider, ticket.ProviderID); exists {
-		if user, err := a.store.UserByID(userID); err == nil {
-			a.enterUser(w, r, user, false)
+	userID, _, exists, err := a.store.FindIdentity(ticket.Provider, ticket.ProviderID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
+	if exists {
+		user, err := a.store.UserByID(userID)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 			return
 		}
+		a.enterUser(w, r, user, false)
+		return
 	}
 	user, err := a.createOAuthUser(ticket.Provider, &oauth.Profile{ProviderID: ticket.ProviderID, Email: ticket.Email, Login: ticket.Login, Name: ticket.Name})
 	if err != nil {
+		if errors.Is(err, store.ErrIdentityTaken) {
+			fail(http.StatusConflict, "Этот аккаунт уже привязан к другому профилю — войдите через него ещё раз").write(w)
+			return
+		}
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
@@ -373,13 +398,25 @@ func (a *server) oauthWebCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	webCodeValue := auth.RandomID(24)
 	entry := webCode{expires: time.Now().Add(webCodeTTL)}
-	if userID, _, exists, _ := a.store.FindIdentity(provider, profile.ProviderID); exists {
-		if user, err := a.store.UserByID(userID); err == nil {
-			if user.TotpSecret != "" {
-				http.Redirect(w, r, "/?oauth_error="+urlQueryEscape("У аккаунта включён второй фактор — войдите по логину и паролю"), http.StatusFound)
-				return
-			}
-			entry.token, _ = a.openSession(user, r)
+	userID, _, exists, err := a.store.FindIdentity(provider, profile.ProviderID)
+	if err != nil {
+		http.Redirect(w, r, "/?oauth_error="+urlQueryEscape("Не удалось проверить привязку аккаунта"), http.StatusFound)
+		return
+	}
+	if exists {
+		user, err := a.store.UserByID(userID)
+		if err != nil {
+			http.Redirect(w, r, "/?oauth_error="+urlQueryEscape("Профиль аккаунта недоступен"), http.StatusFound)
+			return
+		}
+		if user.TotpSecret != "" {
+			http.Redirect(w, r, "/?oauth_error="+urlQueryEscape("У аккаунта включён второй фактор — войдите по логину и паролю"), http.StatusFound)
+			return
+		}
+		entry.token, err = a.openSession(user, r)
+		if err != nil {
+			http.Redirect(w, r, "/?oauth_error="+urlQueryEscape("Не удалось создать сессию входа"), http.StatusFound)
+			return
 		}
 	} else if a.cfg.InviteCode != "" {
 		entry.ticket = a.signTicket(oauthTicket{
@@ -388,8 +425,15 @@ func (a *server) oauthWebCallback(w http.ResponseWriter, r *http.Request) {
 			Expires: time.Now().Add(ticketTTL).UnixMilli(),
 		})
 	} else {
-		if user, err := a.createOAuthUser(provider, profile); err == nil {
-			entry.token, _ = a.openSession(user, r)
+		user, err := a.createOAuthUser(provider, profile)
+		if err != nil {
+			http.Redirect(w, r, "/?oauth_error="+urlQueryEscape("Не удалось создать профиль через сервис"), http.StatusFound)
+			return
+		}
+		entry.token, err = a.openSession(user, r)
+		if err != nil {
+			http.Redirect(w, r, "/?oauth_error="+urlQueryEscape("Не удалось создать сессию входа"), http.StatusFound)
+			return
 		}
 	}
 	oauthState.mu.Lock()
@@ -463,5 +507,3 @@ func (a *server) unlinkIdentity(w http.ResponseWriter, r *http.Request) {
 	}
 	a.respondSelf(w, user.ID)
 }
-
-var _ = errors.New

@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+var ErrIdentityTaken = errors.New("identity already belongs to another user")
+
 type User struct {
 	ID              int64
 	Username        string
@@ -144,6 +146,31 @@ func (s *Store) CreateUser(username, passwordHash, displayName, avatarColor stri
 		return nil, err
 	}
 	return s.UserByID(id)
+}
+
+// CreateUserWithIdentity creates an OAuth profile and its identity as one operation.
+func (s *Store) CreateUserWithIdentity(username, displayName, avatarColor, provider, providerUserID, email string) (*User, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec(`INSERT INTO users (username, password_hash, display_name, avatar_color, created_at) VALUES (?, '', ?, ?, ?)`,
+		username, displayName, avatarColor, time.Now().UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	userID, err := result.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	if err := addIdentityTx(tx, provider, providerUserID, userID, email); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.UserByID(userID)
 }
 
 func (s *Store) UserByID(id int64) (*User, error) {
@@ -520,16 +547,29 @@ func (s *Store) AddIdentity(provider, providerUserID string, userID int64, email
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM identities WHERE user_id = ? AND provider = ?`, userID, provider); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`
-		INSERT INTO identities (provider, provider_user_id, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT (provider, provider_user_id) DO UPDATE SET user_id = excluded.user_id, email = excluded.email`,
-		provider, providerUserID, userID, email, time.Now().UnixMilli()); err != nil {
+	if err := addIdentityTx(tx, provider, providerUserID, userID, email); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func addIdentityTx(tx *sql.Tx, provider, providerUserID string, userID int64, email string) error {
+	var currentUserID int64
+	err := tx.QueryRow(`SELECT user_id FROM identities WHERE provider = ? AND provider_user_id = ?`, provider, providerUserID).Scan(&currentUserID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil && currentUserID != userID {
+		return ErrIdentityTaken
+	}
+	if _, err := tx.Exec(`DELETE FROM identities WHERE user_id = ? AND provider = ? AND provider_user_id <> ?`, userID, provider, providerUserID); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO identities (provider, provider_user_id, user_id, email, created_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (provider, provider_user_id) DO UPDATE SET email = excluded.email
+		WHERE identities.user_id = excluded.user_id`, provider, providerUserID, userID, email, time.Now().UnixMilli())
+	return err
 }
 
 func (s *Store) FindIdentity(provider, providerUserID string) (int64, string, bool, error) {
