@@ -480,6 +480,7 @@
 - Reviewed Go API CORS and WebSocket origin checks. Mobile CORS reflects only the three exact Capacitor localhost origins and rejects foreign origins at the browser policy layer; API auth remains bearer-based rather than ambient cookies. WebSocket accepts opaque/missing origins needed by native Electron but validates browser origins against the request host/scheme. Tickets are short-lived, single-use, and session-bound; JWT query parameters are rejected.
 - API responses set `nosniff`, frame denial and `no-referrer`; media responses additionally disable content execution. HSTS is intentionally supplied by the TLS reverse proxy, and tests assert the Go app does not emit a conflicting policy.
 - No new reproducible defect found in this slice. Evidence is source plus existing regression tests; production proxy headers and live Electron/API CORS behavior were not changed or runtime-verified here.
+- Latest local checks: desktop client `npm test` 162/162; `npm audit --audit-level=low` 0 vulnerabilities; Go `go test ./...`, `go vet ./...`, and `git diff --check` pass.
 
 ### Link-preview test override on the Go server — 2026-11-19
 
