@@ -20,14 +20,30 @@
 
     const box = document.createElement('span');
     box.className = 'number-field';
-    box.innerHTML =
-      '<button type="button" data-step="-1" aria-label="Меньше">−</button>' +
-      '<input type="number" inputmode="numeric" aria-label="Значение">' +
-      (unit ? `<span class="unit">${unit}</span>` : '') +
-      '<button type="button" data-step="1" aria-label="Больше">+</button>';
+    const decrement = document.createElement('button');
+    decrement.type = 'button';
+    decrement.dataset.step = '-1';
+    decrement.setAttribute('aria-label', 'Меньше');
+    decrement.textContent = '−';
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.inputMode = 'numeric';
+    input.setAttribute('aria-label', 'Значение');
+    const increment = document.createElement('button');
+    increment.type = 'button';
+    increment.dataset.step = '1';
+    increment.setAttribute('aria-label', 'Больше');
+    increment.textContent = '+';
+    box.append(decrement, input);
+    if (unit) {
+      const unitLabel = document.createElement('span');
+      unitLabel.className = 'unit';
+      unitLabel.textContent = unit;
+      box.append(unitLabel);
+    }
+    box.append(increment);
     label.append(box);
 
-    const input = box.querySelector('input');
     const min = Number(range.min || 0);
     const max = Number(range.max || 100);
     const step = Number(range.step || 1);
@@ -76,9 +92,17 @@
     // Сохраняем id и классы заголовка: на них ссылается остальной код
     if (heading.id) button.id = heading.id;
     if (heading.className) button.className += ' ' + heading.className;
-    button.innerHTML =
-      `<span class="collapse-title">${heading.textContent.trim()}</span>` +
-      '<svg class="collapse-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+    const title = document.createElement('span');
+    title.className = 'collapse-title';
+    title.textContent = heading.textContent.trim();
+    const chevron = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    chevron.setAttribute('class', 'collapse-chev');
+    chevron.setAttribute('viewBox', '0 0 24 24');
+    chevron.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M6 9l6 6 6-6');
+    chevron.append(path);
+    button.append(title, chevron);
     heading.replaceWith(button);
     block.append(body);
 

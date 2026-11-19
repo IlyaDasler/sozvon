@@ -449,3 +449,10 @@
 - Found that the hub settings endpoint accepted names longer than the 40-character creation/UI limit and wrote privacy, reaction visibility, color, and name in separate statements. A later database error could leave only part of one settings form applied. The create and patch endpoints also accepted arbitrary color strings even though the client treats the value as a CSS color.
 - Hub patch now validates name length and six-digit hex colors before any writes; hub creation uses the same color validation. The selected settings are updated in one SQL statement. Added API coverage proving invalid combined patches leave the original hub untouched and store coverage for all-field/idempotent updates.
 - Verification: Go `go test ./...`, `go vet ./...`, and `git diff --check` pass. No production data or release was changed.
+
+### Renderer HTML sink hardening — 2026-11-19
+
+- Reviewed renderer `innerHTML`/`insertAdjacentHTML` uses and traced interpolated values. Most are fixed SVG/UI templates, while message/member/channel content is assigned through `textContent` or escaped in the moderation renderer.
+- Two unnecessary interpolations in `glass-controls.js` were avoidable: unit text and collapsible section headings were inserted into HTML strings. Replaced these with DOM node construction and `textContent`, preserving the control structure while preventing text from being parsed as markup.
+- Security boundary spot-check: primary window disables Node integration, enables context isolation and sandboxing; application IPC handlers are wrapped to accept only the trusted top-level local renderer; external navigation is denied in-app and constrained to HTTP(S)/mailto; OS permissions are allowlisted and restricted to trusted main-frame renderer requests. PiP IPC has separate sender checks.
+- Electron packaged runtime testing is still inconclusive on this host because isolated profile writes fail with `EPERM`; this source review does not substitute for runtime verification.
