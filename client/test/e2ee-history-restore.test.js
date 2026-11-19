@@ -82,6 +82,21 @@ test('restored identity decrypts an account-wrapped v4 room message on a clean w
   assert.deepEqual(JSON.parse(new TextDecoder().decode(decoded)), plain);
 });
 
+test('identity worker rejects hostile key-backup KDF parameters before deriving a key', async (t) => {
+  const { worker, call } = identityWorker();
+  t.after(() => worker.terminate());
+  const common = { iv: Buffer.alloc(12).toString('base64'), ct: Buffer.alloc(16).toString('base64') };
+
+  await assert.rejects(
+    call('unwrap', { context: {}, backup: { ...common, salt: `argon2id$m=999999999,t=3,p=1$${Buffer.alloc(16).toString('base64')}` }, password: 'x', userId: 1 }),
+    /параметры резервной копии ключа/i
+  );
+  await assert.rejects(
+    call('unwrap', { context: {}, backup: { ...common, salt: Buffer.alloc(16).toString('base64'), iterations: 2_000_001 }, password: 'x', userId: 1 }),
+    /число итераций резервной копии ключа/i
+  );
+});
+
 test('identity worker serializes concurrent DH-ratchet operations in request order', async (t) => {
   const sender = identityWorker();
   const receiver = identityWorker();

@@ -540,3 +540,9 @@
 - Found that Telegram password reset changed the password, revoked each ordinary session, and deleted the verified reset request in separate best-effort writes. Admin sessions were not revoked. The email reset path also ignored storage errors while marking a TOTP step used.
 - Telegram reset now atomically consumes the verified one-time request, records password history, changes the password, and revokes ordinary plus admin sessions. Email reset with TOTP commits step consumption and reset together; replay is rejected and storage failures fail closed. Both paths close active user WebSockets after commit.
 - Added API and store regressions for session revocation, one-time request consumption, TOTP replay, and rollback when admin-session revocation fails. Verification: Go `go test ./...`, `go vet ./...`, `go build ./...`, and `git diff --check` pass.
+
+### Key-backup KDF input validation — 2026-11-19
+
+- Found that desktop key restore trusted Argon2id memory/iteration/parallelism values embedded in a server-provided salt string and passed them directly to the worker. The legacy PBKDF2 path likewise accepted an unbounded iteration count. A malformed or poisoned backup could make restore consume excessive resources.
+- Restore now accepts only the exact Argon2id profile emitted by the writer, bounds legacy PBKDF2 iterations to the server's supported range, and validates Base64, salt/IV sizes, and ciphertext size before running crypto.
+- Added a worker-level regression proving oversized Argon2 and PBKDF2 parameters fail before derivation. Client `npm test` passes 163/163. No release or installer was built.

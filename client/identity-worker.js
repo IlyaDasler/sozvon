@@ -14,6 +14,7 @@ const ECDH = { name: 'ECDH', namedCurve: 'P-256' };
 const AAD = (userId) => enc.encode(`sozvon-key-backup-v1|${userId}`);
 const ITERATIONS = 600_000;
 const ARGON2 = { memorySize: 65536, iterations: 3, parallelism: 1 };
+const MAX_BACKUP_CT = 16 * 1024;
 
 const b64 = (buf) => Buffer.from(buf).toString('base64');
 const fromB64 = (value) => Uint8Array.from(Buffer.from(String(value), 'base64'));
@@ -89,6 +90,29 @@ async function passwordKey(password, salt, iterations) {
   );
 }
 
+function decodeBackupBase64(value, name, { minBytes, maxBytes = minBytes } = {}) {
+  if (typeof value !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
+    throw new Error(`Некорректная резервная копия: ${name}`);
+  }
+  const decoded = Buffer.from(value, 'base64');
+  if (decoded.length < minBytes || decoded.length > maxBytes || decoded.toString('base64') !== value) {
+    throw new Error(`Некорректная резервная копия: ${name}`);
+  }
+  return new Uint8Array(decoded);
+}
+
+function backupKdfParameters(marker) {
+  const memorySize = Number(marker[1]);
+  const iterations = Number(marker[2]);
+  const parallelism = Number(marker[3]);
+  // The backup writer emits one fixed Argon2id profile. Do not let an
+  // untrusted server blob request arbitrary memory or CPU from the worker.
+  if (memorySize !== ARGON2.memorySize || iterations !== ARGON2.iterations || parallelism !== ARGON2.parallelism) {
+    throw new Error('Неподдерживаемые параметры резервной копии ключа');
+  }
+  return { memorySize, iterations, parallelism };
+}
+
 async function wrapBackup(context, password, userId) {
   const value = ensure(context);
   const salt = random(16);
@@ -111,21 +135,30 @@ async function wrapBackup(context, password, userId) {
 }
 
 async function unwrapBackup(context, backup, password, userId) {
+  if (!backup || typeof backup !== 'object') throw new Error('Некорректная резервная копия ключа');
+  const iv = decodeBackupBase64(backup.iv, 'iv', { minBytes: 12 });
+  const ct = decodeBackupBase64(backup.ct, 'ct', { minBytes: 16, maxBytes: MAX_BACKUP_CT });
   let key;
-  const marker = /^argon2id\$m=(\d+),t=(\d+),p=(\d+)\$(.+)$/.exec(String(backup?.salt || ''));
+  const marker = /^argon2id\$m=(\d+),t=(\d+),p=(\d+)\$([A-Za-z0-9+/]+={0,2})$/.exec(String(backup.salt || ''));
   if (marker) {
+    const params = backupKdfParameters(marker);
+    const salt = decodeBackupBase64(marker[4], 'salt', { minBytes: 16, maxBytes: 16 });
     const derived = await argon2id({
-      password: String(password).normalize('NFKC'), salt: fromB64(marker[4]),
-      memorySize: Number(marker[1]), iterations: Number(marker[2]), parallelism: Number(marker[3]),
+      password: String(password).normalize('NFKC'), salt, ...params,
       hashLength: 32, outputType: 'binary',
     });
     key = await subtle.importKey('raw', derived, 'AES-GCM', false, ['decrypt']);
   } else {
-    key = await passwordKey(password, fromB64(backup.salt), Number(backup?.iterations) || ITERATIONS);
+    const iterations = Number(backup.iterations) || ITERATIONS;
+    if (!Number.isSafeInteger(iterations) || iterations < 100_000 || iterations > 2_000_000) {
+      throw new Error('Неподдерживаемое число итераций резервной копии ключа');
+    }
+    const salt = decodeBackupBase64(backup.salt, 'salt', { minBytes: 16, maxBytes: 16 });
+    key = await passwordKey(password, salt, iterations);
   }
   const plain = await subtle.decrypt(
-    { name: 'AES-GCM', iv: fromB64(backup.iv), additionalData: AAD(userId) },
-    key, fromB64(backup.ct)
+    { name: 'AES-GCM', iv, additionalData: AAD(userId) },
+    key, ct
   );
   return store(context, JSON.parse(dec.decode(plain)));
 }
