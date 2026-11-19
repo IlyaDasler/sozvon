@@ -197,9 +197,10 @@ async function openNotifTarget(open, notification = null) {
   if (open?.reportDecision) {
     toast(notification?.body || notification?.title || 'Жалоба рассмотрена', 6500);
   } else if (open?.moderationReport != null) {
-    openSettings();
-    showSettingsTab('admin');
-    window.openModerationReport?.(Number(open.moderationReport));
+    await window.openModerationNotification?.(open.moderationReport, {
+      openSettings,
+      openReport: (reportId) => window.openModerationReport?.(reportId),
+    });
   } else if (open?.contact && state.contacts.has(open.contact)) selectContact(open.contact);
   else if (open?.room && state.rooms.has(open.room)) {
     selectRoom(open.room);

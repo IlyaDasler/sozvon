@@ -655,3 +655,9 @@
 - Ran `e2e-call`, `e2e-call-in-room`, and `e2e-group-call` against the disposable local Go API with Electron fake media devices. All three passed.
 - The personal call verified two-way audio, noise suppression toggle, camera start/stop, mute state, connection quality, and hangup propagation. The room case verified incoming call behavior while in a voice room, confirmation, leaving the room on acceptance, and call teardown. The group case verified three-way connection, shared E2EE verification code, audio in both directions, and that one participant leaving does not end the remaining call.
 - Electron printed the known synchronous `safeStorage` deprecation warnings; no uncaught error or EPIPE dialog appeared during these runs. No source product changes, release, installer, or production data changes were made. SFU/TURN relay and screen-share call paths still need separate runtime coverage.
+
+### Moderation notification navigation race — 2026-11-19
+
+- Source trace found that clicking a new-report notification opened Settings and started the default Users tab request, then started the Reports request without waiting for Settings. A slower Users response could overwrite the report list after the target row was opened/highlighted.
+- Settings navigation now has an explicit option to suppress the default admin-tab load. The notification route waits until the Settings surface is ready, suppresses that competing Users request, then awaits opening the report. Added regression coverage for async ordering and malformed report IDs.
+- Verification: client tests 182/182, lint, JS syntax checks and `git diff --check` pass. A full moderator-account Electron E2E was not run; the Windows app-inventory helper is timing out. No installer, version bump, deployment, or release was made.

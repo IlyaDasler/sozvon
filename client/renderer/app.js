@@ -2992,7 +2992,7 @@ const SETTINGS_TABS = {
   admin: 'Администрирование',
 };
 
-function showSettingsTab(tab) {
+function showSettingsTab(tab, { loadAdmin = true } = {}) {
   const current = SETTINGS_TABS[tab] ? tab : 'profile';
   $('set-title').textContent = SETTINGS_TABS[current];
   for (const b of document.querySelectorAll('#set-nav [data-tab]')) b.classList.toggle('active', b.dataset.tab === current);
@@ -3011,14 +3011,14 @@ function showSettingsTab(tab) {
     renderDevices();
     renderTwoFactor();
   }
-  if (current === 'admin') window.openAdminTab?.();
+  if (current === 'admin' && loadAdmin) window.openAdminTab?.();
 }
 
 for (const b of document.querySelectorAll('#set-nav [data-tab]')) b.onclick = () => showSettingsTab(b.dataset.tab);
 
 /** tab — раздел, который открыть (по кнопке настроек приходит событие щелчка — тогда «Профиль») */
-async function openSettings(tab) {
-  showSettingsTab(typeof tab === 'string' ? tab : 'profile');
+async function openSettings(tab, options) {
+  showSettingsTab(typeof tab === 'string' ? tab : 'profile', options);
   // Компоненты стекла перерисовываем после того, как вкладка показана
   setTimeout(() => {
     window.initGlassControls?.();
