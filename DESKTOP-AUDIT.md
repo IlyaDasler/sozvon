@@ -425,3 +425,9 @@
 
 - Read-only inspection of installed Sozvon 3.8.7 at 3440×1040: app remained connected and showed 10 friends. Notifications and Account settings opened and closed; no settings were changed. The phone login method displayed “linked through Telegram”, and device rows identified Windows, macOS, and Android correctly. Returned the app to Friends.
 - This validates only the installed build at this size and current theme; other themes/window sizes and the unreleased `main` source remain unverified.
+
+### Desktop dependency and backend recheck — 2026-11-19
+
+- Current client lockfile: `npm audit --audit-level=low` reports zero advisories.
+- Current Go backend: `go test ./...` and `go vet ./...` pass.
+- `govulncheck` is not installed or available on PATH in this environment, so no fresh Go vulnerability database scan was completed in this slice. No tool was installed and no dependency files changed.
