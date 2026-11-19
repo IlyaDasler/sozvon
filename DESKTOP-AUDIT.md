@@ -371,3 +371,9 @@
 - Audit insertion now verifies the expected previous hash inside its write transaction and rejects stale heads. The caller rereads/recomputes and retries concurrent-head conflicts; other storage failures are logged explicitly. Added a regression proving stale writes cannot fork the chain and valid writes remain ordered.
 - Desktop Go `go test ./...`, `go vet ./...`, and `git diff --check` pass. This protects future writes; it does not inspect or repair any existing production audit history.
 - Related access-control check: the ban-request handler previously treated a failed lookup of the target's moderator role as “not an admin” and could create a ban approval. It now returns an internal error on storage failure; the handler regression drops the role table in a disposable database and confirms no approval is created.
+
+### Empty-history cache reconciliation — 2026-11-19
+
+- Found that a successful latest-history fetch returning zero messages preserved the full in-memory conversation cache. After the last message was deleted on another device, reconnecting could therefore keep displaying a message that no longer exists on the server.
+- Latest-page reconciliation now treats an empty page as authoritative and removes stale cached entries, while preserving realtime messages that arrived during the in-flight fetch. The logic is isolated in a pure helper and covered for empty history, the realtime race, and a short authoritative page.
+- Client `npm test` passes 154/154. This is a source-level fix; packaged Electron runtime verification remains unavailable on this host as documented above.

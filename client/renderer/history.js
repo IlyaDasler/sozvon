@@ -38,25 +38,12 @@ async function decryptPageAfterIdentityReady(page, conv) {
   if (locked.length) await decryptMessages(locked, conv);
 }
 
-/**
- * Что держать в памяти, когда пришла последняя страница: сервер прав во всём, что она покрывает (правки и удаления),
- * новее неё — то, что успело прийти, пока она грузилась. Старое остаётся, только если стыкуется со страницей:
- * за обрыв могло накопиться больше страницы, и тогда между ними дыра.
- */
-function mergeLatest(known, page) {
-  if (!page.length) return { list: [...known], older: false };
-  const first = page[0].id;
-  const last = page.at(-1).id;
-  const joins = page.length < HISTORY_PAGE || known.some((m) => m.id >= first);
-  const older = joins && page.length === HISTORY_PAGE ? known.filter((m) => m.id < first) : [];
-  return { list: [...older, ...page, ...known.filter((m) => m.id > last)], older: older.length > 0 };
-}
-
 /** Последняя страница: при открытии чата и после обрыва связи */
 async function loadHistory(h) {
   try {
+    const knownBeforeFetch = [...(h.map.get(h.key) || [])];
     const page = await fetchPage(h);
-    const { list, older } = mergeLatest(h.map.get(h.key) || [], page);
+    const { list, older } = mergeLatestHistory(h.map.get(h.key) || [], page, knownBeforeFetch);
     h.map.set(h.key, list);
     await decryptPageAfterIdentityReady(list, h.conv);
     if (page.length < HISTORY_PAGE) state.historyEnd.add(h.conv);
