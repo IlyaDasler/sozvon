@@ -25,8 +25,10 @@ if (IS_BETA) {
     app.setPath('userData', path.join(app.getPath('appData'), 'Sozvon Beta'));
   } catch {}
 }
-const earlyLogPath = path.join(app.getPath('userData'), 'main.log');
-const reportEarlyMainError = (context, error) => writeMainError(earlyLogPath, context, error);
+// userData may be changed below for beta or --profile launches. Resolve it
+// when logging so early EPIPE diagnostics stay inside the active profile.
+const reportEarlyMainError = (context, error) =>
+  writeMainError(path.join(app.getPath('userData'), 'main.log'), context, error);
 guardConsoleMethods(console, undefined, (error, method) => reportEarlyMainError(`console.${method} EPIPE`, error));
 const { autoUpdater } = require('electron-updater');
 const { findTelegramDesktop, webTelegramUrl } = require('./telegram-open');
