@@ -643,3 +643,9 @@
 - Expanded the disposable Electron E2E from same-session messaging to a genuinely clean second profile with a different device key. It now creates DM and room history before that device publishes its prekey, restores the account identity from the password-protected server backup, verifies signed prekeys, checks the room v4 account-level key copy, reads both histories, and replies from the restored device.
 - Runtime result: `e2e-multidevice` passes against a fresh loopback Go API/database. During setup, a test-key environment mistake was found: the `.pub` file already contains base64 DER, so base64-encoding its file bytes a second time made prekey signatures fail validation and silently selected the legacy E2EE message envelope. Correcting the E2E environment to use the public key text enabled the intended signed v3/v4 path; production key verification was not changed.
 - Full client tests pass 180/180; lint and E2E JavaScript syntax check pass. Synchronous Electron safeStorage API deprecation warnings still appear in the test runtime. No installer, release, production data or production server was changed.
+
+### Legacy room-key backfill runtime — 2026-11-19
+
+- Extended the clean-device E2E to simulate a legacy v4 room message without an account-level sealed key copy. The test confirms the stored envelope initially lacks `accountCopies`, an existing device decrypts the message and backfills its account copy, and a clean second-device profile restores the account identity and decrypts the old room history.
+- The new device then replies and the first device receives the reply. `e2e-multidevice` passes end to end against the disposable local Go API/database. No product-code change was required; the harness delays backfill through its API request boundary to observe both states.
+- No installer, version bump, deployment, production data, or release was changed. Synchronous Electron `safeStorage` deprecation warnings remain non-fatal.
