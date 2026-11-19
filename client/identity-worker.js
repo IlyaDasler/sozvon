@@ -26,10 +26,22 @@ const contextOf = (context) => ({ server: String(context?.server || ''), userId:
 
 async function importIdentity(identity) {
   if (!identity?.publicKey || !identity?.privateJwk) throw new Error('Некорректный ключ');
-  return {
-    identity: { publicKey: String(identity.publicKey), privateJwk: identity.privateJwk },
-    privateKey: await subtle.importKey('jwk', identity.privateJwk, ECDH, false, ['deriveBits']),
+  const jwk = identity.privateJwk;
+  if (jwk.kty !== 'EC' || jwk.crv !== 'P-256' || typeof jwk.x !== 'string' || typeof jwk.y !== 'string') throw new Error('Некорректный ключ');
+  const decodeCoordinate = (value) => {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(value)) throw new Error('Некорректный ключ');
+    const encoded = value.replace(/-/g, '+').replace(/_/g, '/') + '=';
+    const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
+    if (bytes.length !== 32) throw new Error('Некорректный ключ');
+    return bytes;
   };
+  const expectedPublic = new Uint8Array(65);
+  expectedPublic[0] = 4;
+  expectedPublic.set(decodeCoordinate(jwk.x), 1);
+  expectedPublic.set(decodeCoordinate(jwk.y), 33);
+  const publicKey = b64(expectedPublic);
+  if (String(identity.publicKey) !== publicKey) throw new Error('Открытый и закрытый ключи не совпадают');
+  return { identity: { ...identity, publicKey }, privateKey: await subtle.importKey('jwk', jwk, ECDH, false, ['deriveBits']) };
 }
 
 async function store(context, identity) {
@@ -288,11 +300,19 @@ async function exportAll() {
 }
 
 async function replaceAll(entries) {
+  if (!Array.isArray(entries) || entries.length > 10_000) throw new Error('Некорректный список ключей устройства');
   const restored = new Map();
-  for (const entry of entries || []) {
+  for (const entry of entries) {
+    const context = entry?.context;
+    const userId = Number(context?.userId);
+    if (!entry || !context || typeof context.server !== 'string' || !context.server || context.server.length > 2048 || !Number.isSafeInteger(userId) || userId < 1) {
+      throw new Error('Некорректный контекст ключа устройства');
+    }
     const opened = await importIdentity(entry.identity);
     if (!opened.identity.cacheKey) opened.identity.cacheKey = b64(random(32));
-    restored.set(contextKey(entry.context), { ...opened, context: contextOf(entry.context) });
+    const key = contextKey(context);
+    if (restored.has(key)) throw new Error('Повторяющийся контекст ключа устройства');
+    restored.set(key, { ...opened, context: { server: context.server, userId } });
   }
   vaults.clear();
   for (const [key, value] of restored) vaults.set(key, value);
@@ -305,10 +325,7 @@ async function handleMessage(event) {
   try {
     let result;
     if (op === 'init') {
-      for (const entry of message.entries || []) {
-        try { await store(entry.context, entry.identity); } catch {}
-      }
-      result = true;
+      result = await replaceAll(message.entries || []);
     } else if (op === 'load') result = vaults.get(contextKey(message.context))?.identity.publicKey ? { publicKey: vaults.get(contextKey(message.context)).identity.publicKey } : null;
     else if (op === 'import') result = await store(message.context, message.identity);
     else if (op === 'generate') result = await generate(message.context);

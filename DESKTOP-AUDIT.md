@@ -559,3 +559,9 @@
 - Found that startup deserialized the encrypted ratchet snapshot without file-size, entry-count, or per-state validation. A corrupted local snapshot could allocate excessive memory, import mismatched public/private keys, or restore an oversized skipped-key map that permanently rejects decryptions.
 - Added pre-read limits for identity and ratchet state files, bounds on ratchet count and aggregate skipped keys, and validation of P-256 key-pair consistency, chain/key lengths, counters, and skipped-key indices before import. The whole snapshot is still imported transactionally into the worker map: invalid input does not partially replace the active states.
 - Added regressions for malformed persisted ratchet snapshots and atomic preservation of existing worker state. Client tests pass 166/166; `npm audit` reports zero vulnerabilities; lint, JS syntax, and `git diff --check` pass. No release or installer was built.
+
+### E2EE identity snapshot import — 2026-11-19
+
+- Found that worker startup silently caught and ignored errors per identity record. A damaged entry could be treated as an absent local key, while valid records before it were already imported; this hid corruption and left partially restored state.
+- Identity imports now validate P-256 public/private key consistency and account context, build the complete replacement map first, then swap it atomically. Invalid snapshots fail explicitly and do not import a valid prefix or replace the active map.
+- Added a worker regression for a valid identity followed by a mismatched-key identity. Full client suite passes 167/167, lint passes, and `npm audit --audit-level=low` reports zero vulnerabilities. JS syntax and `git diff --check` pass. No release or installer was built.

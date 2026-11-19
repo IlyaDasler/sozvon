@@ -112,6 +112,24 @@ test('identity worker keeps current ratchets when a persisted snapshot is malfor
   assert.deepEqual(await call('ratchet-export'), before);
 });
 
+test('identity worker rejects a malformed identity snapshot without importing its valid prefix', async (t) => {
+  const source = identityWorker();
+  const destination = identityWorker();
+  t.after(async () => Promise.all([source.worker.terminate(), destination.worker.terminate()]));
+  const context = { server: 'https://audit.invalid', userId: 42 };
+  await source.call('generate', { context });
+  const [validEntry] = await source.call('exportAll');
+  const malformedEntry = structuredClone(validEntry);
+  malformedEntry.context = { ...context, userId: 43 };
+  malformedEntry.identity.publicKey = Buffer.alloc(65, 7).toString('base64');
+
+  await assert.rejects(
+    destination.call('init', { entries: [validEntry, malformedEntry] }),
+    /ключи не совпадают/i
+  );
+  assert.deepEqual(await destination.call('exportAll'), []);
+});
+
 test('identity worker serializes concurrent DH-ratchet operations in request order', async (t) => {
   const sender = identityWorker();
   const receiver = identityWorker();
