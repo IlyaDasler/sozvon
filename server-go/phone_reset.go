@@ -132,14 +132,18 @@ func (a *server) passwordPhoneReset(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	if err := a.store.UpdatePassword(user.ID, hash); err != nil {
-		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+	err = a.store.CompletePhonePasswordReset(user.ID, signup.ID, tokenHash(body.Secret), hash, time.Now().Unix())
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrPhoneSignupUsed), errors.Is(err, store.ErrPhoneSignupNotFound):
+			fail(http.StatusNotFound, "Заявка уже использована или недоступна").write(w)
+		case errors.Is(err, store.ErrPhoneSignupPending), errors.Is(err, store.ErrPhoneSignupExpired):
+			fail(http.StatusBadRequest, "Подтверждение не завершено или срок истёк").write(w)
+		default:
+			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		}
 		return
 	}
-	list, _ := a.store.SessionsOf(user.ID)
-	for _, session := range list {
-		_ = a.store.DeleteSession(session.ID)
-	}
-	_ = a.store.DeletePhoneSignup(signup.ID, tokenHash(body.Secret))
+	a.hub.CloseUserSessions(user.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

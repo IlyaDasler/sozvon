@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -32,6 +33,12 @@ func TestPasswordResetByTelegram(t *testing.T) {
 	if err := st.SetUserPhone(user.ID, app.phoneDigest("+79990002233"), ""); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.CreateSession("phone-reset-session", user.ID, "test device"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateAdminSession("phone-reset-admin-session", user.ID, time.Now().Add(time.Hour).UnixMilli(), "", ""); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().Unix()
 	signup := store.PhoneSignup{
 		ID: "reset-api", PhoneHMAC: app.phoneDigest("+79990002233"), UserID: user.ID, Purpose: "reset",
@@ -53,6 +60,15 @@ func TestPasswordResetByTelegram(t *testing.T) {
 	app.passwordPhoneReset(rec, httptest.NewRequest(http.MethodPost, "/api/password/phone/reset", bytes.NewReader(body)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("reset: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := st.PhoneSignupByID(signup.ID); !errors.Is(err, store.ErrPhoneSignupNotFound) {
+		t.Fatalf("reset request was not consumed: %v", err)
+	}
+	if sessions, err := st.SessionsOf(user.ID); err != nil || len(sessions) != 0 {
+		t.Fatalf("password reset left active sessions: %+v err=%v", sessions, err)
+	}
+	if _, err := st.AdminSessionByToken("phone-reset-admin-session"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("password reset left admin session: %v", err)
 	}
 	loginBody, _ := json.Marshal(map[string]any{"username": "resetphone", "password": "new-pass-2"})
 	loginRec := httptest.NewRecorder()

@@ -265,21 +265,25 @@ func (a *server) passwordReset(w http.ResponseWriter, r *http.Request) {
 	if !a.verifyEmailCode(w, "reset", email, body.Code) {
 		return
 	}
-	if user.TotpSecret != "" {
-		if used, err := a.store.UseTotpStep(user.ID, totpStepValue); err == nil && !used {
-			fail(http.StatusUnauthorized, "Код уже использован").write(w)
-			return
-		}
-	}
 	hash, err := auth.HashPassword(body.Password)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	if err := a.store.ResetPasswordAndRevokeSessions(user.ID, hash); err != nil {
+	if user.TotpSecret != "" {
+		err = a.store.ResetPasswordAndRevokeSessionsWithTotpStep(user.ID, hash, totpStepValue)
+	} else {
+		err = a.store.ResetPasswordAndRevokeSessions(user.ID, hash)
+	}
+	if errors.Is(err, store.ErrTotpStepAlreadyUsed) {
+		fail(http.StatusUnauthorized, "Код уже использован").write(w)
+		return
+	}
+	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
+	a.hub.CloseUserSessions(user.ID)
 	_ = a.store.AddSecurityEvent(user.ID, "password.reset", "", clientIP(r))
 	if user.TotpSecret != "" {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "needLogin": true})

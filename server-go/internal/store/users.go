@@ -9,6 +9,7 @@ import (
 )
 
 var ErrIdentityTaken = errors.New("identity already belongs to another user")
+var ErrTotpStepAlreadyUsed = errors.New("totp step already used")
 
 type User struct {
 	ID              int64
@@ -473,6 +474,30 @@ func (s *Store) ResetPasswordAndRevokeSessions(userID int64, hash string) error 
 	return s.updatePasswordAndRevokeSessions(userID, hash, true)
 }
 
+// ResetPasswordAndRevokeSessionsWithTotpStep atomically consumes TOTP and revokes all sessions.
+func (s *Store) ResetPasswordAndRevokeSessionsWithTotpStep(userID int64, hash string, step int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := updatePasswordAndRevokeSessionsTx(tx, userID, hash, true); err != nil {
+		return err
+	}
+	result, err := tx.Exec(`UPDATE users SET totp_last_step = ? WHERE id = ? AND totp_secret IS NOT NULL AND totp_last_step < ?`, step, userID, step)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed != 1 {
+		return ErrTotpStepAlreadyUsed
+	}
+	return tx.Commit()
+}
+
 // ChangePasswordAndRevokeOtherSessions keeps the authenticated device alive,
 // while making the password change and revoking every other session atomic.
 func (s *Store) ChangePasswordAndRevokeOtherSessions(userID int64, currentSessionID, hash string) error {
@@ -517,6 +542,13 @@ func (s *Store) updatePasswordAndRevokeSessions(userID int64, hash string, revok
 		return err
 	}
 	defer tx.Rollback()
+	if err := updatePasswordAndRevokeSessionsTx(tx, userID, hash, revoke); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func updatePasswordAndRevokeSessionsTx(tx *sql.Tx, userID int64, hash string, revoke bool) error {
 	var previous string
 	if err := tx.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&previous); err != nil {
 		return err
@@ -529,15 +561,24 @@ func (s *Store) updatePasswordAndRevokeSessions(userID int64, hash string, revok
 			return err
 		}
 	}
-	if _, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, hash, userID); err != nil {
+	result, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, hash, userID)
+	if err != nil {
 		return err
+	}
+	if changed, err := result.RowsAffected(); err != nil {
+		return err
+	} else if changed != 1 {
+		return ErrNotFound
 	}
 	if revoke {
 		if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`DELETE FROM admin_sessions WHERE user_id = ?`, userID); err != nil {
+			return err
+		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // AddIdentity — привязать аккаунт сервиса; у профиля один аккаунт на сервис.

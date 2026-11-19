@@ -2,6 +2,7 @@ package store
 
 import (
 	"testing"
+	"time"
 )
 
 func newStore(t *testing.T) *Store {
@@ -353,6 +354,9 @@ func TestResetPasswordAndRevokeSessionsIsAtomic(t *testing.T) {
 	if err := st.CreateSession("reset-session", user.ID, "test device"); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.CreateAdminSession("reset-admin-session", user.ID, time.Now().Add(time.Hour).UnixMilli(), "", ""); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.ResetPasswordAndRevokeSessions(user.ID, "new-hash"); err != nil {
 		t.Fatal(err)
 	}
@@ -363,6 +367,81 @@ func TestResetPasswordAndRevokeSessionsIsAtomic(t *testing.T) {
 	sessions, err := st.SessionsOf(user.ID)
 	if err != nil || len(sessions) != 0 {
 		t.Fatalf("reset should revoke all sessions: sessions=%+v err=%v", sessions, err)
+	}
+	if _, err := st.AdminSessionByToken("reset-admin-session"); err != ErrNotFound {
+		t.Fatalf("password reset should revoke admin session too: %v", err)
+	}
+}
+
+func TestPasswordResetWithTotpStepIsAtomic(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("password-reset-totp-atomic", "old-hash", "Reset", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EnableTotp(user.ID, "totp-secret", "[]"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession("totp-reset-session", user.ID, "test device"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateAdminSession("totp-reset-admin-session", user.ID, time.Now().Add(time.Hour).UnixMilli(), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResetPasswordAndRevokeSessionsWithTotpStep(user.ID, "new-hash", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResetPasswordAndRevokeSessionsWithTotpStep(user.ID, "replayed-hash", 1); err != ErrTotpStepAlreadyUsed {
+		t.Fatalf("replayed TOTP error = %v", err)
+	}
+	updated, err := st.UserByID(user.ID)
+	if err != nil || updated.PasswordHash != "new-hash" {
+		t.Fatalf("replayed step changed password: user=%+v err=%v", updated, err)
+	}
+}
+
+func TestPhonePasswordResetRollsBackOnSessionRevocationFailure(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("phone-reset-rollback", "old-hash", "Reset", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession("phone-reset-rollback-session", user.ID, "test device"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateAdminSession("phone-reset-rollback-admin", user.ID, time.Now().Add(time.Hour).UnixMilli(), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	signup := PhoneSignup{ID: "phone-reset-rollback-request", UserID: user.ID, Purpose: "reset", PollHash: "poll-hash", CreatedAt: now, ExpiresAt: now + 600}
+	if err := st.CreatePhoneSignup(signup); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BindPhoneSignupChat(signup.ID, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkPhoneSignupVerified(signup.ID, 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`CREATE TRIGGER reject_admin_session_revocation BEFORE DELETE ON admin_sessions
+		BEGIN SELECT RAISE(FAIL, 'simulated session revocation failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CompletePhonePasswordReset(user.ID, signup.ID, "poll-hash", "new-hash", now); err == nil {
+		t.Fatal("expected session revocation failure")
+	}
+	current, err := st.UserByID(user.ID)
+	if err != nil || current.PasswordHash != "old-hash" {
+		t.Fatalf("password changed despite failed reset transaction: user=%+v err=%v", current, err)
+	}
+	if sessions, err := st.SessionsOf(user.ID); err != nil || len(sessions) != 1 {
+		t.Fatalf("ordinary session changed after failed reset: sessions=%+v err=%v", sessions, err)
+	}
+	if _, err := st.AdminSessionByToken("phone-reset-rollback-admin"); err != nil {
+		t.Fatalf("admin session changed after failed reset: %v", err)
+	}
+	if pending, err := st.PhoneSignupByID(signup.ID); err != nil || pending.UsedAt != 0 {
+		t.Fatalf("phone reset request was consumed despite rollback: request=%+v err=%v", pending, err)
 	}
 }
 

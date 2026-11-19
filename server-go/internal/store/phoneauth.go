@@ -1,6 +1,7 @@
 package store
 
 import (
+	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"strings"
@@ -204,6 +205,52 @@ func (s *Store) DeletePhoneSignup(id, pollHash string) error {
 		return ErrPhoneSignupNotFound
 	}
 	return nil
+}
+
+// CompletePhonePasswordReset consumes Telegram verification and resets the password atomically.
+func (s *Store) CompletePhonePasswordReset(userID int64, id, pollHash, passwordHash string, now int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var purpose string
+	var signupUserID, expiresAt, verifiedAt, usedAt int64
+	var storedPollHash string
+	err = tx.QueryRow(`SELECT COALESCE(purpose, 'signup'), COALESCE(user_id, 0), expires_at,
+		COALESCE(verified_at, 0), COALESCE(used_at, 0), poll_hash FROM phone_signups WHERE id = ?`, id).
+		Scan(&purpose, &signupUserID, &expiresAt, &verifiedAt, &usedAt, &storedPollHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrPhoneSignupNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if subtle.ConstantTimeCompare([]byte(storedPollHash), []byte(pollHash)) != 1 || purpose != "reset" || signupUserID != userID {
+		return ErrPhoneSignupNotFound
+	}
+	if usedAt != 0 {
+		return ErrPhoneSignupUsed
+	}
+	if expiresAt <= now {
+		return ErrPhoneSignupExpired
+	}
+	if verifiedAt == 0 {
+		return ErrPhoneSignupPending
+	}
+	res, err := tx.Exec(`DELETE FROM phone_signups WHERE id = ? AND poll_hash = ? AND purpose = 'reset' AND user_id = ? AND used_at IS NULL AND verified_at IS NOT NULL AND expires_at > ?`, id, pollHash, userID, now)
+	if err != nil {
+		return err
+	}
+	if count, err := res.RowsAffected(); err != nil {
+		return err
+	} else if count != 1 {
+		return ErrPhoneSignupUsed
+	}
+	if err := updatePasswordAndRevokeSessionsTx(tx, userID, passwordHash, true); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) SetUserPhone(userID int64, phoneHMAC, pendingPasswordHash string) error {

@@ -534,3 +534,9 @@
 - Found OAuth paths that ignored identity lookup errors and could treat a database failure as a new user, plus callback paths that ignored session creation errors. Separately, `AddIdentity` could transfer an existing provider identity to another user under a concurrent link/signup race, and OAuth user creation was split across two writes.
 - OAuth lookup errors now fail closed, browser callbacks return a visible error when no session/profile can be created, and linked provider identities cannot be reassigned to another account. New OAuth user plus identity creation is transactional. The shared generated-username allocator now propagates database errors and stops after a bounded collision search instead of retrying indefinitely.
 - Added store regressions for identity ownership and rollback of a partial OAuth account. Verification: Go `go test ./...` passes. No production data or release was changed.
+
+### Password reset, TOTP replay, and session revocation — 2026-11-19
+
+- Found that Telegram password reset changed the password, revoked each ordinary session, and deleted the verified reset request in separate best-effort writes. Admin sessions were not revoked. The email reset path also ignored storage errors while marking a TOTP step used.
+- Telegram reset now atomically consumes the verified one-time request, records password history, changes the password, and revokes ordinary plus admin sessions. Email reset with TOTP commits step consumption and reset together; replay is rejected and storage failures fail closed. Both paths close active user WebSockets after commit.
+- Added API and store regressions for session revocation, one-time request consumption, TOTP replay, and rollback when admin-session revocation fails. Verification: Go `go test ./...`, `go vet ./...`, `go build ./...`, and `git diff --check` pass.
