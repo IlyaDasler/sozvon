@@ -581,3 +581,10 @@
 - Found that general link-preview HTML was bounded, but the YouTube oEmbed fallback used `response.json()` and could buffer an unbounded third-party response before parsing.
 - Added a bounded stream reader, capped oEmbed JSON at 64 KiB before parsing, and used the same exact-size reader for HTML (512 KiB). Added coverage that verifies oversized response cancellation and that normal oEmbed metadata still works.
 - Verification: client tests 168/168, focused link-preview tests 10/10, lint, JS syntax checks, `npm audit --audit-level=low` (0 vulnerabilities), and `git diff --check` pass. No release or installer was built.
+
+### E2EE key-history signature enforcement — 2026-11-19
+
+- Found that desktop treated missing entry hashes and signatures as acceptable in parts of key-history verification. When integrity verification failed, the old path could still return the untrusted entries to callers.
+- Added a strict validator for the server's newest-first page (up to 100 records). Every non-empty record must have a well-formed hash, previous-hash link, timestamp, and signature; the entry hash and signature are checked before the records can reach UI callers. Integrity failures now fail closed and show a warning. Empty legacy histories remain valid without a signature-verifier call.
+- Matched the validator's script load order directly before `e2ee.js` and added regressions for valid chains, missing/invalid signatures, broken links, changed hashes, missing verifier, and empty legacy history.
+- Verification: client tests 172/172, lint, JavaScript syntax checks, `npm audit --audit-level=low` (0 vulnerabilities), and `git diff --check` pass. The API caps the page at 100; if a local checkpoint is older than the returned page, the client conservatively refuses to show that history and asks the user to verify the key manually. No release or installer was built.

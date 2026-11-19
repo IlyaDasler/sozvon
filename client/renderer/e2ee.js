@@ -819,31 +819,23 @@ async function sha256Hex(text) {
 }
 
 async function verifyKeyHistory(userId, items) {
-  const ordered = [...items].reverse();
-  let prev = '';
-  let latest = '';
-  for (const item of ordered) {
-    if (!item?.entryHash) continue;
-    const at = Math.floor(new Date(item.changedAt).getTime() / 1000);
-    const expected = await sha256Hex(`${item.prevHash}|${Number(userId)}|${item.publicKey}|${at}`);
-    if (item.prevHash !== prev || item.entryHash !== expected) {
-      toast('История ключей не прошла проверку целостности — не доверяйте новому ключу без сверки кода.', 10000);
-      return items;
-    }
-    if (item.signature && window.desktop?.update?.verifyKeyHistory) {
-      const valid = await window.desktop.update.verifyKeyHistory(item.entryHash, item.signature);
-      if (!valid) {
-        toast('Подпись истории ключей неверна — не доверяйте новому ключу.', 10000);
-        return items;
-      }
-    }
-    prev = item.entryHash;
-    latest = item.entryHash;
+  const result = await validateKeyHistory(userId, items, {
+    hashEntry: (prevHash, id, publicKey, at) => sha256Hex(`${prevHash}|${id}|${publicKey}|${at}`),
+    verifySignature: window.desktop?.update?.verifyKeyHistory,
+  });
+  if (!result.valid) {
+    const detail = result.reason === 'invalid-signature' ? 'Подпись истории ключей неверна или отсутствует.' :
+      result.reason === 'signature-unavailable' ? 'Не удалось проверить подпись истории ключей.' :
+        'История ключей не прошла проверку целостности.';
+    toast(`${detail} Не доверяйте новому ключу без сверки кода.`, 10000);
+    return [];
   }
+  const { ordered, latest } = result;
   if (latest) {
     const cached = store.get(keyHistoryRootKey(userId), '');
     if (cached && !ordered.some((item) => item.entryHash === cached)) {
       toast('История ключей переписана сервером — сверьте ключ вручную.', 10000);
+      return [];
     }
     store.set(keyHistoryRootKey(userId), latest);
     const witnessed = await witnessedKeyHistory(latest);
