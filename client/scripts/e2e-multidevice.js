@@ -222,6 +222,26 @@ runTest(async () => {
       setupError: document.getElementById('e2ee-setup-error').textContent,
     })`);
     if (!JSON.parse(readyState).ready) throw new Error(`B2 не восстановил ключ на чистом профиле: ${readyState}`);
+
+    // Account presence aggregates activity across both live desktop devices.
+    const peerPresence = (status) =>
+      `Boolean(document.querySelector('#contact-list .contact[data-contact="${b.user.id}"] .status.s-${status}'))`;
+    await waitFor(winA, peerPresence('online'), 'оба устройства пользователя онлайн');
+    await js(winB1, `socket.send({ type: 'status:auto', idle: true }); true`);
+    await waitFor(winA, peerPresence('online'), 'первое устройство idle не скрывает активное второе');
+    await second.command(`socket.send({ type: 'status:auto', idle: true }); true`);
+    await waitFor(winA, peerPresence('idle'), 'статус idle после неактивности обоих устройств');
+    await js(winB1, `socket.send({ type: 'status:auto', idle: false }); true`);
+    await waitFor(winA, peerPresence('online'), 'возврат одного устройства снимает общий idle');
+    await js(winB1, `setMyStatus('dnd'); true`);
+    await waitFor(winA, peerPresence('dnd'), 'ручной DND виден другу');
+    await second.command(`socket.send({ type: 'status:auto', idle: true }); true`);
+    await waitFor(winA, peerPresence('dnd'), 'автособытие второго устройства не затирает DND');
+    await js(winB1, `setMyStatus('online'); socket.send({ type: 'status:auto', idle: false }); true`);
+    await second.command(`socket.send({ type: 'status:auto', idle: false }); true`);
+    await waitFor(winA, peerPresence('online'), 'возврат к общему статусу онлайн');
+    console.log('✔ статус агрегируется между двумя устройствами и сохраняет ручной DND');
+
     await second.command(`selectContact(${a.user.id})`);
     const dmDeadline = Date.now() + 15_000;
     let b2text;

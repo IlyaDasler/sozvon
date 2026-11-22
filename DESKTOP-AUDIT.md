@@ -14,7 +14,12 @@
 
 - The `e2e-status` scenario initially failed because it expected personal-message notifications in the bell. Current product logic intentionally keeps DM unread counts on the contact row and excludes DMs from the bell center to avoid duplicates. Updated the stale E2E assertions to match that existing contract; no product behavior was changed.
 - The complete scenario now passes on a disposable loopback API: online/DND/idle/invisible presentation, auto-idle and return, contact unread count and read clearing, bell separation, back/forward navigation, transient network retry, missed-call handling under DND, and persisted notification settings. The local API was stopped after the run.
-- GitHub read-only CI check: current local `main` is 93 commits ahead of `origin/main`, so this unpushed audit head has no hosted status checks yet. The remote `origin/main` revision has only the scheduled key-transparency witness run associated with it; local client/API test and security gates are the available evidence for this working tree. No push was made.
+- GitHub read-only CI check: at the time of the check, local `main` was 93 commits ahead of `origin/main`, so this unpushed audit head had no hosted status checks. The remote `origin/main` revision had only the scheduled key-transparency witness run associated with it; local client/API test and security gates are the available evidence for this working tree. No push was made.
+
+## Account-wide desktop presence runtime — 2026-11-23
+
+- Extended the clean-profile `e2e-multidevice` run to hold two simultaneous desktop sessions for one account. A manual idle event on one device leaves the account online while the other is active; the account switches to idle only after both are idle; activity on either device restores online. Explicit DND remains visible and is not overwritten by the other device's auto-presence events.
+- The full multi-device scenario passed against a fresh loopback API/database, including the pre-existing history restore, cross-device DM/room decryption, and reply checks. The local API was stopped; no mobile source, production data, version, or release was touched.
 
 ## Noise-suppression E2E hang and console noise — 2026-11-23
 
