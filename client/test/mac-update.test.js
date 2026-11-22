@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const mac = require('../mac-update');
 
 test('инвариант автообновления macOS включён', () => {
@@ -60,6 +61,19 @@ test('рабочие папки обновления создаются уник
   }
 });
 
+test('SHA-512 ZIP считается потоком без загрузки всего файла в память', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-hash-'));
+  const file = path.join(root, 'update.zip');
+  const payload = Buffer.alloc(2 * 1024 * 1024 + 37, 0x5a);
+  fs.writeFileSync(file, payload);
+  try {
+    const expected = crypto.createHash('sha512').update(payload).digest('base64');
+    assert.equal(await mac.hashFileSha512Base64(file), expected);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('установщик не запускает .app без метаданных проверенного архива', () => {
   let quitCalled = false;
   const result = mac.apply({ newApp: '/tmp/unverified/Sozvon.app', app: '/Applications/Sozvon.app', onQuit: () => { quitCalled = true; } });
@@ -68,9 +82,10 @@ test('установщик не запускает .app без метаданн�
 });
 
 test('swap-скрипт ждёт выхода, умеет root-запуск и возвращает приложение пользователю', () => {
-  const script = mac.swapScript({ pid: 123, appDir: '/Applications/Sozvon.app', newApp: '/tmp/new/Sozvon.app', log: '/tmp/swap.log' });
+  const script = mac.swapScript({ pid: 123, appDir: '/Applications/Sozvon.app', newApp: '/tmp/new/Sozvon.app', log: '/tmp/swap.log', archive: '/tmp/stage/update.zip' });
   assert.match(script, /kill -0 "\$PID"/);
   assert.match(script, /launchctl asuser/);
   assert.match(script, /rm -rf "\$OLD"/);
+  assert.match(script, /rm -f '\/tmp\/stage\/update\.zip'/);
   assert.match(script, /PID=123/);
 });

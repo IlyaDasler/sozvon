@@ -27,6 +27,16 @@ const MAX_MANIFEST_BYTES = 256 * 1024;
 const MAX_UPDATE_BYTES = 1024 * 1024 * 1024;
 const preparedUpdates = new Map();
 
+function hashFileSha512Base64(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha512');
+    const input = fs.createReadStream(filePath);
+    input.on('data', (chunk) => hash.update(chunk));
+    input.on('error', reject);
+    input.on('end', () => resolve(hash.digest('base64')));
+  });
+}
+
 const REPO = 'IlyaDasler/sozvon';
 const RELEASES_API = `https://api.github.com/repos/${REPO}/releases/latest`;
 const DOWNLOAD_PREFIX = `https://github.com/${REPO}/releases/download/`;
@@ -205,7 +215,7 @@ function download(url, dest, onProgress = () => {}, expectedSize = 0) {
 
 /** Скрипт подмены: ждёт выхода приложения (не дольше 30 секунд), ставит новую копию,
  *  запускает её и пишет каждый шаг в журнал — иначе «зависание» не отличить от ожидания */
-function swapScript({ pid, appDir, newApp, log }) {
+function swapScript({ pid, appDir, newApp, log, archive }) {
   const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
   return `#!/bin/sh
 exec >> ${q(log)} 2>&1
@@ -250,6 +260,7 @@ fi
 echo "приложение запущено"
 sleep 2
 rm -rf "$OLD"
+${archive ? `rm -f ${q(archive)}` : ':'}
 echo "готово"
 `;
 }
@@ -272,6 +283,7 @@ EXPECTED_SHA512=${q(sha512)}
 EXPECTED_VERSION=${q(version)}
 echo "=== обновление запущено; pid=$PID"
 /bin/cp "$ARCHIVE" "$STAGE/archive.zip"
+/bin/rm -f "$ARCHIVE"
 ACTUAL_SIZE=$(/usr/bin/stat -f %z "$STAGE/archive.zip")
 ACTUAL_SHA512=$(/usr/bin/openssl dgst -sha512 -binary "$STAGE/archive.zip" | /usr/bin/base64 | /usr/bin/tr -d '\\n')
 [ "$ACTUAL_SIZE" = "$EXPECTED_SIZE" ] || { echo "размер архива не совпадает"; exit 1; }
@@ -347,7 +359,7 @@ async function downloadVerified(name, url, dest, manifest, onProgress) {
       await download(url, dest, onProgress, manifest.size);
       const size = fs.statSync(dest).size;
       if (size !== manifest.size) throw new Error('Архив скачался не полностью');
-      const hash = crypto.createHash('sha512').update(fs.readFileSync(dest)).digest('base64');
+      const hash = await hashFileSha512Base64(dest);
       if (hash !== manifest.sha512) throw new Error('Обновление повреждено: контрольная сумма не совпала');
       return size;
     } catch (err) {
@@ -486,7 +498,7 @@ function apply({ newApp, app, onQuit }) {
   } else {
     const script = path.join(prepared.dir, 'swap.sh');
     fs.writeFileSync(log, `обновление запущено ${new Date().toISOString()}\n`);
-    fs.writeFileSync(script, swapScript({ pid: process.pid, appDir: app, newApp, log }), { mode: 0o700 });
+    fs.writeFileSync(script, swapScript({ pid: process.pid, appDir: app, newApp, log, archive: prepared.zip }), { mode: 0o700 });
     const child = spawn('/bin/sh', [script], { detached: true, stdio: 'ignore' });
     child.unref();
   }
@@ -495,4 +507,4 @@ function apply({ newApp, app, onQuit }) {
   return { ok: true, log, needsAdmin };
 }
 
-module.exports = { bundlePath, assetName, pickAsset, manifestEntry, swapScript, prepare, apply, getJson, swapLog, downloadVerified, createWorkDir, MAC_UPDATE_INVARIANT };
+module.exports = { bundlePath, assetName, pickAsset, manifestEntry, swapScript, prepare, apply, getJson, swapLog, downloadVerified, createWorkDir, hashFileSha512Base64, MAC_UPDATE_INVARIANT };

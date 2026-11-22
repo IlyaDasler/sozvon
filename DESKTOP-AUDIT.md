@@ -705,7 +705,8 @@
 ### macOS updater temp-directory hardening — 2026-11-23
 
 - Source review found the updater reused a predictable shared temp directory and ignored `chmod` failures. Concurrent updater attempts or another local process could interfere with staged files before archive verification. Each preparation now uses an atomically-created unique 0700 directory, fails closed if permissions cannot be applied, and removes partial staging on preparation errors. Apply refuses to start without the in-memory verified archive metadata and stores the swap script/log beside that staged update.
-- Added tests for unique private staging directories and rejecting unverified install requests. Focused updater/signature tests pass 7/7; full desktop client suite passes 187/187. macOS swap E2E is still not run because this host is Windows; no build, installer, release, deployment, or version bump was made.
+- The verified ZIP hash is now computed as a stream instead of loading as much as 1 GiB into RAM. After the archive has been consumed by the nonprivileged swap or copied into root-owned staging, its temporary ZIP is removed.
+- Added tests for unique private staging directories, streaming SHA-512, archive cleanup in the swap script, and rejecting unverified install requests. Focused updater tests pass 8/8; full desktop client suite passes 188/188. macOS swap E2E is still not run because this host is Windows; no build, installer, release, deployment, or version bump was made.
 
 ### Electron IPC trust-boundary recheck — 2026-11-23
 
