@@ -248,9 +248,18 @@ if ! mv "$NEW" "$APP"; then
 fi
 echo "новая версия на месте"
 xattr -dr com.apple.quarantine "$APP" 2>/dev/null
-# Подпись должна быть валидной, иначе macOS скажет «приложение повреждено»
-codesign --force --deep --sign - "$APP" 2>/dev/null
-echo "подпись обновлена"
+# Подпись должна быть валидной, иначе macOS скажет «приложение повреждено».
+# Не оставляем нерабочую новую копию: возвращаем предыдущую и запускаем её.
+if ! codesign --force --deep --sign - "$APP" 2>/dev/null || ! codesign --verify --deep --strict "$APP" 2>/dev/null; then
+  echo "не удалось подписать новую копию — возвращаем старую"
+  rm -rf "$APP"
+  if [ -d "$OLD" ]; then
+    mv "$OLD" "$APP" || { echo "не удалось восстановить старую копию"; open "$OLD" 2>/dev/null; exit 1; }
+  fi
+  open "$APP" 2>/dev/null || true
+  exit 1
+fi
+echo "подпись обновлена и проверена"
 if [ "$(id -u)" = "0" ]; then
   CONSOLE_UID=$(stat -f %u /dev/console 2>/dev/null)
   launchctl asuser "$CONSOLE_UID" open "$APP" 2>/dev/null || open "$APP"
@@ -318,7 +327,15 @@ if ! /bin/mv "$NEW" "$APP"; then
   exit 1
 fi
 /usr/bin/xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
-/usr/bin/codesign --force --deep --sign - "$APP" 2>/dev/null || { echo "не удалось обновить подпись"; exit 1; }
+if ! /usr/bin/codesign --force --deep --sign - "$APP" 2>/dev/null || ! /usr/bin/codesign --verify --deep --strict "$APP" 2>/dev/null; then
+  echo "не удалось подписать новую копию — возвращаем старую"
+  /bin/rm -rf "$APP"
+  if [ -d "$OLD" ]; then
+    /bin/mv "$OLD" "$APP" || { echo "не удалось восстановить старую копию"; /usr/bin/open "$OLD" 2>/dev/null || true; exit 1; }
+  fi
+  /usr/bin/open "$APP" 2>/dev/null || true
+  exit 1
+fi
 CONSOLE_UID=$(/usr/bin/stat -f %u /dev/console 2>/dev/null || true)
 /bin/launchctl asuser "$CONSOLE_UID" /usr/bin/open "$APP" 2>/dev/null || /usr/bin/open "$APP"
 echo "новая версия запущена"
@@ -507,4 +524,4 @@ function apply({ newApp, app, onQuit }) {
   return { ok: true, log, needsAdmin };
 }
 
-module.exports = { bundlePath, assetName, pickAsset, manifestEntry, swapScript, prepare, apply, getJson, swapLog, downloadVerified, createWorkDir, hashFileSha512Base64, MAC_UPDATE_INVARIANT };
+module.exports = { bundlePath, assetName, pickAsset, manifestEntry, swapScript, privilegedSwapScript, prepare, apply, getJson, swapLog, downloadVerified, createWorkDir, hashFileSha512Base64, MAC_UPDATE_INVARIANT };

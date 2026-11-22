@@ -28,6 +28,12 @@
 - Unauthenticated `/api/health` returned 200 and still reports `latestVersion=3.8.7`. `OPTIONS /api/me` from `https://localhost` returns 204 but omits `X-Device-Key`; health responses contain duplicate `nosniff`/`no-referrer`, and duplicate `X-Frame-Options: SAMEORIGIN, DENY`. The preflight response currently has `SAMEORIGIN` only.
 - Desktop Go middleware and the VPS Caddy template in this checkout emit the canonical `X-Device-Key` CORS allowlist and `DENY`/`nosniff`/`no-referrer` headers. This remains a live edge deployment mismatch; no authenticated request, production write, deployment, or release was performed. Desktop's packaged renderer is `file:` and its current direct API path was not shown to depend on the Capacitor preflight allowlist.
 
+## macOS updater signature-failure rollback — 2026-11-23
+
+- Source review found both custom macOS swap paths could mishandle ad-hoc signing failure after moving the old app aside: the regular path ignored the signing result, while the privileged path exited with the old bundle stranded as `.old`. Both now verify the resulting code signature and restore/reopen the previous app if signing or verification fails.
+- Corrected `docs/macos-signing.md`: Squirrel.Mac's signature-matched updater is unavailable without an Apple certificate, but Sozvon's custom verified updater still works and re-prompts macOS permissions after replacement. `hardenedRuntime: false` remains deliberate until the Apple signing/notarization secrets are configured; the CI workflow conditionally uses the signed path when present.
+- Added regression coverage for both generated swap scripts. `node --test test/mac-update.test.js` passes 9/9; `node --check mac-update.js` and `git diff --check` pass. Real macOS signing, replacement and permission behavior remain unverified on this Windows host; no build, install, release or deployment was performed.
+
 ## Noise-suppression E2E hang and console noise — 2026-11-23
 
 - Reproduced `e2e-noise` stalling before any result: its offline Web Audio context was never resumed, so `MediaStreamTrackProcessor.read()` could wait forever. The test now explicitly starts the context, fails with a 15-second frame timeout, and allows autoplay in this isolated Electron test window.

@@ -89,3 +89,13 @@ test('swap-скрипт ждёт выхода, умеет root-запуск и �
   assert.match(script, /rm -f '\/tmp\/stage\/update\.zip'/);
   assert.match(script, /PID=123/);
 });
+
+test('оба сценария обновления проверяют подпись и восстанавливают старую копию при ошибке', () => {
+  const regular = mac.swapScript({ pid: 123, appDir: '/Applications/Sozvon.app', newApp: '/tmp/new/Sozvon.app', log: '/tmp/swap.log', archive: '/tmp/stage/update.zip' });
+  const privileged = mac.privilegedSwapScript({ pid: 123, appDir: '/Applications/Sozvon.app', archive: '/tmp/stage/update.zip', size: 1024, sha512: 'hash', version: '3.8.7' });
+  for (const script of [regular, privileged]) {
+    assert.match(script, /codesign --verify --deep --strict/);
+    assert.match(script, /не удалось подписать новую копию — возвращаем старую/);
+    assert.match(script, /mv "\$OLD" "\$APP"/);
+  }
+});
