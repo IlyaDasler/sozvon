@@ -34,6 +34,10 @@
 - Corrected `docs/macos-signing.md`: Squirrel.Mac's signature-matched updater is unavailable without an Apple certificate, but Sozvon's custom verified updater still works and re-prompts macOS permissions after replacement. `hardenedRuntime: false` remains deliberate until the Apple signing/notarization secrets are configured; the CI workflow conditionally uses the signed path when present.
 - Added regression coverage for both generated swap scripts. `node --test test/mac-update.test.js` passes 9/9; `node --check mac-update.js` and `git diff --check` pass. Real macOS signing, replacement and permission behavior remain unverified on this Windows host; no build, install, release or deployment was performed.
 
+## Desktop gates after updater fix — 2026-11-23
+
+- Full desktop client suite passes 199/199. `npm audit --audit-level=low` reports 0 vulnerabilities; Go `test ./...` and `vet ./...` pass. These checks include the updater rollback regression but do not replace the still-open macOS runtime, Windows native screen-capture, or live production-edge checks above.
+
 ## Noise-suppression E2E hang and console noise — 2026-11-23
 
 - Reproduced `e2e-noise` stalling before any result: its offline Web Audio context was never resumed, so `MediaStreamTrackProcessor.read()` could wait forever. The test now explicitly starts the context, fails with a 15-second frame timeout, and allows autoplay in this isolated Electron test window.
