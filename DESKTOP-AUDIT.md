@@ -696,3 +696,8 @@
 
 - Re-scanned renderer JavaScript for `innerHTML`, `insertAdjacentHTML`, `outerHTML`, and `document.write` sinks. Reviewed the data-bearing hotspots in profile cards, room/hub rails, mentions, notifications, and moderation tables. User names, room names, notification text, and mention labels are inserted with `textContent`; status classes use normalized enums; hub/profile image paths are constrained to API media routes and the Go media handlers accept only generated media IDs/extensions and send `nosniff` plus sandbox CSP. Moderation table values use the shared HTML escaper.
 - No exploitable user-controlled HTML sink was confirmed in this pass. This remains a source review; it does not replace an adversarial Electron/WebView runtime test. No product code or user data was changed.
+
+### Production edge parity recheck — 2026-11-23
+
+- Read-only HTTPS check of `/api/health` returned 200 and `latestVersion=3.8.7`. The live response still carries duplicate `X-Frame-Options` (`SAMEORIGIN, DENY`), `X-Content-Type-Options`, and `Referrer-Policy` values. The current desktop Go CORS middleware and VPS installer template already set the canonical values, so this points to production still running an older server/edge configuration.
+- Preflight `OPTIONS /api/me` from `https://localhost` returned 204 but omitted `X-Device-Key` from `Access-Control-Allow-Headers`; current desktop source already includes it. This can break Android WebView `fetch` fallback and file/push requests, though the normal Android Capacitor HTTP JSON path is separate. No production configuration or data was changed; this remains open until the user's release/deploy process updates the server and the public check is repeated.
