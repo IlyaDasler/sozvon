@@ -11,6 +11,12 @@
 - Added async storage rotation/failure tests and updated the identity-vault and session migration fixtures. Full suite: 192/192; lint and changed-file syntax checks pass. No build, version bump, release, or deployment was performed.
 - Security recheck on the same source: `npm audit --audit-level=low` reports 0 vulnerabilities; Go `test`, `vet`, and `govulncheck` pass with no known vulnerabilities. The standalone `govulncheck` binary was absent, so it was run from the official Go module with `go run ...@latest` and did not change the repository.
 
+## Electron runtime patch update — 2026-11-23
+
+- The app declared `^45.0.0`, but its lockfile installed Electron `45.0.0`. Electron's official release dashboard shows `45.4.1` as the newest 45.x patch and documents support for the latest three stable major lines; the 45.4.1 release includes backported Chromium/ANGLE/FFmpeg/V8 fixes. Updated the declared minimum and lockfile to `^45.4.1` / `45.4.1` for the 3.9 work branch.
+- Client tests pass 198/198 and `npm audit --audit-level=low` reports 0 vulnerabilities. Electron's binary downloaded successfully, but launching it directly with `--version` exits `0x80000003` without stderr, matching this host's previously recorded Electron runtime failure; app/E2E runtime validation against the new patch remains unverified. No installer, release, version bump, or production change was made.
+- Sources: [Electron release policy](https://www.electronjs.org/docs/latest/tutorial/electron-timelines), [Electron 45.4.1 release](https://github.com/electron/electron/releases/tag/v45.4.1).
+
 ## Launcher-pipe EPIPE regression review — 2026-11-19
 
 - Rechecked the main-process logging path against both reported Windows dialogs (`Socket_write`, `Writable.write`, and Electron `console.warn/error`). `main.js` installs guards on stdout/stderr before loading feature modules; synchronous `EPIPE` from console writes is swallowed, while other console exceptions still surface. Asynchronous stream `EPIPE` has an error listener, so it does not become an uncaught exception dialog.
