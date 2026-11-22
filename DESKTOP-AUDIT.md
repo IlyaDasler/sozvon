@@ -38,6 +38,11 @@
 
 - Full desktop client suite passes 199/199. `npm audit --audit-level=low` reports 0 vulnerabilities; Go `test ./...` and `vet ./...` pass. These checks include the updater rollback regression but do not replace the still-open macOS runtime, Windows native screen-capture, or live production-edge checks above.
 
+## Desktop notification click read-state — 2026-11-23
+
+- A system-tray notification click marked its durable moderation record read on the server, but left the matching desktop notification unread locally; the bell badge could remain stale until the user opened the notification center. The OS notification click now marks the exact local item read before routing, while preserving the server read request.
+- Added an isolated renderer regression covering the local badge and durable `/moderation-notifications/read` call. Focused test passes; full client suite passes 200/200; `node --check renderer/notifications.js` and `git diff --check` pass. No desktop window was focused or modified.
+
 ## Noise-suppression E2E hang and console noise — 2026-11-23
 
 - Reproduced `e2e-noise` stalling before any result: its offline Web Audio context was never resumed, so `MediaStreamTrackProcessor.read()` could wait forever. The test now explicitly starts the context, fails with a 15-second frame timeout, and allows autoplay in this isolated Electron test window.

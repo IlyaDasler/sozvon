@@ -315,6 +315,7 @@ function notify(title, body, { kind = 'message', open = null, hub = null, server
   const show = () => {
     const n = new Notification(title, { body: s.preview || (kind !== 'message' && kind !== 'room') ? body : 'Новое сообщение', silent: true });
     n.onclick = () => {
+      markNotifsRead((entry) => entry.id === item.id);
       if (serverNoticeId != null) void markModerationNotifsRead([serverNoticeId]);
       void openNotifTarget(open, { kind, title, body, open });
     };
