@@ -734,6 +734,11 @@
 - The main window and OAuth popup passed external links to Electron `shell.openExternal` without handling its Promise. If Windows/macOS could not launch the browser or mail client, the rejection could become an unhandled main-process error. Centralized external launching now validates HTTP(S)/mailto schemes (HTTPS only for OAuth), rejects embedded web credentials, and catches both synchronous throws and asynchronous OS failures with a bounded warning path.
 - Added tests for allowed/blocked schemes, credential-bearing URLs, and both failure modes. Focused tests pass 3/3; syntax checks and `git diff --check` pass. No installer, release, version bump, deployment, or production data change was made.
 
+### Production API edge recheck — 2026-11-23 (latest)
+
+- Read-only probe: `/api/health` reports `latestVersion=3.8.7` and `phoneAuth=true`. Preflight `OPTIONS /api/me` from `https://localhost` returns 204 but `Access-Control-Allow-Headers` omits `X-Device-Key`; it returns `X-Frame-Options: SAMEORIGIN`, while source and the current VPS Caddy template specify `DENY`. `nosniff` and `no-referrer` are present.
+- This confirms a live server/edge parity gap, but the repository already has the expected CORS and security-header configuration. No production files, settings, or data were changed; correction requires the normal server deployment, which remains outside this audit's authority.
+
 ### Desktop dependency and Go security rescan — 2026-11-23
 
 - Re-ran `npm audit --audit-level=low`, `go test ./...`, `go vet ./...`, and `govulncheck ./...` on the desktop checkout. All passed; npm reports zero vulnerabilities and govulncheck reports no known Go vulnerabilities. These checks cover known dependency/advisory and static test findings, not dynamic penetration testing or the macOS/Electron runtime gaps recorded above.
