@@ -729,6 +729,11 @@
 - Re-traced the desktop preload bridge into main-process IPC. The main window uses context isolation, sandboxing, and disabled Node integration; registered handlers are wrapped to accept only the trusted top-level renderer file. PiP has a separate, explicit sender policy for frame forwarding/closing, and its own navigation is pinned to the local PiP entry. Permission requests require both a trusted local top-level document and an allowlisted capability.
 - No new privilege-boundary defect was confirmed in this source pass. Existing IPC, navigation, PiP bridge, and permission-origin regression tests cover the reviewed policies. Electron packaged/runtime adversarial validation remains unavailable on this host; no build or release was made.
 
+### External link launch failure handling — 2026-11-23
+
+- The main window and OAuth popup passed external links to Electron `shell.openExternal` without handling its Promise. If Windows/macOS could not launch the browser or mail client, the rejection could become an unhandled main-process error. Centralized external launching now validates HTTP(S)/mailto schemes (HTTPS only for OAuth), rejects embedded web credentials, and catches both synchronous throws and asynchronous OS failures with a bounded warning path.
+- Added tests for allowed/blocked schemes, credential-bearing URLs, and both failure modes. Focused tests pass 3/3; syntax checks and `git diff --check` pass. No installer, release, version bump, deployment, or production data change was made.
+
 ### Desktop dependency and Go security rescan — 2026-11-23
 
 - Re-ran `npm audit --audit-level=low`, `go test ./...`, `go vet ./...`, and `govulncheck ./...` on the desktop checkout. All passed; npm reports zero vulnerabilities and govulncheck reports no known Go vulnerabilities. These checks cover known dependency/advisory and static test findings, not dynamic penetration testing or the macOS/Electron runtime gaps recorded above.

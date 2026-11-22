@@ -2,6 +2,7 @@
 // Адрес берётся из параметра redirect_uri ссылки входа, которую выдал сервер.
 const http = require('node:http');
 const { BrowserWindow, shell } = require('electron');
+const { openExternalSafely } = require('./external-open');
 
 const LOOPBACK = ['localhost', '127.0.0.1'];
 const TIMEOUT_MS = 5 * 60_000;
@@ -85,7 +86,10 @@ function openOAuthWindow(authUrl, pending, parent) {
     webPreferences: { partition: 'persist:oauth', sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
   auth.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https:\/\//.test(url)) shell.openExternal(url);
+    openExternalSafely(shell, url, {
+      allowMailto: false,
+      onError: (error) => console.warn('Не удалось открыть внешнюю ссылку OAuth:', error?.message || error),
+    });
     return { action: 'deny' };
   });
   auth.on('page-title-updated', (e) => e.preventDefault());

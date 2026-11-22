@@ -5,6 +5,7 @@ applyRuntimeSecurityPolicy(process.env, app.isPackaged);
 const path = require('node:path');
 const fs = require('node:fs');
 const { guardConsoleMethods, guardConsoleStream, writeMainError } = require('./main-log');
+const { openExternalSafely } = require('./external-open');
 const { profileUserDataPath } = require('./profile-path');
 
 // Electron can route console.warn/error through a launcher pipe that is already closed.
@@ -208,7 +209,9 @@ function createWindow({ show = true } = {}) {
   });
 }
 
-const openOutside = (url) => /^(https?:\/\/|mailto:)/i.test(url) && shell.openExternal(url);
+const openOutside = (url) => openExternalSafely(shell, url, {
+  onError: (error) => console.warn('Не удалось открыть внешнюю ссылку:', error?.message || error),
+});
 
 /** Показать и развернуть окно — из трея, второго запуска, щелчка по уведомлению */
 function showWindow() {
