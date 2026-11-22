@@ -691,3 +691,8 @@
 - Fixed a capture-lifetime defect in the native monitor path: if the user cancelled the second Chromium picker used to capture system audio, or native video-track setup failed, the started native capture could remain alive. The path now releases the native capture and temporary tracks on any setup failure, releases the picker video after successful audio acquisition, and stops unused extra audio tracks.
 - Added regression coverage for cancelled audio selection, video-track construction failure, and successful audio acquisition with temporary/extra tracks. Client tests pass 185/185; desktop lint, JavaScript syntax checks, and `git diff --check` pass. Native capture runtime remains unverified here because Windows denied WGC/DXGI in the isolated E2E environment.
 - No installer, release, version bump, deployment, or production data change was made.
+
+### Renderer HTML sink review — 2026-11-23
+
+- Re-scanned renderer JavaScript for `innerHTML`, `insertAdjacentHTML`, `outerHTML`, and `document.write` sinks. Reviewed the data-bearing hotspots in profile cards, room/hub rails, mentions, notifications, and moderation tables. User names, room names, notification text, and mention labels are inserted with `textContent`; status classes use normalized enums; hub/profile image paths are constrained to API media routes and the Go media handlers accept only generated media IDs/extensions and send `nosniff` plus sandbox CSP. Moderation table values use the shared HTML escaper.
+- No exploitable user-controlled HTML sink was confirmed in this pass. This remains a source review; it does not replace an adversarial Electron/WebView runtime test. No product code or user data was changed.
