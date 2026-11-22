@@ -755,6 +755,7 @@
 
 - Repeated the unauthenticated HTTPS health request and CORS preflight. Production still reports 3.8.7; response headers still contain duplicate `Referrer-Policy` and `X-Content-Type-Options`, conflicting `X-Frame-Options: SAMEORIGIN` and `DENY`, and the preflight still excludes `X-Device-Key`. The desktop client uses the packaged `file:` origin, so this CORS omission is not a blocker for its current request path; the conflicting edge headers remain a server deployment issue.
 - The source Caddy template uses its documented delete-then-deferred-set operations, and Go middleware emits the intended canonical values. No source defect was found that would justify a desktop code change. No production configuration was changed.
+- Current-source security gate recheck: `npm audit --audit-level=low` reports 0 vulnerabilities, desktop Go `go test ./...` and `go vet ./...` pass, and `govulncheck` (run through its official Go module because the standalone binary is absent) reports no known vulnerabilities.
 
 ### Desktop dependency and Go security rescan — 2026-11-23
 
