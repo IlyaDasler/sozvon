@@ -4,6 +4,19 @@ const { app, BrowserWindow, ipcMain } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 
+// Keep standalone runs isolated too; the shared E2E runner supplies its own
+// pre-created profile paths, while `npx electron scripts/e2e-noise.js` gets a
+// disposable per-process profile beside the test; this workspace is writable
+// even on hosts that deny Electron's default AppData or OS-temp cache paths.
+const profile = process.env.SOZVON_E2E_USER_DATA || path.join(__dirname, '..', `.e2e-profile-noise-${process.pid}`);
+const sessionData = process.env.SOZVON_E2E_SESSION_DATA || path.join(profile, 'session');
+fs.mkdirSync(profile, { recursive: true });
+fs.mkdirSync(sessionData, { recursive: true });
+app.setPath('userData', profile);
+app.setPath('sessionData', sessionData);
+app.commandLine.appendSwitch('user-data-dir', profile);
+app.commandLine.appendSwitch('disk-cache-dir', path.join(profile, 'cache'));
+
 // The renderer preload expects the main app's version handler. This standalone
 // E2E window has no main.js, so answer the same synchronous request here.
 ipcMain.on('app:version', (event) => {
