@@ -10,6 +10,11 @@
 - Rechecked current `main`: `npm audit --audit-level=low` reports 0 vulnerabilities; desktop Go `go test ./...`, `go vet ./...`, and `govulncheck ./...` pass with no known vulnerabilities. The `govulncheck` executable is not installed, so it was run from the official Go module.
 - The full desktop client test suite passes 198/198. These source and integration gates do not cover real WGC/DXGI screen capture, macOS updater runtime, or production edge parity; those remain environment/deployment checks rather than closed audit items.
 
+## Desktop presence and notification E2E — 2026-11-23
+
+- The `e2e-status` scenario initially failed because it expected personal-message notifications in the bell. Current product logic intentionally keeps DM unread counts on the contact row and excludes DMs from the bell center to avoid duplicates. Updated the stale E2E assertions to match that existing contract; no product behavior was changed.
+- The complete scenario now passes on a disposable loopback API: online/DND/idle/invisible presentation, auto-idle and return, contact unread count and read clearing, bell separation, back/forward navigation, transient network retry, missed-call handling under DND, and persisted notification settings. The local API was stopped after the run.
+
 ## Noise-suppression E2E hang and console noise — 2026-11-23
 
 - Reproduced `e2e-noise` stalling before any result: its offline Web Audio context was never resumed, so `MediaStreamTrackProcessor.read()` could wait forever. The test now explicitly starts the context, fails with a 15-second frame timeout, and allows autoplay in this isolated Electron test window.
