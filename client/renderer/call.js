@@ -399,14 +399,18 @@ class LocalMedia {
     // Звук компьютера — без звука самого Созвона: иначе друзья слышат в трансляции собственные голоса
     const sound = audio && { restrictOwnAudio: true, suppressLocalAudioPlayback: false };
     // Целый монитор — своим захватом: ровные 60 к/с там, где Chromium даёт ~50. Окно приложения или не вышло — Chromium
-    const native = await window.desktop?.screen.nativeStart?.({ width: m.width, height: m.height, fps: m.frameRate }).catch(() => null);
     let video, audioTrack;
-    if (native) {
-      video = nativeScreenTrack(native.id);
-      // Звук компьютера всё равно берёт Chromium; его картинку сразу отпускаем
-      const stream = audio ? await navigator.mediaDevices.getDisplayMedia({ video: true, audio: sound }) : null;
-      stream?.getVideoTracks().forEach((t) => t.stop());
-      audioTrack = stream?.getAudioTracks()[0] || null;
+    const nativeTracks = await ScreenAcquire.nativeTracks({
+      start: () => window.desktop?.screen.nativeStart?.({ width: m.width, height: m.height, fps: m.frameRate }),
+      stop: (nativeId) => window.desktop?.screen.nativeStop?.(nativeId),
+      createVideoTrack: nativeScreenTrack,
+      audio,
+      // Звук компьютера всё равно берёт Chromium; выбранный мониторный кадр уже идёт через native capture.
+      requestAudio: () => navigator.mediaDevices.getDisplayMedia({ video: true, audio: sound }),
+    });
+    if (nativeTracks) {
+      video = nativeTracks.video;
+      audioTrack = nativeTracks.audioTrack;
     } else {
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: limits, audio: sound });
       video = stream.getVideoTracks()[0];

@@ -685,3 +685,9 @@
 - Reviewed screen-share selection, permission policy, native-capture fallback, trusted IPC boundary, and call/room signaling authorization. No new source defect was confirmed. Runtime capture remains unverified because Windows WGC/DXGI denied the isolated E2E capture request. No local LiveKit, Docker, Podman, or TURN service is available here, so SFU and relay runtime scenarios remain open.
 - Reconfirmed that the sync `safeStorage` calls are still used by synchronous renderer storage/device-header paths. Electron deprecation warnings are known; converting these safely requires a separate async bootstrap/storage migration so the existing vault format and restore behavior remain intact. No data format change was attempted.
 - Fresh Windows app inventory timed out after the documented retry and helper reset, so no installed-app UI inspection was possible. No installer, release, deployment, or production data was changed.
+
+### Native screen-capture cleanup — 2026-11-23
+
+- Fixed a capture-lifetime defect in the native monitor path: if the user cancelled the second Chromium picker used to capture system audio, or native video-track setup failed, the started native capture could remain alive. The path now releases the native capture and temporary tracks on any setup failure, releases the picker video after successful audio acquisition, and stops unused extra audio tracks.
+- Added regression coverage for cancelled audio selection, video-track construction failure, and successful audio acquisition with temporary/extra tracks. Client tests pass 185/185; desktop lint, JavaScript syntax checks, and `git diff --check` pass. Native capture runtime remains unverified here because Windows denied WGC/DXGI in the isolated E2E environment.
+- No installer, release, version bump, deployment, or production data change was made.
