@@ -42,6 +42,7 @@
 
 - A system-tray notification click marked its durable moderation record read on the server, but left the matching desktop notification unread locally; the bell badge could remain stale until the user opened the notification center. The OS notification click now marks the exact local item read before routing, while preserving the server read request.
 - Added an isolated renderer regression covering the local badge and durable `/moderation-notifications/read` call. Focused test passes; full client suite passes 200/200; `node --check renderer/notifications.js` and `git diff --check` pass. No desktop window was focused or modified.
+- Added an API integration test for the full report lifecycle: app-session login, report creation, moderator inbox delivery, report resolution, reporter feedback, and marking that feedback read. Focused and full Go test suites pass; `go vet ./...` passes. Test data uses a disposable in-memory test server/store.
 
 ## Noise-suppression E2E hang and console noise — 2026-11-23
 

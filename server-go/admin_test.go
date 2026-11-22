@@ -20,6 +20,7 @@ import (
 
 	"sozvon/server/internal/auth"
 	"sozvon/server/internal/config"
+	"sozvon/server/internal/realtime"
 	"sozvon/server/internal/store"
 )
 
@@ -541,4 +542,128 @@ func TestSuperAdminModerationApiRequiresTwoFactorEnrollment(t *testing.T) {
 	if response.StatusCode != http.StatusForbidden || payload["needsTotp"] != true {
 		t.Fatalf("super-admin moderation without TOTP should be denied with guidance: %d %v", response.StatusCode, payload)
 	}
+}
+
+func TestReportNotificationLifecycleThroughAppAPI(t *testing.T) {
+	c := newAdminTestClient(t)
+	c.app.hub = realtime.NewHub()
+
+	passwordHash, err := auth.HashPassword("report-password-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reporter, err := c.store.CreateUser("reporter-flow", passwordHash, "Автор жалобы", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	appToken := func(username, totp string) string {
+		t.Helper()
+		payload := map[string]string{"username": username, "password": "password123"}
+		if username == reporter.Username {
+			payload["password"] = "report-password-123"
+		}
+		if totp != "" {
+			payload["totpCode"] = totp
+		}
+		body, _ := json.Marshal(payload)
+		request, _ := http.NewRequest(http.MethodPost, c.server.URL+"/api/login", bytes.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-Client-Version", "3.8.7")
+		response, err := c.client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var result map[string]any
+		if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("app login %s: %d %v", username, response.StatusCode, result)
+		}
+		return result["token"].(string)
+	}
+
+	requestAs := func(method, route, token string, body any) (int, map[string]any) {
+		t.Helper()
+		var reader io.Reader
+		if body != nil {
+			encoded, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader = bytes.NewReader(encoded)
+		}
+		request, _ := http.NewRequest(method, c.server.URL+route, reader)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("X-Client-Version", "3.8.7")
+		response, err := c.client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var result map[string]any
+		if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+			t.Fatal(err)
+		}
+		return response.StatusCode, result
+	}
+
+	adminCode, err := totpCode("JBSWY3DPEHPK3PXP", uint64(time.Now().Unix()/30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminToken := appToken("admin", adminCode)
+	reporterToken := appToken(reporter.Username, "")
+
+	status, created := requestAs(http.MethodPost, "/api/reports", reporterToken, map[string]any{
+		"targetType": "user", "targetId": c.owner.ID, "category": "abuse", "reason": "Проверка полного цикла жалобы",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("create report: %d %v", status, created)
+	}
+	reportID := int64(created["id"].(float64))
+
+	status, inbox := requestAs(http.MethodGet, "/api/moderation-notifications", adminToken, nil)
+	if status != http.StatusOK || !containsModerationNotice(inbox["notifications"], "report_new", reportID) {
+		t.Fatalf("moderator inbox misses new report notification: %d %v", status, inbox)
+	}
+
+	status, resolved := requestAs(http.MethodPost, "/api/moderation/reports/"+strconv.FormatInt(reportID, 10)+"/resolve", adminToken, map[string]string{
+		"status": "resolved", "resolution": "Жалоба проверена, приняты меры",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("resolve report: %d %v", status, resolved)
+	}
+
+	status, feedback := requestAs(http.MethodGet, "/api/moderation-notifications", reporterToken, nil)
+	if status != http.StatusOK || !containsModerationNotice(feedback["notifications"], "report_decision", reportID) {
+		t.Fatalf("reporter inbox misses decision notification: %d %v", status, feedback)
+	}
+	items := feedback["notifications"].([]any)
+	decision := items[0].(map[string]any)
+	if !strings.Contains(decision["body"].(string), "Жалоба проверена") {
+		t.Fatalf("reporter notification lacks resolution text: %v", decision)
+	}
+
+	status, read := requestAs(http.MethodPost, "/api/moderation-notifications/read", reporterToken, map[string]any{"ids": []int64{int64(decision["id"].(float64))}})
+	if status != http.StatusOK || read["ok"] != true {
+		t.Fatalf("mark decision notification read: %d %v", status, read)
+	}
+}
+
+func containsModerationNotice(raw any, kind string, reportID int64) bool {
+	items, ok := raw.([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range items {
+		notice, ok := item.(map[string]any)
+		if ok && notice["kind"] == kind && int64(notice["reportId"].(float64)) == reportID {
+			return true
+		}
+	}
+	return false
 }
