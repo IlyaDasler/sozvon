@@ -703,6 +703,11 @@
 - Added regression coverage for cancelled audio selection, video-track construction failure, and successful audio acquisition with temporary/extra tracks. Client tests pass 185/185; desktop lint, JavaScript syntax checks, and `git diff --check` pass. Native capture runtime remains unverified here because Windows denied WGC/DXGI in the isolated E2E environment.
 - No installer, release, version bump, deployment, or production data change was made.
 
+### Native screen-capture failure recovery — 2026-11-23
+
+- A follow-up review found two additional failure paths: partially initialized captures could leak already-created shared DXGI handles when later setup failed, and a failed `DuplicateOutput` retry after `DXGI_ERROR_ACCESS_LOST` could leave the worker loop dereferencing an empty duplication interface. Shutdown now cleans up partially initialized objects exactly once, retries duplication without dereferencing a missing interface, and treats failure to create the frame-completion query as setup failure.
+- `npm run native` compiles the Windows addon successfully and the full desktop client suite passes 195/195. Runtime capture still needs a host/session where Windows grants WGC/DXGI capture; compilation and unit tests do not validate real monitor capture. No installer, release, version bump, deployment, or production data change was made.
+
 ### Renderer HTML sink review — 2026-11-23
 
 - Re-scanned renderer JavaScript for `innerHTML`, `insertAdjacentHTML`, `outerHTML`, and `document.write` sinks. Reviewed the data-bearing hotspots in profile cards, room/hub rails, mentions, notifications, and moderation tables. User names, room names, notification text, and mention labels are inserted with `textContent`; status classes use normalized enums; hub/profile image paths are constrained to API media routes and the Go media handlers accept only generated media IDs/extensions and send `nosniff` plus sandbox CSP. Moderation table values use the shared HTML escaper.

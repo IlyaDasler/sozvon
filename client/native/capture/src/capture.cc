@@ -100,6 +100,7 @@ class Capture : public Napi::ObjectWrap<Capture> {
     }
     // Ручки текстур отдаём сразу: JS импортирует их один раз на слот
     tsfn_ = Napi::ThreadSafeFunction::New(env, info[1].As<Napi::Function>(), "sozvon-capture", 0, 1);
+    tsfnCreated_ = true;
     for (int i = 0; i < SLOTS; i++) free_[i] = true;
     running_ = true;
     thread_ = std::thread([this] { Loop(); });
@@ -181,7 +182,7 @@ class Capture : public Napi::ObjectWrap<Capture> {
     vctx_->VideoProcessorSetStreamSourceRect(vproc_.Get(), 0, TRUE, &src);
     vctx_->VideoProcessorSetStreamAutoProcessingMode(vproc_.Get(), 0, FALSE);
     D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
-    device_->CreateQuery(&qd, &done_);
+    if (FAILED(device_->CreateQuery(&qd, &done_))) return "Не создать запрос завершения кадра";
     return "";
   }
 
@@ -193,6 +194,12 @@ class Capture : public Napi::ObjectWrap<Capture> {
     auto next = clock::now();
     bool dirty = false;
     while (running_) {
+      // После DXGI_ERROR_ACCESS_LOST повторный DuplicateOutput может временно не сработать
+      // (например, пока меняется режим монитора). Не разыменовываем пустой duplication handle.
+      if (!dup_) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        if (FAILED(output_->DuplicateOutput(device_.Get(), &dup_)) || !dup_) continue;
+      }
       auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(next - clock::now()).count();
       DXGI_OUTDUPL_FRAME_INFO fi;
       ComPtr<IDXGIResource> res;
@@ -201,8 +208,8 @@ class Capture : public Napi::ObjectWrap<Capture> {
         // Сменился режим экрана или открылся UAC — пересоздаём захват
         dup_.Reset();
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        output_->DuplicateOutput(device_.Get(), &dup_);
-        if (!dup_) std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        if (FAILED(output_->DuplicateOutput(device_.Get(), &dup_)) || !dup_)
+          std::this_thread::sleep_for(std::chrono::milliseconds(500));
         continue;
       }
       if (FAILED(hr) && hr != DXGI_ERROR_WAIT_TIMEOUT) break;
@@ -323,9 +330,13 @@ class Capture : public Napi::ObjectWrap<Capture> {
   }
 
   void Shutdown() {
-    if (!running_.exchange(false)) return;
+    if (shutdown_.exchange(true)) return;
+    running_ = false;
     if (thread_.joinable()) thread_.join();
-    tsfn_.Release();
+    if (tsfnCreated_) {
+      tsfn_.Release();
+      tsfnCreated_ = false;
+    }
     for (auto& h : handles_)
       if (h) CloseHandle(h), h = nullptr;
     // Захват монитора отпускаем сразу, а не при сборке мусора: Windows не даёт второй захват того же
@@ -356,8 +367,10 @@ class Capture : public Napi::ObjectWrap<Capture> {
   ComPtr<ID3D11VideoProcessorOutputView> outView_[SLOTS];
   ComPtr<ID3D11Query> done_;
   Napi::ThreadSafeFunction tsfn_;
+  bool tsfnCreated_ = false;
   std::thread thread_;
   std::atomic<bool> running_{false};
+  std::atomic<bool> shutdown_{false};
   std::mutex mu_;
   bool free_[SLOTS] = {};
 };
