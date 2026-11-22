@@ -1,5 +1,7 @@
 # Desktop UI audit — 2026-11-13
 
+> **Historical baseline:** the initial “Что проверено / Не проверено” section below records the audit state on 2026-11-13. It is retained as history; dated follow-ups later in this file supersede it for current status. See the latest dated entries and the open runtime/deployment limitations there.
+
 ## Clean-profile cross-device history runtime — 2026-11-23
 
 - Re-ran `e2e-multidevice` against a disposable Go API bound only to `127.0.0.1`, using a temporary SQLite database, temporary Ed25519 signing key, and isolated Electron profiles. A clean second desktop device restored DM and room history, then sent a reply that appeared on the first device. The full scenario passed.
