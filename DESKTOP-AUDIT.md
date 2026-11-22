@@ -21,6 +21,11 @@
 - Extended the clean-profile `e2e-multidevice` run to hold two simultaneous desktop sessions for one account. A manual idle event on one device leaves the account online while the other is active; the account switches to idle only after both are idle; activity on either device restores online. Explicit DND remains visible and is not overwritten by the other device's auto-presence events.
 - The full multi-device scenario passed against a fresh loopback API/database, including the pre-existing history restore, cross-device DM/room decryption, and reply checks. The local API was stopped; no mobile source, production data, version, or release was touched.
 
+## Production edge read-only recheck — 2026-11-23 (latest)
+
+- Unauthenticated `/api/health` returned 200 and still reports `latestVersion=3.8.7`. `OPTIONS /api/me` from `https://localhost` returns 204 but omits `X-Device-Key`; health responses contain duplicate `nosniff`/`no-referrer`, and duplicate `X-Frame-Options: SAMEORIGIN, DENY`. The preflight response currently has `SAMEORIGIN` only.
+- Desktop Go middleware and the VPS Caddy template in this checkout emit the canonical `X-Device-Key` CORS allowlist and `DENY`/`nosniff`/`no-referrer` headers. This remains a live edge deployment mismatch; no authenticated request, production write, deployment, or release was performed. Desktop's packaged renderer is `file:` and its current direct API path was not shown to depend on the Capacitor preflight allowlist.
+
 ## Noise-suppression E2E hang and console noise — 2026-11-23
 
 - Reproduced `e2e-noise` stalling before any result: its offline Web Audio context was never resumed, so `MediaStreamTrackProcessor.read()` could wait forever. The test now explicitly starts the context, fails with a 15-second frame timeout, and allows autoplay in this isolated Electron test window.
