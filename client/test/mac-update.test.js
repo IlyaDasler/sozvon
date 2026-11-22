@@ -43,6 +43,30 @@ test('bundlePath находит .app из Contents/MacOS', () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test('рабочие папки обновления создаются уникальными и приватными', () => {
+  const first = mac.createWorkDir();
+  const second = mac.createWorkDir();
+  try {
+    assert.notEqual(first, second);
+    assert.ok(fs.statSync(first).isDirectory());
+    assert.ok(fs.statSync(second).isDirectory());
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(first).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(second).mode & 0o777, 0o700);
+    }
+  } finally {
+    fs.rmSync(first, { recursive: true, force: true });
+    fs.rmSync(second, { recursive: true, force: true });
+  }
+});
+
+test('установщик не запускает .app без метаданных проверенного архива', () => {
+  let quitCalled = false;
+  const result = mac.apply({ newApp: '/tmp/unverified/Sozvon.app', app: '/Applications/Sozvon.app', onQuit: () => { quitCalled = true; } });
+  assert.deepEqual(result, { ok: false, reason: 'Не найдены проверенные данные обновления' });
+  assert.equal(quitCalled, false);
+});
+
 test('swap-скрипт ждёт выхода, умеет root-запуск и возвращает приложение пользователю', () => {
   const script = mac.swapScript({ pid: 123, appDir: '/Applications/Sozvon.app', newApp: '/tmp/new/Sozvon.app', log: '/tmp/swap.log' });
   assert.match(script, /kill -0 "\$PID"/);

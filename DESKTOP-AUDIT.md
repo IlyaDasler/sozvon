@@ -701,3 +701,8 @@
 
 - Read-only HTTPS check of `/api/health` returned 200 and `latestVersion=3.8.7`. The live response still carries duplicate `X-Frame-Options` (`SAMEORIGIN, DENY`), `X-Content-Type-Options`, and `Referrer-Policy` values. The current desktop Go CORS middleware and VPS installer template already set the canonical values, so this points to production still running an older server/edge configuration.
 - Preflight `OPTIONS /api/me` from `https://localhost` returned 204 but omitted `X-Device-Key` from `Access-Control-Allow-Headers`; current desktop source already includes it. This can break Android WebView `fetch` fallback and file/push requests, though the normal Android Capacitor HTTP JSON path is separate. No production configuration or data was changed; this remains open until the user's release/deploy process updates the server and the public check is repeated.
+
+### macOS updater temp-directory hardening — 2026-11-23
+
+- Source review found the updater reused a predictable shared temp directory and ignored `chmod` failures. Concurrent updater attempts or another local process could interfere with staged files before archive verification. Each preparation now uses an atomically-created unique 0700 directory, fails closed if permissions cannot be applied, and removes partial staging on preparation errors. Apply refuses to start without the in-memory verified archive metadata and stores the swap script/log beside that staged update.
+- Added tests for unique private staging directories and rejecting unverified install requests. Focused updater/signature tests pass 7/7; full desktop client suite passes 187/187. macOS swap E2E is still not run because this host is Windows; no build, installer, release, deployment, or version bump was made.

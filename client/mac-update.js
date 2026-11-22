@@ -317,7 +317,20 @@ echo "готово"
 }
 
 const workDir = () => path.join(os.tmpdir(), 'sozvon-update');
-const swapLog = () => path.join(workDir(), 'swap.log');
+const swapLog = (dir = workDir()) => path.join(dir, 'swap.log');
+
+/** Each update gets a unique, atomically-created private directory. A shared
+ * predictable /tmp path can be pre-created or raced by another local process. */
+function createWorkDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-update-'));
+  try {
+    fs.chmodSync(dir, 0o700);
+    return dir;
+  } catch (err) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    throw new Error(`Не удалось защитить временную папку обновления: ${err.message}`);
+  }
+}
 
 /** Скачиваем файл и проверяем, что он совпал с latest-mac.yml: без этого можно исполнить
  *  подменённый архив. Проверка по sha512 — как у electron-updater на Windows */
@@ -390,56 +403,60 @@ function getText(url) {
 
 /** Скачать и распаковать обновление; возвращает путь к новой .app */
 async function prepare({ version, onProgress, onStage = () => {}, base: clientBase = '' }) {
-  const dir = workDir();
-  fs.rmSync(dir, { recursive: true, force: true });
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const dir = createWorkDir();
   try {
-    fs.chmodSync(dir, 0o700);
-  } catch {}
-
-  // Прод-клиент берёт файлы с нашего сервера, остальные — с GitHub.
-  // Размер и sha512 берём из манифеста релиза — он публикуется вместе с архивом.
-  const name = assetName(version);
-  const feed = feedBase(clientBase);
-  const downloadBase = feed ? `${feed}/${name}` : `${DOWNLOAD_PREFIX}v${version}/${name}`;
-  const manifestUrl = feed ? `${feed}/latest-mac.yml` : `${DOWNLOAD_PREFIX}v${version}/latest-mac.yml`;
-  const manifestText = feed
-    ? await fetchSignedManifest(feed, 'latest-mac.yml')
-    : process.env.SOZVON_UPDATE_TEST === '1'
-      ? await getText(manifestUrl)
+    // Прод-клиент берёт файлы с нашего сервера, остальные — с GitHub.
+    // Размер и sha512 берём из манифеста релиза — он публикуется вместе с архивом.
+    const name = assetName(version);
+    const feed = feedBase(clientBase);
+    const downloadBase = feed ? `${feed}/${name}` : `${DOWNLOAD_PREFIX}v${version}/${name}`;
+    const manifestUrl = feed ? `${feed}/latest-mac.yml` : `${DOWNLOAD_PREFIX}v${version}/latest-mac.yml`;
+    const manifestText = feed
+      ? await fetchSignedManifest(feed, 'latest-mac.yml')
+      : process.env.SOZVON_UPDATE_TEST === '1'
+        ? await getText(manifestUrl)
+        : null;
+    const manifest = manifestText
+      ? manifestEntry(manifestText, name)
       : null;
-  const manifest = manifestText
-    ? manifestEntry(manifestText, name)
-    : null;
-  if (!manifest?.sha512) throw new Error('Не удалось получить подписанный список файлов релиза');
+    if (!manifest?.sha512) throw new Error('Не удалось получить подписанный список файлов релиза');
 
-  const zip = path.join(dir, name);
-  await downloadVerified(name, downloadBase, zip, manifest, onProgress);
-  // Архив меньше мегабайта — значит скачалась страница ошибки, а не приложение
-  if (fs.statSync(zip).size < 1024 * 1024) throw new Error('Скачался не архив приложения');
-  const head = Buffer.alloc(2);
-  const fd = fs.openSync(zip, 'r');
-  fs.readSync(fd, head, 0, 2, 0);
-  fs.closeSync(fd);
-  if (head.toString('latin1') !== 'PK') throw new Error('Файл не похож на zip-архив');
+    const zip = path.join(dir, name);
+    await downloadVerified(name, downloadBase, zip, manifest, onProgress);
+    // Архив меньше мегабайта — значит скачалась страница ошибки, а не приложение
+    if (fs.statSync(zip).size < 1024 * 1024) throw new Error('Скачался не архив приложения');
+    const head = Buffer.alloc(2);
+    const fd = fs.openSync(zip, 'r');
+    try {
+      fs.readSync(fd, head, 0, 2, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (head.toString('latin1') !== 'PK') throw new Error('Файл не похож на zip-архив');
 
-  onStage('unpacking');
-  const unpacked = path.join(dir, 'app');
-  await new Promise((resolve, reject) => {
-    const ditto = spawn('ditto', ['-x', '-k', zip, unpacked], { stdio: 'ignore' });
-    ditto.on('exit', (code) => (code === 0 ? resolve() : reject(new Error('Не удалось распаковать архив'))));
-    ditto.on('error', reject);
-  });
+    onStage('unpacking');
+    const unpacked = path.join(dir, 'app');
+    await new Promise((resolve, reject) => {
+      const ditto = spawn('ditto', ['-x', '-k', zip, unpacked], { stdio: 'ignore' });
+      ditto.on('exit', (code) => (code === 0 ? resolve() : reject(new Error('Не удалось распаковать архив'))));
+      ditto.on('error', reject);
+    });
 
-  const app = fs.readdirSync(unpacked).map((n) => path.join(unpacked, n)).find((p) => p.endsWith('.app'));
-  if (!app) throw new Error('В архиве нет приложения');
-  preparedUpdates.set(app, { zip, size: manifest.size, sha512: manifest.sha512, version });
-  return app;
+    const app = fs.readdirSync(unpacked).map((n) => path.join(unpacked, n)).find((p) => p.endsWith('.app'));
+    if (!app) throw new Error('В архиве нет приложения');
+    preparedUpdates.set(app, { dir, zip, size: manifest.size, sha512: manifest.sha512, version });
+    return app;
+  } catch (err) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    throw err;
+  }
 }
 
 /** Поставить скачанное и перезапуститься. Каждый шаг скрипт пишет в swap.log:
  *  по нему видно, где именно встало обновление */
 function apply({ newApp, app, onQuit }) {
+  const prepared = preparedUpdates.get(newApp);
+  if (!prepared) return { ok: false, reason: 'Не найдены проверенные данные обновления' };
   const dir = path.dirname(app);
   let needsAdmin = false;
   try {
@@ -447,15 +464,12 @@ function apply({ newApp, app, onQuit }) {
   } catch {
     needsAdmin = true;
   }
-  fs.mkdirSync(workDir(), { recursive: true });
-  const log = swapLog();
+  const log = swapLog(prepared.dir);
 
   // Из /Applications обычный пользователь не может заменить .app. Показываем
   // системный запрос пароля. Привилегированный код не читается из папки, которую
   // текущий пользователь может менять: его base64 передаётся прямо в AppleScript.
   if (needsAdmin) {
-    const prepared = preparedUpdates.get(newApp);
-    if (!prepared) return { ok: false, reason: 'Не найдены данные для повторной проверки архива' };
     const script = privilegedSwapScript({
       pid: process.pid,
       appDir: app,
@@ -470,7 +484,7 @@ function apply({ newApp, app, onQuit }) {
     const child = spawn('/usr/bin/osascript', ['-e', apple], { detached: true, stdio: 'ignore' });
     child.unref();
   } else {
-    const script = path.join(workDir(), 'swap.sh');
+    const script = path.join(prepared.dir, 'swap.sh');
     fs.writeFileSync(log, `обновление запущено ${new Date().toISOString()}\n`);
     fs.writeFileSync(script, swapScript({ pid: process.pid, appDir: app, newApp, log }), { mode: 0o700 });
     const child = spawn('/bin/sh', [script], { detached: true, stdio: 'ignore' });
@@ -481,4 +495,4 @@ function apply({ newApp, app, onQuit }) {
   return { ok: true, log, needsAdmin };
 }
 
-module.exports = { bundlePath, assetName, pickAsset, manifestEntry, swapScript, prepare, apply, getJson, swapLog, downloadVerified, MAC_UPDATE_INVARIANT };
+module.exports = { bundlePath, assetName, pickAsset, manifestEntry, swapScript, prepare, apply, getJson, swapLog, downloadVerified, createWorkDir, MAC_UPDATE_INVARIANT };
