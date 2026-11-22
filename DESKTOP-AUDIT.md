@@ -706,3 +706,8 @@
 
 - Source review found the updater reused a predictable shared temp directory and ignored `chmod` failures. Concurrent updater attempts or another local process could interfere with staged files before archive verification. Each preparation now uses an atomically-created unique 0700 directory, fails closed if permissions cannot be applied, and removes partial staging on preparation errors. Apply refuses to start without the in-memory verified archive metadata and stores the swap script/log beside that staged update.
 - Added tests for unique private staging directories and rejecting unverified install requests. Focused updater/signature tests pass 7/7; full desktop client suite passes 187/187. macOS swap E2E is still not run because this host is Windows; no build, installer, release, deployment, or version bump was made.
+
+### Electron IPC trust-boundary recheck — 2026-11-23
+
+- Re-traced the desktop preload bridge into main-process IPC. The main window uses context isolation, sandboxing, and disabled Node integration; registered handlers are wrapped to accept only the trusted top-level renderer file. PiP has a separate, explicit sender policy for frame forwarding/closing, and its own navigation is pinned to the local PiP entry. Permission requests require both a trusted local top-level document and an allowlisted capability.
+- No new privilege-boundary defect was confirmed in this source pass. Existing IPC, navigation, PiP bridge, and permission-origin regression tests cover the reviewed policies. Electron packaged/runtime adversarial validation remains unavailable on this host; no build or release was made.
