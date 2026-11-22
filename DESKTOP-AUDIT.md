@@ -678,3 +678,10 @@
 - Found a time-of-check/time-of-use gap: the API checked whether the target was active, then granted the role in a separate operation. A concurrent ban, suspension, or account deletion could race between those steps; granting to a deleting account was not rejected at all.
 - Role eligibility, role replacement, and revocation of the target's existing web-admin sessions now happen in one store transaction. A blocked, suspended, deleted, or missing target cannot receive a new role; failures during session revocation roll the role change back.
 - Added store coverage for banned/suspended/deleted targets, successful grants, and rollback on session-revocation failure, plus API coverage for rejecting a suspended target. Go `go test ./...` and `go vet ./...` pass. No deployment or release was made.
+
+### Desktop audit continuation — 2026-11-23
+
+- Re-ran the client suite (182/182), Go `go test ./...`, desktop lint, `npm audit --audit-level=low` (0 advisories), and `govulncheck ./...` (no known vulnerabilities); all passed.
+- Reviewed screen-share selection, permission policy, native-capture fallback, trusted IPC boundary, and call/room signaling authorization. No new source defect was confirmed. Runtime capture remains unverified because Windows WGC/DXGI denied the isolated E2E capture request. No local LiveKit, Docker, Podman, or TURN service is available here, so SFU and relay runtime scenarios remain open.
+- Reconfirmed that the sync `safeStorage` calls are still used by synchronous renderer storage/device-header paths. Electron deprecation warnings are known; converting these safely requires a separate async bootstrap/storage migration so the existing vault format and restore behavior remain intact. No data format change was attempted.
+- Fresh Windows app inventory timed out after the documented retry and helper reset, so no installed-app UI inspection was possible. No installer, release, deployment, or production data was changed.
