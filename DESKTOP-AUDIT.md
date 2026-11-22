@@ -7,6 +7,7 @@
 - Device-key corruption no longer silently creates and persists a replacement key. E2EE startup also propagates unavailable/corrupt local identity errors instead of treating them as a new account, preventing accidental loss of access to existing encrypted history.
 - A disposable local Go API and isolated Electron profiles pass `e2e-vault`, `e2e-e2ee`, and `e2e-sessions`. The E2E run exposed an async upload race in encrypted attachments; the encrypted uploader now awaits the device-key header before consuming its upload handle. A malformed saved session now leaves ciphertext intact and returns to sign-in with an explanation rather than an unhandled rejection.
 - Added async storage rotation/failure tests and updated the identity-vault and session migration fixtures. Full suite: 192/192; lint and changed-file syntax checks pass. No build, version bump, release, or deployment was performed.
+- Security recheck on the same source: `npm audit --audit-level=low` reports 0 vulnerabilities; Go `test`, `vet`, and `govulncheck` pass with no known vulnerabilities. The standalone `govulncheck` binary was absent, so it was run from the official Go module with `go run ...@latest` and did not change the repository.
 
 ## Launcher-pipe EPIPE regression review — 2026-11-19
 
