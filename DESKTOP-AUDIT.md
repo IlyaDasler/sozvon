@@ -751,6 +751,11 @@
 - Read-only probe: `/api/health` reports `latestVersion=3.8.7` and `phoneAuth=true`. Preflight `OPTIONS /api/me` from `https://localhost` returns 204 but `Access-Control-Allow-Headers` omits `X-Device-Key`; it returns `X-Frame-Options: SAMEORIGIN`, while source and the current VPS Caddy template specify `DENY`. `nosniff` and `no-referrer` are present.
 - This confirms a live server/edge parity gap, but the repository already has the expected CORS and security-header configuration. No production files, settings, or data were changed; correction requires the normal server deployment, which remains outside this audit's authority.
 
+### Production response headers rechecked — 2026-11-23
+
+- Repeated the unauthenticated HTTPS health request and CORS preflight. Production still reports 3.8.7; response headers still contain duplicate `Referrer-Policy` and `X-Content-Type-Options`, conflicting `X-Frame-Options: SAMEORIGIN` and `DENY`, and the preflight still excludes `X-Device-Key`. The desktop client uses the packaged `file:` origin, so this CORS omission is not a blocker for its current request path; the conflicting edge headers remain a server deployment issue.
+- The source Caddy template uses its documented delete-then-deferred-set operations, and Go middleware emits the intended canonical values. No source defect was found that would justify a desktop code change. No production configuration was changed.
+
 ### Desktop dependency and Go security rescan — 2026-11-23
 
 - Re-ran `npm audit --audit-level=low`, `go test ./...`, `go vet ./...`, and `govulncheck ./...` on the desktop checkout. All passed; npm reports zero vulnerabilities and govulncheck reports no known Go vulnerabilities. These checks cover known dependency/advisory and static test findings, not dynamic penetration testing or the macOS/Electron runtime gaps recorded above.
