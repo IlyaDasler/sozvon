@@ -51,9 +51,15 @@ std::vector<Output> ListOutputs() {
 }
 
 std::string Utf8(const wchar_t* w) {
+  if (!w) return {};
   int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
-  std::string s(n > 0 ? n - 1 : 0, '\0');
-  if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+  if (n <= 1) return {};
+  // -1 asks Win32 to include the trailing NUL in the required size.
+  // Allocate that byte too, then drop it from the returned UTF-8 string.
+  std::string s(static_cast<size_t>(n), '\0');
+  const int written = WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+  if (written <= 1) return {};
+  s.resize(static_cast<size_t>(written - 1));
   return s;
 }
 
@@ -88,11 +94,19 @@ class Capture : public Napi::ObjectWrap<Capture> {
 
   Capture(const Napi::CallbackInfo& info) : Napi::ObjectWrap<Capture>(info) {
     auto env = info.Env();
+    if (info.Length() < 2 || !info[0].IsObject() || !info[1].IsFunction()) {
+      Napi::TypeError::New(env, "Неверные параметры захвата экрана").ThrowAsJavaScriptException();
+      return;
+    }
     auto opts = info[0].As<Napi::Object>();
     outputIndex_ = opts.Get("output").As<Napi::Number>().Int32Value();
     width_ = opts.Get("width").As<Napi::Number>().Int32Value();
     height_ = opts.Get("height").As<Napi::Number>().Int32Value();
     fps_ = opts.Get("fps").As<Napi::Number>().Int32Value();
+    if (width_ < 2 || width_ > 3840 || height_ < 2 || height_ > 2160 || fps_ < 1 || fps_ > 120) {
+      Napi::RangeError::New(env, "Размер или частота захвата вне допустимого диапазона").ThrowAsJavaScriptException();
+      return;
+    }
     std::string err = Setup();
     if (!err.empty()) {
       Napi::Error::New(env, err).ThrowAsJavaScriptException();

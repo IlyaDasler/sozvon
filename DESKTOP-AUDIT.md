@@ -44,6 +44,12 @@
 - Added an isolated renderer regression covering the local badge and durable `/moderation-notifications/read` call. Focused test passes; full client suite passes 200/200; `node --check renderer/notifications.js` and `git diff --check` pass. No desktop window was focused or modified.
 - Added an API integration test for the full report lifecycle: app-session login, report creation, moderator inbox delivery, report resolution, reporter feedback, and marking that feedback read. Focused and full Go test suites pass; `go vet ./...` passes. Test data uses a disposable in-memory test server/store.
 
+## Windows native screen-capture input hardening — 2026-11-23
+
+- The trusted renderer forwarded the screen mode into the native addon without validating it. An invalid `fps: 0` reached integer division in the capture loop and could terminate the main process; arbitrary dimensions could also request oversized textures. The main-process bridge now accepts only the three screen modes offered by the UI, and the addon independently enforces safe dimensions/frame-rate bounds before starting its worker.
+- Fixed the monitor-name UTF-8 conversion to allocate space for Win32's terminating NUL before resizing the returned string, avoiding a write at the string's logical boundary.
+- Added invalid-mode regressions; `screen-size` tests pass 5/5. The Windows native addon rebuilt successfully with MSVC/node-gyp. A real WGC/DXGI capture session remains unverified because the game owns the foreground and prior isolated capture was denied; no UI interaction was performed.
+
 ## Noise-suppression E2E hang and console noise — 2026-11-23
 
 - Reproduced `e2e-noise` stalling before any result: its offline Web Audio context was never resumed, so `MediaStreamTrackProcessor.read()` could wait forever. The test now explicitly starts the context, fails with a 15-second frame timeout, and allows autoplay in this isolated Electron test window.
