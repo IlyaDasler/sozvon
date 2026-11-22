@@ -1,5 +1,11 @@
 # Desktop UI audit — 2026-11-13
 
+## Noise-suppression E2E hang and console noise — 2026-11-23
+
+- Reproduced `e2e-noise` stalling before any result: its offline Web Audio context was never resumed, so `MediaStreamTrackProcessor.read()` could wait forever. The test now explicitly starts the context, fails with a 15-second frame timeout, and allows autoplay in this isolated Electron test window.
+- The standalone test renderer also emitted Electron errors for absent main-process IPC handlers (`app:version`, update status, theme, games, and device key). Added inert E2E-only responses; these do not read or mutate a user profile.
+- Verification: `e2e-noise` passes end-to-end (noise reduction -26.3 dB, speech level -0.3 dB, stereo output and live-microphone toggling all pass); previously reported IPC warnings no longer appear. No production code, installed app, release, or mobile source was changed.
+
 ## Electron async safeStorage migration — 2026-11-23
 
 - Replaced all production synchronous `safeStorage` calls and the renderer's synchronous vault/device-key IPC with async Electron IPC. Session bootstrap, token refresh, upload/API device headers, identity/ratchet persistence, and legacy identity loading now await the secure-storage operations.

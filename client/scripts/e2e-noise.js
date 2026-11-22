@@ -1,11 +1,24 @@
 // Шумоподавление нейросетью: на вход — шум (как вентилятор или улица), на выходе он должен стать намного тише;
 // живой микрофон проходит через нейросеть и не ломается. Сервер не нужен: npx electron scripts/e2e-noise.js
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, ipcMain } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 
+// The renderer preload expects the main app's version handler. This standalone
+// E2E window has no main.js, so answer the same synchronous request here.
+ipcMain.on('app:version', (event) => {
+  event.returnValue = require('../package.json').version;
+});
+// Avoid renderer startup noise from main-process features unrelated to this
+// audio-only test. Values are intentionally inert and never touch a profile.
+ipcMain.handle('update:status', () => ({ state: 'idle', current: require('../package.json').version }));
+ipcMain.handle('system:theme', () => ({ accent: '', dark: true }));
+ipcMain.handle('games:running', () => []);
+ipcMain.handle('device:key', () => 'e2e-noise-device-key');
+
 app.commandLine.appendSwitch('use-fake-device-for-media-stream');
 app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 app.whenReady().then(async () => {
   try {
@@ -35,11 +48,25 @@ app.whenReady().then(async () => {
       const src = ctx.createBufferSource();
       src.buffer = buf;
       src.connect(node);
+      await ctx.resume();
+      if (ctx.state !== 'running') throw new Error('AudioContext не запустился в E2E');
       src.start();
       const out = new Float32Array(total);
       let n = 0;
       while (n < total) {
-        const { value } = await reader.read();
+        const { value } = await new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => reject(new Error('Аудиокадры не пришли за 15 секунд')), 15000);
+          reader.read().then(
+            (frame) => {
+              clearTimeout(timeout);
+              resolve(frame);
+            },
+            (error) => {
+              clearTimeout(timeout);
+              reject(error);
+            }
+          );
+        });
         const part = new Float32Array(value.numberOfFrames);
         value.copyTo(part, { planeIndex: 0, format: 'f32-planar' });
         value.close();
