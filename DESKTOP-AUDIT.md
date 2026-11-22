@@ -4,7 +4,7 @@
 
 - Reproduced `e2e-noise` stalling before any result: its offline Web Audio context was never resumed, so `MediaStreamTrackProcessor.read()` could wait forever. The test now explicitly starts the context, fails with a 15-second frame timeout, and allows autoplay in this isolated Electron test window.
 - The standalone test renderer also emitted Electron errors for absent main-process IPC handlers (`app:version`, update status, theme, games, and device key). Added inert E2E-only responses; these do not read or mutate a user profile. The test now forces an isolated per-run workspace profile/cache because this host denies writes to both AppData and OS temp paths.
-- Verification: `e2e-noise` passes end-to-end (noise reduction -26.3 dB, speech level -0.3 dB, stereo output and live-microphone toggling all pass); previously reported IPC warnings no longer appear. No production code, installed app, release, or mobile source was changed.
+- A follow-up runner pass exposed a flaky assertion comparing peak amplitudes from separate fake-microphone tracks. The second track remained audible (0.205 peak against a 0.01 silence floor), so the test now checks an absolute audible floor after toggling instead of requiring the virtual device to reproduce the first track's peak. The standard `run-e2e.js e2e-noise` passed three consecutive runs (noise suppression, voice preservation, stereo, live input, and toggle recovery); no missing-handler or cache errors appeared. No production code, installed app, release, or mobile source was changed.
 
 ## Electron async safeStorage migration — 2026-11-23
 
