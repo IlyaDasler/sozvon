@@ -57,7 +57,12 @@ async function run(serverEnv) {
     show: process.env.E2E_SHOW === '1',
     width: 1100,
     height: 720,
-    webPreferences: { session: ses, preload: path.join(__dirname, '..', 'preload.js'), contextIsolation: true },
+    webPreferences: {
+      session: ses,
+      preload: path.join(__dirname, '..', 'preload.js'),
+      additionalArguments: [`--sozvon-app-version=${require('../package.json').version}`],
+      contextIsolation: true,
+    },
   });
   await win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   await win.webContents.executeJavaScript(

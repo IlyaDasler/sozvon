@@ -19,8 +19,6 @@ const rendererEntry = path.join(__dirname, 'renderer', 'index.html');
 const pipEntry = path.join(__dirname, 'renderer', 'pip.html');
 const isTrustedMainIpc = (event) => isTrustedIpcEvent(event, win?.webContents, rendererEntry);
 const mainIpc = trustedIpcMain(ipcMain, isTrustedMainIpc);
-// Ранний обработчик: preload спрашивает версию до создания окна, иначе X-Client-Version пустой
-mainIpc.on('app:version', (event) => { event.returnValue = app.getVersion(); });
 // Бета живёт в отдельном профиле и не мешает установленной версии: их можно держать открытыми
 // одновременно, настройки и сессии не пересекаются
 const IS_BETA = /beta/i.test(app.getVersion());
@@ -123,6 +121,7 @@ function createWindow({ show = true } = {}) {
     ...(process.platform === 'win32' ? { titleBarOverlay: { color: '#17181c', symbolColor: '#d6d4cf', height: TITLEBAR_H } } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
+      additionalArguments: [`--sozvon-app-version=${app.getVersion()}`],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,

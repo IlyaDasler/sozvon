@@ -824,3 +824,9 @@
 ### Electron safeStorage removal-readiness audit — 2026-11-23 (superseded)
 
 - Historical findings and recommendations before the migration. The source changes, failure handling, ciphertext preservation, key initialization serialization, and verification are recorded in **Electron async safeStorage migration — 2026-11-23** at the top of this file. This is no longer an open compatibility item.
+
+### Remove the remaining synchronous preload IPC — 2026-11-23
+
+- The safeStorage migration had removed its synchronous IPC callers, but preload still used `ipcRenderer.sendSync('app:version')` during initialization. This blocks renderer startup and leaves one avoidable sync IPC dependency before the Electron 46 compatibility boundary.
+- A sandboxed preload cannot load local files, so the version is now passed from the main process through `webPreferences.additionalArguments` and read from the restricted `process.argv` field. Updated the shared E2E windows and standalone noise/OAuth scenarios to use the same contract; removed the obsolete main-process handler.
+- Added a regression that loads the preload bridge with `sendSync` instrumented to fail and verifies the argument-backed version. Full client suite passes 202/202, lint and `git diff --check` pass; the hidden Electron `e2e-noise` runtime passes. No build, install, version bump, release, or deployment was performed.

@@ -17,11 +17,6 @@ app.setPath('sessionData', sessionData);
 app.commandLine.appendSwitch('user-data-dir', profile);
 app.commandLine.appendSwitch('disk-cache-dir', path.join(profile, 'cache'));
 
-// The renderer preload expects the main app's version handler. This standalone
-// E2E window has no main.js, so answer the same synchronous request here.
-ipcMain.on('app:version', (event) => {
-  event.returnValue = require('../package.json').version;
-});
 // Avoid renderer startup noise from main-process features unrelated to this
 // audio-only test. Values are intentionally inert and never touch a profile.
 ipcMain.handle('update:status', () => ({ state: 'idle', current: require('../package.json').version }));
@@ -35,7 +30,7 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 app.whenReady().then(async () => {
   try {
-    const win = new BrowserWindow({ show: false, webPreferences: { preload: path.join(__dirname, '..', 'preload.js'), backgroundThrottling: false } });
+    const win = new BrowserWindow({ show: false, webPreferences: { preload: path.join(__dirname, '..', 'preload.js'), additionalArguments: [`--sozvon-app-version=${require('../package.json').version}`], backgroundThrottling: false } });
     await win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
     const js = (code) => win.webContents.executeJavaScript(code, true);
     win.webContents.on('console-message', (e) => e.level !== 'info' && e.level !== 'debug' && console.log('  [страница]', e.message.slice(0, 300)));

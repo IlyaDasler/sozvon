@@ -27,8 +27,6 @@ const { registerClipboardImage } = require('../clipboard-image');
 const { applyChromiumFlags } = require('../chromium-flags');
 
 applyChromiumFlags(app);
-// Тестовый main не грузит main.js, но preload должен получить версию для серверной политики
-ipcMain.on('app:version', (event) => { event.returnValue = require('../package.json').version; });
 
 const SERVER = process.env.SOZVON_E2E_SERVER || process.argv.find((a) => /^https?:\/\//.test(a)) || 'http://127.0.0.1:3000'; // localhost клиент считает старым адресом и сбрасывает вход
 require('./e2e-target-policy').assertE2EServerAllowed(SERVER, process.env.SOZVON_ALLOW_REMOTE_E2E === '1');
@@ -158,6 +156,7 @@ async function openClient(name, auth, root = path.join(__dirname, '..'), opts = 
     webPreferences: {
       session: ses,
       preload: path.join(root, 'preload.js'),
+      additionalArguments: [`--sozvon-app-version=${require(path.join(root, 'package.json')).version}`],
       backgroundThrottling: false,
       autoplayPolicy: 'no-user-gesture-required',
     },

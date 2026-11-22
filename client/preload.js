@@ -1,15 +1,8 @@
 const { contextBridge, ipcRenderer, sharedTexture } = require('electron');
 
-// Версия для серверной политики. В приложении её отдаёт main, а в e2e-процессе
-// обработчика может не быть — тогда берём package.json (тот же файл, что в asar).
-let appVersion = '';
-try {
-  appVersion = ipcRenderer.sendSync('app:version') || require('../package.json').version;
-} catch {
-  try {
-    appVersion = require('../package.json').version;
-  } catch {}
-}
+// Sandboxed preloads can only require Electron modules. The main process passes
+// the version as an additional argument instead of blocking on synchronous IPC.
+const appVersion = process.argv.find((arg) => arg.startsWith('--sozvon-app-version='))?.slice('--sozvon-app-version='.length) || '';
 
 // Свой захват монитора (screen-native.js): кадр приходит общей текстурой видеокарты, отдаём его странице
 // как VideoFrame — там из кадров собирается дорожка трансляции
