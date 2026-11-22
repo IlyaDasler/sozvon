@@ -716,3 +716,8 @@
 ### Desktop dependency and Go security rescan — 2026-11-23
 
 - Re-ran `npm audit --audit-level=low`, `go test ./...`, `go vet ./...`, and `govulncheck ./...` on the desktop checkout. All passed; npm reports zero vulnerabilities and govulncheck reports no known Go vulnerabilities. These checks cover known dependency/advisory and static test findings, not dynamic penetration testing or the macOS/Electron runtime gaps recorded above.
+
+### Production edge parity recheck — 2026-11-23 (repeat)
+
+- Repeated the read-only checks against the current public server: `/api/health` is 200 and still reports 3.8.7. Response headers still duplicate `X-Frame-Options` (`SAMEORIGIN, DENY`), `X-Content-Type-Options`, and `Referrer-Policy`. Preflight for `/api/me` from `https://localhost` still returns 204 but omits `X-Device-Key` from `Access-Control-Allow-Headers`; the desktop source's CORS allowlist already contains it.
+- This confirms the edge deployment gap persists; no production update is authorized or performed here. The user's release/deploy remains a separate prerequisite before the live response can match source.
