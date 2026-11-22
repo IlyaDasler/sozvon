@@ -3834,7 +3834,16 @@ async function bootAfterConnection() {
   // Вернулись из Яндекса — входим сразу, экран авторизации не показываем
   if (await completeWebOAuth()) return;
 
-  let session = await store.getSecret('session', null);
+  let session;
+  try {
+    session = await store.getSecret('session', null);
+  } catch (err) {
+    // Preserve ciphertext so a transient OS-keychain failure or copied profile
+    // never destroys the saved account; explain why we returned to sign-in.
+    $('auth-error').textContent = err.message || 'Не удалось открыть сохранённый вход. Войдите снова.';
+    showScreen('auth');
+    return;
+  }
   // «Запомнить меня» снят на странице входа: сессия живёт только в этой вкладке
   if (session && session.remember === false && !sessionStorage.getItem('sozvon.tab')) {
     await store.setSecret('session', null);

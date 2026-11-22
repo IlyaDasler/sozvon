@@ -632,9 +632,9 @@ async function encryptOutgoing(conv, { text, files = [], preview = null, reply =
 function uploadEncrypted(file, onProgress) {
   let upload = null;
   let aborted = false;
-  const done = encryptForUpload(file).then(({ blob, secret }) => {
+  const done = encryptForUpload(file).then(async ({ blob, secret }) => {
     if (aborted) throw new Error('Загрузка отменена');
-    upload = uploadFile(blob, onProgress);
+    upload = await uploadFile(blob, onProgress);
     return upload.done.then((stored) => ({ ...secret, id: stored.id, url: stored.url }));
   });
   return {
