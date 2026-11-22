@@ -5,6 +5,11 @@
 - Re-ran `e2e-multidevice` against a disposable Go API bound only to `127.0.0.1`, using a temporary SQLite database, temporary Ed25519 signing key, and isolated Electron profiles. A clean second desktop device restored DM and room history, then sent a reply that appeared on the first device. The full scenario passed.
 - The shared E2E helper now accepts `SOZVON_E2E_SERVER`, so the standard runner can target an explicit disposable local API instead of being hard-wired to port 3000. The test API was stopped after the run. No production server, installed app, release, or mobile source was changed.
 
+## Current desktop security gates — 2026-11-23 (repeat)
+
+- Rechecked current `main`: `npm audit --audit-level=low` reports 0 vulnerabilities; desktop Go `go test ./...`, `go vet ./...`, and `govulncheck ./...` pass with no known vulnerabilities. The `govulncheck` executable is not installed, so it was run from the official Go module.
+- The full desktop client test suite passes 198/198. These source and integration gates do not cover real WGC/DXGI screen capture, macOS updater runtime, or production edge parity; those remain environment/deployment checks rather than closed audit items.
+
 ## Noise-suppression E2E hang and console noise — 2026-11-23
 
 - Reproduced `e2e-noise` stalling before any result: its offline Web Audio context was never resumed, so `MediaStreamTrackProcessor.read()` could wait forever. The test now explicitly starts the context, fails with a 15-second frame timeout, and allows autoplay in this isolated Electron test window.
