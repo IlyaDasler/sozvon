@@ -694,7 +694,7 @@
 
 - Re-ran the client suite (182/182), Go `go test ./...`, desktop lint, `npm audit --audit-level=low` (0 advisories), and `govulncheck ./...` (no known vulnerabilities); all passed.
 - Reviewed screen-share selection, permission policy, native-capture fallback, trusted IPC boundary, and call/room signaling authorization. No new source defect was confirmed. Runtime capture remains unverified because Windows WGC/DXGI denied the isolated E2E capture request. No local LiveKit, Docker, Podman, or TURN service is available here, so SFU and relay runtime scenarios remain open.
-- Reconfirmed that the sync `safeStorage` calls are still used by synchronous renderer storage/device-header paths. Electron deprecation warnings are known; converting these safely requires a separate async bootstrap/storage migration so the existing vault format and restore behavior remain intact. No data format change was attempted.
+- Historical snapshot from before the async safeStorage migration below: the sync calls were still in use at that point. Superseded by **Electron async safeStorage migration — 2026-11-23** at the top of this file.
 - Fresh Windows app inventory timed out after the documented retry and helper reset, so no installed-app UI inspection was possible. No installer, release, deployment, or production data was changed.
 
 ### Native screen-capture cleanup — 2026-11-23
@@ -738,8 +738,6 @@
 - Rechecked the live API after the desktop async-storage work: `/api/health` remains 200 with `latestVersion=3.8.7`. `OPTIONS /api/me` from `https://localhost` still returns 204 but allows only `Authorization, Content-Type, X-Client-Version`; it omits the desktop/mobile `X-Device-Key` header required by current source flows. The preflight response's `X-Frame-Options` is `SAMEORIGIN` while the repository Caddy template and Go middleware set `DENY`.
 - Current source still contains the correct CORS allowlist and canonical security headers. This remains a production deployment/configuration gap, not a source branch fix. Only unauthenticated read-only requests were made; no production writes or deployment occurred.
 
-### Electron safeStorage removal-readiness audit — 2026-11-23
+### Electron safeStorage removal-readiness audit — 2026-11-23 (superseded)
 
-- Confirmed this checkout pins Electron `45.0.0` (`^45.0.0` in package metadata), while synchronous `safeStorage.isEncryptionAvailable/encryptString/decryptString` remains in `vault.js`, `device-key.js`, and `identity-vault.js`. The synchronous IPC bridge is used by the renderer's session vault and device-key request path. This is more than a warning: Electron's official documentation states these methods are removed in Electron 46, and the async decrypt API remains compatible with ciphertext created by the sync API.
-- A complete migration must convert secret-store access to async IPC and async session bootstrap, make device headers await the main-process key, and convert identity/ratchet file loading and persistence. Preserve existing ciphertext; only remove plaintext legacy session data after encrypted persistence succeeds. Also handle `shouldReEncrypt` and temporary safeStorage unavailability without treating a decrypt error as a missing identity/session.
-- Not changed in this pass: this is a cross-cutting persistence/auth bootstrap migration; piecemeal replacements would risk logging users out or rotating away their E2EE identity. This is now an explicit Electron 46 compatibility item; no version bump/release was made.
+- Historical findings and recommendations before the migration. The source changes, failure handling, ciphertext preservation, key initialization serialization, and verification are recorded in **Electron async safeStorage migration — 2026-11-23** at the top of this file. This is no longer an open compatibility item.
