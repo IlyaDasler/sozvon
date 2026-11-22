@@ -14,23 +14,22 @@ const Api = {
   },
 
   async deviceHeaders() {
-    try {
-      const key = await window.desktop?.device?.key?.();
-      return key ? { 'X-Device-Key': key } : {};
-    } catch {
-      return {};
-    }
+    const key = await window.desktop?.device?.key?.();
+    return key ? { 'X-Device-Key': key } : {};
   },
 
   async request(method, path, body, retry = method === 'GET') {
     this.base = window.SozvonServerUrl.normalizeServerUrl(this.base);
+    // A device-key read/decrypt failure is a local storage error, not a
+    // network outage. Never silently downgrade a bound desktop request.
+    const deviceHeaders = await this.deviceHeaders();
     let res;
     try {
       res = await fetch(`${this.base}/api${path}`, {
         method,
         headers: {
           ...this.versionHeaders(),
-          ...await this.deviceHeaders(),
+          ...deviceHeaders,
           ...(body && { 'Content-Type': 'application/json' }),
           ...(this.token && { Authorization: `Bearer ${this.token}` })
         },
@@ -74,11 +73,12 @@ const Api = {
   // Отправка файла как есть (например, картинки аватарки)
   async upload(method, path, blob) {
     this.base = window.SozvonServerUrl.normalizeServerUrl(this.base);
+    const deviceHeaders = await this.deviceHeaders();
     let res;
     try {
       res = await fetch(`${this.base}/api${path}`, {
         method,
-        headers: { 'Content-Type': blob.type, Authorization: `Bearer ${this.token}`, ...this.versionHeaders(), ...await this.deviceHeaders() },
+        headers: { 'Content-Type': blob.type, Authorization: `Bearer ${this.token}`, ...this.versionHeaders(), ...deviceHeaders },
         body: blob
       });
     } catch (err) {
