@@ -23,23 +23,30 @@ function createStore(vault) {
   return { store: context.testStore, values };
 }
 
-test('desktop does not save a new session in plaintext if vault encryption fails', () => {
-  const { store, values } = createStore({ seal: () => null, open: () => null });
-  store.set('session', { base: 'https://server.test', token: 'secret' });
+test('desktop does not save a new session in plaintext if vault encryption fails', async () => {
+  const { store, values } = createStore({ seal: async () => null, open: async () => null });
+  await assert.rejects(store.setSecret('session', { base: 'https://server.test', token: 'secret' }), /временно недоступно/);
   assert.equal(values.has('session'), false);
 });
 
-test('desktop discards a legacy plaintext session if it cannot migrate it to the vault', () => {
-  const { store, values } = createStore({ seal: () => null, open: () => null });
+test('desktop preserves a legacy plaintext session if it cannot migrate it to the vault', async () => {
+  const { store, values } = createStore({ seal: async () => null, open: async () => null });
   values.set('session', JSON.stringify({ base: 'https://server.test', token: 'secret' }));
-  assert.equal(store.get('session', null), null);
-  assert.equal(values.has('session'), false);
+  await assert.rejects(store.getSecret('session', null), /исходная запись сохранена/i);
+  assert.equal(JSON.parse(values.get('session')).token, 'secret');
 });
 
-test('desktop migrates a legacy plaintext session when vault encryption succeeds', () => {
-  const { store, values } = createStore({ seal: () => 'ciphertext', open: () => null });
+test('desktop migrates a legacy plaintext session when vault encryption succeeds', async () => {
+  const { store, values } = createStore({ seal: async () => 'ciphertext', open: async () => ({ ok: true, value: JSON.stringify({}), sealed: null }) });
   const session = { base: 'https://server.test', token: 'secret' };
   values.set('session', JSON.stringify(session));
-  assert.equal(JSON.stringify(store.get('session', null)), JSON.stringify(session));
+  assert.equal(JSON.stringify(await store.getSecret('session', null)), JSON.stringify(session));
   assert.equal(JSON.parse(values.get('session')).vault, 'ciphertext');
+});
+
+test('desktop keeps ciphertext when decryption fails instead of treating it as a missing session', async () => {
+  const { store, values } = createStore({ seal: async () => 'unused', open: async () => ({ ok: false }) });
+  values.set('session', JSON.stringify({ vault: 'preserve-me' }));
+  await assert.rejects(store.getSecret('session', null), /не удалось открыть/i);
+  assert.equal(JSON.parse(values.get('session')).vault, 'preserve-me');
 });

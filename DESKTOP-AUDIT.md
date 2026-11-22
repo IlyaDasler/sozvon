@@ -1,5 +1,12 @@
 # Desktop UI audit — 2026-11-13
 
+## Electron async safeStorage migration — 2026-11-23
+
+- Replaced all production synchronous `safeStorage` calls and the renderer's synchronous vault/device-key IPC with async Electron IPC. Session bootstrap, token refresh, upload/API device headers, identity/ratchet persistence, and legacy identity loading now await the secure-storage operations.
+- Existing ciphertext remains readable through Electron's async API. When Electron reports `shouldReEncrypt`, the decrypted value is re-encrypted and atomically replaces the old ciphertext. Legacy plaintext secrets are removed only after encryption succeeds; on a decrypt/availability error the original record remains intact and login/E2EE setup fails closed.
+- Device-key corruption no longer silently creates and persists a replacement key. E2EE startup also propagates unavailable/corrupt local identity errors instead of treating them as a new account, preventing accidental loss of access to existing encrypted history.
+- Added async storage rotation/failure tests and updated the identity-vault and session migration fixtures. Full suite: 192/192; lint and changed-file syntax checks pass. No build, version bump, release, or deployment was performed.
+
 ## Launcher-pipe EPIPE regression review — 2026-11-19
 
 - Rechecked the main-process logging path against both reported Windows dialogs (`Socket_write`, `Writable.write`, and Electron `console.warn/error`). `main.js` installs guards on stdout/stderr before loading feature modules; synchronous `EPIPE` from console writes is swallowed, while other console exceptions still surface. Asynchronous stream `EPIPE` has an error listener, so it does not become an uncaught exception dialog.

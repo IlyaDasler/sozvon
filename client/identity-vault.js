@@ -1,8 +1,9 @@
 // PrivateJwk живёт в отдельном worker-процессе. Main хранит только
 // зашифрованный файл и проксирует узкие операции.
-const { app, ipcMain, safeStorage, utilityProcess } = require('electron');
+const { app, ipcMain, utilityProcess } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const storage = require('./safe-storage');
 const { atomicReplaceFile } = require('./atomic-file');
 const { createSerialQueue, persistMutation } = require('./ratchet-mutation');
 
@@ -78,10 +79,12 @@ function rpc(op, data = {}) {
   });
 }
 
-function readEncryptedJson(file, maxBytes, label) {
+async function readEncryptedJson(file, maxBytes, label) {
   const stat = fs.statSync(file);
   if (!stat.isFile() || stat.size > maxBytes) throw new Error(`Файл ${label} слишком большой или повреждён`);
-  const json = safeStorage.decryptString(fs.readFileSync(file));
+  const decrypted = await storage.decryptString(fs.readFileSync(file));
+  if (decrypted.reEncrypted) atomicReplaceFile(file, decrypted.reEncrypted);
+  const json = decrypted.result;
   if (Buffer.byteLength(json, 'utf8') > maxBytes) throw new Error(`Файл ${label} слишком большой или повреждён`);
   return JSON.parse(json);
 }
@@ -89,18 +92,22 @@ function readEncryptedJson(file, maxBytes, label) {
 async function loadFile() {
   if (initialization) return initialization;
   initialization = (async () => {
-    if (!safeStorage.isEncryptionAvailable()) throw new Error('Зашифрованное хранилище недоступно');
+    if (!(await storage.isAvailable())) {
+      const error = new Error('Зашифрованное хранилище временно недоступно');
+      error.code = 'SAFE_STORAGE_UNAVAILABLE';
+      throw error;
+    }
     let entries = [];
     const identityFile = filePath();
     if (fs.existsSync(identityFile)) {
-      const packed = readEncryptedJson(identityFile, MAX_IDENTITY_FILE_BYTES, 'ключей устройства');
+      const packed = await readEncryptedJson(identityFile, MAX_IDENTITY_FILE_BYTES, 'ключей устройства');
       if (!Array.isArray(packed.entries)) throw new Error('Некорректный файл ключей устройства');
       entries = packed.entries;
     }
     await rpc('init', { entries });
     const ratchetsFile = ratchetPath();
     if (fs.existsSync(ratchetsFile)) {
-      const packed = readEncryptedJson(ratchetsFile, MAX_RATCHET_FILE_BYTES, 'состояния шифрования');
+      const packed = await readEncryptedJson(ratchetsFile, MAX_RATCHET_FILE_BYTES, 'состояния шифрования');
       if (!Array.isArray(packed.entries)) throw new Error('Некорректный файл состояния шифрования');
       await rpc('ratchet-import', { entries: packed.entries });
     }
@@ -112,12 +119,12 @@ async function loadFile() {
 }
 
 async function persist() {
-  if (!safeStorage.isEncryptionAvailable()) return false;
+  if (!(await storage.isAvailable())) return false;
   try {
     const entries = await rpc('exportAll');
     const packed = JSON.stringify({ entries });
     const file = filePath();
-    atomicReplaceFile(file, safeStorage.encryptString(packed));
+    atomicReplaceFile(file, await storage.encryptString(packed));
     return true;
   } catch {
     return false;
@@ -136,11 +143,11 @@ async function mutateIdentity(op, context, data = {}) {
 }
 
 async function persistRatchets() {
-  if (!safeStorage.isEncryptionAvailable()) { console.error('ratchet persist: safeStorage unavailable'); return false; }
+  if (!(await storage.isAvailable())) { console.error('ratchet persist: safeStorage unavailable'); return false; }
   try {
     const entries = await rpc('ratchet-export');
     const file = ratchetPath();
-    atomicReplaceFile(file, safeStorage.encryptString(JSON.stringify({ entries })));
+    atomicReplaceFile(file, await storage.encryptString(JSON.stringify({ entries })));
     return true;
   } catch {
       return false;

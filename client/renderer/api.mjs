@@ -13,9 +13,9 @@ const Api = {
     return this.clientVersion ? { 'X-Client-Version': this.clientVersion } : {};
   },
 
-  deviceHeaders() {
+  async deviceHeaders() {
     try {
-      const key = window.desktop?.device?.key?.();
+      const key = await window.desktop?.device?.key?.();
       return key ? { 'X-Device-Key': key } : {};
     } catch {
       return {};
@@ -30,7 +30,7 @@ const Api = {
         method,
         headers: {
           ...this.versionHeaders(),
-          ...this.deviceHeaders(),
+          ...await this.deviceHeaders(),
           ...(body && { 'Content-Type': 'application/json' }),
           ...(this.token && { Authorization: `Bearer ${this.token}` })
         },
@@ -78,7 +78,7 @@ const Api = {
     try {
       res = await fetch(`${this.base}/api${path}`, {
         method,
-        headers: { 'Content-Type': blob.type, Authorization: `Bearer ${this.token}`, ...this.versionHeaders(), ...this.deviceHeaders() },
+        headers: { 'Content-Type': blob.type, Authorization: `Bearer ${this.token}`, ...this.versionHeaders(), ...await this.deviceHeaders() },
         body: blob
       });
     } catch (err) {

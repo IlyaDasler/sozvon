@@ -8,10 +8,10 @@ let revokeOthersAllowedAt = 0;
 let revokeOthersAgeKnown = false;
 
 /** Сервер выдал новый токен (вместо токена версии до сессий) */
-function rememberToken(token) {
+async function rememberToken(token) {
   if (!token) return;
   Api.token = token;
-  store.set('session', { ...store.get('session', {}), token });
+  await store.setSecret('session', { ...await store.getSecret('session', {}), token });
 }
 
 function deviceRow(session) {
@@ -103,7 +103,7 @@ $('devices-revoke').onclick = async () => {
   $('devices-revoke-error').classList.add('hidden');
   if (!(await ask('На всех остальных устройствах придётся войти заново.', { title: 'Выйти на других устройствах?', ok: 'Выйти', danger: true }))) return;
   try {
-    rememberToken((await Api.post('/sessions/revoke-others')).token);
+    await rememberToken((await Api.post('/sessions/revoke-others')).token);
     renderDevices();
   } catch (err) {
     showRevokeOthersError(err.message);

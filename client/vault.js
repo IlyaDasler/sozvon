@@ -1,44 +1,51 @@
-// Хранилище системы для секретов на диске: токен входа и ключ шифрования. Запись открывается только под этой учётной
-// записью Windows, поэтому скопированная папка приложения бесполезна. Ответ синхронный: страница читает настройки при запуске.
-const { app, ipcMain, safeStorage } = require('electron');
+// OS-backed secret storage. IPC is asynchronous so renderer startup never
+// blocks on Keychain/DPAPI; existing synchronous ciphertext remains readable.
+const { app, ipcMain } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const storage = require('./safe-storage');
 const { atomicReplaceFile } = require('./atomic-file');
 
-// Копия ключа шифрования на диске, отдельно от localStorage. Обычный кэш приложения
-// может быть очищен при обновлении, а файл профиля — нет, поэтому уже авторизованное
-// устройство не просит перенести ключ заново.
 const identityFile = () => path.join(app.getPath('userData'), 'e2ee-identity.bin');
 
 function registerVault(ipc = ipcMain) {
-  ipc.on('vault:seal', (event, text) => {
-    event.returnValue = safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(String(text)).toString('base64') : null;
-  });
-  ipc.on('vault:open', (event, sealed) => {
+  ipc.handle('vault:seal', async (_event, text) => {
     try {
-      event.returnValue = safeStorage.decryptString(Buffer.from(String(sealed), 'base64'));
-    } catch {
-      event.returnValue = null; // запись с другого компьютера или испорчена
+      return (await storage.encryptString(String(text))).toString('base64');
+    } catch (error) {
+      if (error.code === 'SAFE_STORAGE_UNAVAILABLE') return null;
+      throw error;
     }
   });
-  ipc.on('identity:save', (event, text) => {
+  ipc.handle('vault:open', async (_event, sealed) => {
+    let decrypted;
     try {
-      if (!safeStorage.isEncryptionAvailable()) return (event.returnValue = false);
-      const file = identityFile();
-      const temporary = `${file}.tmp`;
-      atomicReplaceFile(file, safeStorage.encryptString(String(text)));
-      event.returnValue = true;
+      decrypted = await storage.decryptString(Buffer.from(String(sealed), 'base64'));
+    } catch (error) {
+      if (error.code === 'SAFE_STORAGE_DECRYPT_FAILED') return { ok: false, value: null, sealed: null };
+      throw error;
+    }
+    return { ok: true, value: decrypted.result, sealed: decrypted.reEncrypted?.toString('base64') || null };
+  });
+  ipc.handle('identity:save', async (_event, text) => {
+    try {
+      const encrypted = await storage.encryptString(String(text));
+      atomicReplaceFile(identityFile(), encrypted);
+      return true;
     } catch {
-      event.returnValue = false;
+      return false;
     }
   });
-  ipc.on('identity:load', (event) => {
+  ipc.handle('identity:load', async () => {
+    const file = identityFile();
     try {
-      const file = identityFile();
-      if (!fs.existsSync(file)) return (event.returnValue = null);
-      event.returnValue = safeStorage.decryptString(fs.readFileSync(file));
-    } catch {
-      event.returnValue = null;
+      const encrypted = fs.readFileSync(file);
+      const decrypted = await storage.decryptString(encrypted);
+      if (decrypted.reEncrypted) atomicReplaceFile(file, decrypted.reEncrypted);
+      return decrypted.result;
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
     }
   });
 }

@@ -76,7 +76,7 @@ const identityContext = () => ({ server: serverScope(), userId: Number(state.me?
 let cachedDeviceHash = '';
 async function deviceHash() {
   if (cachedDeviceHash) return cachedDeviceHash;
-  const key = String(window.desktop?.device?.key?.() || '');
+  const key = String(await window.desktop?.device?.key?.() || '');
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
   cachedDeviceHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
   return cachedDeviceHash;
@@ -94,10 +94,8 @@ function clearLegacyIdentityKeys(id) {
  *  только publicKey; legacy-ключ из localStorage импортируется один раз и стирается. */
 async function readLocalIdentity() {
   const context = identityContext();
-  try {
-    const loaded = await window.desktop?.identity?.load(context);
-    if (loaded?.publicKey) return { publicKey: loaded.publicKey };
-  } catch {}
+  const loaded = await window.desktop?.identity?.load(context);
+  if (loaded?.publicKey) return { publicKey: loaded.publicKey };
   const id = state.me?.id;
   if (!id) return null;
   const suffix = `:identity:${id}`;
@@ -106,26 +104,35 @@ async function readLocalIdentity() {
     keys = Object.keys(localStorage).filter((key) => key.startsWith('e2ee:') && (key.endsWith(suffix) || key === `e2ee:identity:${id}`));
   } catch {}
   for (const key of keys) {
-    try {
-      const value = store.get(key, null);
+    const raw = localStorage.getItem(key);
+    let stored;
+    try { stored = JSON.parse(raw); } catch { continue; }
+    // A failed decrypt must never look like a missing identity and trigger a
+    // fresh key that would orphan existing encrypted conversations.
+    if (stored?.vault) {
+      const value = await store.getSecret(key, null);
       if (value?.publicKey && value?.privateJwk) {
         await useIdentity(value);
         clearLegacyIdentityKeys(id);
         return { publicKey: value.publicKey };
       }
-    } catch {}
-  }
-  try {
-    const raw = window.desktop?.vault?.loadIdentity();
-    if (raw) {
-      const saved = JSON.parse(raw);
-      if (saved?.server === serverScope() && Number(saved?.userId) === Number(id) && saved.identity?.privateJwk) {
-        await useIdentity(saved.identity);
-        clearLegacyIdentityKeys(id);
-        return { publicKey: saved.identity.publicKey };
-      }
+      continue;
     }
-  } catch {}
+    if (stored?.publicKey && stored?.privateJwk) {
+      await useIdentity(stored);
+      clearLegacyIdentityKeys(id);
+      return { publicKey: stored.publicKey };
+    }
+  }
+  const raw = await window.desktop?.vault?.loadIdentity();
+  if (raw) {
+    const saved = JSON.parse(raw);
+    if (saved?.server === serverScope() && Number(saved?.userId) === Number(id) && saved.identity?.privateJwk) {
+      await useIdentity(saved.identity);
+      clearLegacyIdentityKeys(id);
+      return { publicKey: saved.identity.publicKey };
+    }
+  }
   return null;
 }
 
@@ -244,7 +251,14 @@ function notifyKeyBackupFailure(context = '') {
 }
 
 async function setupE2EE(password = '') {
-  const local = await readLocalIdentity();
+  let local;
+  try {
+    local = await readLocalIdentity();
+  } catch (err) {
+    console.error('Локальный ключ шифрования не удалось безопасно открыть:', err);
+    toast('Не удалось открыть локальный ключ шифрования. Ключи переписки сохранены; повторите запуск приложения.', 10000);
+    return;
+  }
   const server = state.me.publicKey;
   try {
     // Пароль есть только в момент входа. По нему открываем серверную копию

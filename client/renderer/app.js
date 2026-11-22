@@ -41,35 +41,51 @@ const store = {
   get(key, fallback) {
     try {
       const value = JSON.parse(localStorage.getItem(key));
-      if (!isSecret(key) || !window.desktop?.vault) return value ?? fallback;
-      if (value?.vault) return JSON.parse(window.desktop.vault.open(value.vault)) ?? fallback;
-      if (value !== null) {
-        store.set(key, value); // миграция открытой записи прежней версии
-        try {
-          if (!JSON.parse(localStorage.getItem(key))?.vault) {
-            localStorage.removeItem(key);
-            return fallback;
-          }
-        } catch {
-          localStorage.removeItem(key);
-          return fallback;
-        }
-      }
+      // On desktop, secrets are read only through the async API. Never let a
+      // synchronous call expose legacy plaintext or mistake ciphertext for data.
+      if (isSecret(key) && window.desktop?.vault) return fallback;
       return value ?? fallback;
     } catch {
       return fallback;
     }
   },
+  async getSecret(key, fallback) {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return fallback;
+    let value;
+    try { value = JSON.parse(raw); } catch { return fallback; }
+    if (!isSecret(key) || !window.desktop?.vault) return value ?? fallback;
+    if (value?.vault) {
+      const opened = await window.desktop.vault.open(value.vault);
+      if (!opened?.ok) throw new Error('Не удалось открыть защищённые данные. Исходная запись сохранена.');
+      if (opened.sealed) localStorage.setItem(key, JSON.stringify({ vault: opened.sealed }));
+      return JSON.parse(opened.value) ?? fallback;
+    }
+    if (value !== null && value !== undefined) {
+      const sealed = await window.desktop.vault.seal(JSON.stringify(value));
+      if (!sealed) throw new Error('Защищённое хранилище временно недоступно. Исходная запись сохранена.');
+      localStorage.setItem(key, JSON.stringify({ vault: sealed }));
+    }
+    return value ?? fallback;
+  },
   set(key, value) {
     try {
-      // Нет хранилища системы (веб-версия) — остаётся как есть
-      const hasSecureVault = isSecret(key) && Boolean(window.desktop?.vault);
-      const sealed = value !== null && isSecret(key) ? window.desktop?.vault?.seal(JSON.stringify(value)) : null;
-      // Если Electron vault есть, но ОС не смогла зашифровать запись, не сохраняем
-      // bearer-сессию открытым текстом в localStorage.
-      if (value !== null && hasSecureVault && !sealed) return;
-      localStorage.setItem(key, JSON.stringify(sealed ? { vault: sealed } : value));
+      if (value === null || !isSecret(key) || !window.desktop?.vault) {
+        localStorage.setItem(key, JSON.stringify(value));
+        return;
+      }
+      // Secret writes are async; fail closed rather than persisting plaintext.
+      void store.setSecret(key, value).catch((error) => console.error('Не удалось сохранить защищённые данные:', error));
     } catch {}
+  },
+  async setSecret(key, value) {
+    if (value === null || !isSecret(key) || !window.desktop?.vault) {
+      localStorage.setItem(key, JSON.stringify(value));
+      return;
+    }
+    const sealed = await window.desktop.vault.seal(JSON.stringify(value));
+    if (!sealed) throw new Error('Защищённое хранилище временно недоступно.');
+    localStorage.setItem(key, JSON.stringify({ vault: sealed }));
   },
 };
 
@@ -411,18 +427,18 @@ $('recovery-btn').onclick = async () => {
   try {
     const result = await Api.post('/account/restore', {});
     stopRecoveryTimer();
-    finishLogin(Api.base, { token: Api.token, user: result.user }, recoveryPassword);
+    await finishLogin(Api.base, { token: Api.token, user: result.user }, recoveryPassword);
   } catch (err) {
     $('recovery-error').textContent = err.message;
     button.disabled = false;
   }
 };
 
-function finishLogin(base, { token, user, created }, password = '') {
+async function finishLogin(base, { token, user, created }, password = '') {
   // «Запомнить меня»: без галочки вход действует до закрытия приложения
   const remember = $('auth-remember')?.checked !== false;
   Api.token = token;
-  store.set('session', { base, token, remember });
+  await store.setSecret('session', { base, token, remember });
   if (remember) sessionStorage.removeItem('sozvon.tab');
   else sessionStorage.setItem('sozvon.tab', '1');
   store.set('server', base);
@@ -537,7 +553,7 @@ async function oauthLogin(provider) {
   Api.base = base;
   Api.token = '';
   try {
-    finishLogin(base, await runOAuth(provider, 'login', { inviteCode: $('auth-invite').value.trim() }));
+    await finishLogin(base, await runOAuth(provider, 'login', { inviteCode: $('auth-invite').value.trim() }));
   } catch (err) {
     if (err.data?.needInvite) showPendingSignup(err.data.ticket, provider);
     else $('auth-error').textContent = cleanError(err);
@@ -571,7 +587,7 @@ $('server-change-btn').onclick = async () => {
     { title: 'Сменить сервер?', ok: 'Сменить' }
   );
   if (!ok) return;
-  store.set('session', null);
+  await store.setSecret('session', null);
   Api.token = '';
   state.me = null;
   // Ключ прежнего сервера в памяти не держим: на новом свои ключи и своя личность
@@ -646,7 +662,7 @@ $('auth-toggle').onclick = (e) => {
       if (result.status === 'ready') {
         const password = phoneSignup.password;
         resetPhonePanel();
-        finishLogin(Api.base, result, password);
+        await finishLogin(Api.base, result, password);
         return;
       }
       if (result.status === 'expired' || result.status === 'used') {
@@ -878,7 +894,7 @@ $('auth-form').onsubmit = async (e) => {
   Api.token = '';
   try {
     if (state.pendingSignup) {
-      finishLogin(base, await Api.post('/signup/complete', { ticket: state.pendingSignup.ticket, inviteCode }), password);
+      await finishLogin(base, await Api.post('/signup/complete', { ticket: state.pendingSignup.ticket, inviteCode }), password);
       return;
     }
     if (mode === 'reset') {
@@ -886,14 +902,14 @@ $('auth-form').onsubmit = async (e) => {
       toast('Пароль изменён');
       // С двухфакторным входом письма мало: дальше обычный вход с кодом
       if (result.needLogin) setAuthMode('login');
-      else finishLogin(base, result, password);
+      else await finishLogin(base, result, password);
       return;
     }
     if (mode === 'register') {
-      finishLogin(base, await Api.post('/register', { email, password, displayName: $('auth-display').value.trim(), inviteCode, code }), password);
+      await finishLogin(base, await Api.post('/register', { email, password, displayName: $('auth-display').value.trim(), inviteCode, code }), password);
       return;
     }
-    finishLogin(base, await Api.post('/login', { username, password, totpCode: $('auth-totp').value.trim() }), password);
+    await finishLogin(base, await Api.post('/login', { username, password, totpCode: $('auth-totp').value.trim() }), password);
   } catch (err) {
     $('auth-error').textContent = err.message;
     if (err.data?.needTotp) {
@@ -970,7 +986,7 @@ async function refreshContacts() {
   }
 }
 
-function logout(message) {
+async function logout(message) {
   closeDrafts();
   clearTyping();
   hangup();
@@ -978,7 +994,7 @@ function logout(message) {
   if (state.incoming) declineIncoming();
   socket?.close();
   socket = null;
-  store.set('session', null);
+  await store.setSecret('session', null);
   resetE2EE();
   Object.assign(state, {
     me: null,
@@ -3344,7 +3360,7 @@ $('settings-form').onsubmit = async (e) => {
   try {
     if (Object.keys(body).length) {
       const { token, ...me } = await Api.patch('/me', body);
-      rememberToken(token);
+      await rememberToken(token);
       state.me = me;
       renderMe();
       renderMessages();
@@ -3797,7 +3813,7 @@ async function completeWebOAuth() {
       showPendingSignup(result.ticket, 'yandex');
       return false;
     }
-    finishLogin(Api.base, result);
+    await finishLogin(Api.base, result);
     return true;
   } catch (err) {
     $('auth-error').textContent = err.message || 'Не удалось войти через сервис';
@@ -3818,28 +3834,28 @@ async function bootAfterConnection() {
   // Вернулись из Яндекса — входим сразу, экран авторизации не показываем
   if (await completeWebOAuth()) return;
 
-  let session = store.get('session', null);
+  let session = await store.getSecret('session', null);
   // «Запомнить меня» снят на странице входа: сессия живёт только в этой вкладке
   if (session && session.remember === false && !sessionStorage.getItem('sozvon.tab')) {
-    store.set('session', null);
+    await store.setSecret('session', null);
     session = null;
   }
   if (session && !isWeb && session.base === SAME_SERVER_OLD) {
     session = { ...session, base: DEFAULT_SERVER };
-    store.set('session', session);
+    await store.setSecret('session', session);
   }
   if (session && !isWeb && LEGACY_SERVERS.includes(session.base)) {
-    store.set('session', null);
+    await store.setSecret('session', null);
     session = null;
   }
   if (session) {
     const safeBase = normalizeServer(session.base);
     if (!safeBase || (isWeb && safeBase !== normalizeServer(location.origin))) {
-      store.set('session', null);
+      await store.setSecret('session', null);
       session = null;
     } else if (safeBase !== session.base) {
       session = { ...session, base: safeBase };
-      store.set('session', session);
+      await store.setSecret('session', session);
     }
   }
   if (session && (!isWeb || session.base === normalizeServer(location.origin))) {
@@ -3849,7 +3865,7 @@ async function bootAfterConnection() {
     try {
       return enterMain(await Api.get('/me'));
     } catch (err) {
-      if (err.status === 401) store.set('session', null);
+      if (err.status === 401) await store.setSecret('session', null);
       if (err.network) {
         // Сеть пропала между проверкой и запросом: возвращаемся к карточке «нет соединения»
         net.pendingBoot = true;

@@ -27,12 +27,12 @@ test('identity vault persists before success, rolls back failed writes, and relo
     app: { isPackaged: false, getPath: () => userData },
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
     safeStorage: {
-      isEncryptionAvailable: () => true,
-      encryptString: (value) => Buffer.from(`encrypted:${value}`),
-      decryptString: (value) => {
+      isAsyncEncryptionAvailable: async () => true,
+      encryptStringAsync: async (value) => Buffer.from(`encrypted:${value}`),
+      decryptStringAsync: async (value) => {
         const packed = Buffer.from(value).toString('utf8');
         if (!packed.startsWith('encrypted:')) throw new Error('invalid encrypted fixture');
-        return packed.slice('encrypted:'.length);
+        return { result: packed.slice('encrypted:'.length), shouldReEncrypt: false };
       },
     },
     utilityProcess: {
@@ -82,7 +82,7 @@ test('identity vault persists before success, rolls back failed writes, and relo
 
   const prekey = await invoke('prekey', context);
   assert.ok(prekey.publicKey);
-  const persisted = JSON.parse(electron.safeStorage.decryptString(fs.readFileSync(identityPath)));
+  const persisted = JSON.parse((await electron.safeStorage.decryptStringAsync(fs.readFileSync(identityPath))).result);
   assert.equal(persisted.entries.length, 1);
   assert.equal(persisted.entries[0].identity.signedPrekey.publicKey, prekey.publicKey);
 

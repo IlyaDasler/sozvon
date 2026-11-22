@@ -46,14 +46,14 @@ contextBridge.exposeInMainWorld('desktop', {
     theme: () => ipcRenderer.invoke('system:theme'),
     onTheme: (callback) => ipcRenderer.on('system:theme', (_event, info) => callback(info)),
   },  vault: {
-    seal: (text) => ipcRenderer.sendSync('vault:seal', String(text)),
-    open: (sealed) => ipcRenderer.sendSync('vault:open', String(sealed)),
-    saveIdentity: (text) => ipcRenderer.sendSync('identity:save', String(text)),
-    loadIdentity: () => ipcRenderer.sendSync('identity:load'),
+    seal: (text) => ipcRenderer.invoke('vault:seal', String(text)),
+    open: (sealed) => ipcRenderer.invoke('vault:open', String(sealed)),
+    saveIdentity: (text) => ipcRenderer.invoke('identity:save', String(text)),
+    loadIdentity: () => ipcRenderer.invoke('identity:load'),
 
   },
   device: {
-    key: () => ipcRenderer.sendSync('device:key'),
+    key: () => ipcRenderer.invoke('device:key'),
   },
   identity: {
     load: (context) => ipcRenderer.invoke('identity-vault:load', context),
