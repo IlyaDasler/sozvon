@@ -9,11 +9,18 @@ const { atomicReplaceFile } = require('./atomic-file');
 
 const filePath = () => path.join(app.getPath('userData'), 'device-key.bin');
 let cached = '';
+let initializing = null;
 const E2E_KEY = process.env.SOZVON_E2E_DEVICE_KEY || 'e2e-device-key';
 
 async function read() {
   if (cached) return cached;
   if (process.env.SOZVON_E2E === '1') return (cached = E2E_KEY);
+  if (initializing) return initializing;
+  initializing = loadOrCreate().finally(() => { initializing = null; });
+  return initializing;
+}
+
+async function loadOrCreate() {
   if (!(await storage.isAvailable())) {
     const error = new Error('Зашифрованное хранилище временно недоступно');
     error.code = 'SAFE_STORAGE_UNAVAILABLE';
