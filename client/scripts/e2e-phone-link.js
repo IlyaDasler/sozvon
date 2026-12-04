@@ -59,5 +59,4 @@ runTest(async () => {
   if (data.visible === 'none' || !data.input || !data.start || data.error) throw new Error('форма не открылась: ' + form);
 
   console.log('✔ кнопка телефона открывает форму, иконка на месте');
-  win.destroy();
 });
