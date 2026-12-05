@@ -9,7 +9,7 @@ const http = require('node:http');
 const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const mac = require('../mac-update');
 
 if (process.platform !== 'darwin') {
@@ -95,6 +95,18 @@ function plistVersion(app) {
   return /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/.exec(text)?.[1] || '';
 }
 
+function runDriver(driver, args, env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [driver, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+    child.once('error', reject);
+    child.once('close', (status, signal) => resolve({ status, signal, stdout, stderr }));
+  });
+}
+
 (async () => {
   // Предыдущий опубликованный релиз, а не фикстура: список нужен и после
   // того, как текущая версия станет latest.
@@ -163,9 +175,11 @@ function plistVersion(app) {
         `  if (!result.ok) throw new Error(result.reason || 'apply rejected');\n` +
         `})().catch((err) => { console.error(err); process.exit(1); });\n`
     );
-    const applied = spawnSync(process.execPath, [driver, version, base, oldApp], {
-      env: { ...process.env, SOZVON_UPDATE_TEST: '1' },
-      encoding: 'utf8'
+    // Keep the HTTP feed alive while the child downloads from it. spawnSync
+    // blocks this event loop and starves the local server until updater timeout.
+    const applied = await runDriver(driver, [version, base, oldApp], {
+      ...process.env,
+      SOZVON_UPDATE_TEST: '1'
     });
     assert.equal(applied.status, 0, `prepare/apply упал: ${applied.stderr || applied.stdout}`);
     assert.match(applied.stdout, /APPLY_ACCEPTED/, 'дочерний процесс не подтвердил запуск подмены');
