@@ -9,7 +9,7 @@
   "scripts": {
     "start": "electron .",
     "icon": "electron scripts/make-icon.js",
-    "native": "cd native/capture && npm ci --ignore-scripts && npx node-gyp rebuild",
+    "native": "cd native/capture && npm ci --ignore-scripts && node ../../scripts/patch-node-gyp-tar8.js && npx node-gyp rebuild",
     "dist": "node scripts/check-build-path.js && electron-builder --win --x64 --publish never && node scripts/check-package.js",
     "dist:mac": "node scripts/check-build-path.js && electron-builder --mac --publish never && node scripts/check-package-mac.js",
     "dist:mac:release": "node scripts/check-build-path.js && electron-builder --mac --publish never --config electron-builder.mac-release.cjs && node scripts/check-package-mac.js",
