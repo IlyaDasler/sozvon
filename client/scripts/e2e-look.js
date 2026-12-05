@@ -77,6 +77,7 @@ runTest(async () => {
 
   for (const [w, h] of SIZES) {
     win.setContentSize(w, h);
+    await waitFor(win, `innerWidth === ${w} && innerHeight === ${h}`, `размер окна ${w}×${h}`, 5000);
     const tag = `${w}`;
     await js(win, `selectContact(null); true`);
     await shot(`${tag}-home`);
@@ -121,6 +122,7 @@ runTest(async () => {
 
   // Голосовая комната с двумя участниками
   win.setContentSize(1280, 800);
+  await waitFor(win, 'innerWidth === 1280 && innerHeight === 800', 'широкое окно 1280×800', 5000);
   await js(win, `openHub(${hub.id}); openRoom(${voice.id}); true`);
   await js(winB, `openHub(${hub.id}); openRoom(${voice.id}); true`);
   await waitFor(win, `state.room?.joined && activeSession().peers.size === 1`, 'голос', 20000);
@@ -190,12 +192,14 @@ runTest(async () => {
   };
   const sidebarExpected = await expectedWidth('.sidebar', 80, 'right');
   await drag('.sidebar', 80);
+  await waitFor(win, `Math.abs(document.querySelector('.sidebar').getBoundingClientRect().width - ${sidebarExpected}) <= 4`, 'ширина левой панели после перетаскивания', 2000);
   const sidebarAfter = await width('.sidebar');
   if (Math.abs(sidebarAfter - sidebarExpected) > 4)
     throw new Error(`Левая панель: ждали ${sidebarExpected}, стало ${sidebarAfter}`);
   const membersBefore = await width('#members-panel');
   const membersExpected = await expectedWidth('#members-panel', -60, 'left');
   await drag('#members-panel', -60);
+  await waitFor(win, `Math.abs(document.querySelector('#members-panel').getBoundingClientRect().width - ${membersExpected}) <= 4`, 'ширина панели участников после перетаскивания', 2000);
   const membersAfter = await width('#members-panel');
   if (Math.abs(membersAfter - membersExpected) > 4)
     throw new Error(`Участники: ждали ${membersExpected}, стало ${membersAfter}`);

@@ -2,7 +2,10 @@
 
 runTest(async () => {
   const auth = await register('phonelink', 'Привязка телефона');
-  const win = await openClient('phonelink', auth, undefined, { waitReady: false });
+  // This scenario exercises authenticated account settings and depends on the
+  // server-backed phone-auth flag. Wait for the connection and E2EE bootstrap
+  // before opening settings; running it offline races the initial /me request.
+  const win = await openClient('phonelink', auth);
   await waitFor(win, `Boolean(state.me) && !document.getElementById('main').classList.contains('hidden')`, 'главный экран');
   await js(win, `state.phoneAuth = true; true`);
   await js(win, `openSettings(); showSettingsTab('account'); true`);
