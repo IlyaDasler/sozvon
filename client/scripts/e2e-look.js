@@ -214,16 +214,19 @@ runTest(async () => {
         ancestors.push({ tag: node.tagName, id: node.id, className: String(node.className || ''), sidebarW: computed.getPropertyValue('--sidebar-w').trim(), width: computed.width, minWidth: computed.minWidth, maxWidth: computed.maxWidth, flex: computed.flex });
       }
       const widthRules = [];
+      const stylesheetState = [];
       for (const sheet of document.styleSheets) {
         let rules;
-        try { rules = sheet.cssRules; } catch { continue; }
+        try { rules = sheet.cssRules; } catch (error) { stylesheetState.push({ href: sheet.href, error: String(error) }); continue; }
+        stylesheetState.push({ href: sheet.href, disabled: sheet.disabled, rules: rules.length });
         const visit = (list, active = true) => {
           for (const rule of list) {
+            if (active && rule.selectorText && rule.style?.getPropertyValue('width')) {
+              try { if (side.matches(rule.selectorText)) widthRules.push({ selector: rule.selectorText, width: rule.style.getPropertyValue('width'), important: rule.style.getPropertyPriority('width') }); } catch {}
+            }
             if (rule.cssRules) {
               const applies = rule.conditionText ? matchMedia(rule.conditionText).matches : true;
               visit(rule.cssRules, active && applies);
-            } else if (active && rule.selectorText && rule.style?.getPropertyValue('width')) {
-              try { if (side.matches(rule.selectorText)) widthRules.push({ selector: rule.selectorText, width: rule.style.getPropertyValue('width'), important: rule.style.getPropertyPriority('width') }); } catch {}
             }
           }
         };
@@ -243,6 +246,7 @@ runTest(async () => {
         zoom: style.zoom,
         sidebarVar: style.getPropertyValue('--sidebar-w').trim(),
         ancestors,
+        stylesheetState,
         widthRules,
         stored: store.get('panelWidths', {}).sidebar ?? null,
         viewport: { inner: innerWidth, root: document.documentElement.clientWidth, visual: visualViewport?.width, scale: visualViewport?.scale, dpr: devicePixelRatio },
