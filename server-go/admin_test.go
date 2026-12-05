@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -23,6 +24,34 @@ import (
 	"sozvon/server/internal/realtime"
 	"sozvon/server/internal/store"
 )
+
+type failingEntropyReader struct{ err error }
+
+func (r failingEntropyReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestRandomTokenFailsClosedWhenEntropySourceFails(t *testing.T) {
+	token, err := randomTokenWithReader(failingEntropyReader{err: errors.New("entropy unavailable")}, 32)
+	if err == nil || token != "" {
+		t.Fatalf("randomTokenWithReader() = (%q, %v), want empty token and error", token, err)
+	}
+}
+
+func TestRandomTokenUsesCryptographicEntropy(t *testing.T) {
+	raw := make([]byte, 24)
+	for i := range raw {
+		raw[i] = byte(i + 1)
+	}
+	token, err := randomTokenWithReader(bytes.NewReader(raw), len(raw))
+	if err != nil {
+		t.Fatalf("randomTokenWithReader() error = %v", err)
+	}
+	if want := base64.RawURLEncoding.EncodeToString(raw); token != want {
+		t.Fatalf("random token = %q, want encoding of supplied entropy %q", token, want)
+	}
+	if _, err := randomToken(32); err != nil {
+		t.Fatalf("system cryptographic random source failed: %v", err)
+	}
+}
 
 func mustJar(t *testing.T) *cookiejar.Jar {
 	t.Helper()
@@ -177,6 +206,74 @@ func TestBanRequestFailsClosedWhenTargetRoleLookupFails(t *testing.T) {
 	approvals, err := st.AdminApprovals("open", 20)
 	if err != nil || len(approvals) != 0 {
 		t.Fatalf("role lookup failure created a ban approval: approvals=%+v err=%v", approvals, err)
+	}
+}
+
+func TestAdminAuditRequiresPermissionAndScopesModeratorRows(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	moderator, err := st.CreateUser("audit-moderator", "hash", "Moderator", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := st.CreateUser("audit-other", "hash", "Other", "#12a594")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &server{store: st, secret: []byte("test-audit-secret")}
+	for _, entry := range []struct {
+		actor  int64
+		action string
+	}{
+		{moderator.ID, "own-action"},
+		{other.ID, "other-action"},
+	} {
+		actor, err := st.UserByID(entry.actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req = req.WithContext(contextWithAdmin(req, &adminSessionInfo{User: actor, Role: &store.AdminRole{Role: "super_admin"}}))
+		app.audit(req, entry.action, "user", other.ID, "", nil)
+	}
+	request := func(role *store.AdminRole) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/moderation/audit", nil)
+		req = req.WithContext(contextWithAdmin(req, &adminSessionInfo{User: moderator, Role: role}))
+		response := httptest.NewRecorder()
+		app.adminAudit(response, req)
+		return response
+	}
+
+	denied := request(&store.AdminRole{Role: "moderator", Permissions: store.AdminPermUsersView})
+	if denied.Code != http.StatusForbidden {
+		t.Fatalf("audit without audit permission status=%d, want 403", denied.Code)
+	}
+	if strings.Contains(denied.Body.String(), "own-action") || strings.Contains(denied.Body.String(), "other-action") {
+		t.Fatalf("denied audit response leaked audit metadata: %s", denied.Body.String())
+	}
+	allowed := request(&store.AdminRole{Role: "moderator", Permissions: store.AdminPermAuditOwn})
+	var result struct {
+		Audit []store.AdminAudit `json:"audit"`
+	}
+	if err := json.Unmarshal(allowed.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if allowed.Code != http.StatusOK || len(result.Audit) != 1 || result.Audit[0].ActorID != moderator.ID {
+		t.Fatalf("moderator audit status=%d rows=%+v, want only actor %d", allowed.Code, result.Audit, moderator.ID)
+	}
+	all := request(&store.AdminRole{Role: "super_admin", Permissions: 0})
+	result.Audit = nil
+	if err := json.Unmarshal(all.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if all.Code != http.StatusOK || len(result.Audit) != 2 {
+		t.Fatalf("super-admin audit status=%d rows=%+v, want both actors", all.Code, result.Audit)
 	}
 }
 

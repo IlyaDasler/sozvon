@@ -5,6 +5,7 @@
 const { ipcMain } = require('electron');
 const { befriend, register, js, waitFor, sleep, openClient, runTest } = require('./e2e-lib');
 
+ipcMain.removeHandler('ptt:names');
 let lastSet;
 ipcMain.handle('ptt:set', (_e, binding) => {
   lastSet = binding;
@@ -14,7 +15,7 @@ ipcMain.handle('ptt:names', () => ({ 57: 'Space' }));
 ipcMain.handle('ptt:capture', () => ({ type: 'key', code: 57 }));
 
 const micOn = (win) => js(win, `activeSession().local.tracks.mic.enabled`);
-const seenMuted = (win, id) => `activeSession()?.peers.get(${id})?.media.muted`;
+const seenMuted = (_win, id) => `activeSession()?.peers.get(${id})?.media.muted`;
 
 runTest(async () => {
   const a = await register('pa', 'Аня');
@@ -27,11 +28,16 @@ runTest(async () => {
   await js(winA, `openSettings('sound')`);
   await waitFor(winA, `!document.getElementById('ptt-block').classList.contains('hidden')`, 'блок рации в настройках');
   await js(winA, `document.getElementById('ptt-assign').click(); true`);
-  await waitFor(winA, `document.getElementById('ptt-key').textContent === 'Пробел' && document.querySelector('input[name="mic-mode"][value="ptt"]').checked`, 'клавиша назначена');
+  await waitFor(
+    winA,
+    `document.getElementById('ptt-key').textContent === 'Пробел' && document.querySelector('input[name="mic-mode"][value="ptt"]').checked`,
+    'клавиша назначена'
+  );
   await js(winA, `document.getElementById('settings-form').requestSubmit(); true`);
   await waitFor(winA, `state.settings.ptt === true`, 'рация сохранена');
   await sleep(200);
-  if (JSON.stringify(lastSet) !== JSON.stringify({ type: 'key', code: 57 })) throw new Error(`Перехват включён не на той клавише: ${JSON.stringify(lastSet)}`);
+  if (JSON.stringify(lastSet) !== JSON.stringify({ type: 'key', code: 57 }))
+    throw new Error(`Перехват включён не на той клавише: ${JSON.stringify(lastSet)}`);
   console.log('✔ клавиша рации назначается в настройках и сохраняется');
 
   // В звонке: без нажатия микрофон выключен, с нажатием — включён и собеседник это видит
@@ -53,7 +59,10 @@ runTest(async () => {
 
   // Обратно «Голосом» — микрофон снова включён, перехват выключен
   await js(winA, `openSettings('sound')`);
-  await js(winA, `document.querySelector('input[name="mic-mode"][value="voice"]').click(); document.getElementById('settings-form').requestSubmit(); true`);
+  await js(
+    winA,
+    `document.querySelector('input[name="mic-mode"][value="voice"]').click(); document.getElementById('settings-form').requestSubmit(); true`
+  );
   await waitFor(winA, `state.settings.ptt === false && activeSession().local.tracks.mic.enabled`, 'снова голосом');
   if (lastSet !== null) throw new Error('Перехват клавиш не выключился');
   console.log('✔ режим «Голосом» возвращает микрофон и выключает перехват');

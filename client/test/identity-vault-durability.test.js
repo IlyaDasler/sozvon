@@ -89,4 +89,10 @@ test('identity vault persists before success, rolls back failed writes, and relo
   await utilityProcesses.at(-1).worker.terminate();
   const reloaded = await invoke('load', context);
   assert.equal(reloaded.publicKey, identity.publicKey);
+
+  const cache = await invoke('cache-seal', context, JSON.stringify({ text: 'cached' }));
+  assert.equal(await invoke('cache-open', context, cache), JSON.stringify({ text: 'cached' }));
+  const separator = cache.indexOf('.') + 1;
+  const corruptedCache = `${cache.slice(0, separator)}${cache[separator] === 'A' ? 'B' : 'A'}${cache.slice(separator + 1)}`;
+  assert.equal(await invoke('cache-open', context, corruptedCache), null);
 });

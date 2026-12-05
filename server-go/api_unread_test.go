@@ -2,15 +2,61 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	_ "modernc.org/sqlite"
 	"sozvon/server/internal/realtime"
 	"sozvon/server/internal/store"
 )
+
+func TestUnreadReturnsErrorWhenDirectMessageUnreadQueryFails(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := st.CreateUser("unread-error", "hash", "Unread Error", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "sozvon.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DROP TABLE messages`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	app := &server{store: st, hub: realtime.NewHub()}
+	request := httptest.NewRequest(http.MethodGet, "/api/unread", nil)
+	request = request.WithContext(context.WithValue(request.Context(), userKey, owner))
+	recorder := httptest.NewRecorder()
+	app.unread(recorder, request)
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("ошибка личных непрочитанных скрыта: код %d, тело %s", recorder.Code, recorder.Body.String())
+	}
+}
 
 // POST /read для комнаты должен отмечать и ответы в тредах: иначе после перезапуска
 // клиента счётчик непрочитанного возвращается (баг из QA 3.4.6).

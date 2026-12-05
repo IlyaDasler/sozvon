@@ -187,6 +187,7 @@ async function openNotifTarget(open, notification = null) {
     state,
     selectContact,
     selectRoom,
+    dmHistory,
     roomHistory,
     loadHistory,
     seekMessage,

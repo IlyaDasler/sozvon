@@ -89,6 +89,7 @@ async function refreshRooms() {
     const list = await Api.get('/rooms');
     noteServerNow(list[0]?.now);
     state.rooms = new Map(list.map((r) => [r.id, r]));
+    scheduleRoomHistoryBackfill();
     renderRooms();
     scheduleKickExpiry();
     if (state.selectedRoomId && !state.rooms.has(state.selectedRoomId)) leaveSelectedRoom();
@@ -559,6 +560,7 @@ function selectRoom(id) {
   $('room-view').classList.toggle('hidden', !room);
   $('empty-state').classList.toggle('hidden', Boolean(room) || state.view !== 'home');
   renderHubChrome();
+  window.sozvonGlassTabs?.refresh('rail');
   renderVoice();
   renderTyping();
   if (!room) return;
@@ -670,12 +672,13 @@ function addRoomMessage(m) {
     room.lastActivity = Math.max(Number(room.lastActivity || 0), Number(m.createdAt || 0));
     renderRooms();
   }
-  const list = state.roomHistory.get(m.roomId);
-  const known = list?.find((x) => x.id === m.id);
-  if (known) {
-    known.plain ??= m.plain;
-    m = known;
-  } else list?.push(m);
+  let list = state.roomHistory.get(m.roomId);
+  // Не теряем сообщение, если первое открытие комнаты ещё ждёт начальную страницу истории.
+  if (!list && state.selectedRoomId === m.roomId) {
+    list = [];
+    state.roomHistory.set(m.roomId, list);
+  }
+  m = insertMessageChronologically(list, m);
   decryptMessages([m], roomConvOf(m.roomId)).then(() => showNewRoomMessage(m));
 }
 
@@ -767,9 +770,12 @@ function handleRoomEvent(msg) {
         toast(text);
         notify('Комната', text, { kind: 'room-removed', open: { room: room.id } });
       } else if (old && timeoutOf(old) && !until) toast(`Кик в «${room.name}» снят — права вернулись`);
+      const membershipChanged = roomMembershipChanged(old, room);
       applyRoomUpdate(room);
-      // Состав мог поменяться: новичку нужен ключ, после ухода — новая версия ключа
-      refreshConv(roomConvOf(room.id));
+      // Текст/права/настройки комнаты не меняют ключ переписки. Перечитываем его
+      // только при реальном изменении состава, чтобы параллельные обновления не
+      // запускали повторные открытия ключей и гонки смены ключа голоса.
+      if (membershipChanged) refreshConv(roomConvOf(room.id));
       return;
     }
     case 'room:removed': {
@@ -787,7 +793,7 @@ function handleRoomEvent(msg) {
     }
     case 'room:message':
       return addRoomMessage(msg.message);
-    case 'room:thread:new':
+    case 'room:thread:new': {
       bumpThreadReplies(msg.rootId, msg.roomId, {
         replies: msg.replies,
         participants: msg.participants,
@@ -808,6 +814,7 @@ function handleRoomEvent(msg) {
         );
       }
       return;
+    }
     case 'room:message:deleted':
       if (dropMessage(state.roomHistory, msg.roomId, msg.id) && msg.roomId === state.selectedRoomId) renderRoomMessages();
       // Удалили сообщение в открытом обсуждении — убираем строку точечно, без перезагрузки

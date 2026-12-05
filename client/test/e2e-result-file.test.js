@@ -1,0 +1,40 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const { classifyE2ERun, readE2EResult, writeE2EResult } = require('../scripts/e2e-result-file');
+
+test('E2E child refuses a missing or relative result path without creating a checkout artifact', () => {
+  assert.equal(writeE2EResult(undefined, { error: 'startup failed' }), false);
+  const relativeFile = `sozvon-invalid-result-${process.pid}-${Math.random().toString(36).slice(2)}.json`;
+  assert.equal(writeE2EResult(relativeFile, { error: 'startup failed' }), false);
+  assert.equal(fs.existsSync(`${relativeFile}.${process.pid}.tmp`), false);
+});
+
+test('E2E child atomically writes its result when the parent supplies an absolute path', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-e2e-result-'));
+  const file = path.join(dir, 'result.json');
+  try {
+    assert.equal(writeE2EResult(file, { ready: true }), true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { ready: true });
+    assert.deepEqual(readE2EResult(file), { ready: true });
+    assert.deepEqual(fs.readdirSync(dir), ['result.json']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('E2E runner does not accept a zero exit code when a runTest scenario reported failure', () => {
+  assert.deepEqual(classifyE2ERun(0, true, { status: 'failed', error: 'expected failure' }), {
+    passed: false,
+    reason: 'scenario reported failure'
+  });
+  assert.deepEqual(classifyE2ERun(0, true, null), {
+    passed: false,
+    reason: 'scenario result missing or invalid'
+  });
+  assert.deepEqual(classifyE2ERun(0, true, { status: 'passed' }), { passed: true, reason: '' });
+  assert.deepEqual(classifyE2ERun(1, false, null), { passed: false, reason: 'process exit 1' });
+  assert.deepEqual(classifyE2ERun(0, false, null), { passed: true, reason: '' });
+});

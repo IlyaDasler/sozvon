@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createState, createStaticState, handshake, rotate, encrypt, decrypt, exportState, importState } = require('../renderer/ratchet-dh');
+const { createState, createStaticState, handshake, rotate, encrypt, encryptWithKey, decrypt, decryptWithKey, decryptWithMessageKey, exportState, importState } = require('../renderer/ratchet-dh');
 
 test('dh ratchet bootstraps and decrypts', async () => {
   const root = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64');
@@ -10,6 +10,21 @@ test('dh ratchet bootstraps and decrypts', async () => {
   await handshake(b, a.local.publicKey);
   const m = await encrypt(a, { text: 'hello' }, 'dm:1-2|1');
   assert.deepEqual(await decrypt(b, m, 'dm:1-2|1'), { text: 'hello' });
+});
+
+test('dh message keys support account recovery without advancing the restored ratchet', async () => {
+  const root = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64');
+  const a = await createState(root, 'a');
+  const b = await createState(root, 'b');
+  await handshake(a, b.local.publicKey);
+  await handshake(b, a.local.publicKey);
+  const { envelope, messageKey } = await encryptWithKey(a, { text: 'history' }, 'dm:1-2|v3|device-b');
+  const before = exportState(b);
+  assert.deepEqual(await decryptWithMessageKey(envelope, 'dm:1-2|v3|device-b', messageKey), { text: 'history' });
+  assert.deepEqual(exportState(b), before);
+  const opened = await decryptWithKey(b, envelope, 'dm:1-2|v3|device-b');
+  assert.deepEqual(opened.payload, { text: 'history' });
+  assert.equal(opened.messageKey, messageKey);
 });
 
 test('dh ratchet handles rotation', async () => {

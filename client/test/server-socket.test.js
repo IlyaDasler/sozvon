@@ -1,0 +1,124 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+test('concurrent recovery signals create only one WebSocket connection', async (t) => {
+  const previousWindow = global.window;
+  const previousWebSocket = global.WebSocket;
+  global.window = { desktop: {} };
+  let resolveTicket;
+  let ticketRequests = 0;
+  let socketCount = 0;
+  class FakeWebSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    readyState = FakeWebSocket.CONNECTING;
+    constructor() {
+      socketCount += 1;
+    }
+    close() {
+      this.readyState = 3;
+    }
+    send() {}
+  }
+  global.WebSocket = FakeWebSocket;
+  t.after(() => {
+    global.window = previousWindow;
+    global.WebSocket = previousWebSocket;
+  });
+
+  const { Api, ServerSocket } = await import('../renderer/api.mjs');
+  const originalPost = Api.post;
+  Api.base = 'https://example.test';
+  Api.post = () => {
+    ticketRequests += 1;
+    return new Promise((resolve) => {
+      resolveTicket = resolve;
+    });
+  };
+  t.after(() => {
+    Api.post = originalPost;
+  });
+
+  const socket = new ServerSocket({ onMessage() {}, onStatus() {}, onUnauthorized() {} });
+  const first = socket.connect();
+  const second = socket.connect();
+  assert.equal(ticketRequests, 1);
+  resolveTicket({ ticket: 'single-use-ticket' });
+  await Promise.all([first, second]);
+  assert.equal(socketCount, 1);
+  socket.close();
+});
+
+test('closing during ticket acquisition prevents a stale socket from opening', async (t) => {
+  const previousWindow = global.window;
+  const previousWebSocket = global.WebSocket;
+  global.window = { desktop: {} };
+  let resolveTicket;
+  let socketCount = 0;
+  class FakeWebSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    readyState = FakeWebSocket.CONNECTING;
+    constructor() {
+      socketCount += 1;
+    }
+    close() {
+      this.readyState = 3;
+    }
+    send() {}
+  }
+  global.WebSocket = FakeWebSocket;
+  t.after(() => {
+    global.window = previousWindow;
+    global.WebSocket = previousWebSocket;
+  });
+
+  const { Api, ServerSocket } = await import('../renderer/api.mjs');
+  const originalPost = Api.post;
+  Api.base = 'https://example.test';
+  Api.post = () =>
+    new Promise((resolve) => {
+      resolveTicket = resolve;
+    });
+  t.after(() => {
+    Api.post = originalPost;
+  });
+
+  const socket = new ServerSocket({ onMessage() {}, onStatus() {}, onUnauthorized() {} });
+  const pending = socket.connect();
+  socket.close();
+  resolveTicket({ ticket: 'stale-ticket' });
+  await pending;
+  assert.equal(socketCount, 0);
+});
+
+test('a synchronous WebSocket constructor failure schedules retry instead of escaping', async (t) => {
+  const previousWindow = global.window;
+  const previousWebSocket = global.WebSocket;
+  global.window = { desktop: {} };
+  class BrokenWebSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    constructor() {
+      throw new TypeError('invalid WebSocket URL');
+    }
+  }
+  global.WebSocket = BrokenWebSocket;
+  t.after(() => {
+    global.window = previousWindow;
+    global.WebSocket = previousWebSocket;
+  });
+
+  const { Api, ServerSocket } = await import('../renderer/api.mjs');
+  const originalPost = Api.post;
+  Api.base = 'https://example.test';
+  Api.post = async () => ({ ticket: 'ticket' });
+  t.after(() => {
+    Api.post = originalPost;
+  });
+
+  const socket = new ServerSocket({ onMessage() {}, onStatus() {}, onUnauthorized() {} });
+  await assert.doesNotReject(socket.connect());
+  assert.ok(socket.retryTimer);
+  socket.close();
+});

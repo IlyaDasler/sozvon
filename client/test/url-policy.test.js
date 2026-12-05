@@ -29,8 +29,11 @@ test('preview URLs reject private, reserved and local-network destinations', () 
     'http://192.0.2.1/', 'http://192.88.99.1/', 'http://198.51.100.1/', 'http://203.0.113.1/',
     'http://[::1]/', 'http://[::ffff:7f00:1]/', 'http://[fd00::1]/',
     'http://[fe80::1]/', 'http://[fec0::1]/', 'http://[2001:db8::1]/',
+    'http://[2001:2::1]/', 'http://[2001:10::1]/', 'http://[2001:20::1]/',
+    'http://[100:0:0:1::1]/', 'http://[5f00::1]/',
   ]) assert.equal(policy.safeHttpUrl(value), null, value);
   assert.equal(policy.safeHttpUrl('https://[2606:4700:4700::1111]/image.png'), 'https://[2606:4700:4700::1111]/image.png');
+  assert.equal(policy.safeHttpUrl('https://[2001:3::1]/image.png'), 'https://[2001:3::1]/image.png');
 });
 
 test('preview metadata drops unsafe destinations and sanitizes media separately', () => {

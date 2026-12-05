@@ -1,15 +1,16 @@
-﻿# Освобождает папку Созвона перед установкой или удалением.
-# Старый деинсталлятор при обновлении переносит файлы программы и сдаётся, если хоть один файл занят, —
-# тогда установщик показывает «Не удалось закрыть Sozvon». Поэтому до него:
-#   1) закрываем всё, что запущено из этой папки (по пути, а не по имени и пользователю);
-#   2) ждём, пока файлы отпустят другие программы (обычно антивирус проверяет свежий exe);
-#   3) Созвон, запущенный от имени администратора, закрываем с подтверждением Windows.
+# Освобождает папку Созвона перед установкой или удалением.
+# Сначала отправляем приложению штатный запрос закрытия и ждём освобождения файлов.
+# Если оно не закрылось, установщик предложит пользователю закрыть его вручную;
+# принудительное завершение может потерять черновик или другое несохранённое состояние.
 # Коды выхода: 0 — папка свободна, 3 — файлы держит другая программа (её имя — в файле -Report).
 param([string]$Dir, [string]$Exe, [string]$Report, [int]$Seconds = 25)
 
-$ErrorActionPreference = 'SilentlyContinue'
-if (-not $Dir -or -not (Test-Path -LiteralPath $Dir)) { exit 0 }
-$root = (Get-Item -LiteralPath $Dir).FullName.TrimEnd('\') + '\'
+$ErrorActionPreference = 'Stop'
+if (-not $Dir) { exit 2 }
+if (-not (Test-Path -LiteralPath $Dir)) { exit 0 }
+$dirItem = Get-Item -LiteralPath $Dir
+if (-not $dirItem.PSIsContainer) { exit 2 }
+$root = $dirItem.FullName.TrimEnd('\') + '\'
 
 Add-Type -ErrorAction Stop @"
 using System; using System.Collections.Generic; using System.Runtime.InteropServices;
@@ -26,19 +27,25 @@ public static class Locks {
   [DllImport("rstrtmgr.dll")] static extern int RmGetList(uint h, out uint need, ref uint n, [In, Out] INFO[] list, ref uint reasons);
   // Кто держит файлы: «pid|имя»
   public static List<string> Who(string[] files) {
-    var result = new List<string>();
-    uint h; if (RmStartSession(out h, 0, Guid.NewGuid().ToString()) != 0) return result;
+    uint h;
+    int start = RmStartSession(out h, 0, Guid.NewGuid().ToString());
+    if (start != 0) throw new InvalidOperationException("RmStartSession failed: " + start);
     try {
-      if (RmRegisterResources(h, (uint)files.Length, files, 0, IntPtr.Zero, 0, null) != 0) return result;
+      int register = RmRegisterResources(h, (uint)files.Length, files, 0, IntPtr.Zero, 0, null);
+      if (register != 0) throw new InvalidOperationException("RmRegisterResources failed: " + register);
       uint need = 0, n = 0, reasons = 0;
       int rc = RmGetList(h, out need, ref n, null, ref reasons);
       if (rc == 234 && need > 0) {
         var list = new INFO[need]; n = need;
-        if (RmGetList(h, out need, ref n, list, ref reasons) == 0)
-          for (int i = 0; i < n; i++) result.Add(list[i].Process.Pid + "|" + list[i].AppName);
+        int listResult = RmGetList(h, out need, ref n, list, ref reasons);
+        if (listResult != 0) throw new InvalidOperationException("RmGetList failed: " + listResult);
+        var result = new List<string>();
+        for (int i = 0; i < n; i++) result.Add(list[i].Process.Pid + "|" + list[i].AppName);
+        return result;
       }
+      if (rc != 0) throw new InvalidOperationException("RmGetList failed: " + rc);
+      return new List<string>();
     } finally { RmEndSession(h); }
-    return result;
   }
 }
 "@
@@ -48,27 +55,39 @@ $parent = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcess
 $self = @($PID, $parent)
 
 function Ours {
-  Get-CimInstance Win32_Process | Where-Object {
-    $self -notcontains $_.ProcessId -and (($_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, 'OrdinalIgnoreCase')) -or ($Exe -and $_.Name -eq $Exe))
+  $targetExe = [IO.Path]::GetFullPath((Join-Path $root $Exe))
+  $processIds = @(Get-CimInstance Win32_Process | Where-Object {
+    # Совпадения имени или общего родительского каталога недостаточно: выбранный путь установки
+    # может быть широким. Закрываем только процесс именно этого Sozvon.exe.
+    # Если Windows не раскрыла ExecutablePath, безопаснее оставить процесс и показать его lock.
+    $self -notcontains $_.ProcessId -and $_.ExecutablePath -and
+      [string]::Equals([IO.Path]::GetFullPath($_.ExecutablePath), $targetExe, [StringComparison]::OrdinalIgnoreCase)
+  } | Select-Object -ExpandProperty ProcessId)
+  foreach ($processId in $processIds) {
+    # Win32_Process is used only to match the exact executable path; Get-Process
+    # supplies CloseMainWindow/MainWindowHandle for a graceful shutdown request.
+    try { Get-Process -Id $processId -ErrorAction Stop } catch {}
   }
 }
 
 $files = @(Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object { $_.Extension -match '^\.(exe|dll|pak|asar|bin|dat|node|json)$' } | Select-Object -First 400 -ExpandProperty FullName)
 $deadline = (Get-Date).AddSeconds($Seconds)
-$askedAdmin = $false
+$closeRequested = @{}
 $others = @()
 
 while ($true) {
   $ours = @(Ours)
-  foreach ($p in $ours) { Stop-Process -Id $p.ProcessId -Force }
-  if ($ours.Count) { Start-Sleep -Milliseconds 700 }
-  $ours = @(Ours)
-
-  # Не закрылись — значит, запущены от имени администратора. Один раз просим Windows закрыть их
-  if ($ours.Count -and -not $askedAdmin) {
-    $askedAdmin = $true
-    $ids = ($ours | ForEach-Object { $_.ProcessId }) -join ','
-    Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "-NoProfile -Command Stop-Process -Id $ids -Force"
+  foreach ($p in $ours) {
+    # WM_CLOSE asks the top-level window to exit cleanly. Never force-terminate
+    # Electron renderer/helper processes or elevate to kill the application.
+    if ($p.MainWindowHandle -ne 0 -and -not $closeRequested.ContainsKey([int]$p.Id)) {
+      try {
+        $null = $p.CloseMainWindow()
+        $closeRequested[[int]$p.Id] = $true
+      } catch {}
+    }
+  }
+  if ($ours.Count) {
     Start-Sleep -Milliseconds 700
     $ours = @(Ours)
   }
@@ -82,6 +101,6 @@ while ($true) {
   Start-Sleep -Seconds 1
 }
 
-$names = @($ours | ForEach-Object { $_.Name }) + @($others | ForEach-Object { $_.Split('|', 2)[1] }) | Select-Object -Unique
+$names = @($ours | ForEach-Object { $_.ProcessName }) + @($others | ForEach-Object { $_.Split('|', 2)[1] }) | Select-Object -Unique
 if ($Report) { ($names -join ', ') | Out-File -LiteralPath $Report -Encoding Unicode -NoNewline }
 exit 3

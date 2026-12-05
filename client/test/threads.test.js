@@ -4,7 +4,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-function harness() {
+function harness({ decryptableIds, threadRows } = {}) {
   const listeners = {};
   const list = {
     children: [],
@@ -45,6 +45,7 @@ function harness() {
   ]);
   const state = { me: { id: 5 }, roomHistory: new Map([...rowsByRoom]), selectedRoomId: 2 };
   const rendered = [];
+  const decryptedIds = [];
   let releaseDeferredDecrypt;
   const context = {
     window,
@@ -52,12 +53,17 @@ function harness() {
     state,
     Api: { async get(url) {
       const roomId = Number(url.match(/rooms\/(\d+)/)?.[1]);
-      return (rowsByRoom.get(roomId) || []).map((row) => ({ ...row }));
+      return (threadRows?.get(roomId) || rowsByRoom.get(roomId) || []).map((row) => ({ ...row }));
     } },
     roomConvOf: (roomId) => `room:${roomId}`,
     async decryptMessages(messages) {
       for (const message of messages) {
+        decryptedIds.push(message.id);
         if (message.enc.defer) await new Promise((resolve) => { releaseDeferredDecrypt = resolve; });
+        if (decryptableIds && !decryptableIds.has(message.id)) {
+          message.locked = 'no-key';
+          continue;
+        }
         message.plain = { text: `decrypted-${message.id}` };
         delete message.locked;
       }
@@ -74,7 +80,7 @@ function harness() {
     console,
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/threads.js'), 'utf8'), context);
-  return { window, list, rendered, releaseDeferredDecrypt() { releaseDeferredDecrypt?.(); } };
+  return { window, list, input, send, state, rendered, decryptedIds, releaseDeferredDecrypt() { releaseDeferredDecrypt?.(); } };
 }
 
 test('open thread refreshes its stale locked envelope after account-key migration', async () => {
@@ -110,4 +116,50 @@ test('late decryption from a previous thread does not repaint the newly opened t
 
   assert.equal(h.list.children.length, 1);
   assert.equal(h.rendered.at(-1).id, 20);
+});
+
+test('locked thread root does not decrypt or reveal replies', async () => {
+  const rows = new Map([[2, [
+    { id: 10, roomId: 2, fromId: 5, enc: { v: 4 }, locked: 'no-key' },
+    { id: 11, roomId: 2, fromId: 6, enc: { v: 4 } },
+  ]]]);
+  const h = harness({ decryptableIds: new Set(), threadRows: rows });
+
+  await h.window.openThread({ id: 10, roomId: 2 }, { roomId: 2 });
+
+  assert.deepEqual(h.decryptedIds, [10]);
+  assert.equal(h.rendered.length, 0);
+  assert.equal(h.list.children[0].textContent, 'Обсуждение недоступно: на этом устройстве нет ключа исходного сообщения.');
+  assert.equal(h.input.disabled, true);
+  assert.equal(h.send.disabled, true);
+});
+
+test('readable thread root allows replies to decrypt and render', async () => {
+  const rows = new Map([[2, [
+    { id: 10, roomId: 2, fromId: 5, enc: { v: 4 } },
+    { id: 11, roomId: 2, fromId: 6, enc: { v: 4 } },
+  ]]]);
+  const h = harness({ threadRows: rows });
+
+  await h.window.openThread({ id: 10, roomId: 2 }, { roomId: 2 });
+
+  assert.deepEqual(h.decryptedIds, [10, 11]);
+  assert.deepEqual(h.rendered.map((message) => message.id), [10, 11]);
+  assert.equal(h.input.disabled, false);
+});
+
+test('opening a readable thread refreshes a stale locked root in room history', async () => {
+  const cachedRoot = { id: 10, roomId: 2, fromId: 5, enc: { v: 4, keyCopy: 'old' }, locked: 'no-key' };
+  const rows = new Map([[2, [
+    { id: 10, roomId: 2, fromId: 5, editedAt: 12, enc: { v: 4, keyCopy: 'account' } },
+  ]]]);
+  const h = harness({ threadRows: rows });
+  h.state.roomHistory.set(2, [cachedRoot]);
+
+  await h.window.openThread({ id: 10, roomId: 2 }, { roomId: 2 });
+
+  assert.equal(cachedRoot.enc.keyCopy, 'account');
+  assert.deepEqual(cachedRoot.plain, { text: 'decrypted-10' });
+  assert.equal(cachedRoot.editedAt, 12);
+  assert.equal(cachedRoot.locked, undefined);
 });

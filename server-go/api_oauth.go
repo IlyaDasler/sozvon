@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -116,6 +117,13 @@ func (a *server) oauthURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	redirect := strings.TrimSpace(r.URL.Query().Get("redirectUri"))
+	// Desktop OAuth callbacks are handled only by the local listener. Do not
+	// let callers turn this endpoint into an authorization-code redirector.
+	// Browser OAuth uses oauthWebStart and its own server-side callback URL.
+	if redirect != "" && redirect != oauth.DefaultRedirect() {
+		fail(http.StatusBadRequest, "Неверный адрес возврата").write(w)
+		return
+	}
 	url, err := a.oauth.BuildURL(state, challenge, redirect)
 	if err != nil {
 		fail(http.StatusBadGateway, err.Error()).write(w)
@@ -323,15 +331,48 @@ func (a *server) signupComplete(w http.ResponseWriter, r *http.Request) {
 	a.enterUser(w, r, user, true)
 }
 
-func (a *server) publicBase(r *http.Request) string {
+func (a *server) publicBase(r *http.Request) (string, error) {
 	if a.cfg.PublicURL != "" {
-		return strings.TrimRight(a.cfg.PublicURL, "/")
+		configured := strings.TrimSpace(a.cfg.PublicURL)
+		parsed, err := url.Parse(configured)
+		if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return "", errors.New("PUBLIC_URL должен быть корректным публичным адресом без учётных данных и query")
+		}
+		if parsed.Scheme == "https" {
+			return strings.TrimRight(configured, "/"), nil
+		}
+		ip := net.ParseIP(parsed.Hostname())
+		if parsed.Scheme == "http" && (strings.EqualFold(parsed.Hostname(), "localhost") || (ip != nil && ip.IsLoopback())) {
+			return strings.TrimRight(configured, "/"), nil
+		}
+		return "", errors.New("PUBLIC_URL для внешнего веб-входа должен использовать HTTPS")
+	}
+	host := r.Host
+	if parsedHost, _, err := net.SplitHostPort(host); err == nil {
+		host = parsedHost
+	}
+	host = strings.Trim(host, "[]")
+	if !strings.EqualFold(host, "localhost") {
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsLoopback() {
+			return "", errors.New("для веб-входа на внешнем адресе настройте PUBLIC_URL")
+		}
 	}
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	if r.TLS != nil {
 		scheme = "https"
 	}
-	return scheme + "://" + r.Host
+	return scheme + "://" + r.Host, nil
+}
+
+func (a *server) secureCookie(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	// Do not trust X-Forwarded-Proto from an arbitrary client. The deployment
+	// proxy's external scheme is configured explicitly via PUBLIC_URL.
+	public, err := url.Parse(strings.TrimSpace(a.cfg.PublicURL))
+	return err == nil && strings.EqualFold(public.Scheme, "https") && public.Host != "" && public.User == nil
 }
 
 // oauthWebStart — вход из браузера: state и verifier живут на сервере, в куки уходит только state.
@@ -345,7 +386,12 @@ func (a *server) oauthWebStart(w http.ResponseWriter, r *http.Request) {
 	verifier := auth.RandomID(48)
 	sum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
-	redirect := a.publicBase(r) + "/api/oauth/" + provider + "/callback"
+	base, err := a.publicBase(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	redirect := base + "/api/oauth/" + provider + "/callback"
 	url, err := a.oauth.BuildURL(state, challenge, redirect)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -360,11 +406,14 @@ func (a *server) oauthWebStart(w http.ResponseWriter, r *http.Request) {
 	}
 	oauthState.flows[state] = webFlow{provider: provider, verifier: verifier, expires: now.Add(webFlowTTL)}
 	oauthState.mu.Unlock()
+	secureCookie := a.secureCookie(r) || strings.HasPrefix(strings.ToLower(base), "https://")
+	// #nosec G124 -- Secure follows TLS or the validated public OAuth origin; HttpOnly and SameSite are explicit.
 	http.SetCookie(w, &http.Cookie{
 		Name: stateCookie, Value: state, Path: "/api/oauth",
 		MaxAge: 600, HttpOnly: true, SameSite: http.SameSiteLaxMode,
-		Secure: r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"),
+		Secure: secureCookie,
 	})
+	// #nosec G710 -- URL is produced by OAuth BuildURL with a fixed provider endpoint and server-owned redirect URI.
 	http.Redirect(w, r, url, http.StatusFound)
 }
 
@@ -393,6 +442,7 @@ func (a *server) oauthWebCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	profile, err := a.oauth.FetchProfile(code, flow.verifier)
 	if err != nil {
+		// #nosec G710 -- destination is a fixed relative route; error text is query-escaped.
 		http.Redirect(w, r, "/?oauth_error="+urlQueryEscape(err.Error()), http.StatusFound)
 		return
 	}

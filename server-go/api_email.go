@@ -22,6 +22,7 @@ func validEmail(email string) bool { return len(email) <= 254 && emailPattern.Ma
 
 func (a *server) requireMail() error {
 	if a.mail == nil || !a.mail.Enabled() {
+		//lint:ignore ST1005 This error is shown directly to the user as a sentence.
 		return errors.New("Письма с кодами пока не отправляются: на сервере не настроена почта. Попробуйте позже")
 	}
 	return nil
@@ -333,7 +334,19 @@ func (a *server) emailCode(w http.ResponseWriter, r *http.Request) {
 
 func (a *server) updateEmail(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
+	session, _ := r.Context().Value(sessionKey).(*store.Session)
 	if r.Method == http.MethodDelete {
+		var body struct {
+			CurrentPassword string `json:"currentPassword"`
+			TotpCode        string `json:"totpCode"`
+		}
+		if err := decode(r, &body); err != nil {
+			fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
+			return
+		}
+		if !a.verifyEmailChangeAuth(w, r, user, session, body.CurrentPassword, body.TotpCode) {
+			return
+		}
 		if err := a.store.SetEmail(user.ID, "", ""); err != nil {
 			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 			return
@@ -342,9 +355,11 @@ func (a *server) updateEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Email       string `json:"email"`
-		Code        string `json:"code"`
-		NewPassword string `json:"newPassword"`
+		Email           string `json:"email"`
+		Code            string `json:"code"`
+		NewPassword     string `json:"newPassword"`
+		CurrentPassword string `json:"currentPassword"`
+		TotpCode        string `json:"totpCode"`
 	}
 	if err := decode(r, &body); err != nil {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
@@ -357,6 +372,9 @@ func (a *server) updateEmail(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := a.requireMail(); err != nil {
 		fail(http.StatusServiceUnavailable, err.Error()).write(w)
+		return
+	}
+	if !a.verifyEmailChangeAuth(w, r, user, session, body.CurrentPassword, body.TotpCode) {
 		return
 	}
 	if !a.verifyEmailCode(w, "register", email, body.Code) {
@@ -382,6 +400,36 @@ func (a *server) updateEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.respondSelf(w, user.ID)
+}
+
+// Changing an account recovery address needs proof of the current account
+// credentials. Passwordless OAuth accounts can only do it shortly after login.
+func (a *server) verifyEmailChangeAuth(w http.ResponseWriter, r *http.Request, user *store.User, session *store.Session, password, totpCode string) bool {
+	if !a.authLimit(r, "email-change-auth") {
+		fail(http.StatusTooManyRequests, "Слишком много попыток. Попробуйте позже").write(w)
+		return false
+	}
+	if user.PasswordHash != "" {
+		if !auth.VerifyPassword(password, user.PasswordHash) {
+			fail(http.StatusForbidden, "Для этого действия подтвердите текущий пароль").write(w)
+			return false
+		}
+		if user.TotpSecret != "" && !a.secondFactorOK(user, totpCode) {
+			fail(http.StatusForbidden, "Введите действующий код двухфакторной аутентификации").write(w)
+			return false
+		}
+		return true
+	}
+	const recentLogin = 10 * time.Minute
+	if session == nil || session.CreatedAt <= 0 || time.Since(time.UnixMilli(session.CreatedAt)) < 0 || time.Since(time.UnixMilli(session.CreatedAt)) > recentLogin {
+		fail(http.StatusForbidden, "Для аккаунта без пароля войдите заново и повторите действие в течение 10 минут").write(w)
+		return false
+	}
+	if user.TotpSecret != "" && !a.secondFactorOK(user, totpCode) {
+		fail(http.StatusForbidden, "Введите действующий код двухфакторной аутентификации").write(w)
+		return false
+	}
+	return true
 }
 
 func (a *server) respondSelf(w http.ResponseWriter, userID int64) {

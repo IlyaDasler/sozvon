@@ -132,7 +132,7 @@ func Load() Config {
 		SMTPPass:           os.Getenv("SMTP_PASS"),
 		SMTPFrom:           os.Getenv("SMTP_FROM"),
 		MailTestFile:       os.Getenv("MAIL_TEST_FILE"),
-		OAuthTestBase:      os.Getenv("OAUTH_TEST_BASE"),
+		OAuthTestBase:      oauthTestBase(),
 		PublicURL:          os.Getenv("PUBLIC_URL"),
 		YandexClientID:     os.Getenv("YANDEX_CLIENT_ID"),
 		YandexClientSecret: os.Getenv("YANDEX_CLIENT_SECRET"),

@@ -2,6 +2,7 @@
 // Контракт автообновления macOS. Эти тесты обязаны проходить до любого релиза.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -17,6 +18,20 @@ test('инвариант автообновления macOS включён', () 
 test('архив выбирается по архитектуре', () => {
   assert.equal(mac.assetName('3.3.5', 'arm64'), 'Sozvon-3.3.5-arm64.zip');
   assert.equal(mac.assetName('3.3.5', 'x64'), 'Sozvon-3.3.5-x64.zip');
+  assert.throws(() => mac.assetName('../3.3.5', 'arm64'), /Некорректная версия/);
+  assert.throws(() => mac.assetName('3.3.5/../../outside', 'x64'), /Некорректная версия/);
+});
+
+test('канал обновлений не зависит от адреса сервера чатов', () => {
+  assert.equal(mac.feedBase('https://135-106-226-12.sslip.io'), 'https://135-106-226-12.sslip.io/updates/mac');
+  assert.equal(mac.feedBase('https://self-hosted.example'), 'https://135-106-226-12.sslip.io/updates/mac');
+});
+
+test('неподписанный локальный манифест разрешён только для e2e на loopback', () => {
+  assert.equal(mac.isLocalTestFeed('http://127.0.0.1:43123', '1'), true);
+  assert.equal(mac.isLocalTestFeed('http://127.0.0.1:43123', '0'), false);
+  assert.equal(mac.isLocalTestFeed('http://192.168.1.5:43123', '1'), false);
+  assert.equal(mac.isLocalTestFeed('https://updates.example', '1'), false);
 });
 
 test('manifestEntry читает size и sha512 только своей архитектуры', () => {
@@ -33,6 +48,24 @@ test('manifestEntry читает size и sha512 только своей архи
   assert.deepEqual(mac.manifestEntry(yaml, 'Sozvon-3.3.5-arm64.zip'), { size: 222, sha512: 'BBB' });
   assert.deepEqual(mac.manifestEntry(yaml, 'Sozvon-3.3.5-x64.zip'), { size: 111, sha512: 'AAA' });
   assert.equal(mac.manifestEntry(yaml, 'Sozvon-3.3.4-arm64.zip'), null);
+});
+
+test('macOS updater rejects a signed feed whose version differs from the selected candidate', () => {
+  const yaml = [
+    'version: 3.9.2',
+    'files:',
+    '  - url: Sozvon-3.9.1-arm64.zip',
+    `    sha512: ${'A'.repeat(86)}==`,
+    '    size: 120000000',
+  ].join('\n');
+  assert.throws(
+    () => mac.manifestEntry(yaml, 'Sozvon-3.9.1-arm64.zip', '3.9.1'),
+    /Версия в подписанном списке/,
+  );
+  assert.deepEqual(
+    mac.manifestEntry(yaml, 'Sozvon-3.9.1-arm64.zip', '3.9.2'),
+    { size: 120000000, sha512: `${'A'.repeat(86)}==` },
+  );
 });
 
 test('bundlePath находит .app из Contents/MacOS', () => {
@@ -90,12 +123,69 @@ test('swap-скрипт ждёт выхода, умеет root-запуск и �
   assert.match(script, /PID=123/);
 });
 
-test('оба сценария обновления проверяют подпись и восстанавливают старую копию при ошибке', () => {
+test('macOS updater preserves Developer ID signatures and rolls back invalid updates', () => {
   const regular = mac.swapScript({ pid: 123, appDir: '/Applications/Sozvon.app', newApp: '/tmp/new/Sozvon.app', log: '/tmp/swap.log', archive: '/tmp/stage/update.zip' });
   const privileged = mac.privilegedSwapScript({ pid: 123, appDir: '/Applications/Sozvon.app', archive: '/tmp/stage/update.zip', size: 1024, sha512: 'hash', version: '3.8.7' });
   for (const script of [regular, privileged]) {
+    assert.match(script, /Authority=Developer ID Application:/);
+    assert.match(script, /TeamIdentifier=/);
     assert.match(script, /codesign --verify --deep --strict/);
-    assert.match(script, /не удалось подписать новую копию — возвращаем старую/);
+    assert.match(script, /Team ID обновления не совпадает/);
+    assert.match(script, /не удалось проверить подпись новой копии — возвращаем старую/);
     assert.match(script, /mv "\$OLD" "\$APP"/);
+    assert.doesNotMatch(script, /codesign --force --deep --sign -/);
+    assert.doesNotMatch(script, /xattr -dr com\.apple\.quarantine/);
+    assert.ok(script.indexOf('verify_release_signature "$NEW"') < script.indexOf('mv "$NEW" "$APP"'));
   }
+});
+
+test('отмена запроса прав macOS не закрывает приложение и не теряет готовое обновление', () => {
+  const child = new EventEmitter();
+  let command = '';
+  let authorized = 0;
+  let errors = 0;
+  mac.launchPrivilegedSwap('signed updater payload', {
+    spawnProcess: (executable, args, options) => {
+      assert.equal(executable, '/usr/bin/osascript');
+      assert.deepEqual(options, { detached: true, stdio: 'ignore' });
+      command = args[1];
+      return child;
+    },
+    onAuthorized: () => authorized++,
+    onError: () => errors++,
+  });
+  assert.match(command, /with administrator privileges/);
+  assert.match(command, /nohup \/bin\/sh\) >\/dev\/null 2>&1 &/);
+  assert.equal(Buffer.from(/printf %s ([A-Za-z0-9+/=]+)/.exec(command)[1], 'base64').toString(), 'signed updater payload');
+  assert.equal(authorized, 0);
+  child.emit('exit', 1);
+  assert.equal(authorized, 0);
+  assert.equal(errors, 1);
+});
+
+test('приложение закрывается только после успешной авторизации и запуска фонового обновлятора', () => {
+  const child = new EventEmitter();
+  let authorized = 0;
+  let errors = 0;
+  mac.launchPrivilegedSwap('signed updater payload', {
+    spawnProcess: () => child,
+    onAuthorized: () => authorized++,
+    onError: () => errors++,
+  });
+  child.emit('exit', 0);
+  child.emit('error', new Error('late duplicate event'));
+  assert.equal(authorized, 1);
+  assert.equal(errors, 0);
+});
+
+test('ошибка запуска системного запроса обрабатывается ровно один раз', () => {
+  const child = new EventEmitter();
+  let errors = 0;
+  mac.launchPrivilegedSwap('signed updater payload', {
+    spawnProcess: () => child,
+    onError: () => errors++,
+  });
+  child.emit('error', new Error('osascript unavailable'));
+  child.emit('exit', 1);
+  assert.equal(errors, 1);
 });

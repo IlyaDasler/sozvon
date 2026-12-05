@@ -88,7 +88,7 @@ async function chainStep(chainB64) {
   };
 }
 
-async function encrypt(state, payload, aad) {
+async function encryptWithKey(state, payload, aad) {
   if (!state.remote) throw new Error('dh handshake is not complete');
   if (!state.sendChain) {
     const derived = await deriveRoot(state.root, state.local.privateKey, state.remote, state.role);
@@ -104,7 +104,11 @@ async function encrypt(state, payload, aad) {
     enc.encode(JSON.stringify(payload))
   );
   state.sendChain = nextChain;
-  return { v: 3, dh: state.local.publicKey, n, iv: b64(iv), ct: b64(ct) };
+  return { envelope: { v: 3, dh: state.local.publicKey, n, iv: b64(iv), ct: b64(ct) }, messageKey: b64(messageKey) };
+}
+
+async function encrypt(state, payload, aad) {
+  return (await encryptWithKey(state, payload, aad)).envelope;
 }
 
 async function deriveUntil(state, target) {
@@ -120,46 +124,64 @@ async function deriveUntil(state, target) {
   }
 }
 
-async function decrypt(state, envelope, aad) {
+async function decryptWithKey(state, envelope, aad) {
   if (!state.remote) throw new Error('dh handshake is not complete');
   if (!envelope || envelope.v !== 3) throw new Error('unsupported dh version');
   const n = Number(envelope.n);
   if (!Number.isSafeInteger(n) || n < 0) throw new Error('invalid dh message number');
-  const initialRecvN = envelope.dh !== state.remote ? 0 : state.recvN;
-  if (n >= initialRecvN && (state.skipped.size + n - initialRecvN > MAX_SKIPPED_KEYS)) {
+  const nextState = { ...state, local: { ...state.local }, skipped: new Map(state.skipped) };
+  const initialRecvN = envelope.dh !== nextState.remote ? 0 : nextState.recvN;
+  if (n >= initialRecvN && (nextState.skipped.size + n - initialRecvN > MAX_SKIPPED_KEYS)) {
     throw new Error('dh message gap is too large');
   }
-  if (envelope.dh !== state.remote) {
+  if (envelope.dh !== nextState.remote) {
     // Входящий DH-шаг: обновляем root и цепочку приёма.
-    const inbound = await deriveRoot(state.root, state.local.privateKey, envelope.dh, state.role);
-    state.root = inbound.root;
-    state.remote = envelope.dh;
-    state.recvChain = inbound.recv;
-    state.recvN = 0;
-    state.skipped.clear();
+    const inbound = await deriveRoot(nextState.root, nextState.local.privateKey, envelope.dh, nextState.role);
+    nextState.root = inbound.root;
+    nextState.remote = envelope.dh;
+    nextState.recvChain = inbound.recv;
+    nextState.recvN = 0;
+    nextState.skipped.clear();
     // Свой DH-шаг для ответа: новую пару нельзя оставлять старой.
-    state.local = await newPair();
-    const outbound = await deriveRoot(state.root, state.local.privateKey, envelope.dh, state.role);
-    state.root = outbound.root;
-    state.sendChain = outbound.send;
-    state.sendN = 0;
+    nextState.local = await newPair();
+    const outbound = await deriveRoot(nextState.root, nextState.local.privateKey, envelope.dh, nextState.role);
+    nextState.root = outbound.root;
+    nextState.sendChain = outbound.send;
+    nextState.sendN = 0;
   }
   let messageKey;
-  if (n < state.recvN) {
-    messageKey = state.skipped.get(n);
+  if (n < nextState.recvN) {
+    messageKey = nextState.skipped.get(n);
     if (!messageKey) throw new Error('dh message key is not available');
-    state.skipped.delete(n);
+    nextState.skipped.delete(n);
   } else {
-    await deriveUntil(state, n);
-    const step = await chainStep(state.recvChain);
+    await deriveUntil(nextState, n);
+    const step = await chainStep(nextState.recvChain);
     messageKey = b64(step.messageKey);
-    state.recvChain = step.nextChain;
-    state.recvN = n + 1;
+    nextState.recvChain = step.nextChain;
+    nextState.recvN = n + 1;
   }
   const plain = await subtle.decrypt(
     { name: 'AES-GCM', iv: raw(envelope.iv), additionalData: enc.encode(`${aad}|${n}`) },
     await aesKey(raw(messageKey), 'decrypt'),
     raw(envelope.ct)
+  );
+  const payload = JSON.parse(dec.decode(plain));
+  Object.assign(state, nextState);
+  return { payload, messageKey };
+}
+
+async function decrypt(state, envelope, aad) {
+  return (await decryptWithKey(state, envelope, aad)).payload;
+}
+
+async function decryptWithMessageKey(envelope, aad, messageKeyB64) {
+  if (!envelope || envelope.v !== 3 || !Number.isSafeInteger(envelope.n) || envelope.n < 0) throw new Error('invalid dh message envelope');
+  const keyBytes = raw(messageKeyB64);
+  if (keyBytes.length !== 32 || b64(keyBytes) !== messageKeyB64) throw new Error('invalid dh message key');
+  const plain = await subtle.decrypt(
+    { name: 'AES-GCM', iv: raw(envelope.iv), additionalData: enc.encode(`${aad}|${envelope.n}`) },
+    await aesKey(keyBytes, 'decrypt'), raw(envelope.ct)
   );
   return JSON.parse(dec.decode(plain));
 }
@@ -259,5 +281,5 @@ async function importState(saved) {
 
 module.exports = {
   MAX_RATCHET_STATES, MAX_SKIPPED_KEYS, MAX_TOTAL_SKIPPED_KEYS,
-  createState, createStaticState, handshake, rotate, encrypt, decrypt, exportState, importState,
+  createState, createStaticState, handshake, rotate, encrypt, encryptWithKey, decrypt, decryptWithKey, decryptWithMessageKey, exportState, importState,
 };

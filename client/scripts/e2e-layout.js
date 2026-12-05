@@ -1,6 +1,6 @@
 // Проверка геометрии интерфейса: ничего не съезжает, не налезает и не вылезает.
 // Запуск (сервер должен работать): node_modules/electron/dist/electron.exe scripts/e2e-layout.js
-const { api, register, js, waitFor, sleep, openClient, runTest } = require('./e2e-lib');
+const { api, register, js, waitFor, sleep, openClient, showE2EWindow, runTest } = require('./e2e-lib');
 
 const near = (a, b, tolerance = 1.5) => Math.abs(a - b) <= tolerance;
 
@@ -13,11 +13,10 @@ runTest(async () => {
 
   const win = await openClient('laya', a);
   await sleep(1300);
-  win.show();
-  win.focus();
+  showE2EWindow(win);
 
   // ---------- Свитчеры: шарик по центру дорожки во всех состояниях ----------
-  await js(win, `document.documentElement.dataset.theme='glass'; applyGlass(); openHub(${hub.id}); openHubSettings(${hub.id},'roles'); true`);
+  await js(win, `setTheme('glass'); openHub(${hub.id}); openHubSettings(${hub.id},'roles'); true`);
   await sleep(900);
   const knob = await js(win, `(() => {
     const sw = document.querySelector('.perm-item .switch');
@@ -206,7 +205,9 @@ runTest(async () => {
   console.log('✔ панель трансляции не пересекается с кнопками окна');
 
   // ---------- Вкладки: одна стеклянная плашка, которая переезжает к активной ----------
-  await js(win, `document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden')); showScreen('main'); true`);
+  await js(win, `document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden')); showScreen('main'); setTheme('glass'); true`);
+  await js(win, 'selectContact(null); true');
+  await waitFor(win, `document.querySelector('#friend-tabs')?.getBoundingClientRect().width > 0`, 'видимая панель вкладок друзей');
   await sleep(600);
   const tabsState = JSON.parse(await js(win, `(async () => {
     const root = document.getElementById('friend-tabs');
@@ -230,12 +231,17 @@ runTest(async () => {
       activeLeft: ar ? Math.round(ar.left) : 0,
       activeWidth: ar ? Math.round(ar.width) : 0,
       indicatorRadius: ind ? getComputedStyle(ind).borderRadius : '',
+      theme: document.documentElement.dataset.theme,
+      themeId: document.documentElement.dataset.themeId,
+      rootBox: (() => { const r = root?.getBoundingClientRect(); return r && { width: r.width, height: r.height, connected: root.isConnected }; })(),
+      activeHeight: ar?.height || 0,
     });
   })()`));
   if (tabsState.oldPill) throw new Error('Вкладки: вернулась старая подложка .liquid-pill');
   if (!tabsState.activeText) throw new Error('Вкладки: нет активной вкладки');
   if (!tabsState.activeBox) throw new Error('Вкладки: активная вкладка схлопнулась');
-  if (!tabsState.hasIndicator || tabsState.indicatorHidden) throw new Error('Вкладки: нет стеклянной плашки-указателя');
+  if (!tabsState.hasIndicator || tabsState.indicatorHidden)
+    throw new Error(`Вкладки: нет стеклянной плашки-указателя: ${JSON.stringify(tabsState)}`);
   if (Math.abs(tabsState.indicatorLeft - tabsState.activeLeft) > 2)
     throw new Error(`Плашка вкладки не совпала по X: ${tabsState.indicatorLeft} против ${tabsState.activeLeft}`);
   if (Math.abs(tabsState.indicatorWidth - tabsState.activeWidth) > 3)

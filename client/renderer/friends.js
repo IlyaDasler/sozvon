@@ -134,6 +134,7 @@ function renderFriends() {
   renderRail();
   $('friends-nav').classList.toggle('active', !state.selectedId && !state.selectedRoomId);
   for (const t of document.querySelectorAll('#friend-tabs [data-tab]')) t.classList.toggle('active', t.dataset.tab === friendsTab);
+  window.sozvonGlassTabs?.refresh('friend-tabs');
   const adding = friendsTab === 'add';
   $('friend-add-form').classList.toggle('hidden', !adding);
   $('friends-listing').classList.toggle('hidden', adding);

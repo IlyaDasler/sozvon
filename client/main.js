@@ -1,23 +1,35 @@
-const { exec, execFile, spawn } = require('node:child_process');
-const { app, BrowserWindow, Menu, Tray, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, nativeTheme, powerMonitor, protocol, screen, session, shell, systemPreferences } = require('electron');
+const {
+  guardConsoleStream,
+  guardConsoleMethods,
+  guardUncaughtConsoleEpipe,
+  writeMainError,
+} = require('./main-log');
+
+// Attach one EPIPE-safe listener before Electron or application modules can log.
+guardConsoleStream(process.stdout);
+guardConsoleStream(process.stderr);
+guardConsoleMethods(console);
+guardUncaughtConsoleEpipe(process);
+
+const { execFile, spawn } = require('node:child_process');
+const { app, BrowserWindow, Menu, Tray, desktopCapturer, dialog, globalShortcut, ipcMain, nativeTheme, powerMonitor, protocol, screen, session, shell, systemPreferences } = require('electron');
 const { applyRuntimeSecurityPolicy } = require('./runtime-security-policy');
 applyRuntimeSecurityPolicy(process.env, app.isPackaged);
 const path = require('node:path');
 const fs = require('node:fs');
-const { guardConsoleMethods, guardConsoleStream, writeMainError } = require('./main-log');
 const { openExternalSafely } = require('./external-open');
 const { profileUserDataPath } = require('./profile-path');
+const { getLiveWebContents, safeWebContentsExecute, safeWebContentsOnce, safeWindowSend } = require('./webcontents-send');
 
 // Electron can route console.warn/error through a launcher pipe that is already closed.
 // Install the guards before loading app modules so a harmless EPIPE cannot trigger a modal.
-guardConsoleStream(process.stdout);
-guardConsoleStream(process.stderr);
-
 const { isTrustedIpcEvent, trustedIpcMain } = require('./ipc-policy');
 let win;
+let mainRendererLoadFailed = false;
 const rendererEntry = path.join(__dirname, 'renderer', 'index.html');
+const startupErrorEntry = path.join(__dirname, 'renderer', 'startup-error.html');
 const pipEntry = path.join(__dirname, 'renderer', 'pip.html');
-const isTrustedMainIpc = (event) => isTrustedIpcEvent(event, win?.webContents, rendererEntry);
+const isTrustedMainIpc = (event) => isTrustedIpcEvent(event, getLiveWebContents(win), rendererEntry);
 const mainIpc = trustedIpcMain(ipcMain, isTrustedMainIpc);
 // Бета живёт в отдельном профиле и не мешает установленной версии: их можно держать открытыми
 // одновременно, настройки и сессии не пересекаются
@@ -40,7 +52,11 @@ const { offerRemoveOldCopy, repairShortcuts } = require('./install-repair');
 const { applyPermissions } = require('./permissions');
 const { fetchPreview, fetchPreviewAsset } = require('./link-preview');
 const { restoreBounds, readState, trackWindow } = require('./window-state');
-const { runStartup, CHECK_TIMEOUT_MS, canAutoInstall } = require('./startup');
+const { runStartup, CHECK_TIMEOUT_MS, WINDOW_LOAD_TIMEOUT_MS, revealWindowWithWatchdog, canAutoInstall, createRendererRecovery } = require('./startup');
+const rendererRecovery = createRendererRecovery(() => {
+  if (!win || win.isDestroyed()) return;
+  return win.loadFile(startupErrorEntry);
+});
 const { registerNativeScreen } = require('./screen-native');
 const { registerVault } = require('./vault');
 const { registerIdentityVault } = require('./identity-vault');
@@ -48,9 +64,12 @@ const { registerDeviceKey } = require('./device-key');
 const { registerClipboardImage } = require('./clipboard-image');
 const { applyChromiumFlags } = require('./chromium-flags');
 const { UPDATE_EVERY_MS, checkDue } = require('./update-schedule');
-const { fetchSignedManifest, manifestHashForFile, fileSha512Base64, verifyKeyHistorySignature, PUBLIC_KEY } = require('./update-signature');
+const { fetchSignedManifest, manifestHashForFile, updateInfoMatchesSignedManifest, fileSha512Base64, verifyKeyHistorySignature, PUBLIC_KEY } = require('./update-signature');
+const { createDownloadVerifier, snapshotDownload, deleteDownloadedPayloadIfUnchanged, canInstallVerifiedPayload, isCurrentDownloadVersion } = require('./download-verifier');
+const { canCheckForUpdates, canInstallStartupPayload, updaterErrorAction } = require('./update-state');
+const { canGrantDisplayCapture, canGrantDisplayAudio, shouldClearDisplayChoiceAfterNativeCapture } = require('./display-media-policy');
 const { isTrustedLocalNavigation } = require('./navigation-policy');
-const { canOpenPip, canSendPipFrame, canClosePip } = require('./pip-bridge-policy');
+const { canOpenPip, canSendPipFrame, canClosePip, isSafePipFrameData } = require('./pip-bridge-policy');
 const { validateTelegramBotLink } = require('./renderer/telegram-link');
 
 protocol.registerSchemesAsPrivileged([{
@@ -70,6 +89,7 @@ const mainLogFile = path.join(app.getPath('userData'), 'main.log');
 const reportMainError = (context, error) => writeMainError(mainLogFile, context, error);
 guardConsoleStream(process.stdout, (error) => reportMainError('stdout stream', error));
 guardConsoleStream(process.stderr, (error) => reportMainError('stderr stream', error));
+guardUncaughtConsoleEpipe(process, (error) => reportMainError('Electron console EPIPE', error));
 
 // Одна копия приложения: повторный запуск ярлыка показывает уже открытое (или спрятанное в трей) окно.
 // В бете блокировку не берём: бета и установленная версия — разные копии и должны работать вместе
@@ -84,7 +104,7 @@ let quitting = false;
 
 // Сообщение странице. Окно могло быть уже закрыто (например, перед установкой обновления) — тогда молчим
 function toPage(channel, ...args) {
-  if (win && !win.isDestroyed()) win.webContents.send(channel, ...args);
+  safeWindowSend(win, channel, ...args);
 }
 
 const TITLEBAR_H = 32; // как .titlebar в styles.css
@@ -134,6 +154,14 @@ function createWindow({ show = true } = {}) {
   if (saved?.maximized) show ? win.maximize() : win.once('show', () => win.maximize());
   trackWindow(win, stateFile, { enabled: () => !authLocked });
   win.loadFile(rendererEntry);
+  win.webContents.on('did-fail-load', (_event, errorCode, _description, _url, isMainFrame) => {
+    if (isMainFrame !== false && errorCode !== -3) mainRendererLoadFailed = true;
+  });
+  win.webContents.on('render-process-gone', () => { mainRendererLoadFailed = true; });
+  win.webContents.on('did-finish-load', () => {
+    mainRendererLoadFailed = false;
+    rendererRecovery.didFinishLoad();
+  });
   // Кнопки окна — системные (Windows Snap Layouts), но их цвета берём из темы
   mainIpc.on('window:titlebar', (_event, colors) => {
     if (process.platform !== 'win32' || !win || win.isDestroyed()) return;
@@ -185,10 +213,13 @@ function createWindow({ show = true } = {}) {
     }
     sendWindowState();
   });
-  const sendWindowState = () => win.webContents.send('window:state', { maximized: win.isMaximized() });
+  const sendWindowState = () => {
+    if (!win || win.isDestroyed()) return;
+    safeWindowSend(win, 'window:state', { maximized: win.isMaximized() });
+  };
   win.on('maximize', sendWindowState);
   win.on('unmaximize', sendWindowState);
-  win.webContents.once('did-finish-load', sendWindowState);
+  safeWebContentsOnce(win.webContents, 'did-finish-load', sendWindowState);
   win.on('focus', () => win.flashFrame(false));
   // Крестик прячет окно в трей: звонки, голос и уведомления продолжают работать
   win.on('close', (event) => {
@@ -202,7 +233,7 @@ function createWindow({ show = true } = {}) {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (event, url) => {
-    if (isTrustedLocalNavigation(url, rendererEntry)) return;
+    if (isTrustedLocalNavigation(url, rendererEntry) || isTrustedLocalNavigation(url, startupErrorEntry)) return;
     event.preventDefault();
     openOutside(url);
   });
@@ -215,6 +246,9 @@ const openOutside = (url) => openExternalSafely(shell, url, {
 /** Показать и развернуть окно — из трея, второго запуска, щелчка по уведомлению */
 function showWindow() {
   if (!win || win.isDestroyed()) return;
+  // A renderer crash after startup otherwise leaves a blank window when the
+  // user later reopens the app from the tray or via a second instance.
+  rendererRecovery.loadIfFailed(mainRendererLoadFailed);
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
@@ -282,11 +316,13 @@ app.whenReady().then(() => {
     }
   );
   // Демонстрация экрана: что показывать, человек выбирает в окне приложения, а сюда приходит готовый выбор
-  session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
+  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
     const choice = screenChoice;
+    // A display source is a one-use capability. Consume it even when the request
+    // is rejected so it cannot be replayed by a later media request.
     screenChoice = null;
-    if (!choice) return callback({});
-    callback({ video: choice.source, ...(choice.audio && { audio: 'loopback' }) });
+    if (!canGrantDisplayCapture(request, getLiveWebContents(win)?.mainFrame, choice)) return callback({});
+    callback({ video: choice.source, ...(canGrantDisplayAudio(request, choice) && { audio: 'loopback' }) });
   });
 
   // Собранное приложение открывается через окошко загрузки (SOZVON_SPLASH=1 — посмотреть его при разработке)
@@ -298,7 +334,13 @@ app.whenReady().then(() => {
   if (useSplash) startWithSplash();
   if (app.isPackaged && process.platform === 'win32') {
     repairShortcuts();
-    win.webContents.once('did-finish-load', () => setTimeout(() => offerRemoveOldCopy(win).catch(() => {}), 3000));
+    const targetWindow = win;
+    safeWebContentsOnce(getLiveWebContents(targetWindow), 'did-finish-load', () => {
+      setTimeout(() => {
+        if (targetWindow.isDestroyed()) return;
+        offerRemoveOldCopy(targetWindow).catch(() => {});
+      }, 3000);
+    });
   }
 
   watchIdle();
@@ -369,7 +411,8 @@ function setUpdateStatus(status) {
 
 let updateRetried = false;
 let updateFeedVerified = false;
-let updateDownloadVerified = false;
+let updateDownloadVerified = null;
+let updateCandidateGeneration = 0;
 
 async function verifyUpdateFeed() {
   if (process.env.SOZVON_UPDATE_TEST === '1') return;
@@ -378,19 +421,24 @@ async function verifyUpdateFeed() {
   return fetchSignedManifest(`${UPDATE_SERVER}/updates/${dir}`, name);
 }
 
-async function verifyDownloadedUpdate(info) {
-  if (process.env.SOZVON_UPDATE_TEST === '1') return true;
+async function verifyUpdateCandidate(info) {
+  if (process.env.SOZVON_UPDATE_TEST === '1') return;
+  const signedManifest = await verifyUpdateFeed();
+  if (!updateInfoMatchesSignedManifest(info, signedManifest)) {
+    throw new Error('Кандидат обновления не совпал с подписанным манифестом');
+  }
+}
+
+const verifyDownloadedUpdate = createDownloadVerifier(async (snapshot, info) => {
+  if (process.env.SOZVON_UPDATE_TEST === '1') return;
   const text = await verifyUpdateFeed();
   const signedVersion = /^version:\s*['"]?([^'"\s]+)['"]?\s*$/m.exec(text)?.[1];
-  const file = String(info?.downloadedFile || '');
-  const fileName = path.basename(file);
+  const fileName = path.basename(snapshot.file);
   const expected = manifestHashForFile(text, fileName);
-  if (!signedVersion || signedVersion !== String(info?.version) || !fileName || !expected || fileSha512Base64(file) !== expected) {
+  if (!signedVersion || signedVersion !== snapshot.version || snapshot.version !== String(info?.version) || !fileName || !expected || snapshot.digest !== expected) {
     throw new Error('Скачанное обновление не совпало с подписанным манифестом');
   }
-  updateDownloadVerified = true;
-  return true;
-}
+});
 
 function checkForUpdates() {
   if (!app.isPackaged) {
@@ -400,10 +448,11 @@ function checkForUpdates() {
   // Из образа обновление поставить нельзя — не предлагаем и не висим
   if (TRANSLOCATED) return;
   // Пока качаем или уже скачали, повторно не проверяем
-  if (updateStatus.state === 'downloading' || updateStatus.state === 'ready') return;
+  if (!canCheckForUpdates(updateStatus)) return;
   lastUpdateCheck = Date.now();
   updateFeedVerified = false;
-  updateDownloadVerified = false;
+  updateDownloadVerified = null;
+  updateCandidateGeneration++;
   autoUpdater.checkForUpdates().catch(() => {}); // ошибка придёт через событие 'error'
 }
 
@@ -444,10 +493,18 @@ function setupUpdater({ checkNow = true } = {}) {
   autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.on('checking-for-update', () => setUpdateStatus({ state: 'checking', message: '' }));
   autoUpdater.on('update-available', async (info) => {
+    const generation = ++updateCandidateGeneration;
+    // Invalidate previously verified bytes as soon as the expected release changes.
+    updateDownloadVerified = null;
+    updateFeedVerified = false;
+    updateStatus = { ...updateStatus, state: 'checking', version: String(info?.version || '') };
     try {
-      await verifyUpdateFeed();
+      await verifyUpdateCandidate(info);
+      if (generation !== updateCandidateGeneration || updateStatus.version !== String(info?.version || '')) return;
       updateFeedVerified = true;
+      updateRetried = false;
     } catch (err) {
+      if (generation !== updateCandidateGeneration || updateStatus.version !== String(info?.version || '')) return;
       updateFeedVerified = false;
       setUpdateStatus({ state: 'error', message: err.message, checkedAt: Date.now() });
       return;
@@ -466,38 +523,53 @@ function setupUpdater({ checkNow = true } = {}) {
   autoUpdater.on('download-progress', (p) => setUpdateStatus({ state: 'downloading', percent: Math.round(p.percent) }));
   // Последняя версия — вместе с её описанием: в окне проверки видно, что нового
   autoUpdater.on('update-not-available', (info) => {
+    updateCandidateGeneration++;
     updateRetried = false;
+    updateFeedVerified = false;
+    updateDownloadVerified = null;
     setUpdateStatus({ state: 'latest', notes: releaseNotes(info), checkedAt: Date.now() });
   });
   autoUpdater.on('update-downloaded', async (info) => {
     // macOS ставит обновление только через mac-update; Squirrel здесь не источник ready.
     if (process.platform === 'darwin') return;
+    const expectedVersion = String(updateStatus.version || '');
+    let attemptedPayload;
     try {
-      await verifyDownloadedUpdate(info);
-      updateDownloadVerified = true;
-      setUpdateStatus({ state: 'ready', version: info.version });
+      attemptedPayload = snapshotDownload(info, fileSha512Base64);
+      const verified = await verifyDownloadedUpdate(info, attemptedPayload);
+      if (!isCurrentDownloadVersion(info?.version, expectedVersion, updateStatus.version)) {
+        deleteDownloadedPayloadIfUnchanged(verified);
+        return;
+      }
+      updateDownloadVerified = verified;
+      setUpdateStatus({ state: 'ready', version: expectedVersion });
     } catch (err) {
-      updateDownloadVerified = false;
-      try { if (info.downloadedFile) fs.unlinkSync(info.downloadedFile); } catch {}
-      setUpdateStatus({ state: 'error', message: err.message, checkedAt: Date.now() });
+      // Don't unlink a replacement that appeared at the same temp path while verification awaited I/O.
+      if (attemptedPayload) deleteDownloadedPayloadIfUnchanged(attemptedPayload, fs.unlinkSync, fileSha512Base64);
+      if (isCurrentDownloadVersion(info?.version, expectedVersion, updateStatus.version)) {
+        updateDownloadVerified = null;
+        setUpdateStatus({ state: 'error', message: err.message, checkedAt: Date.now() });
+      }
     }
   });
   autoUpdater.on('error', (err) => {
     const message = String(err?.message || '');
-    // Нет файла обновлений — значит просто нет релиза для этой платформы: это не ошибка
-    if (/404|cannot find|not found/i.test(message)) {
-      updateRetried = false;
-      setUpdateStatus({ state: 'latest', checkedAt: Date.now() });
+    const action = updaterErrorAction(message, updateRetried);
+    if (action.state === 'latest') {
+      updateRetried = action.retried;
+      updateFeedVerified = false;
+      updateDownloadVerified = null;
+      setUpdateStatus({ state: 'latest', version: null, checkedAt: Date.now() });
       return;
     }
-    // Сеть моргнула — один раз пробуем ещё, и только потом говорим об ошибке
-    if (!updateRetried) {
-      updateRetried = true;
+    // Leave downloading before scheduling the retry; checkForUpdates blocks while a download is active.
+    updateRetried = action.retried;
+    updateDownloadVerified = null;
+    setUpdateStatus({ state: 'error', message, checkedAt: Date.now() });
+    if (action.retry) {
       setTimeout(() => checkForUpdates(), 1500);
       return;
     }
-    updateRetried = false;
-    setUpdateStatus({ state: 'error', message, checkedAt: Date.now() });
   });
 
   if (checkNow) checkForUpdates();
@@ -514,52 +586,80 @@ let splash = null;
 let splashStatus = null;
 
 function openSplash() {
-  splash = new BrowserWindow({
+  const splashWindow = new BrowserWindow({
     width: 300, height: 340, frame: false, resizable: false, maximizable: false, center: true, show: false,
     title: 'Созвон', backgroundColor: '#14151c',
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
-  splash.loadFile(path.join(__dirname, 'renderer', 'splash.html'), { query: { v: app.getVersion() } });
-  splash.once('ready-to-show', () => splash?.show());
-  splash.webContents.on('did-finish-load', () => splashStatus && showSplashStatus(splashStatus));
-  splash.on('closed', () => (splash = null));
+  splash = splashWindow;
+  splashWindow.loadFile(path.join(__dirname, 'renderer', 'splash.html'), { query: { v: app.getVersion() } });
+  splashWindow.once('ready-to-show', () => {
+    if (!splashWindow.isDestroyed()) splashWindow.show();
+  });
+  splashWindow.webContents.on('did-finish-load', () => {
+    if (splashStatus) showSplashStatus(splashStatus, splashWindow);
+  });
+  splashWindow.on('closed', () => {
+    if (splash === splashWindow) splash = null;
+  });
 }
 
-function showSplashStatus(status) {
+function showSplashStatus(status, target = splash) {
   splashStatus = status;
-  if (!splash || splash.webContents.isLoading()) return;
-  splash.webContents.executeJavaScript(`showStatus(${JSON.stringify(status)})`).catch(() => {});
+  const contents = getLiveWebContents(target);
+  if (!contents) return;
+  try {
+    if (contents.isLoading()) return;
+  } catch (error) {
+    if (error?.message === 'Object has been destroyed' || contents.isDestroyed()) return;
+    throw error;
+  }
+  safeWebContentsExecute(contents, `showStatus(${JSON.stringify(status)})`).catch(() => {});
 }
 
 async function startWithSplash() {
+  let startupVerifiedPayload = null;
   const result = await runStartup(autoUpdater, {
     onStatus: showSplashStatus,
     timeoutMs: app.isPackaged ? CHECK_TIMEOUT_MS : 1500,
     platform: process.platform,
-    verifyDownloaded: process.platform === 'darwin' ? undefined : verifyDownloadedUpdate,
+    verifyDownloaded: process.platform === 'darwin' ? undefined : async (info) => {
+      const verified = await verifyDownloadedUpdate(info);
+      startupVerifiedPayload = verified;
+      return verified;
+    },
+    verifyCandidate: verifyUpdateCandidate,
   });
   // Страховка: что бы ни случилось с обновлением, приложение обязано открыться
-  const showWindow = () => {
-    if (quitting) return;
-    if (win.webContents.isLoading()) win.webContents.once('did-finish-load', () => win.show());
-    else win.show();
-    splash?.close();
-  };
-  const watchdog = setTimeout(showWindow, 12000);
   // На macOS обновление ставим своим механизмом, а не Squirrel: quitAndInstall здесь
   // не отвечает и оставляет человека на заставке навсегда
   if (canAutoInstall(process.platform, result)) {
-    quitting = true;
-    clearTimeout(watchdog);
-    app.removeAllListeners('window-all-closed');
-    win?.destroy();
-    setTimeout(() => autoUpdater.quitAndInstall(true, true), 600); // «Устанавливаем…» успевают увидеть
-    return;
+    // Keep the splash visible briefly, then re-hash immediately before passing
+    // control to electron-updater. The earlier manifest check alone is not
+    // sufficient if the cached installer changed while the splash was shown.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    if (canInstallStartupPayload(process.platform, result, startupVerifiedPayload, updateStatus.version, fileSha512Base64)) {
+      quitting = true;
+      app.removeAllListeners('window-all-closed');
+      win?.destroy();
+      autoUpdater.quitAndInstall(true, true);
+      return;
+    }
+    updateDownloadVerified = null;
+    setUpdateStatus({ state: 'error', message: 'Установщик изменился после проверки. Автоустановка отменена.', checkedAt: Date.now() });
   }
-  // Приложение показываем, когда его страница готова, — без белой вспышки
-  if (win.webContents.isLoading()) await new Promise((r) => win.webContents.once('did-finish-load', r));
-  clearTimeout(watchdog);
-  win.show();
-  splash?.close();
+  // The main renderer can fail before the startup/update checks finish. Keep
+  // that failure latched so the splash path still presents the retry page.
+  rendererRecovery.loadIfFailed(mainRendererLoadFailed);
+  // Usually wait for did-finish-load; after a bounded timeout reveal the main
+  // window anyway so a stuck renderer cannot leave the splash permanently up.
+  await revealWindowWithWatchdog(win, splash, {
+    timeoutMs: WINDOW_LOAD_TIMEOUT_MS,
+    onLoadFailure: () => {
+      mainRendererLoadFailed = true;
+      rendererRecovery.loadIfFailed(mainRendererLoadFailed);
+    },
+  });
 }
 
 mainIpc.handle('update:status', () => ({ ...updateStatus, current: app.getVersion() }));
@@ -609,12 +709,14 @@ async function downloadMacUpdate(clientBase = '') {
 // Окно приложения закрываем заранее: установщик не должен застать Созвон ещё запущенным
 mainIpc.on('update:install', () => {
   if (updateStatus.state !== 'ready') return;
-  if (!manualUpdate() && !updateDownloadVerified) {
+  if (!manualUpdate() && !canInstallVerifiedPayload(updateDownloadVerified, updateStatus.version, fileSha512Base64)) {
+    updateDownloadVerified = null;
     setUpdateStatus({ state: 'error', message: 'Установщик не проверен по подписи', checkedAt: Date.now() });
     return;
   }
   // macOS: подменяем бандл скриптом после выхода и запускаем заново
   if (manualUpdate()) {
+    setUpdateStatus({ state: 'installing', message: 'Запрашиваем разрешение macOS…' });
     const bundle = macUpdate.bundlePath();
     const result =
       macUpdateApp && bundle
@@ -627,6 +729,7 @@ mainIpc.on('update:install', () => {
               win?.destroy();
               app.quit();
             },
+            onError: (message) => setUpdateStatus({ state: 'error', message, checkedAt: Date.now() }),
           })
         : { ok: false, reason: 'Обновление не скачано' };
     if (!result.ok) setUpdateStatus({ state: 'error', message: `${result.reason}. Скачайте новую версию со страницы релиза` });
@@ -659,7 +762,7 @@ function broadcastSystemTheme() {
   const key = `${info.accent}|${info.dark}`;
   if (key === lastSystemTheme) return;
   lastSystemTheme = key;
-  for (const window of BrowserWindow.getAllWindows()) window.webContents.send('system:theme', info);
+  for (const window of BrowserWindow.getAllWindows()) safeWindowSend(window, 'system:theme', info);
 }
 
 
@@ -791,13 +894,15 @@ mainIpc.handle('open-telegram', async (_event, rawUrl) => {
 });
 
 mainIpc.handle('oauth', async (_event, authUrl) => {
-  // Только https: адрес приходит из ответа сервера, открывать по нему что попало нельзя
-  if (!/^https:\/\/[^\s]+$/i.test(String(authUrl || ''))) throw new Error('Неверный адрес входа');
+  // Сервер этой версии объявляет только Яндекс. Не открываем произвольный HTTPS
+  // адрес из ответа даже доверенного сервера: это превращает сбой/подмену ответа
+  // в переход на фишинговую страницу авторизации.
+  if (!opensInApp(authUrl)) throw new Error('Неподдерживаемый адрес входа');
   pendingOAuth?.close();
-  const pending = (pendingOAuth = await listenForOAuth(authUrl));
+  const pending = await listenForOAuth(authUrl);
+  pendingOAuth = pending;
   try {
-    if (opensInApp(authUrl)) openOAuthWindow(authUrl, pending, win);
-    else await shell.openExternal(authUrl);
+    openOAuthWindow(authUrl, pending, win);
     return await pending.result;
   } finally {
     if (pendingOAuth === pending) pendingOAuth = null;
@@ -842,13 +947,25 @@ mainIpc.handle('screen:sources', async () => {
 });
 
 // audio — передавать и звук компьютера (Windows умеет захватывать весь системный звук)
-registerNativeScreen(() => screenChoice?.source, mainIpc);
+registerNativeScreen(
+  () => screenChoice?.source,
+  mainIpc,
+  (result, source) => {
+    // A successful native monitor capture does not call getDisplayMedia unless
+    // desktop audio was requested. In the silent case, discard the unused pick.
+    if (shouldClearDisplayChoiceAfterNativeCapture(result, source, screenChoice)) screenChoice = null;
+  },
+);
 
 mainIpc.handle('screen:choose', (_event, id, audio) => {
   const source = screenSources.get(id);
   // Звук экрана умеют и Windows, и macOS 14.2+ (Chromium берёт его через CoreAudio Tap).
   // На более старых macOS система просто не даст дорожке звука данных — тогда показываем без звука
-  screenChoice = source ? { source, audio: Boolean(audio) && (process.platform === 'win32' || process.platform === 'darwin') } : null;
+  screenChoice = source ? {
+    source,
+    audio: Boolean(audio) && (process.platform === 'win32' || process.platform === 'darwin'),
+    expiresAt: Date.now() + 15_000,
+  } : null;
   return Boolean(source);
 });
 
@@ -877,12 +994,12 @@ function closePip() {
 }
 
 function pipTitle(text) {
-  if (pipWin && !pipWin.isDestroyed()) pipWin.webContents.send('pip:title', String(text || ''));
+  safeWindowSend(pipWin, 'pip:title', String(text || ''));
 }
 
 ipcMain.handle('pip:open', (event, opts = {}) => {
   if (!isTrustedMainIpc(event)) throw new Error('Untrusted IPC sender');
-  if (!canOpenPip(event.sender, win?.webContents)) throw new Error('Недостаточно прав для открытия PiP');
+  if (!canOpenPip(event.sender, getLiveWebContents(win))) throw new Error('Недостаточно прав для открытия PiP');
   if (pipWin && !pipWin.isDestroyed()) {
     pipTitle(opts.title);
     pipWin.focus();
@@ -917,10 +1034,10 @@ ipcMain.handle('pip:open', (event, opts = {}) => {
     if (isTrustedLocalNavigation(url, pipEntry)) return;
     event.preventDefault();
   });
-  pipWin.webContents.once('did-finish-load', () => pipTitle(opts.title));
+  safeWebContentsOnce(getLiveWebContents(pipWin), 'did-finish-load', () => pipTitle(opts.title));
   // Место и размер окна запоминаем: в следующий раз откроется там же
   pipWin.on('close', () => {
-    if (win && !win.isDestroyed()) win.webContents.send('pip:closed', pipWin.getBounds());
+    if (win && !win.isDestroyed()) safeWindowSend(win, 'pip:closed', pipWin.getBounds());
   });
   pipWin.on('closed', () => {
     pipWin = null;
@@ -930,13 +1047,14 @@ ipcMain.handle('pip:open', (event, opts = {}) => {
 
 ipcMain.on('pip:frame', (event, dataUrl) => {
   if (!isTrustedMainIpc(event)) return;
-  if (!canSendPipFrame(event.sender, win?.webContents)) return;
-  if (pipWin && !pipWin.isDestroyed() && typeof dataUrl === 'string') pipWin.webContents.send('pip:frame', dataUrl);
+  if (!canSendPipFrame(event.sender, getLiveWebContents(win))) return;
+  if (!pipWin?.isDestroyed() && isSafePipFrameData(dataUrl)) safeWindowSend(pipWin, 'pip:frame', dataUrl);
 });
 ipcMain.on('pip:close', (event) => {
   const fromMain = isTrustedMainIpc(event);
-  const fromPip = isTrustedIpcEvent(event, pipWin?.webContents, pipEntry);
-  if ((fromMain || fromPip) && canClosePip(event.sender, win?.webContents, pipWin?.webContents)) closePip();
+  const pipContents = getLiveWebContents(pipWin);
+  const fromPip = isTrustedIpcEvent(event, pipContents, pipEntry);
+  if ((fromMain || fromPip) && canClosePip(event.sender, getLiveWebContents(win), pipContents)) closePip();
 });
 
 const EDIT_COMMANDS = new Set(['cut', 'copy', 'paste', 'selectAll']);
@@ -949,7 +1067,9 @@ app.on('before-quit', () => {
   quitting = true;
   closePip();
 });
-app.on('session-end', () => (quitting = true));
+app.on('session-end', () => {
+  quitting = true;
+});
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   ptt?.stop();

@@ -10,11 +10,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"sozvon/server/internal/securefile"
 
 	"golang.org/x/crypto/scrypt"
 )
@@ -28,11 +31,28 @@ func Secret(dataDir string) ([]byte, error) {
 		return []byte(value), nil
 	}
 	file := filepath.Join(dataDir, "secret.key")
-	body, err := os.ReadFile(file)
+	opened, _, err := securefile.OpenRegular(file)
 	if err == nil {
-		return []byte(strings.TrimSpace(string(body))), nil
+		// Existing installs may have created this file under a permissive umask.
+		// Chmod the opened file itself so a path swap cannot redirect the operation.
+		if err := opened.Chmod(0o600); err != nil {
+			return nil, errors.Join(fmt.Errorf("secure secret.key: %w", err), opened.Close())
+		}
+		body, readErr := io.ReadAll(io.LimitReader(opened, 4097))
+		if readErr == nil && len(body) > 4096 {
+			readErr = errors.New("secret.key is too large")
+		}
+		readErr = errors.Join(readErr, opened.Close())
+		if readErr != nil {
+			return nil, readErr
+		}
+		secret := strings.TrimSpace(string(body))
+		if secret == "" {
+			return nil, errors.New("secret.key is empty")
+		}
+		return []byte(secret), nil
 	}
-	if !os.IsNotExist(err) {
+	if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	raw := make([]byte, 48)
@@ -40,8 +60,31 @@ func Secret(dataDir string) ([]byte, error) {
 		return nil, err
 	}
 	value := hex.EncodeToString(raw)
-	if err := os.WriteFile(file, []byte(value), 0o600); err != nil {
-		return nil, fmt.Errorf("secret.key: %w", err)
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	created, err := root.OpenFile("secret.key", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		closeErr := root.Close()
+		// Another server process may have created the shared secret after our
+		// Lstat. Re-read it through the same regular-file validation path.
+		if errors.Is(err, os.ErrExist) {
+			return Secret(dataDir)
+		}
+		return nil, errors.Join(fmt.Errorf("secret.key: %w", err), closeErr)
+	}
+	if _, err := created.Write([]byte(value)); err != nil {
+		return nil, errors.Join(fmt.Errorf("write secret.key: %w", err), created.Close(), root.Remove("secret.key"), root.Close())
+	}
+	if err := created.Sync(); err != nil {
+		return nil, errors.Join(fmt.Errorf("sync secret.key: %w", err), created.Close(), root.Remove("secret.key"), root.Close())
+	}
+	if err := created.Close(); err != nil {
+		return nil, errors.Join(fmt.Errorf("close secret.key: %w", err), root.Remove("secret.key"), root.Close())
+	}
+	if err := root.Close(); err != nil {
+		return nil, err
 	}
 	return []byte(value), nil
 }

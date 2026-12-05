@@ -193,8 +193,7 @@ func (s *Store) ReorderRooms(ids []int64) error {
 	}
 	for index, id := range ids {
 		if _, err := tx.Exec(`UPDATE rooms SET position = ? WHERE id = ?`, index+1, id); err != nil {
-			tx.Rollback()
-			return err
+			return errors.Join(err, tx.Rollback())
 		}
 	}
 	return tx.Commit()

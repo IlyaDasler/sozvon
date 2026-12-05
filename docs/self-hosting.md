@@ -7,7 +7,7 @@
 ## Что нужно
 
 - VPS с Ubuntu 22.04 или 24.04, от 2 ГБ памяти и 20 ГБ диска (на 1 ГБ скрипт добавит подкачку, но звонкам будет тесно).
-- Открытые порты: 80 и 443 (TCP), 3478 (TCP и UDP), 5349 (TCP и UDP).
+- Открытые порты: 80 и 443 (TCP), 3478 (TCP и UDP), 49160–49200 (UDP, TURN relay), 7881 (TCP) и 50000–50200 (UDP, LiveKit).
 - Домен — необязательно. Без домена сервер возьмёт адрес вида `135-106-226-12.sslip.io`.
 
 ## Установка
@@ -35,15 +35,21 @@ sudo DOMAIN=chat.example.com INVITE_CODE=моя-семья bash deploy/vps/setup
 | systemd-службы | автозапуск и перезапуск при падении |
 | Ежедневная копия | база в `/var/backups/sozvon`, при настройке — выгрузка в S3 |
 
+Установщик собирает закреплённый Coturn 4.19.2 из проверенного upstream-коммита,
+потому что версия 4.6 из репозиториев Ubuntu уязвима к обходу правил запрета внутренних
+адресов через IPv4-mapped IPv6. ACL дополнительно закрывает IPv4-mapped адреса, IPv6 ULA,
+link-local, site-local, unspecified и loopback диапазоны. Проверка сервера подтверждает как версию бинарника,
+так и то, что systemd запускает именно его.
+
 Скрипт можно запускать повторно: он обновляет код, но сохраняет базу, секреты и код приглашения.
 
-### Сервер на Go
+### Сборка сервера
 
-Сервер устанавливается на Go:
+Серверные бинарники собираются из той же ветки, что и остальные файлы установки:
 
-- скрипт скачивает готовые бинарники `sozvon-go` и `sozvon-backup` из последнего
-  GitHub-релиза и проверяет sha256 из `SHA256SUMS-go.txt`; если бинарников нет —
-  собирает из `server-go` (нужен Go или авто-загрузка тулчейна);
+- скрипт собирает `sozvon-go`, `sozvon-backup` и `sozvon-mailtest` из `server-go`;
+- версия Go берётся из `server-go/go.mod`; если подходящего Go нет, включается
+  автоматическая загрузка указанного тулчейна;
 - база (`DATA_DIR`), `secret.key` и `/etc/sozvon.env` сохраняются при повторной установке;
 - бэкап-таймер использует `sozvon-backup` и пишет в `/var/backups/sozvon`;
 - веб-версия клиента раздаётся из `WEB_DIR`;
@@ -55,7 +61,7 @@ sudo DOMAIN=chat.example.com INVITE_CODE=моя-семья bash deploy/vps/setup
 ## Куда подключать клиент
 
 1. На экране входа нажмите **«Свой сервер»**.
-2. Введите адрес: `https://chat.example.com` (или IP с портом: `http://203.0.113.10:3000`).
+2. Введите публичный HTTPS-адрес: `https://chat.example.com`. Если своего домена нет, установщик настроит адрес `sslip.io`.
 3. Войдите или зарегистрируйтесь — аккаунты живут на выбранном сервере.
 
 Сменить сервер позже: **Настройки → Сервер → «Сменить сервер»**. После смены нужно войти заново:
@@ -66,13 +72,17 @@ sudo DOMAIN=chat.example.com INVITE_CODE=моя-семья bash deploy/vps/setup
 ## Порты и доступ
 
 - 80/443 — сайт, API, WebSocket и LiveKit (через Caddy).
-- 3478/5349 — TURN, нужен для звонков между людьми за разными NAT.
-- 3000, 7880 — слушают только localhost, наружу их не открывайте.
+- 3478 (TCP/UDP) и 49160–49200/UDP — TURN и его relay-порты. TLS/DTLS TURN-порт 5349 не включён.
+- 7881/TCP и 50000–50200/UDP — транспорт LiveKit для групповых звонков.
+- 3000, 7880 — слушают только localhost или внутреннюю сеть Docker; наружу их не открывайте.
+- Docker Compose публикует API-порт 3000 только на `127.0.0.1`; контейнер Caddy подключается к API через внутреннюю сеть.
+- HTTPS-профиль Compose использует `deploy/Caddyfile`, как и VPS-установщик, чтобы удалять дубли security-заголовков backend и выставлять одну согласованную политику. Для него задайте `DOMAIN` в `deploy/.env`.
+- Прямое подключение клиента к `http://IP:3000` по умолчанию недоступно и небезопасно: используйте HTTPS через Caddy.
 
 ## Резервные копии
 
 Локально: `/var/backups/sozvon`, ежедневно в 04:00 (systemd-таймер `sozvon-backup.timer`).
-Выгрузка в объектное хранилище — по желанию: таймер `sozvon-offsite.timer` в 04:30. По умолчанию он **выключен**: пока не настроено хранилище, ему нечего делать. Включается командой `systemctl enable --now sozvon-offsite.timer` после заполнения конфига ниже.
+Выгрузка в объектное хранилище — по желанию: таймер `sozvon-offsite.timer` в 04:30. По умолчанию он **выключен**: пока не настроено хранилище, ему нечего делать. Выгружается полный набор локальных копий базы и медиа, только через rclone `crypt` с шифрованием содержимого и имён. Обычный S3 remote намеренно отклоняется. Копии отправляются в отдельный путь `sozvon-crypt:sozvon-backups`; скрипт отклоняет корень `crypt`-remote до загрузки или удаления. Включается командой `systemctl enable --now sozvon-offsite.timer` после настройки обоих remotes ниже.
 
 ### Как включить выгрузку в Selectel
 
@@ -82,10 +92,10 @@ sudo DOMAIN=chat.example.com INVITE_CODE=моя-семья bash deploy/vps/setup
    Тип — приватный, класс хранения — стандартный, адресация — **Virtual-Hosted** (её требует rclone).
 2. **Управление доступом** → создать сервисного пользователя с ролью для S3 → выдать ему **S3-ключ**
    (Access key и Secret key).
-3. На сервере заполнить `/root/.config/rclone/rclone.conf`:
+3. На сервере создать S3 remote, например `sozvon-s3`, в `/root/.config/rclone/rclone.conf`:
 
 ```ini
-[sozvon]
+[sozvon-s3]
 type = s3
 provider = Selectel
 access_key_id = ВАШ_ACCESS_KEY
@@ -94,14 +104,24 @@ region = ru-1
 endpoint = https://s3.ru-1.storage.selcloud.ru
 ```
 
+Создайте в `rclone config` отдельный remote типа `crypt` с именем `sozvon-crypt`:
+
+- underlying remote: `sozvon-s3:sozvon-backup` (выделенный приватный bucket/prefix);
+- filename encryption: `standard`;
+- directory name encryption: включено;
+- data encryption: включено.
+
+Задайте сильный уникальный пароль crypt remote и сохраните резервную копию `/root/.config/rclone/rclone.conf` вне сервера: без неё удалённые копии нельзя прочитать. Ограничьте файл правами `0600`. Не используйте для `OFFSITE_REMOTE` прямой S3 remote или корень `crypt`-remote: скрипт завершится с ошибкой до отправки данных. По умолчанию задан отдельный путь `sozvon-crypt:sozvon-backups`.
+
 Пул и адрес S3 API зависят от пула: `ru-1` → `https://s3.ru-1.storage.selcloud.ru`,
 `ru-3` → `https://s3.ru-3.storage.selcloud.ru`. Подробнее — [домены S3](https://docs.selectel.ru/s3/manage/domains/).
 Для Selectel нужен rclone 1.69+ (в Ubuntu лежит старее, установщик сервера ставит свежий).
 
-4. Проверить: `rclone --config /root/.config/rclone/rclone.conf lsd sozvon:sozvon-backup`.
+4. Проверить доступ к зашифрованному remote: `rclone --config /root/.config/rclone/rclone.conf lsd sozvon-crypt:`.
 5. Прогнать вручную: `systemctl start sozvon-offsite.service && journalctl -u sozvon-offsite -n 20`.
 
 Пока конфига нет, служба пишет в журнал «выгрузка не настроена» и завершается успешно.
+Старые объекты, ранее загруженные напрямую в открытый S3 bucket, автоматически не шифруются и не удаляются. Перед включением нового crypt remote их нужно отдельно перенести/удалить после проверки восстановления; не направляйте очистку на bucket с другими данными.
 
 ## Обновление сервера
 

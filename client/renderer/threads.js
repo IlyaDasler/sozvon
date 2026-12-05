@@ -187,12 +187,12 @@
   }
 
   /** Поле ответа доступно только если сервер умеет треды */
-  function setComposerEnabled(on) {
+  function setComposerEnabled(on, unavailableReason = 'Обсуждения недоступны на этом сервере') {
     const area = input();
     const btn = document.getElementById('thread-send');
     if (area) {
       area.disabled = !on;
-      area.placeholder = on ? 'Ответить в обсуждении' : 'Обсуждения недоступны на этом сервере';
+      area.placeholder = on ? 'Ответить в обсуждении' : unavailableReason;
     }
     if (btn) btn.disabled = !on;
   }
@@ -200,7 +200,8 @@
   async function openThread(message, chat) {
     const roomId = chat.roomId || message.roomId;
     const rootId = message.threadRoot || message.id;
-    thread = { rootId, roomId };
+    const activeThread = { rootId, roomId };
+    thread = activeThread;
     panel().classList.remove('hidden');
     panel().classList.add('thread-open');
     renderThreadReply();
@@ -212,24 +213,61 @@
     listEl().innerHTML = '<div class="thread-empty muted small">Загружаем обсуждение…</div>';
     try {
       const rows = await Api.get(`/rooms/${roomId}/messages/${rootId}/thread`);
+      if (thread !== activeThread) return;
       const known = new Map((state.roomHistory.get(roomId) || []).map((m) => [m.id, m]));
       for (const m of rows) {
         const cached = known.get(m.id);
-        if (cached?.plain && !m.plain) m.plain = cached.plain;
+        if (cached?.plain && !m.plain && Number(cached.editedAt || 0) === Number(m.editedAt || 0)) m.plain = cached.plain;
       }
-      if (typeof decryptMessages === 'function' && typeof roomConvOf === 'function') {
-        try { await decryptMessages(rows, roomConvOf(roomId)); } catch {}
+      // Ответы обсуждения могут быть расшифрованы отдельным ключом. Не показываем
+      // их, пока клиент не подтвердил доступ к исходному сообщению: иначе тред
+      // становится обходным способом прочитать недоступное сообщение.
+      const root = rows.find((m) => Number(m.id) === Number(rootId));
+      if (!root) throw new Error('Исходное сообщение обсуждения не найдено');
+      const canDecrypt = typeof decryptMessages === 'function' && typeof roomConvOf === 'function';
+      if (canDecrypt && root.enc && !root.plain) {
+        try { await decryptMessages([root], roomConvOf(roomId)); } catch {}
       }
+      if (thread !== activeThread) return;
+      if (root.enc && !root.plain) {
+        const box = listEl();
+        const notice = document.createElement('div');
+        notice.className = 'thread-empty muted small';
+        notice.textContent = 'Обсуждение недоступно: на этом устройстве нет ключа исходного сообщения.';
+        box.replaceChildren(notice);
+        thread.unsupported = false;
+        thread.locked = true;
+        setComposerEnabled(false, 'Нет ключа исходного сообщения');
+        return;
+      }
+      // The thread endpoint can carry a newer key copy than the main-room page
+      // already in memory. Once this device has decrypted the root, refresh the
+      // room cache so the same message no longer appears locked in the channel.
+      const cachedRoot = known.get(root.id);
+      if (cachedRoot && root.enc && root.plain) {
+        cachedRoot.enc = root.enc;
+        cachedRoot.plain = root.plain;
+        if (root.editedAt != null) cachedRoot.editedAt = root.editedAt;
+        if (root.attachments) cachedRoot.attachments = root.attachments;
+        delete cachedRoot.locked;
+      }
+      if (canDecrypt) {
+        const replies = rows.filter((m) => Number(m.id) !== Number(rootId));
+        try { await decryptMessages(replies, roomConvOf(roomId)); } catch {}
+      }
+      if (thread !== activeThread) return;
       paint(rows, roomId);
       thread.unsupported = false;
+      thread.locked = false;
       setComposerEnabled(true);
       input()?.focus();
     } catch (err) {
+      if (thread !== activeThread) return;
       // Старый сервер не знает про треды: не показываем «не найдено», объясняем причину
       // и ГЛУШИМ отправку, чтобы ответ не улетел обычным сообщением в общий чат
       const oldServer = /не найдено|not found|404/i.test(err.message || '');
       thread.unsupported = oldServer;
-      setComposerEnabled(!oldServer);
+      setComposerEnabled(!oldServer, oldServer ? 'Обсуждения недоступны на этом сервере' : 'Обсуждение не удалось загрузить');
       const notice = document.createElement('div');
       notice.className = oldServer ? 'thread-empty muted small' : 'error small';
       notice.textContent = oldServer ? 'Обсуждения появятся после обновления сервера до 3.0' : err.message;
@@ -355,7 +393,7 @@
   }
 
   async function sendReply() {
-    if (!thread) return;
+    if (!thread || thread.locked) return;
     const area = input();
     const text = area.value.trim();
     if (editing) {
@@ -431,7 +469,7 @@
 
   /** Файлы и гифки в треде: шифруем, загружаем и отправляем ответом в тред */
   async function sendThreadFiles(files) {
-    if (!thread || !files.length) return;
+    if (!thread || thread.locked || !files.length) return;
     const rootId = thread.rootId;
     const roomId = thread.roomId;
     try {

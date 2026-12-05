@@ -2,7 +2,7 @@
 // меняют права ролями, переходят между каналами и банят.
 // Запуск (сервер должен работать): npx electron scripts/e2e-room.js [адрес сервера]
 const { ACCEPT_DIALOGS, api, befriend, register, js, waitFor, sleep, openClient, received, tilePlaying, screenshot, runTest } = require('./e2e-lib');
-const { BrowserWindow } = require('electron');
+const { app, BrowserWindow } = require('electron');
 
 // Видна ли кнопка целиком и не перекрыта ли чем-то
 const reachable = (sel) => `(() => {
@@ -48,6 +48,11 @@ runTest(async () => {
   const winC = await openClient('rc', c);
   const all = [[winA, a], [winB, b], [winC, c]];
   console.log('✔ три клиента вошли');
+  if (process.env.E2E_ROOM_STARTUP_ONLY === '1') {
+    console.log('✔ startup-only: stop before room navigation, camera, screen capture, and screenshots');
+    app.exit(0);
+    return;
+  }
 
   // Комнаты живут в каналах: Аня собирает канал, друзья вступают (подробно — в e2e-hubs.js)
   const hub = await api('POST', '/hubs', { name: 'Клуб' }, a.token);

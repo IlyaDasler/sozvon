@@ -26,7 +26,9 @@ const dragCrop = (dx) => `(() => { const s = document.getElementById('crop-stage
 const centerColor = (url) => `(async () => { const b = await createImageBitmap(await (await fetch(Api.base + ${url})).blob()); const c = document.createElement('canvas'); c.width = b.width; c.height = b.height; const g = c.getContext('2d'); g.drawImage(b, 0, 0); return [...g.getImageData(b.width / 2, b.height / 2, 1, 1).data].slice(0, 3); })()`;
 
 function mailCode(address) {
-  const lines = fs.readFileSync(process.env.MAIL_TEST_FILE, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const contents = fs.readFileSync(process.env.MAIL_TEST_FILE, 'utf8').trim();
+  if (!contents) return undefined;
+  const lines = contents.split('\n').map((line) => JSON.parse(line));
   return lines.filter((l) => l.to === address).at(-1)?.code;
 }
 
@@ -39,6 +41,7 @@ async function signUp(name, email, displayName) {
   await js(win, `document.getElementById('server-url').onchange(); setAuthMode(true); true`);
   await js(win, fill('auth-email', email));
   await js(win, fill('auth-display', displayName));
+  await js(win, fill('auth-invite', process.env.E2E_INVITE || ''));
   await js(win, fill('auth-password', 'короткий'.slice(0, 7)));
   await js(win, submit('auth-form'));
   await waitFor(win, `document.getElementById('auth-error').textContent.includes('8 символов')`, 'короткий пароль отклонён сразу');

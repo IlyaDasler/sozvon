@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -34,12 +35,19 @@ func hashAdminToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func randomToken(bytes int) string {
-	raw := make([]byte, bytes)
-	if _, err := rand.Read(raw); err != nil {
-		return auth.RandomID(bytes)
+func randomTokenWithReader(reader io.Reader, bytes int) (string, error) {
+	if bytes <= 0 {
+		return "", errors.New("token size must be positive")
 	}
-	return base64.RawURLEncoding.EncodeToString(raw)
+	raw := make([]byte, bytes)
+	if _, err := io.ReadFull(reader, raw); err != nil {
+		return "", errors.Join(errors.New("secure token generation failed"), err)
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+func randomToken(bytes int) (string, error) {
+	return randomTokenWithReader(rand.Reader, bytes)
 }
 
 func (a *server) adminValueHMAC(kind, value string) string {
@@ -58,20 +66,22 @@ func (a *server) adminIPHash(r *http.Request) string {
 }
 
 func (a *server) setAdminCookie(w http.ResponseWriter, r *http.Request, token string, maxAge int) {
+	// #nosec G124 -- Secure is set from TLS or validated PUBLIC_URL; HttpOnly and SameSite are explicit below.
 	cookie := &http.Cookie{
 		Name:     adminCookieName,
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
-		Secure:   r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"),
+		Secure:   a.secureCookie(r),
 		MaxAge:   maxAge,
 	}
 	http.SetCookie(w, cookie)
 }
 
 func (a *server) clearAdminCookie(w http.ResponseWriter, r *http.Request) {
-	cookie := &http.Cookie{Name: adminCookieName, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"), MaxAge: -1}
+	// #nosec G124 -- Secure is set from TLS or validated PUBLIC_URL; HttpOnly and SameSite are explicit below.
+	cookie := &http.Cookie{Name: adminCookieName, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: a.secureCookie(r), MaxAge: -1}
 	http.SetCookie(w, cookie)
 }
 
@@ -128,8 +138,16 @@ func (a *server) adminLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.loginSucceeded(login)
-	token := randomToken(32)
-	csrf := randomToken(24)
+	token, err := randomToken(32)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось создать безопасную сессию").write(w)
+		return
+	}
+	csrf, err := randomToken(24)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось создать безопасную сессию").write(w)
+		return
+	}
 	expires := time.Now().Add(12 * time.Hour).UnixMilli()
 	if err := a.store.CreateAdminSession(hashAdminToken(token), user.ID, expires, a.adminIPHash(r), hashAdminToken(csrf)); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
@@ -226,7 +244,11 @@ func (a *server) adminMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// После перезагрузки страницы raw CSRF-токен неизвестен: ротируем его.
-	csrf := randomToken(24)
+	csrf, err := randomToken(24)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось обновить сессию").write(w)
+		return
+	}
 	if err := a.store.UpdateAdminSessionCSRF(info.Session.TokenHash, hashAdminToken(csrf)); err != nil {
 		fail(http.StatusInternalServerError, "Не удалось обновить сессию").write(w)
 		return
@@ -500,6 +522,10 @@ func (a *server) adminAudit(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := int64(0)
 	if !info.Role.IsSuper() {
+		if !info.Role.Can(store.AdminPermAuditOwn) {
+			fail(http.StatusForbidden, "Нет права просмотра аудита").write(w)
+			return
+		}
 		actor = info.User.ID
 	}
 	list, err := a.store.AdminAudit(actor, 200)
@@ -763,7 +789,11 @@ func (a *server) adminUnban(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, "Разбанить может только забанивший или super admin").write(w)
 		return
 	}
-	password := randomToken(18)
+	password, err := randomToken(18)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось создать пароль").write(w)
+		return
+	}
 	hash, err := auth.HashPassword(password)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Не удалось создать пароль").write(w)

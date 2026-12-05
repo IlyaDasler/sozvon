@@ -175,3 +175,23 @@ test('identity worker serializes concurrent DH-ratchet operations in request ord
   const saved = await sender.call('ratchet-export-one', { context, conv });
   assert.equal(saved.state.sendN, 2);
 });
+
+test('identity worker exposes persisted DM ratchet keys for account-history recovery', async (t) => {
+  const sender = identityWorker();
+  const receiver = identityWorker();
+  t.after(async () => { await Promise.all([sender.worker.terminate(), receiver.worker.terminate()]); });
+  const context = { server: 'https://audit.invalid', userId: 42 };
+  const conv = 'dm:41-42';
+  const root = Buffer.alloc(32, 19).toString('base64');
+  const senderKey = await sender.call('ratchet-init', { context, conv, root, role: 'a' });
+  const receiverKey = await receiver.call('ratchet-init', { context, conv, root, role: 'b' });
+  await Promise.all([
+    sender.call('ratchet-handshake', { context, conv, remotePublic: receiverKey.publicKey }),
+    receiver.call('ratchet-handshake', { context, conv, remotePublic: senderKey.publicKey }),
+  ]);
+  const { envelope, messageKey } = await sender.call('ratchet-encrypt-with-key', { context, conv, payload: { text: 'recoverable' }, aad: `${conv}|v3|device-b` });
+  assert.deepEqual(await receiver.call('ratchet-decrypt-with-key', { context, conv, envelope, aad: `${conv}|v3|device-b` }), { payload: { text: 'recoverable' }, messageKey });
+  const freshWorker = identityWorker();
+  t.after(async () => freshWorker.worker.terminate());
+  assert.deepEqual(await freshWorker.call('ratchet-decrypt-with-message-key', { envelope, aad: `${conv}|v3|device-b`, messageKey }), { text: 'recoverable' });
+});

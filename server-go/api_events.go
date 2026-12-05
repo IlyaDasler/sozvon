@@ -210,12 +210,27 @@ func (a *server) roomEventCreate(w http.ResponseWriter, r *http.Request) {
 	if !eventReminds[remind] {
 		remind = 0
 	}
-	// Старое событие с таким же названием в этой комнате убираем — остаётся новое
-	if old, err := a.store.EventsOfRoom(roomID); err == nil {
-		for _, item := range old {
-			if strings.EqualFold(strings.TrimSpace(item.Title), title) {
-				_ = a.store.DeleteEvent(item.ID)
+	// Replacing a same-title event is destructive, so authorize every match
+	// before deleting any of them. A writer cannot erase another member's event.
+	old, err := a.store.EventsOfRoom(roomID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось проверить события комнаты").write(w)
+		return
+	}
+	var replacements []*store.EventRow
+	for _, item := range old {
+		if strings.EqualFold(strings.TrimSpace(item.Title), title) {
+			if !a.eventManages(room, item, user.ID) {
+				fail(http.StatusForbidden, "Заменить событие может только его автор или управляющий каналом").write(w)
+				return
 			}
+			replacements = append(replacements, item)
+		}
+	}
+	for _, item := range replacements {
+		if err := a.store.DeleteEvent(item.ID); err != nil {
+			fail(http.StatusInternalServerError, "Не удалось заменить событие").write(w)
+			return
 		}
 	}
 	event, err := a.store.CreateEvent(roomID, *room.HubID, title, request.StartsAt, user.ID, repeat, remind)

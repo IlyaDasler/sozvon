@@ -33,7 +33,9 @@ const Api = {
           ...(body && { 'Content-Type': 'application/json' }),
           ...(this.token && { Authorization: `Bearer ${this.token}` })
         },
-        body: body && JSON.stringify(body)
+        body: body && JSON.stringify(body),
+        // API endpoints must never forward the session/device credentials to a redirect target.
+        redirect: 'error'
       });
     } catch (err) {
       // Запрос оборвался в дороге (смена сети, VPN). Чтение безопасно повторить; запись — нет, её повторит человек
@@ -79,7 +81,8 @@ const Api = {
       res = await fetch(`${this.base}/api${path}`, {
         method,
         headers: { 'Content-Type': blob.type, Authorization: `Bearer ${this.token}`, ...this.versionHeaders(), ...deviceHeaders },
-        body: blob
+        body: blob,
+        redirect: 'error'
       });
     } catch (err) {
       console.warn('Файл не дошёл до сервера:', method, path, err.message);
@@ -97,7 +100,7 @@ const Api = {
   post: (path, body = {}) => Api.request('POST', path, body),
   patch: (path, body = {}) => Api.request('PATCH', path, body),
   put: (path, body = {}) => Api.request('PUT', path, body),
-  del: (path) => Api.request('DELETE', path)
+  del: (path, body) => Api.request('DELETE', path, body)
 };
 
 // Постоянное соединение с сервером; при обрыве переподключается само
@@ -107,6 +110,8 @@ class ServerSocket {
     this.onStatus = onStatus;
     this.onUnauthorized = onUnauthorized;
     this.ws = null;
+    this.connecting = false;
+    this.connectAttempt = 0;
     this.retry = 0;
     this.retryTimer = null;
     this.closed = false;
@@ -114,17 +119,37 @@ class ServerSocket {
 
   async connect() {
     this.closed = false;
+    // Server recovery and the retry timer can race while the ticket request is
+    // pending. Do not open two sockets for one session.
+    if (this.connecting || this.retryTimer || [WebSocket.CONNECTING, WebSocket.OPEN].includes(this.ws?.readyState)) return;
+    this.connecting = true;
+    const attempt = ++this.connectAttempt;
     // Билет вместо токена: адрес соединения может осесть в журналах, а билет живёт полминуты и один раз
     let ticket;
     try {
       ({ ticket } = await Api.post('/ws-ticket'));
-    } catch (err) {
-      return err.status === 401 ? this.onUnauthorized() : this.retryLater();
+    } catch (error) {
+      if (attempt !== this.connectAttempt) return;
+      this.connecting = false;
+      if (this.closed) return;
+      return error.status === 401 ? this.onUnauthorized() : this.retryLater();
     }
-    if (this.closed) return;
+    if (attempt !== this.connectAttempt) return;
+    if (this.closed) {
+      this.connecting = false;
+      return;
+    }
     const url = `${Api.base.replace(/^http/, 'ws')}/ws?ticket=${encodeURIComponent(ticket)}`;
-    const ws = new WebSocket(url);
+    let ws;
+    try {
+      ws = new WebSocket(url);
+    } catch {
+      if (attempt !== this.connectAttempt) return;
+      this.connecting = false;
+      return this.retryLater();
+    }
     this.ws = ws;
+    this.connecting = false;
 
     ws.onopen = () => {
       this.retry = 0;
@@ -168,6 +193,8 @@ class ServerSocket {
 
   close() {
     this.closed = true;
+    this.connectAttempt += 1;
+    this.connecting = false;
     clearTimeout(this.retryTimer);
     this.retryTimer = null;
     this.ws?.close();

@@ -89,7 +89,12 @@ func (a *server) telegramHTTP(method string, payload any) (json.RawMessage, erro
 	// На этом VPS IPv6 до api.telegram.org не маршрутизируется, а Go иногда
 	// выбирает AAAA и ждёт таймаут. Telegram работает по IPv4 — фиксируем tcp4.
 	transport := &http.Transport{DialContext: (&net.Dialer{Timeout: 15 * time.Second}).DialContext}
-	client := &http.Client{Timeout: 40 * time.Second, Transport: transport}
+	client := &http.Client{
+		Timeout:   40 * time.Second,
+		Transport: transport,
+		// The bot token is embedded in the request URL; never forward it to a redirect target.
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	res, err := client.Do(req)
 	if err != nil {
 		detail := err.Error()

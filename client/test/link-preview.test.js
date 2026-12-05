@@ -64,6 +64,9 @@ test('IPv4-mapped, 6to4, NAT64 и Teredo не обходят SSRF-фильтр',
     'http://[::ffff:a9fe:a9fe]/',
     'http://[::127.0.0.1]/',
     'http://[2002:7f00:1::]/',
+    'http://[2001:2::1]/',
+    'http://[100:0:0:1::1]/',
+    'http://[5f00::1]/',
     'http://[64:ff9b::7f00:1]/',
     'http://[2001:0:7f00:1::]/',
     'http://[fc00::1]/',
@@ -72,6 +75,7 @@ test('IPv4-mapped, 6to4, NAT64 и Teredo не обходят SSRF-фильтр',
   ];
   for (const url of bad) assert.equal(previewableUrl(url), null, url);
   assert.ok(previewableUrl('https://[2606:4700:4700::1111]/'));
+  assert.ok(previewableUrl('https://[2001:3::1]/'));
 });
 
 test('Range для видео ограничен одним корректным диапазоном', () => {
@@ -80,6 +84,34 @@ test('Range для видео ограничен одним корректным
   assert.equal(parseMediaRange('bytes=-500'), false);
   assert.equal(parseMediaRange('bytes=0-99999999'), false);
   assert.equal(parseMediaRange('bytes=0-1,4-5'), false);
+});
+
+test('redirect и неподходящий ответ превью закрывают тело ответа', async () => {
+  const previous = process.env.LINK_PREVIEW_ALLOW_PRIVATE;
+  process.env.LINK_PREVIEW_ALLOW_PRIVATE = '1';
+  const cancelled = [];
+  const body = (label) => new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode(label)); },
+    cancel() { cancelled.push(label); },
+  });
+  try {
+    let requests = 0;
+    const preview = await fetchPreview('https://example.test/start', async () => {
+      requests += 1;
+      if (requests === 1) return new Response(body('redirect'), { status: 302, headers: { Location: '/page' } });
+      return new Response('<title>Preview</title>', { headers: { 'Content-Type': 'text/html' } });
+    });
+    assert.equal(preview.title, 'Preview');
+    assert.deepEqual(cancelled, ['redirect']);
+
+    const missing = await fetchPreview('https://example.test/missing', async () =>
+      new Response(body('not-found'), { status: 404, headers: { 'Content-Type': 'text/plain' } }));
+    assert.equal(missing, null);
+    assert.deepEqual(cancelled, ['redirect', 'not-found']);
+  } finally {
+    if (previous === undefined) delete process.env.LINK_PREVIEW_ALLOW_PRIVATE;
+    else process.env.LINK_PREVIEW_ALLOW_PRIVATE = previous;
+  }
 });
 
 test('YouTube oEmbed response body is capped before JSON parsing', async () => {
@@ -111,6 +143,26 @@ test('YouTube oEmbed response body is capped before JSON parsing', async () => {
     });
     assert.equal(validPreview.title, 'Safe title');
     assert.equal(validPreview.description, 'Канал: Creator');
+  } finally {
+    if (previous === undefined) delete process.env.LINK_PREVIEW_ALLOW_PRIVATE;
+    else process.env.LINK_PREVIEW_ALLOW_PRIVATE = previous;
+  }
+});
+
+test('неуспешный YouTube oEmbed закрывает тело ответа', async () => {
+  const previous = process.env.LINK_PREVIEW_ALLOW_PRIVATE;
+  process.env.LINK_PREVIEW_ALLOW_PRIVATE = '1';
+  let cancelled = false;
+  let requests = 0;
+  try {
+    const result = await fetchPreview('https://youtu.be/abc12345', async () => {
+      requests += 1;
+      if (requests === 1) return new Response('<html><body>no title</body></html>', { headers: { 'Content-Type': 'text/html' } });
+      return new Response(new ReadableStream({ cancel() { cancelled = true; } }), { status: 503 });
+    });
+    assert.equal(result, null);
+    assert.equal(requests, 2);
+    assert.equal(cancelled, true);
   } finally {
     if (previous === undefined) delete process.env.LINK_PREVIEW_ALLOW_PRIVATE;
     else process.env.LINK_PREVIEW_ALLOW_PRIVATE = previous;

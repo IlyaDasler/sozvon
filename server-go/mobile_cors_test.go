@@ -9,12 +9,12 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-func TestMobileCORSHealthAndPreflight(t *testing.T) {
+func TestAppCORSHealthAndPreflight(t *testing.T) {
 	router := chi.NewRouter()
 	router.Get("/api/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
-	handler := (&server{}).mobileCORS(router)
+	handler := (&server{}).appCORS(router)
 
 	get := httptest.NewRequest(http.MethodGet, "/api/health", nil)
 	get.Header.Set("Origin", "https://localhost")
@@ -44,12 +44,12 @@ func TestMobileCORSHealthAndPreflight(t *testing.T) {
 	}
 }
 
-func TestMobileCORSRejectsForeignOrigins(t *testing.T) {
+func TestAppCORSRejectsForeignOrigins(t *testing.T) {
 	router := chi.NewRouter()
 	router.Get("/api/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
-	handler := (&server{}).mobileCORS(router)
+	handler := (&server{}).appCORS(router)
 	request := httptest.NewRequest(http.MethodGet, "/api/health", nil)
 	request.Header.Set("Origin", "https://attacker.example")
 	response := httptest.NewRecorder()
@@ -59,5 +59,37 @@ func TestMobileCORSRejectsForeignOrigins(t *testing.T) {
 	}
 	if response.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Fatal("foreign origin received CORS permission")
+	}
+}
+
+func TestAppCORSAllowsElectronFileOriginWithoutAllowingOpaqueNull(t *testing.T) {
+	router := chi.NewRouter()
+	router.Get("/api/me", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	handler := (&server{}).appCORS(router)
+	for _, origin := range []string{"file://", "file://localhost"} {
+		request := httptest.NewRequest(http.MethodOptions, "/api/me", nil)
+		request.Header.Set("Origin", origin)
+		request.Header.Set("Access-Control-Request-Method", "GET")
+		request.Header.Set("Access-Control-Request-Headers", "authorization, x-device-key")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusNoContent {
+			t.Errorf("preflight for %q status = %d, want 204", origin, response.Code)
+		}
+		if got := response.Header().Get("Access-Control-Allow-Origin"); got != origin {
+			t.Errorf("preflight for %q allowed origin = %q", origin, got)
+		}
+	}
+
+	request := httptest.NewRequest(http.MethodOptions, "/api/me", nil)
+	request.Header.Set("Origin", "null")
+	request.Header.Set("Access-Control-Request-Method", "GET")
+	request.Header.Set("Access-Control-Request-Headers", "authorization, x-device-key")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("opaque null origin got CORS response: status=%d origin=%q", response.Code, response.Header().Get("Access-Control-Allow-Origin"))
 	}
 }

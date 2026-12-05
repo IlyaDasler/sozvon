@@ -1,7 +1,7 @@
 // Обзор внешнего вида: снимки всех основных экранов в каждой теме и при разных размерах окна,
 // плюс проверка, что ничего не вылезает за окно и меню не остаются висеть поверх окон.
 // Запуск (сервер должен работать): E2E_SHOTS=папка npx electron scripts/e2e-look.js [адрес сервера]
-const { api, befriend, register, js, waitFor, openClient, screenshot, sleep, runTest } = require('./e2e-lib');
+const { api, befriend, register, js, waitFor, openClient, showE2EWindow, screenshot, sleep, runTest } = require('./e2e-lib');
 
 const THEMES = ['sozvon', 'dark', 'midnight', 'light', 'neutron', 'frost', 'cold', 'silenthill', 'ferrari', 'glass', 'fuji', 'glass2'];
 const SIZES = [
@@ -9,7 +9,8 @@ const SIZES = [
   [940, 640],
 ];
 
-// Видимые элементы, которые вылезают за край окна или своего прокручиваемого родителя
+// Видимые элементы, которые реально вылезают за окно. Содержимое за текущим
+// краем scroll-контейнера не считается ошибкой: его можно увидеть прокруткой.
 const OVERFLOW = `(() => {
   const bad = [];
   for (const el of document.querySelectorAll('body *')) {
@@ -17,9 +18,18 @@ const OVERFLOW = `(() => {
     if (s.display === 'none' || s.visibility === 'hidden' || el.closest('.hidden')) continue;
     const r = el.getBoundingClientRect();
     if (!r.width || !r.height) continue;
-    if (r.right > innerWidth + 1 || r.bottom > innerHeight + 1 || r.left < -1 || r.top < -1) {
-      if (s.position === 'fixed' || el.closest('[style*="position: fixed"]')) continue;
-      if ([...el.classList].some((c) => /^(toast|tile|stage)/.test(c))) continue;
+    if ([...el.classList].some((c) => /^(toast|tile|stage)/.test(c)) || el.classList.contains('lg-aurora')) continue;
+    let outsideX = r.right > innerWidth + 1 || r.left < -1;
+    let outsideY = r.bottom > innerHeight + 1 || r.top < -1;
+    for (let parent = el.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+      const ps = getComputedStyle(parent);
+      const pr = parent.getBoundingClientRect();
+      const clipsX = ['auto', 'scroll', 'hidden', 'clip'].includes(ps.overflowX);
+      const clipsY = ['auto', 'scroll', 'hidden', 'clip'].includes(ps.overflowY);
+      if (outsideX && clipsX && (r.left < pr.left - 1 || r.right > pr.right + 1)) outsideX = false;
+      if (outsideY && clipsY && (r.top < pr.top - 1 || r.bottom > pr.bottom + 1)) outsideY = false;
+    }
+    if (outsideX || outsideY) {
       bad.push((el.id ? '#' + el.id : el.tagName.toLowerCase() + '.' + [...el.classList].join('.')) + ' ' + Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
     }
   }
@@ -46,13 +56,18 @@ runTest(async () => {
     await api('POST', `/rooms/${text.id}/messages`, { text: msg }, who.token);
   await api('POST', `/messages/${b.user.id}`, { text: 'Личное сообщение ✨' }, a.token);
 
-  process.env.E2E_SHOW = '1';
   const win = await openClient('la', a);
-  delete process.env.E2E_SHOW;
+  showE2EWindow(win);
   const winB = await openClient('lb', b);
-  win.focus();
+  if (process.env.E2E_SHOW === '1') win.focus();
   const shot = async (name) => {
-    await sleep(350);
+    if (process.env.E2E_SHOTS) {
+      // Hidden Electron windows can return the previous frame from capturePage.
+      win.webContents.invalidate();
+      await sleep(1200);
+    } else {
+      await sleep(350);
+    }
     const bad = await js(win, OVERFLOW);
     if (bad.length) console.log(`  ! ${name}: за краем — ${bad.join('; ')}`);
     await screenshot(win, name);
@@ -72,23 +87,34 @@ runTest(async () => {
     await shot(`${tag}-room`);
     // Меню и всплывающие окна
     await press('#hub-menu-btn');
+    await waitFor(win, `!document.querySelector('#popup-menu').classList.contains('hidden')`, 'меню канала');
     await shot(`${tag}-hub-menu`);
     await escape();
+    await waitFor(win, `document.querySelector('#popup-menu').classList.contains('hidden')`, 'закрытие меню канала');
     await press('#room-message-form .composer-btn.emoji');
+    await waitFor(win, `(() => { const p = document.querySelector('.emoji-popover'); return Boolean(p && !p.classList.contains('hidden')); })()`, 'панель смайликов');
     await shot(`${tag}-emoji`);
     await escape();
+    await waitFor(win, `document.querySelector('.emoji-popover')?.classList.contains('hidden') ?? true`, 'закрытие панели смайликов');
     await press('#me-status-btn');
+    await waitFor(win, `!document.querySelector('#status-menu').classList.contains('hidden')`, 'меню статуса');
     await shot(`${tag}-status-menu`);
     await escape();
+    await waitFor(win, `document.querySelector('#status-menu').classList.contains('hidden')`, 'закрытие меню статуса');
     await js(win, `document.querySelector('#room-messages .msg .avatar[data-profile]').click(); true`);
+    await waitFor(win, `!document.querySelector('#profile-card').classList.contains('hidden')`, 'карточка профиля');
     await shot(`${tag}-profile-card`);
     await escape();
+    await waitFor(win, `document.querySelector('#profile-card').classList.contains('hidden')`, 'закрытие карточки профиля');
     await js(win, `openSettings(); true`);
+    await waitFor(win, `!document.querySelector('#settings').classList.contains('hidden')`, 'настройки');
     await shot(`${tag}-settings`);
     await js(win, `closeSettings(); true`);
     await js(win, `openRoomManage(${text.id}, 'overview'); true`);
+    await waitFor(win, `!document.querySelector('#room-manage').classList.contains('hidden')`, 'настройки комнаты');
     await shot(`${tag}-room-settings`);
     await js(win, `closeRoomManage(); openHubSettings(${hub.id}, 'members'); true`);
+    await waitFor(win, `!document.querySelector('#hub-settings').classList.contains('hidden')`, 'настройки канала');
     await shot(`${tag}-hub-settings`);
     await js(win, `closeHubSettings(); true`);
   }

@@ -10,12 +10,17 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
+
+	"sozvon/server/internal/securefile"
 )
 
 // pushService — минимальный FCM HTTP v1 отправитель без внешних SDK.
@@ -42,9 +47,21 @@ func newPushService(path string) (*pushService, error) {
 	if path == "" {
 		return nil, nil
 	}
-	raw, err := os.ReadFile(path)
+	file, info, err := securefile.OpenRegular(path)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(errors.New("read Firebase service account"), err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		_ = file.Close()
+		return nil, errors.New("Firebase service account permissions must be owner-only")
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(file, 64*1024+1))
+	closeErr := file.Close()
+	if readErr != nil || closeErr != nil {
+		return nil, errors.Join(errors.New("read Firebase service account"), readErr, closeErr)
+	}
+	if len(raw) > 64*1024 {
+		return nil, errors.New("Firebase service account file is too large")
 	}
 	var creds serviceAccountFile
 	if err := json.Unmarshal(raw, &creds); err != nil {
@@ -69,8 +86,19 @@ func newPushService(path string) (*pushService, error) {
 		projectID:   creds.ProjectID,
 		clientEmail: creds.ClientEmail,
 		privateKey:  rsaKey,
-		http:        &http.Client{Timeout: 12 * time.Second},
+		http:        newPushHTTPClient(),
 	}, nil
+}
+
+func newPushHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: 12 * time.Second,
+		// OAuth assertions, FCM access tokens, device tokens, and notification
+		// contents must never be replayed to a redirect destination.
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func b64url(raw []byte) string { return base64.RawURLEncoding.EncodeToString(raw) }
@@ -149,7 +177,9 @@ func (p *pushService) send(tokens []string, title, body string, data map[string]
 		if res.StatusCode >= 300 {
 			slogPush("FCM send", fmt.Errorf("HTTP %d", res.StatusCode))
 		}
-		res.Body.Close()
+		if err := res.Body.Close(); err != nil {
+			slogPush("FCM response close", err)
+		}
 	}
 }
 
@@ -171,7 +201,21 @@ func dmPushData(senderID, messageID int64) map[string]string {
 }
 
 // pushRoomMessage отправляет push всем участникам комнаты, кроме автора.
-func (a *server) pushRoomMessage(roomID, senderID int64, messageID int64, threadRoot *int64, text string) {
+func messagePushPreview(text string, encrypted bool) string {
+	if encrypted {
+		return "Зашифрованное сообщение"
+	}
+	body := strings.TrimSpace(text)
+	if body == "" {
+		return "Новое сообщение"
+	}
+	if len([]rune(body)) > 120 {
+		return string([]rune(body)[:120]) + "…"
+	}
+	return body
+}
+
+func (a *server) pushRoomMessage(roomID, senderID int64, messageID int64, threadRoot *int64, text string, encrypted bool) {
 	if a.push == nil {
 		return
 	}
@@ -193,17 +237,11 @@ func (a *server) pushRoomMessage(roomID, senderID int64, messageID int64, thread
 	if err != nil || len(tokens) == 0 {
 		return
 	}
-	body := strings.TrimSpace(text)
-	if body == "" {
-		body = "Новое сообщение"
-	}
-	if len([]rune(body)) > 120 {
-		body = string([]rune(body)[:120]) + "…"
-	}
+	body := messagePushPreview(text, encrypted)
 	go a.push.send(tokens, room.Name, body, roomPushData(roomID, messageID, threadRoot))
 }
 
-func (a *server) pushDM(senderID, peerID, messageID int64, text string) {
+func (a *server) pushDM(senderID, peerID, messageID int64, text string, encrypted bool) {
 	if a.push == nil {
 		return
 	}
@@ -211,12 +249,6 @@ func (a *server) pushDM(senderID, peerID, messageID int64, text string) {
 	if err != nil || len(tokens) == 0 {
 		return
 	}
-	body := strings.TrimSpace(text)
-	if body == "" {
-		body = "Новое сообщение"
-	}
-	if len([]rune(body)) > 120 {
-		body = string([]rune(body)[:120]) + "…"
-	}
+	body := messagePushPreview(text, encrypted)
 	go a.push.send(tokens, "Созвон", body, dmPushData(senderID, messageID))
 }

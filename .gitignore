@@ -7,11 +7,17 @@ deploy/.env
 .e2e-shots/
 .e2e-profile-*/
 server-go/sozvon-server-go*
+server-go/-
 server-go/sozvon-go*
 server-go/sozvon-backup*
 server-go/*.test
 server-go/dist-go/
 client/e2e-logs/
+client/.e2e-profile-*/
+client/.e2e-md-*/
+client/undefined.tmp
+server-go/_tools/desktop-e2e-*/
+server-go/_e2ee-cross-device-audit/
 tauri-pilot/src-tauri/target/
 tauri-pilot/src-tauri/Cargo.lock
 _backup/

@@ -28,7 +28,7 @@ fi
 
 log 'Ставлю пакеты'
 apt-get update -qq
-apt-get install -y -qq coturn git ufw caddy >/dev/null
+apt-get install -y -qq coturn git ufw caddy build-essential cmake pkg-config libssl-dev libevent-dev libsqlite3-dev >/dev/null
 
 log "Скачиваю код (ветка $SOZVON_BRANCH)"
 if [ -d "$APP_DIR/.git" ]; then
@@ -39,7 +39,7 @@ if [ -d "$APP_DIR/.git" ]; then
 else
   git clone -q -b "$SOZVON_BRANCH" "$REPO" "$APP_DIR"
 fi
-# --- Go-сервер: готовые бинарники из релиза, иначе сборка из исходников ---
+# --- Go-сервер: собирается из той же ветки, что и остальной код ---
 GO_BIN=/usr/local/bin/sozvon-go
 BACKUP_BIN=/usr/local/bin/sozvon-backup
 MAILTEST_BIN=/usr/local/bin/sozvon-mailtest
@@ -49,40 +49,83 @@ log 'Готовлю Go-сервер'
     amd64|arm64) ;;
     *) echo "Архитектура $arch не поддерживается"; exit 1 ;;
   esac
-  base=${SOZVON_GO_BASE_URL:-https://github.com/IlyaDasler/sozvon/releases/latest/download}
   tmp=$(mktemp -d)
-  installed=0
-  if curl -fsSL -o "$tmp/SHA256SUMS-go.txt" "$base/SHA256SUMS-go.txt" 2>/dev/null; then
-    if curl -fsSL -o "$tmp/sozvon-go-linux-$arch" "$base/sozvon-go-linux-$arch" 2>/dev/null &&
-       curl -fsSL -o "$tmp/sozvon-backup-linux-$arch" "$base/sozvon-backup-linux-$arch" 2>/dev/null &&
-       curl -fsSL -o "$tmp/sozvon-mailtest-linux-$arch" "$base/sozvon-mailtest-linux-$arch" 2>/dev/null; then
-      ( cd "$tmp" && grep -E "sozvon-(go|backup|mailtest)-linux-$arch\$" SHA256SUMS-go.txt | sha256sum -c --quiet - ) || {
-        echo 'Суммы Go-бинарников не совпали — не ставлю'; rm -rf "$tmp"; exit 1; }
-      install -m 755 "$tmp/sozvon-go-linux-$arch" "$GO_BIN"
-      install -m 755 "$tmp/sozvon-backup-linux-$arch" "$BACKUP_BIN"
-      install -m 755 "$tmp/sozvon-mailtest-linux-$arch" "$MAILTEST_BIN"
-      installed=1
-    fi
+  log 'Собираю Go-бинарники из выбранной ветки (версия Go берётся из go.mod)'
+  if ! command -v go >/dev/null 2>&1; then
+    apt-get install -y -qq golang-go >/dev/null || { echo 'Go поставить не удалось'; rm -rf "$tmp"; exit 1; }
   fi
-  if [ "$installed" = 0 ]; then
-    log 'Готовых бинарников в релизе нет — собираю из исходников (Go 1.27+ или авто-загрузка тулчейна)'
-    if ! command -v go >/dev/null 2>&1; then
-      apt-get install -y -qq golang-go >/dev/null || { echo 'Go поставить не удалось'; rm -rf "$tmp"; exit 1; }
-    fi
-    ( cd "$APP_DIR/server-go" &&
-      CGO_ENABLED=0 GOTOOLCHAIN=auto go build -trimpath -ldflags '-s -w' -o "$GO_BIN" . &&
-      CGO_ENABLED=0 GOTOOLCHAIN=auto go build -trimpath -ldflags '-s -w' -o "$BACKUP_BIN" ./cmd/backup &&
-      CGO_ENABLED=0 GOTOOLCHAIN=auto go build -trimpath -ldflags '-s -w' -o "$MAILTEST_BIN" ./cmd/mailtest ) || {
-        echo 'Сборка Go-сервера не удалась'; rm -rf "$tmp"; exit 1; }
-  fi
+  ( cd "$APP_DIR/server-go" &&
+    CGO_ENABLED=0 GOTOOLCHAIN=auto go build -trimpath -ldflags '-s -w' -o "$tmp/sozvon-go" . &&
+    CGO_ENABLED=0 GOTOOLCHAIN=auto go build -trimpath -ldflags '-s -w' -o "$tmp/sozvon-backup" ./cmd/backup &&
+    CGO_ENABLED=0 GOTOOLCHAIN=auto go build -trimpath -ldflags '-s -w' -o "$tmp/sozvon-mailtest" ./cmd/mailtest ) || {
+      echo 'Сборка Go-сервера не удалась'; rm -rf "$tmp"; exit 1; }
+  install -m 755 "$tmp/sozvon-go" "$GO_BIN"
+  install -m 755 "$tmp/sozvon-backup" "$BACKUP_BIN"
+  install -m 755 "$tmp/sozvon-mailtest" "$MAILTEST_BIN"
   rm -rf "$tmp"
   log "Go-сервер установлен: $GO_BIN"
 
+# Load saved paths before applying the backup-read group to an existing data dir.
+[ -f "$ENV_FILE" ] && set -a && . "$ENV_FILE" && set +a
+BACKUP_DIR=/var/backups/sozvon
+if [ -z "$DATA_DIR" ] || [ "${DATA_DIR#/}" = "$DATA_DIR" ] || [ "$DATA_DIR" = '/' ] ||
+   [ "$(realpath -m -- "$DATA_DIR")" != "$DATA_DIR" ] || [ -L "$DATA_DIR" ]; then
+  echo "DATA_DIR должен быть выделенным абсолютным каталогом без символьных ссылок: $DATA_DIR"; exit 1
+fi
+if [ -L "$BACKUP_DIR" ] || [ "$(realpath -m -- "$BACKUP_DIR")" != "$BACKUP_DIR" ] || [ "$DATA_DIR" = "$BACKUP_DIR" ] ||
+   [[ "$DATA_DIR" == "$BACKUP_DIR"/* ]] || [[ "$BACKUP_DIR" == "$DATA_DIR"/* ]]; then
+  echo "DATA_DIR и BACKUP_DIR должны быть раздельными обычными каталогами; BACKUP_DIR не может быть символьной ссылкой"; exit 1
+fi
+
+getent group sozvon-backup-read >/dev/null 2>&1 || groupadd --system sozvon-backup-read
 id sozvon >/dev/null 2>&1 || useradd --system --home "$DATA_DIR" --shell /usr/sbin/nologin sozvon
-mkdir -p "$DATA_DIR" && chown sozvon:sozvon "$DATA_DIR" && chmod 700 "$DATA_DIR"
+id sozvon-backup >/dev/null 2>&1 || useradd --system --home /nonexistent --no-create-home --shell /usr/sbin/nologin --gid sozvon-backup-read sozvon-backup
+usermod --gid sozvon-backup-read sozvon-backup
+# Stop both readers/writers while ownership and SQLite sidecar permissions are migrated.
+systemctl stop sozvon.service 2>/dev/null || true
+systemctl stop sozvon-backup.timer sozvon-backup.service 2>/dev/null || true
+mkdir -p "$DATA_DIR"
+chown sozvon:sozvon-backup-read "$DATA_DIR"
+chmod 2750 "$DATA_DIR"
+
+# Existing data is migrated to owner-write/group-read so only the dedicated
+# backup account can read SQLite and user media. Keep secret.key owner-only.
+backup_group_file() {
+  local path=$1
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    if [ ! -f "$path" ] || [ -L "$path" ] || [ "$(stat -c '%h' "$path")" != 1 ]; then
+      echo "Небезопасный файл базы для backup-группы: $path"; exit 1
+    fi
+    chown sozvon:sozvon-backup-read "$path"
+    chmod 640 "$path"
+  fi
+}
+for suffix in '' -wal -shm -journal; do backup_group_file "$DATA_DIR/sozvon.db$suffix"; done
+if [ -e "$DATA_DIR/secret.key" ] || [ -L "$DATA_DIR/secret.key" ]; then
+  if [ ! -f "$DATA_DIR/secret.key" ] || [ -L "$DATA_DIR/secret.key" ] || [ "$(stat -c '%h' "$DATA_DIR/secret.key")" != 1 ]; then
+    echo "Небезопасный файл ключа авторизации: $DATA_DIR/secret.key"; exit 1
+  fi
+  chown sozvon:sozvon "$DATA_DIR/secret.key"
+  chmod 600 "$DATA_DIR/secret.key"
+fi
+for folder in files avatars wallpapers; do
+  path="$DATA_DIR/$folder"
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    if [ ! -d "$path" ] || [ -L "$path" ]; then
+      echo "Небезопасный каталог пользовательских файлов: $path"; exit 1
+    fi
+    if find "$path" ! -type d ! -type f -print -quit | grep -q . ||
+       find "$path" -type f -links +1 -print -quit | grep -q .; then
+      echo "В каталоге пользовательских файлов найдены ссылки или специальные файлы: $path"; exit 1
+    fi
+    find "$path" -type d -exec chown sozvon:sozvon-backup-read {} +
+    find "$path" -type d -exec chmod 2750 {} +
+    find "$path" -type f -exec chown sozvon:sozvon-backup-read {} +
+    find "$path" -type f -exec chmod 640 {} +
+  fi
+done
 
 # Настройки: сохраняем прежние значения при повторном запуске
-[ -f "$ENV_FILE" ] && set -a && . "$ENV_FILE" && set +a
 PUBLIC_IP=${PUBLIC_IP_OVERRIDE:-$(ip -4 route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')}
 TURN_SECRET=${TURN_SECRET:-$(openssl rand -hex 32)}
 # Пустой INVITE_CODE= в настройках означает «регистрация без кода» — его не перезаписываем
@@ -97,6 +140,7 @@ log 'Записываю настройки'
 umask 077
 cat > "$ENV_FILE" <<EOF
 PORT=3000
+LISTEN_ADDR=127.0.0.1:3000
 DATA_DIR=$DATA_DIR
 WEB_DIR=$APP_DIR/client/renderer
 PUBLIC_IP=$PUBLIC_IP
@@ -122,6 +166,38 @@ chmod 640 "$ENV_FILE" && chgrp sozvon "$ENV_FILE"
 umask 022
 
 log 'Настраиваю TURN (coturn)'
+# Ubuntu's coturn package is currently older than the IPv4-mapped IPv6 ACL fix.
+# Keep the package for its service account/unit, but build the pinned upstream
+# release to /usr/local and point the service at that binary.
+COTURN_VERSION=4.19.2
+COTURN_COMMIT=6356fe1079ebfc78a115c726e31498b33087b202
+installed_coturn_version=$(/usr/local/bin/turnserver --version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)
+if [ "$installed_coturn_version" != "$COTURN_VERSION" ]; then
+  coturn_tmp=$(mktemp -d)
+  git clone -q --depth 1 --branch "$COTURN_VERSION" https://github.com/coturn/coturn.git "$coturn_tmp/src"
+  actual_coturn_commit=$(git -C "$coturn_tmp/src" rev-parse HEAD)
+  if [ "$actual_coturn_commit" != "$COTURN_COMMIT" ]; then
+    echo "Coturn source revision mismatch: expected $COTURN_COMMIT, got $actual_coturn_commit"
+    rm -rf "$coturn_tmp"
+    exit 1
+  fi
+  cmake -S "$coturn_tmp/src" -B "$coturn_tmp/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local
+  cmake --build "$coturn_tmp/build" --parallel 2
+  cmake --install "$coturn_tmp/build"
+  rm -rf "$coturn_tmp"
+fi
+installed_coturn_version=$(/usr/local/bin/turnserver --version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)
+if [ "$installed_coturn_version" != "$COTURN_VERSION" ]; then
+  echo "The patched Coturn $COTURN_VERSION binary is not installed; refusing to start TURN with the vulnerable distro version"
+  exit 1
+fi
+mkdir -p /etc/systemd/system/coturn.service.d
+cat > /etc/systemd/system/coturn.service.d/sozvon.conf <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/turnserver -c /etc/turnserver.conf
+EOF
+systemctl daemon-reload
 cat > /etc/turnserver.conf <<EOF
 listening-port=3478
 fingerprint
@@ -131,9 +207,7 @@ realm=sozvon
 external-ip=$PUBLIC_IP
 min-port=49160
 max-port=49200
-no-cli
 no-tls
-no-dtls
 no-multicast-peers
 simple-log
 syslog
@@ -145,6 +219,13 @@ denied-peer-ip=127.0.0.0-127.255.255.255
 denied-peer-ip=169.254.0.0-169.254.255.255
 denied-peer-ip=172.16.0.0-172.31.255.255
 denied-peer-ip=192.168.0.0-192.168.255.255
+# Block local IPv6 targets and mapped IPv4 as defense in depth.
+denied-peer-ip=::
+denied-peer-ip=::1
+denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=fec0::-feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=::ffff:0.0.0.0-::ffff:255.255.255.255
 EOF
 chmod 640 /etc/turnserver.conf && chgrp turnserver /etc/turnserver.conf 2>/dev/null || true
 [ -f /etc/default/coturn ] && sed -i 's/^#\?TURNSERVER_ENABLED=.*/TURNSERVER_ENABLED=1/' /etc/default/coturn
@@ -212,6 +293,7 @@ systemctl daemon-reload
 systemctl enable -q livekit && systemctl restart livekit
 
 log 'Настраиваю сервис «Созвон»'
+mkdir -p "$BACKUP_DIR" && chown sozvon-backup:sozvon-backup-read "$BACKUP_DIR" && chmod 700 "$BACKUP_DIR"
 cat > /etc/systemd/system/sozvon.service <<EOF
 [Unit]
 Description=Sozvon voice chat server (Go)
@@ -230,7 +312,12 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+ProtectProc=invisible
+UMask=0027
+SupplementaryGroups=sozvon-backup-read
+Environment=SOZVON_BACKUP_READ_GROUP=1
 ReadWritePaths=$DATA_DIR
+InaccessiblePaths=$BACKUP_DIR
 
 [Install]
 WantedBy=multi-user.target
@@ -239,25 +326,31 @@ systemctl daemon-reload
 systemctl enable -q sozvon && systemctl restart sozvon
 
 log 'Настраиваю ежедневную резервную копию'
-BACKUP_DIR=/var/backups/sozvon
-mkdir -p "$BACKUP_DIR" && chown sozvon:sozvon "$BACKUP_DIR" && chmod 700 "$BACKUP_DIR"
 cat > /etc/systemd/system/sozvon-backup.service <<EOF
 [Unit]
 Description=Sozvon daily backup
 
 [Service]
 Type=oneshot
-User=sozvon
-Group=sozvon
-EnvironmentFile=$ENV_FILE
+User=sozvon-backup
+Group=sozvon-backup-read
+Environment=DATA_DIR=$DATA_DIR
 Environment=BACKUP_DIR=$BACKUP_DIR
+Environment=BACKUP_KEEP_DAYS=14
 WorkingDirectory=/opt
 ExecStart=/usr/local/bin/sozvon-backup
 NoNewPrivileges=true
+PrivateNetwork=true
+RestrictAddressFamilies=AF_UNIX
+PrivateDevices=true
+CapabilityBoundingSet=
+RestrictSUIDSGID=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=$DATA_DIR $BACKUP_DIR
+ProtectProc=invisible
+ReadOnlyPaths=$DATA_DIR
+ReadWritePaths=$BACKUP_DIR
 EOF
 cat > /etc/systemd/system/sozvon-backup.timer <<EOF
 [Unit]
@@ -274,8 +367,9 @@ EOF
 systemctl daemon-reload
 systemctl enable -q --now sozvon-backup.timer
 
-log 'Настраиваю выгрузку копий в объектное хранилище'
-# rclone нужен для S3-совместимого хранилища; его настройки (ключи) лежат в /root/.config/rclone/rclone.conf
+log 'Настраиваю зашифрованную выгрузку копий в объектное хранилище'
+# rclone нужен для S3-совместимого хранилища; скрипт принимает только crypt remote.
+# S3 credentials и crypt пароль лежат в /root/.config/rclone/rclone.conf
 # и в репозиторий не попадают. Пока файла нет, служба просто пишет в журнал, что выгрузка не настроена
 # Selectel требует rclone 1.69+, а в репозиториях Ubuntu лежит старее — ставим свежий с сайта rclone
 rclone_ok() {
@@ -284,25 +378,64 @@ rclone_ok() {
   [ -n "$have" ] && [ "$(printf '%s\n%s\n' 1.69 "$have" | sort -V | head -1)" = "1.69" ]
 }
 if ! rclone_ok; then
-  if curl -fsSL -o /tmp/rclone.deb https://downloads.rclone.org/rclone-current-linux-amd64.deb; then
-    dpkg -i /tmp/rclone.deb >/dev/null 2>&1 || { apt-get -f install -y -qq >/dev/null 2>&1; dpkg -i /tmp/rclone.deb >/dev/null 2>&1; }
-    rm -f /tmp/rclone.deb
+  rclone_arch=$(dpkg --print-architecture)
+  case "$rclone_arch" in
+    amd64|arm64) ;;
+    *) log "Неизвестная архитектура для rclone: $rclone_arch"; exit 1 ;;
+  esac
+  rclone_pkg=$(mktemp /tmp/rclone-XXXXXX.deb)
+  trap 'rm -f "${rclone_pkg:-}"' EXIT
+  if curl -fsSL -o "$rclone_pkg" "https://downloads.rclone.org/rclone-current-linux-$rclone_arch.deb"; then
+    pkg_arch=$(dpkg-deb -f "$rclone_pkg" Architecture)
+    if [ "$pkg_arch" != "$rclone_arch" ]; then
+      rm -f "$rclone_pkg"
+      log "Архитектура пакета rclone ($pkg_arch) не совпадает с сервером ($rclone_arch)"
+      exit 1
+    fi
+    dpkg -i "$rclone_pkg" >/dev/null 2>&1 || { apt-get -f install -y -qq >/dev/null 2>&1; dpkg -i "$rclone_pkg" >/dev/null 2>&1; }
   fi
-  rclone_ok || log 'rclone 1.69+ поставить не удалось — выгрузка в S3 будет недоступна'
+  rm -f "$rclone_pkg"
+  rclone_pkg=
+  trap - EXIT
+  rclone_ok || log 'rclone 1.69+ поставить не удалось — зашифрованная выгрузка будет недоступна'
+fi
+if [ -f /root/.config/rclone/rclone.conf ] && ! rclone_ok; then
+  log 'Настроен rclone config, но подходящая версия rclone недоступна — не включаю фиктивное offsite резервирование'
+  exit 1
+fi
+if [ -f /root/.config/rclone/rclone.conf ]; then
+  chmod 700 /root/.config/rclone
+  chmod 600 /root/.config/rclone/rclone.conf
 fi
 chmod +x "$APP_DIR/deploy/vps/backup-offsite.sh" 2>/dev/null || true
 cat > /etc/systemd/system/sozvon-offsite.service <<EOF
 [Unit]
-Description=Sozvon: выгрузка резервной копии в объектное хранилище
+Description=Sozvon: зашифрованная выгрузка резервных копий и медиа
 After=network-online.target
 [Service]
 Type=oneshot
 ExecStart=$APP_DIR/deploy/vps/backup-offsite.sh
 Nice=10
+UMask=0077
+Environment=HOME=/var/cache/sozvon-offsite
+Environment=RCLONE_CONFIG=/root/.config/rclone/rclone.conf
+CacheDirectory=sozvon-offsite
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/backups/sozvon /var/cache/sozvon-offsite
 EOF
 cat > /etc/systemd/system/sozvon-offsite.timer <<EOF
 [Unit]
-Description=Sozvon: ежедневная выгрузка копии в объектное хранилище
+Description=Sozvon: ежедневная зашифрованная выгрузка резервных копий и медиа
 [Timer]
 OnCalendar=*-*-* 04:30:00
 Persistent=true
@@ -311,12 +444,11 @@ RandomizedDelaySec=300
 WantedBy=timers.target
 EOF
 systemctl daemon-reload
-# По умолчанию выгрузка выключена: без настроенного хранилища она всё равно ничего не делает.
-# Включается одной командой, когда в /root/.config/rclone/rclone.conf появятся ключи
+# По умолчанию выгрузка выключена: нужен настроенный rclone crypt remote и ключи.
 if [ -f /root/.config/rclone/rclone.conf ]; then
   systemctl enable -q --now sozvon-offsite.timer
 else
-  log 'Выгрузка копий в S3 не настроена — таймер выключен (включить: systemctl enable --now sozvon-offsite.timer)'
+  log 'Зашифрованная выгрузка не настроена — таймер выключен (настройте sozvon-crypt и включите sozvon-offsite.timer)'
 fi
 
 log "Настраиваю HTTPS для $DOMAIN (Caddy сам получит и будет продлевать сертификат Let's Encrypt)"
@@ -340,7 +472,7 @@ $DOMAIN {
 		reverse_proxy 127.0.0.1:7880
 	}
 	handle {
-		reverse_proxy localhost:3000
+		reverse_proxy 127.0.0.1:3000
 	}
 }
 EOF
@@ -360,10 +492,10 @@ ufw allow 50000:50200/udp >/dev/null
 ufw --force enable >/dev/null
 
 for i in $(seq 1 20); do
-  curl -fsS http://localhost:3000/api/health >/dev/null 2>&1 && break
+  curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1 && break
   sleep 0.5
 done
-curl -fsS http://localhost:3000/api/health >/dev/null || { journalctl -u sozvon -n 30 --no-pager; exit 1; }
+curl -fsS http://127.0.0.1:3000/api/health >/dev/null || { journalctl -u sozvon -n 30 --no-pager; exit 1; }
 
 for i in $(seq 1 60); do
   curl -fsS "https://$DOMAIN/api/health" >/dev/null 2>&1 && break

@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -113,14 +114,12 @@ func (s *Store) CreateReportWithNotifications(reporterID int64, targetType strin
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return 0, nil, err
+			return 0, nil, errors.Join(err, rows.Close())
 		}
 		recipients = append(recipients, id)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
-		return 0, nil, err
+		return 0, nil, errors.Join(err, rows.Close())
 	}
 	if err := rows.Close(); err != nil {
 		return 0, nil, err

@@ -2,8 +2,37 @@ package store
 
 import (
 	"errors"
+	"sort"
 	"testing"
 )
+
+func TestUserIdentifiersCollectsAllSecuritySources(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("identifier-test", "scrypt$x$y", "Identifier Test", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`INSERT INTO identities (provider, provider_user_id, user_id, created_at) VALUES ('yandex', 'provider-a', ?, 1)`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`INSERT INTO sessions (id, user_id, device, created_at, last_seen, device_key_hash, ip_hash) VALUES
+		('session-a', ?, 'desktop', 1, 1, 'device-a', 'ip-hash-a'),
+		('session-b', ?, 'android', 1, 1, 'device-b', 'ip-hash-b')`, user.ID, user.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	ids, err := st.UserIdentifiers(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(ids.Devices)
+	sort.Strings(ids.IPHashes)
+	if len(ids.OAuthIDs) != 1 || ids.OAuthIDs[0] != "provider-a" ||
+		len(ids.Devices) != 2 || ids.Devices[0] != "device-a" || ids.Devices[1] != "device-b" ||
+		len(ids.IPHashes) != 2 || ids.IPHashes[0] != "ip-hash-a" || ids.IPHashes[1] != "ip-hash-b" {
+		t.Fatalf("incomplete security identifiers: %+v", ids)
+	}
+}
 
 func TestAdminRolesAndUserMetadata(t *testing.T) {
 	st := newStore(t)

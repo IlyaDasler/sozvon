@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"strings"
 	"time"
 )
 
@@ -17,15 +18,17 @@ func (s *Store) ReactionsFor(kind string, messageIDs []int64, viewer int64) (map
 	if len(messageIDs) == 0 {
 		return out, nil
 	}
-	rows, err := s.db.Query(`SELECT message_id, emoji, user_id FROM message_reactions WHERE kind = ?`, kind)
+	placeholders := strings.TrimRight(strings.Repeat("?,", len(messageIDs)), ",")
+	args := make([]any, 0, len(messageIDs)+1)
+	args = append(args, kind)
+	for _, id := range messageIDs {
+		args = append(args, id)
+	}
+	rows, err := s.db.Query(`SELECT message_id, emoji, user_id FROM message_reactions WHERE kind = ? AND message_id IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	wanted := map[int64]bool{}
-	for _, id := range messageIDs {
-		wanted[id] = true
-	}
 	type group struct {
 		emoji string
 		count int64
@@ -37,9 +40,6 @@ func (s *Store) ReactionsFor(kind string, messageIDs []int64, viewer int64) (map
 		var emoji string
 		if err := rows.Scan(&messageID, &emoji, &userID); err != nil {
 			return nil, err
-		}
-		if !wanted[messageID] {
-			continue
 		}
 		if groups[messageID] == nil {
 			groups[messageID] = map[string]*group{}
@@ -54,6 +54,9 @@ func (s *Store) ReactionsFor(kind string, messageIDs []int64, viewer int64) (map
 			item.mine = true
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	for messageID, byEmoji := range groups {
 		list := make([]map[string]any, 0, len(byEmoji))
 		for _, item := range byEmoji {
@@ -66,19 +69,19 @@ func (s *Store) ReactionsFor(kind string, messageIDs []int64, viewer int64) (map
 
 // ToggleReaction — поставить или снять смайлик, возвращает новое состояние.
 func (s *Store) ToggleReaction(kind string, messageID, userID int64, emoji string) ([]map[string]any, error) {
-	var exists int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM message_reactions WHERE kind = ? AND message_id = ? AND user_id = ? AND emoji = ?`,
-		kind, messageID, userID, emoji).Scan(&exists); err != nil {
+	result, err := s.db.Exec(`INSERT INTO message_reactions (kind, message_id, user_id, emoji, created_at)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT(kind, message_id, user_id, emoji) DO NOTHING`,
+		kind, messageID, userID, emoji, time.Now().UnixMilli())
+	if err != nil {
 		return nil, err
 	}
-	if exists > 0 {
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if inserted == 0 {
 		if _, err := s.db.Exec(`DELETE FROM message_reactions WHERE kind = ? AND message_id = ? AND user_id = ? AND emoji = ?`,
 			kind, messageID, userID, emoji); err != nil {
-			return nil, err
-		}
-	} else {
-		if _, err := s.db.Exec(`INSERT INTO message_reactions (kind, message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?, ?)`,
-			kind, messageID, userID, emoji, time.Now().UnixMilli()); err != nil {
 			return nil, err
 		}
 	}
@@ -112,6 +115,9 @@ func (s *Store) ReactionUsers(kind string, messageID int64) ([]map[string]any, e
 		}
 		byEmoji[emoji] = append(byEmoji[emoji], userID)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	list := make([]map[string]any, 0, len(order))
 	for _, emoji := range order {
 		list = append(list, map[string]any{"emoji": emoji, "userIds": byEmoji[emoji]})
@@ -135,7 +141,7 @@ func (s *Store) PinnedIDs(kind string, chatID int64) ([]int64, error) {
 		}
 		ids = append(ids, id)
 	}
-	return ids, nil
+	return ids, rows.Err()
 }
 
 func (s *Store) PinnedSet(kind string, chatID int64) (map[int64]bool, error) {
@@ -172,17 +178,38 @@ func (s *Store) SetMessageEnc(messageID int64, enc string) (*Message, error) {
 }
 
 func (s *Store) DeleteMessage(messageID int64) error {
-	result, err := s.db.Exec(`DELETE FROM room_messages WHERE id = ?`, messageID)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	affected, _ := result.RowsAffected()
+	defer tx.Rollback()
+	var threadRoot sql.NullInt64
+	if err := tx.QueryRow(`SELECT thread_root FROM room_messages WHERE id = ?`, messageID).Scan(&threadRoot); err != nil {
+		return err
+	}
+	where, args := `id = ?`, []any{messageID}
+	if !threadRoot.Valid {
+		// A thread's replies are inaccessible without the root, so deleting the root
+		// must remove the complete thread and its dependent reaction/pin rows atomically.
+		where, args = `(id = ? OR thread_root = ?)`, []any{messageID, messageID}
+	}
+	for _, table := range []string{"message_reactions", "message_pins"} {
+		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE kind = 'room' AND message_id IN (SELECT id FROM room_messages WHERE `+where+`)`, args...); err != nil {
+			return err
+		}
+	}
+	result, err := tx.Exec(`DELETE FROM room_messages WHERE `+where, args...)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
 	if affected == 0 {
 		return sql.ErrNoRows
 	}
-	_, _ = s.db.Exec(`DELETE FROM message_reactions WHERE kind = 'room' AND message_id = ?`, messageID)
-	_, _ = s.db.Exec(`DELETE FROM message_pins WHERE kind = 'room' AND message_id = ?`, messageID)
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) MessageRoom(messageID int64) (int64, int64, error) {

@@ -1,13 +1,12 @@
 // Новые темы в «Оформлении»: «Стекло» и «Фуджи» должны быть доступны,
 // карточка не должна теряться в прокрутке, а у «Стекла» работает выбор фона.
-const { register, js, waitFor, sleep, openClient, runTest } = require('./e2e-lib');
+const { register, js, waitFor, sleep, openClient, showE2EWindow, runTest } = require('./e2e-lib');
 
 runTest(async () => {
   const a = await register('th' + Date.now().toString(36).slice(-4), 'Аня');
   const w = await openClient('th', a);
   w.setSize(1424, 835);
-  w.show();
-  w.focus();
+  showE2EWindow(w);
   w.webContents.setBackgroundThrottling(false);
   await sleep(700);
 

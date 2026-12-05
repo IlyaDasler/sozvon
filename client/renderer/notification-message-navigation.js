@@ -1,16 +1,34 @@
 (() => {
-  async function navigate(open, { state, selectContact, selectRoom, roomHistory, loadHistory, seekMessage, openThread, jumpToMessage, element }) {
+  async function navigate(
+    open,
+    {
+      state,
+      selectContact,
+      selectRoom,
+      dmHistory,
+      roomHistory,
+      loadHistory,
+      seekMessage,
+      openThread,
+      jumpToMessage,
+      element
+    }
+  ) {
     const messageId = Number(open?.message);
     if (!Number.isSafeInteger(messageId) || messageId <= 0) return false;
 
     if (open?.contact && state.contacts.has(open.contact)) {
+      const wasHistoryLoaded = state.history?.has(open.contact);
       await selectContact(open.contact);
       if (state.selectedId !== open.contact) return true;
-      if (state.history?.has(open.contact)) await seekMessage(element('messages'), messageId);
+      if (wasHistoryLoaded && !state.history?.get(open.contact)?.length) await loadHistory(dmHistory(open.contact));
+      if (state.selectedId === open.contact && state.history?.has(open.contact))
+        await seekMessage(element('messages'), messageId);
       return true;
     }
 
     if (!open?.room || !state.rooms.has(open.room)) return false;
+    const wasRoomHistoryLoaded = state.roomHistory.has(open.room);
     await selectRoom(open.room);
     if (state.selectedRoomId !== open.room) return true;
 
@@ -20,7 +38,7 @@
       return true;
     }
 
-    if (!state.roomHistory.has(open.room)) await loadHistory(roomHistory(open.room));
+    if (wasRoomHistoryLoaded && !state.roomHistory.get(open.room)?.length) await loadHistory(roomHistory(open.room));
     if (state.selectedRoomId === open.room && state.roomHistory.has(open.room)) {
       await seekMessage(element('room-messages'), messageId);
     }

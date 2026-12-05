@@ -1,6 +1,6 @@
 // Новый вход по паролю сам забирает ключ шифрования с сервера — без кода переноса.
 // Запуск: electron scripts/e2e-key-backup.js [http://127.0.0.1:3000]
-const { SERVER, js, sleep, waitFor, openClient, runTest } = require('./e2e-lib');
+const { SERVER, js, sleep, waitFor, openClient, closeClient, runTest } = require('./e2e-lib');
 
 const login = async (name, username, opts) => {
   const win = await openClient(name, null, undefined, { ...opts, waitReady: false });
@@ -19,7 +19,7 @@ runTest(async () => {
   const username = `keybackup_${Date.now().toString(36).slice(-6)}`;
   const known = await fetch(`${SERVER}/api/register`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password: 'test-pass-1', displayName: 'Key Backup' }),
+    body: JSON.stringify({ username, password: 'test-pass-1', displayName: 'Key Backup', inviteCode: process.env.E2E_INVITE }),
   });
   if (!known.ok) throw new Error(`register ${known.status}: ${await known.text()}`);
 
@@ -39,6 +39,6 @@ runTest(async () => {
   const secondKey = await js(b, `e2ee.identity.publicKey`);
   if (secondKey !== firstKey) throw new Error('на новом устройстве другой ключ');
   console.log('✔ новый вход по паролю восстановил тот же ключ автоматически');
-  a.destroy();
-  b.destroy();
+  await closeClient(a);
+  await closeClient(b);
 });

@@ -1,21 +1,74 @@
 // Сквозной тест входа через Яндекс и регистрации по почте в интерфейсе приложения.
 // Поднимает свой сервер и поддельные сервисы входа; браузер пользователя заменяет обычный HTTP-запрос.
 // Запуск: npx electron scripts/e2e-oauth.js   (E2E_SHOTS=папка — сохранить скриншоты)
+process.env.SOZVON_E2E = '1';
 const { app, BrowserWindow, ipcMain, session } = require('electron');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
+const { once } = require('node:events');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
-const os = require('node:os');
+const http = require('node:http');
+const net = require('node:net');
 const path = require('node:path');
-const { pathToFileURL } = require('node:url');
 const { listenForOAuth } = require('../oauth-loopback');
 const { registerVault } = require('../vault');
+const { registerDeviceKey } = require('../device-key');
+const { registerIdentityVault } = require('../identity-vault');
 
-const PORT = 3200;
-// Письма с кодами сервер пишет в этот файл вместо отправки
-const MAIL_FILE = path.join(os.tmpdir(), `sozvon-e2e-mail-${process.pid}.jsonl`);
-const SERVER = `http://localhost:${PORT}`;
-const serverDir = path.join(__dirname, '..', '..', 'server');
+const serverDir = path.join(__dirname, '..', '..', 'server-go');
+const workspace = path.join(__dirname, '..');
+const profileDir = process.env.SOZVON_E2E_USER_DATA || path.join(workspace, `.e2e-oauth-profile-${process.pid}`);
+const sessionDir = process.env.SOZVON_E2E_SESSION_DATA || path.join(profileDir, 'session');
+fs.mkdirSync(profileDir, { recursive: true });
+fs.mkdirSync(sessionDir, { recursive: true });
+app.setPath('userData', profileDir);
+app.setPath('sessionData', sessionDir);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function reservePort() {
+  const listener = net.createServer();
+  return new Promise((resolve, reject) => {
+    listener.once('error', reject);
+    listener.listen(0, '127.0.0.1', () => {
+      const { port } = listener.address();
+      listener.close((error) => error ? reject(error) : resolve(port));
+    });
+  });
+}
+
+function startMockOAuth() {
+  const mock = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/yandex/authorize') {
+      const callback = new URL(url.searchParams.get('redirect_uri'));
+      callback.searchParams.set('code', 'e2e-oauth-code');
+      callback.searchParams.set('state', url.searchParams.get('state'));
+      res.writeHead(302, { Location: callback.toString() }).end();
+      return;
+    }
+    if (url.pathname === '/yandex/token' && req.method === 'POST') {
+      req.resume();
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ access_token: 'e2e-oauth-token' }));
+      return;
+    }
+    if (url.pathname === '/yandex/info') {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        id: 'e2e-yandex-user',
+        login: 'ivan.petrov',
+        display_name: 'Иван Петров',
+      }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  return new Promise((resolve, reject) => {
+    mock.once('error', reject);
+    mock.listen(0, '127.0.0.1', () => resolve({
+      base: `http://127.0.0.1:${mock.address().port}`,
+      close: () => new Promise((done) => mock.close(done)),
+    }));
+  });
+}
 
 async function waitFor(win, expr, what, timeout = 15000) {
   const start = Date.now();
@@ -42,8 +95,23 @@ const click = (win, selector, text) =>
   );
 
 registerVault();
+registerDeviceKey();
+registerIdentityVault();
+ipcMain.handle('update:status', () => ({ state: 'idle', current: require('../package.json').version }));
+ipcMain.handle('update:public-key', () => process.env.SOZVON_UPDATE_PUBLIC_KEY);
+ipcMain.handle('update:verify-key-history', (_event, entryHash, signature) => {
+  try {
+    const key = crypto.createPublicKey({ key: Buffer.from(process.env.SOZVON_UPDATE_PUBLIC_KEY, 'base64'), format: 'der', type: 'spki' });
+    return crypto.verify(null, Buffer.from(String(entryHash)), key, Buffer.from(String(signature), 'base64'));
+  } catch {
+    return false;
+  }
+});
+ipcMain.handle('system:theme', () => ({ accent: '', dark: true }));
+ipcMain.handle('games:running', () => []);
+ipcMain.handle('ptt:names', () => []);
 
-async function run(serverEnv) {
+async function run(mailFile, serverUrl) {
   // Вместо браузера: переходим по ссылке входа, поддельный сервис сразу перенаправляет на localhost
   ipcMain.handle('oauth', async (_e, authUrl) => {
     const pending = await listenForOAuth(authUrl);
@@ -64,9 +132,12 @@ async function run(serverEnv) {
       contextIsolation: true,
     },
   });
+  win.webContents.on('console-message', (event) => {
+    if (event.level === 'error') console.error(`[renderer] ${event.message}`);
+  });
   await win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   await win.webContents.executeJavaScript(
-    `localStorage.clear(); document.getElementById('server-url').value = '${SERVER}';
+    `localStorage.clear(); document.getElementById('server-url').value = '${serverUrl}';
      document.getElementById('server-url').dispatchEvent(new Event('change')); true`
   );
   await waitFor(win, `document.querySelectorAll('.oauth-btn').length === 1`, 'кнопка Яндекса');
@@ -134,10 +205,18 @@ async function run(serverEnv) {
     await set('link-email', 'Ivan@Mail.ru');
     await win.webContents.executeJavaScript(`document.getElementById('link-send').click(); true`);
     await waitFor(win, `document.getElementById('link-hint').textContent.includes('Код отправлен')`, 'письмо для привязки');
-    const lines = fs.readFileSync(MAIL_FILE, 'utf8').trim().split('\n').map(JSON.parse);
-    await set('link-code', lines.filter((l) => l.purpose === 'link').at(-1).code);
+    const lines = fs.readFileSync(mailFile, 'utf8').trim().split('\n').map(JSON.parse);
+    await set('link-code', lines.filter((l) => l.purpose === 'register' && l.to === 'ivan@mail.ru').at(-1).code);
+    await set('link-new-password', 'secret-pass1');
     await win.webContents.executeJavaScript(`document.getElementById('link-confirm').click(); true`);
-    await waitFor(win, `state.me.email === 'ivan@mail.ru' && [...document.querySelectorAll('.identity-row')].some((r) => r.textContent.includes('ivan@mail.ru'))`, 'почта привязана');
+    await waitFor(win, `state.me.email === 'ivan@mail.ru' || Boolean(document.getElementById('settings-error').textContent)`, 'ответ привязки почты');
+    if (await win.webContents.executeJavaScript(`state.me.email !== 'ivan@mail.ru'`)) {
+      throw new Error(`Почта не привязалась: ${await win.webContents.executeJavaScript(`document.getElementById('settings-error').textContent`)}`);
+    }
+    await waitFor(win, `state.me.email === 'ivan@mail.ru' && !document.getElementById('link-confirm').disabled`, 'завершение привязки и сохранение ключа');
+    await waitFor(win, `e2eeReady() && state.me.publicKey === e2ee.identity.publicKey`, 'ключ создан после задания пароля');
+    const keyBackup = await win.webContents.executeJavaScript(`Api.post('/key-backup/read', { password: 'secret-pass1' })`);
+    if (!keyBackup?.ct) throw new Error('После привязки почты не появилась зашифрованная резервная копия ключа');
     await shot(win, 'settings-email');
     await win.webContents.executeJavaScript('closeSettings()');
     console.log('✔ почта привязывается к профилю в настройках по коду из письма');
@@ -152,7 +231,7 @@ async function run(serverEnv) {
   // Регистрация по своей почте: код приходит в письме (здесь — в файл), его вводят и создают аккаунт
   const set = (id, value) => win.webContents.executeJavaScript(`document.getElementById('${id}').value = ${JSON.stringify(value)}; true`);
   const lastCode = (purpose) => {
-    const lines = fs.existsSync(MAIL_FILE) ? fs.readFileSync(MAIL_FILE, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
+    const lines = fs.existsSync(mailFile) ? fs.readFileSync(mailFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
     return lines.filter((l) => l.purpose === purpose).at(-1)?.code;
   };
   await win.webContents.executeJavaScript(`document.getElementById('logout-btn').click(); true`);
@@ -195,36 +274,74 @@ async function run(serverEnv) {
 }
 
 app.whenReady().then(async () => {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-e2e-oauth-'));
-  const { startMockOAuth, oauthEnv } = await import(pathToFileURL(path.join(serverDir, 'test', 'mock-oauth.js')));
-  const mock = await startMockOAuth();
-  const server = spawn(process.execPath, ['src/index.js'], {
-    cwd: serverDir,
-    env: {
+  let dataDir;
+  let mailFile;
+  let mock;
+  let server;
+  let serverOutput = '';
+  let code = 0;
+  try {
+    dataDir = fs.mkdtempSync(path.join(workspace, '.e2e-oauth-data-'));
+    mailFile = path.join(dataDir, 'mail.jsonl');
+    const signing = crypto.generateKeyPairSync('ed25519');
+    const signingKeyPath = path.join(dataDir, 'update-signing-key.pem');
+    fs.writeFileSync(signingKeyPath, signing.privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+    process.env.SOZVON_UPDATE_PUBLIC_KEY = signing.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    mock = await startMockOAuth();
+    const port = await reservePort();
+    const serverUrl = `http://127.0.0.1:${port}`;
+    const serverEnv = {
       ...process.env,
-      ELECTRON_RUN_AS_NODE: '1',
-      PORT: String(PORT),
+      PORT: String(port),
+      LISTEN_ADDR: `127.0.0.1:${port}`,
       DATA_DIR: dataDir,
       INVITE_CODE: 'friends',
       AUTH_RATE_LIMIT: '100',
-      MAIL_TEST_FILE: MAIL_FILE,
-      ...oauthEnv(mock.address().port),
-    },
-    stdio: 'ignore',
-  });
-  let code = 0;
-  try {
-    for (let i = 0; i < 50 && !(await fetch(`${SERVER}/api/health`).then((r) => r.ok, () => false)); i++) await sleep(100);
-    await run();
+      MAIL_TEST_FILE: mailFile,
+      OAUTH_TEST_BASE: mock.base,
+      UPDATE_SIGNING_KEY: signingKeyPath,
+      YANDEX_CLIENT_ID: 'e2e-client',
+      YANDEX_CLIENT_SECRET: 'e2e-secret',
+      TEMP: dataDir,
+      TMP: dataDir,
+      GOCACHE: path.join(dataDir, 'go-cache'),
+    };
+    const serverExe = path.join(dataDir, 'sozvon-e2e-server.exe');
+    execFileSync('go', ['build', '-tags=e2e', '-o', serverExe, '.'], { cwd: serverDir, env: serverEnv, stdio: 'pipe', timeout: 180_000 });
+    const serverLogPath = path.join(dataDir, 'server.log');
+    const serverLogFd = fs.openSync(serverLogPath, 'a');
+    server = spawn(serverExe, [], {
+      cwd: serverDir,
+      env: serverEnv,
+      // Binding is loopback-only above; write logs to disk so no pipe can
+      // block this Electron process while the renderer scenarios run.
+      stdio: ['ignore', serverLogFd, serverLogFd],
+      windowsHide: true,
+    });
+    fs.closeSync(serverLogFd);
+    let ready = false;
+    for (let i = 0; i < 120 && !ready; i++) {
+      if (server.exitCode !== null) break;
+      ready = await fetch(`${serverUrl}/api/health`).then((r) => r.ok, () => false);
+      if (!ready) await sleep(250);
+    }
+    if (!ready) {
+      serverOutput = fs.existsSync(serverLogPath) ? fs.readFileSync(serverLogPath, 'utf8').slice(-4000) : '';
+      throw new Error(`Go API не запустился для OAuth E2E${serverOutput ? `: ${serverOutput}` : ''}`);
+    }
+    await run(mailFile, serverUrl);
     console.log('\nВсе проверки пройдены');
   } catch (err) {
     console.error('✖', err.message);
     code = 1;
+  } finally {
+    if (server && server.exitCode === null) {
+      server.kill();
+      await Promise.race([once(server, 'exit'), sleep(2000)]);
+    }
+    if (mock) await mock.close();
+    await sleep(500);
+    if (dataDir) fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 });
+    app.exit(code);
   }
-  server.kill();
-  mock.close();
-  await sleep(500);
-  fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 });
-  fs.rmSync(MAIL_FILE, { force: true });
-  app.exit(code);
 });

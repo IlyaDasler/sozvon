@@ -6,6 +6,7 @@ const path = require('node:path');
 const storage = require('./safe-storage');
 const { atomicReplaceFile } = require('./atomic-file');
 const { createSerialQueue, persistMutation } = require('./ratchet-mutation');
+const { createIdentityOpenRateLimit } = require('./identity-open-rate-limit');
 
 const filePath = () => path.join(app.getPath('userData'), 'e2ee-identity-v2.bin');
 const ratchetPath = () => path.join(app.getPath('userData'), 'e2ee-ratchet-v1.bin');
@@ -35,7 +36,7 @@ function startWorker() {
     if (message.ok) item.resolve(message.result);
     else item.reject(new Error(message.error || 'identity worker error'));
   });
-  child.on('error', (type, location, report) => {
+  child.on('error', (type) => {
     if (worker !== child) return;
     const err = new Error(`identity utility: ${type || 'error'}`);
     for (const item of pending.values()) {
@@ -48,7 +49,7 @@ function startWorker() {
       initialization = null;
     }
   });
-  child.on('exit', (code) => {
+  child.on('exit', () => {
     if (worker !== child) return;
     for (const item of pending.values()) {
       clearTimeout(item.timer);
@@ -143,7 +144,10 @@ async function mutateIdentity(op, context, data = {}) {
 }
 
 async function persistRatchets() {
-  if (!(await storage.isAvailable())) { console.error('ratchet persist: safeStorage unavailable'); return false; }
+  // A missing OS key store is a recoverable/user-facing save failure, not a
+  // main-process error. Returning false lets persistMutation roll back state
+  // without emitting a console message for every ratchet operation.
+  if (!(await storage.isAvailable())) return false;
   try {
     const entries = await rpc('ratchet-export');
     const file = ratchetPath();
@@ -182,6 +186,9 @@ function ratchetHandshake(context, conv, remotePublic) { return mutateRatchet('r
 function ratchetRotate(context, conv) { return mutateRatchet('ratchet-rotate', context, conv); }
 function ratchetEncrypt(context, conv, payload, aad) { return mutateRatchet('ratchet-encrypt', context, conv, { payload, aad }); }
 function ratchetDecrypt(context, conv, envelope, aad) { return mutateRatchet('ratchet-decrypt', context, conv, { envelope, aad }); }
+function ratchetEncryptWithKey(context, conv, payload, aad) { return mutateRatchet('ratchet-encrypt-with-key', context, conv, { payload, aad }); }
+function ratchetDecryptWithKey(context, conv, envelope, aad) { return mutateRatchet('ratchet-decrypt-with-key', context, conv, { envelope, aad }); }
+function ratchetDecryptWithMessageKey(envelope, aad, messageKey) { return rpc('ratchet-decrypt-with-message-key', { envelope, aad, messageKey }); }
 
 async function verifyX3dhBundle(bundle, serverPublicKey) {
   return rpc('x3dh-verify', { bundle, serverPublicKey });
@@ -205,18 +212,14 @@ async function generateFor(context) {
   return mutateIdentity('generate', context);
 }
 
-const openEvents = new Map();
+const allowIdentityOpen = createIdentityOpenRateLimit();
 
 async function open(context, sealed) {
   await loadFile();
   // Ограничиваем массовое открытие ключей переписок: XSS не должен
-  // выгружать всю историю одним циклом IPC-вызовов.
-  const key = `${context?.server || ''}|${Number(context?.userId) || 0}`;
-  const now = Date.now();
-  const recent = (openEvents.get(key) || []).filter((at) => now - at < 60_000);
-  if (recent.length >= 240) throw new Error('Слишком много открытий ключей, подождите минуту');
-  recent.push(now);
-  openEvents.set(key, recent);
+  // выгружать всю историю одним циклом IPC-вызовов. Лимит общий для процесса:
+  // IPC-контекст приходит из renderer и не должен позволять обходить квоту.
+  if (!allowIdentityOpen()) throw new Error('Слишком много открытий ключей, подождите минуту');
   return rpc('open', { context, sealed });
 }
 
@@ -256,6 +259,9 @@ function registerIdentityVault(ipc = ipcMain) {
   ipc.handle('identity-vault:ratchet-handshake', (_event, context, conv, remotePublic) => ratchetHandshake(context || {}, String(conv), String(remotePublic)));
   ipc.handle('identity-vault:ratchet-encrypt', (_event, context, conv, payload, aad) => ratchetEncrypt(context || {}, String(conv), payload, String(aad)));
   ipc.handle('identity-vault:ratchet-decrypt', (_event, context, conv, envelope, aad) => ratchetDecrypt(context || {}, String(conv), envelope, String(aad)));
+  ipc.handle('identity-vault:ratchet-encrypt-with-key', (_event, context, conv, payload, aad) => ratchetEncryptWithKey(context || {}, String(conv), payload, String(aad)));
+  ipc.handle('identity-vault:ratchet-decrypt-with-key', (_event, context, conv, envelope, aad) => ratchetDecryptWithKey(context || {}, String(conv), envelope, String(aad)));
+  ipc.handle('identity-vault:ratchet-decrypt-with-message-key', (_event, envelope, aad, messageKey) => ratchetDecryptWithMessageKey(envelope, String(aad), String(messageKey)));
   ipc.handle('identity-vault:open', (_event, context, sealed) => open(context || {}, String(sealed)));
   ipc.handle('identity-vault:cache-seal', (_event, context, text) => cacheSeal(context || {}, String(text)));
   ipc.handle('identity-vault:cache-open', (_event, context, blob) => cacheOpen(context || {}, String(blob)));

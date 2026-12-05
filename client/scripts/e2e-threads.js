@@ -1,5 +1,5 @@
 // Треды в канале: счётчик ответов, панель, ответ из панели
-const { api, register, js, sleep, openClient, runTest, befriend, waitFor } = require('./e2e-lib');
+const { api, register, js, sleep, openClient, showE2EWindow, runTest, befriend, waitFor } = require('./e2e-lib');
 
 runTest(async () => {
   const a = await register('th' + Math.random().toString(36).slice(2, 5), 'Аня');
@@ -13,8 +13,7 @@ runTest(async () => {
 
   const win = await openClient('tha', a);
   await sleep(1400);
-  win.show();
-  win.focus();
+  showE2EWindow(win);
   // Комната создана через API до старта клиента — обновляем состояние и открываем её
   await js(win, `(async () => { openHub(${hub.id}); await refreshRooms(); await new Promise((r) => setTimeout(r, 300)); return true; })()`);
   await sleep(500);
@@ -46,7 +45,7 @@ runTest(async () => {
 
   const winC = await openClient('thc' + Math.random().toString(36).slice(2, 5), c);
   await sleep(900);
-  winC.show();
+  showE2EWindow(winC);
   const notificationsOf = async (w) => JSON.parse(await js(w, `JSON.stringify((typeof loadNotifs === 'function' ? loadNotifs() : []).map((n) => n.title))`));
 
   // Ответ в тред от второго участника (через API — как будто с другого устройства)
@@ -145,4 +144,45 @@ runTest(async () => {
   if (rowsAfter < 3) throw new Error(`Ответ из панели не добавился: строк ${rowsAfter}`);
 
   console.log('✔ тред: корень, ответ, панель и ответ из панели работают');
+
+  // A locked source message must not be readable indirectly through its discussion.
+  await js(win, `(() => {
+    const root = state.roomHistory.get(${room.id})?.find((message) => Number(message.id) === Number(${root}));
+    if (!root) throw new Error('Не найден корень обсуждения для проверки ключа');
+    delete root.plain;
+    root.enc = { v: 4 };
+    const get = Api.get.bind(Api);
+    Api.get = async (url, ...args) => {
+      if (url === '/rooms/${room.id}/messages/${root}/thread') {
+        return [
+          { ...root, plain: undefined, locked: 'no-key' },
+          { id: 987654321, roomId: ${room.id}, fromId: ${b.user.id}, enc: { v: 4 } },
+        ];
+      }
+      return get(url, ...args);
+    };
+    window.threadDecryptCalls = [];
+    decryptMessages = async (messages) => {
+      window.threadDecryptCalls.push(...messages.map((message) => message.id));
+      for (const message of messages) {
+        if (Number(message.id) !== Number(${root})) message.plain = { text: 'Текст ответа не должен раскрываться' };
+        else message.locked = 'no-key';
+      }
+    };
+    openThread({ id: ${root}, threadRoot: ${root} }, { roomId: ${room.id} });
+    return true;
+  })()`);
+  await waitFor(win, `document.querySelector('#thread-list .thread-empty')?.textContent.includes('нет ключа исходного сообщения')`, 'заблокированный исходный пост обсуждения');
+  const lockedThreadState = JSON.parse(await js(win, `JSON.stringify({
+    rows: document.querySelectorAll('#thread-list .msg').length,
+    decryptCalls: window.threadDecryptCalls,
+    inputDisabled: document.getElementById('thread-input').disabled,
+    sendDisabled: document.getElementById('thread-send').disabled,
+  })`));
+  if (lockedThreadState.rows !== 0 || lockedThreadState.decryptCalls.length !== 1 ||
+      Number(lockedThreadState.decryptCalls[0]) !== Number(root) ||
+      !lockedThreadState.inputDisabled || !lockedThreadState.sendDisabled) {
+    throw new Error(`Обсуждение раскрыло недоступный корень или ответы: ${JSON.stringify(lockedThreadState)}`);
+  }
+  console.log('✔ обсуждение не раскрывает ответы без ключа исходного сообщения');
 });

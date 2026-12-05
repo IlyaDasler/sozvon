@@ -1,6 +1,12 @@
 // Keep server-published identity keys authoritative: replacing one can make
 // existing conversation keys unreadable across every device.
-function chooseIdentityRecovery({ serverKey = '', backup = null, local = null, backupPresent = false, backupReadFailed = false } = {}) {
+function chooseIdentityRecovery({
+  serverKey = '',
+  backup = null,
+  local = null,
+  backupPresent = false,
+  backupReadFailed = false
+} = {}) {
   if (backup?.publicKey && (!serverKey || serverKey === backup.publicKey)) return 'backup';
   if (backupReadFailed) {
     return serverKey && local?.publicKey === serverKey ? 'local' : 'blocked';
@@ -15,5 +21,10 @@ function chooseIdentityRecovery({ serverKey = '', backup = null, local = null, b
   return 'blocked';
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { chooseIdentityRecovery };
-else globalThis.chooseIdentityRecovery = chooseIdentityRecovery;
+function identityCreationNeedsPassword({ hasPassword = false, password = '', serverKey = '', localKey = '' } = {}) {
+  return Boolean(hasPassword && !password && !serverKey && !localKey);
+}
+
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { chooseIdentityRecovery, identityCreationNeedsPassword };
+else globalThis.Object.assign(globalThis, { chooseIdentityRecovery, identityCreationNeedsPassword });

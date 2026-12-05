@@ -14,7 +14,12 @@ const E2E_KEY = process.env.SOZVON_E2E_DEVICE_KEY || 'e2e-device-key';
 
 async function read() {
   if (cached) return cached;
-  if (process.env.SOZVON_E2E === '1') return (cached = E2E_KEY);
+  // E2E credentials are accepted only by unpackaged test runs. Packaged apps
+  // must always use the profile's encrypted, per-install device secret.
+  if (!app.isPackaged && process.env.SOZVON_E2E === '1') {
+    cached = E2E_KEY;
+    return cached;
+  }
   if (initializing) return initializing;
   initializing = loadOrCreate().finally(() => { initializing = null; });
   return initializing;
@@ -31,14 +36,16 @@ async function loadOrCreate() {
     const decrypted = await storage.decryptString(fs.readFileSync(file));
     if (!decrypted.result) throw new Error('Файл ключа устройства пуст');
     if (decrypted.reEncrypted) atomicReplaceFile(file, decrypted.reEncrypted);
-    return (cached = decrypted.result);
+    cached = decrypted.result;
+    return cached;
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
   const generated = crypto.randomBytes(32).toString('base64url');
   const encrypted = await storage.encryptString(generated);
   atomicReplaceFile(filePath(), encrypted);
-  return (cached = generated);
+  cached = generated;
+  return cached;
 }
 
 function registerDeviceKey(ipc = ipcMain) {

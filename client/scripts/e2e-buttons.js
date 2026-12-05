@@ -9,7 +9,7 @@ const { ipcMain } = require('electron');
 const { ACCEPT_DIALOGS, api, befriend, register, js, waitFor, sleep, openClient, runTest } = require('./e2e-lib');
 
 // Необратимое или уводящее с экрана: нажимать в обходе нельзя, поведение проверено в e2e-stories
-const SKIP = /Выйти из|^Выйти|^Удалить|Заблокировать|Завершить|Отключиться|Отключить от голоса|logout|Забанить|^Бан$|Исключить|Выгнать|Закрыть окно|Сбросить ключ|Создать новый ключ/;
+const SKIP = /Выйти из|^Выйти|^Удалить|Заблокировать|Завершить|Отключиться|Отключить от голоса|logout|Забанить|^Бан$|Исключить|Выгнать|Закрыть окно|Сбросить ключ|Создать новый ключ|Сменить сервер/;
 const SELECTOR = 'button, a[href], input:not([type=hidden]):not([type=file]), select, textarea, [role=button], [data-contact], [data-room], .rail-tile, .friend-row.clickable, .popup-item';
 
 // В обвязке нет этих каналов главного процесса: они проверяются в e2e-update и e2e-ptt
@@ -44,12 +44,17 @@ const PROBE = `(() => {
     return [...(root?.querySelectorAll(${JSON.stringify(SELECTOR)}) || [])].filter((e) => {
       if (e.closest('.app-tip')) return false;
       const s = getComputedStyle(e), r = e.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && !e.closest('.hidden');
+      return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' &&
+        !e.closest('.hidden') && !e.closest('.is-collapsed .collapse-body');
     }).map((e) => {
       const label = labelOf(e);
       const n = (seen.get(label) || 0) + 1;
       seen.set(label, n);
-      return { e, key: e.id || label + '#' + n, label, tag: e.tagName.toLowerCase(), type: e.type || '', disabled: e.disabled };
+      const stableKey = e.id ||
+        (e.classList.contains('password-eye') ? 'password-eye:' + e.closest('.password-eye-wrap')?.querySelector('input')?.id : '') ||
+        (e.classList.contains('msg-tool') && e.classList.contains('pin') ? 'message-pin:' + e.closest('.msg')?.dataset.id : '') ||
+        label + '#' + n;
+      return { e, key: stableKey, label, tag: e.tagName.toLowerCase(), type: e.type || '', disabled: e.disabled };
     });
   };
   return true;
@@ -137,8 +142,13 @@ runTest(async () => {
   const calm = () => js(win, `(() => {
     if (state.call && state.call.phase !== 'connected') hangup(); // нажатая «Позвонить» не должна сжимать чат дальше
     for (const [fn] of [[closeSettings], [closeHubSettings], [closeRoomManage], [closeProfileCard], [closeNotifPanel], [closeImageViewer], [hideMenu], [closeReactionPicker]]) { try { fn(); } catch {} }
-    try { closeCrop(null); closeDialog(false); closeScreenPicker(); } catch {}
-    for (const id of ['room-create', 'hub-create', 'hub-invite', 'room-invite', 'hub-join', 'room-kick', 'folder-edit', 'call-add-modal', 'chat-theme-pop', 'status-menu']) document.getElementById(id)?.classList.add('hidden');
+    document.querySelectorAll('.set-block.is-collapsed').forEach((block) => {
+      block.classList.remove('is-collapsed');
+      block.querySelector(':scope > .collapse-head')?.setAttribute('aria-expanded', 'true');
+    });
+    document.getElementById('e2ee-later-btn')?.click();
+    try { closeCrop(null); closeDialog(false); closeColor(null); closeScreenPicker(); closeCameraPicker(); closeGlass2BackgroundPicker(); } catch {}
+    for (const id of ['room-create', 'hub-create', 'hub-invite', 'room-invite', 'hub-join', 'room-kick', 'folder-edit', 'call-add-modal', 'chat-theme-pop', 'status-menu', 'glass2-bg-modal', 'e2ee-setup']) document.getElementById(id)?.classList.add('hidden');
     document.querySelectorAll('.emoji-popover, .gif-popover').forEach((p) => p.classList.add('hidden'));
     document.querySelectorAll('.forward-card').forEach((p) => p.closest('.modal')?.remove()); document.querySelector('.call-add-modal')?.classList.add('hidden');
     return true;
@@ -261,7 +271,12 @@ runTest(async () => {
     }
     await sleep(150);
     if (shotsDir) fs.writeFileSync(path.join(shotsDir, `${String(screens.indexOf(screen)).padStart(2, '0')}-${screen.name.replace(/[^\p{L}\p{N}]+/gu, '-')}.png`), (await win.webContents.capturePage()).toPNG());
-    const keys = (await js(win, `shownElements(${JSON.stringify(screen.scope || '')}).map(({ key, label, tag, type, disabled }) => ({ key, label, tag, type, disabled }))`)).slice(0, screen.limit || 500);
+    const requestedLimit = Number(process.env.E2E_LIMIT);
+    const limit = Number.isInteger(requestedLimit) && requestedLimit > 0 ? requestedLimit : screen.limit || 500;
+    const labelFilter = process.env.E2E_LABEL;
+    const keys = (await js(win, `shownElements(${JSON.stringify(screen.scope || '')}).map(({ key, label, tag, type, disabled }) => ({ key, label, tag, type, disabled }))`))
+      .filter((item) => !labelFilter || item.label.includes(labelFilter))
+      .slice(0, limit);
     const counts = { ok: 0, bad: 0 };
     for (const item of keys) {
       const row = { screen: screen.name, label: item.label, tag: item.tag };
@@ -269,7 +284,9 @@ runTest(async () => {
         report.push({ ...row, status: 'disabled' });
         continue;
       }
-      if (SKIP.test(item.label)) {
+      const mutuallyExclusiveFriendAction = screen.name.startsWith('друзья:') && /^(Отклонить|Отменить заявку)$/.test(item.label);
+      const dedicatedRoomChatAction = screen.name === 'канал: текстовая комната' && item.label === 'Открыть чат без голоса';
+      if (SKIP.test(item.label) || mutuallyExclusiveFriendAction || dedicatedRoomChatAction) {
         report.push({ ...row, status: 'skip' });
         continue;
       }
@@ -280,7 +297,7 @@ runTest(async () => {
       await js(win, `${findOf(screen.scope, item.key)}?.e.closest('.msg')?.scrollIntoView({ block: 'nearest' }); true`);
       await hoverOn(`${findOf(screen.scope, item.key)}?.e.closest('.msg')`);
       await sleep(item.label.match(/Ответить|Переслать|Реакция|Изменить|репить/) ? 220 : 30);
-      const at = await js(win, `(() => {
+      let at = await js(win, `(() => {
         const x = ${findOf(screen.scope, item.key)};
         if (!x) return null;
         if (!x.e.closest('.msg')) x.e.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -289,8 +306,32 @@ runTest(async () => {
         const off = cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight;
         const hit = document.elementFromPoint(cx, cy);
         const same = hit && (hit === x.e || x.e.contains(hit) || hit.contains(x.e) && hit.tagName === 'LABEL' || hit.closest('label') && hit.closest('label') === x.e.closest('label'));
-        const row = x.e.closest('.msg'); const box = row?.getBoundingClientRect(); return { x: cx, y: cy, off, same: Boolean(same), hit: (hit ? (hit.id || hit.className || hit.tagName) + '' : '') + (row ? ' ' + JSON.stringify({ hover: row.matches(':hover'), rowTop: Math.round(box.top), rowH: Math.round(box.height), toolY: Math.round(cy), scrollTop: Math.round(row.closest('.messages, #messages')?.getBoundingClientRect().top ?? -1), text: row.textContent.slice(0, 20) }) : '') };
+        const row = x.e.closest('.msg'); const box = row?.getBoundingClientRect(); const body = x.e.closest('.set-body'); const bodyRect = body?.getBoundingClientRect(); const rect = x.e.getBoundingClientRect(); return { x: cx, y: cy, width: Math.round(rect.width), height: Math.round(rect.height), off, same: Boolean(same), hit: (hit ? (hit.id || hit.className || hit.tagName) + '' : '') + (body ? ' ' + JSON.stringify({ scrollTop: Math.round(body.scrollTop), bodyTop: Math.round(bodyRect.top), bodyBottom: Math.round(bodyRect.bottom), targetTop: Math.round(rect.top), targetBottom: Math.round(rect.bottom) }) : '') + (row ? ' ' + JSON.stringify({ hover: row.matches(':hover'), rowTop: Math.round(box.top), rowH: Math.round(box.height), toolY: Math.round(cy), scrollTop: Math.round(row.closest('.messages, #messages')?.getBoundingClientRect().top ?? -1), text: row.textContent.slice(0, 20) }) : '') };
       })()`);
+      if (!at) {
+        const occurrence = Math.max(0, Number(item.key.match(/#(\d+)$/)?.[1] || 1) - 1);
+        const reveal = await js(win, `(() => {
+          const matches = [...document.querySelectorAll(${JSON.stringify(SELECTOR)})].filter((e) => labelOf(e) === ${JSON.stringify(item.label)});
+          const target = matches[${occurrence}];
+          if (!target) return null;
+          const row = target.closest('.room-row') || target;
+          row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          const r = row.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        })()`);
+        if (reveal) {
+          await hoverAt(reveal.x, reveal.y);
+          await sleep(70);
+          at = await js(win, `(() => {
+            const x = ${findOf(screen.scope, item.key)};
+            if (!x) return null;
+            const r = x.e.getBoundingClientRect();
+            const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+            const hit = document.elementFromPoint(cx, cy);
+            return { x: cx, y: cy, off: cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight, same: Boolean(hit && (hit === x.e || x.e.contains(hit) || hit.contains(x.e) && hit.tagName === 'LABEL')), hit: hit ? (hit.id || hit.className || hit.tagName) + '' : '' };
+          })()`);
+        }
+      }
       if (!at) {
         report.push({ ...row, status: 'gone', note: 'после возврата на экран элемента нет' });
         continue;
@@ -361,5 +402,7 @@ runTest(async () => {
   const tally = {};
   for (const r of report) tally[r.status] = (tally[r.status] || 0) + 1;
   console.log('Итог:', JSON.stringify(tally));
-  for (const r of report.filter((x) => !['ok', 'skip', 'disabled'].includes(x.status))) console.log(`  ${r.status}: ${r.screen} → ${r.label}${r.note ? ` (${r.note})` : ''}`);
+  const failures = report.filter((x) => !['ok', 'skip', 'disabled'].includes(x.status));
+  for (const r of failures) console.log(`  ${r.status}: ${r.screen} → ${r.label}${r.note ? ` (${r.note})` : ''}`);
+  if (failures.length) throw new Error(`Проверка кнопок выявила ${failures.length} проблем`);
 });

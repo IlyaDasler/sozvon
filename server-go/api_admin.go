@@ -1,8 +1,11 @@
 package main
 
 import (
+	"database/sql"
 	"errors"
 	"net/http"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 
@@ -228,7 +231,13 @@ func (a *server) acceptHubInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.store.AcceptHubInvite(hubID, user.ID); err != nil {
-		fail(http.StatusNotFound, "Приглашение не найдено").write(w)
+		if errors.Is(err, store.ErrHubBanned) {
+			fail(http.StatusForbidden, "Вы заблокированы в этом канале").write(w)
+		} else if errors.Is(err, store.ErrNotFound) {
+			fail(http.StatusNotFound, "Приглашение не найдено").write(w)
+		} else {
+			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		}
 		return
 	}
 	hub := a.hubOr404(w, hubID)
@@ -269,8 +278,29 @@ func (a *server) hubMember(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный участник").write(w)
 		return
 	}
+	if memberID <= 0 {
+		fail(http.StatusBadRequest, "Неверный участник").write(w)
+		return
+	}
+	hub := a.hubOr404(w, hubID)
+	if hub == nil {
+		return
+	}
 	if memberID != user.ID && !a.hubManager(hubID, user.ID) {
 		fail(http.StatusForbidden, "Нет прав").write(w)
+		return
+	}
+	if memberID == hub.OwnerID {
+		fail(http.StatusBadRequest, "Владелец канала не может выйти или быть удалён из него").write(w)
+		return
+	}
+	member, err := a.store.IsHubMember(hubID, memberID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось проверить участника канала").write(w)
+		return
+	}
+	if !member {
+		fail(http.StatusNotFound, "Участник канала не найден").write(w)
 		return
 	}
 	if err := a.store.RemoveHubMember(hubID, memberID); err != nil {
@@ -282,6 +312,7 @@ func (a *server) hubMember(w http.ResponseWriter, r *http.Request) {
 		reason = "left"
 	}
 	a.hub.Send(memberID, map[string]any{"type": "hub:removed", "hubId": hubID, "reason": reason})
+	a.broadcastHubRooms(hubID)
 	a.broadcastHub(hubID)
 	if hub := a.hubOr404(w, hubID); hub != nil {
 		writeJSON(w, http.StatusOK, a.hubJSON(hub))
@@ -295,7 +326,29 @@ func (a *server) hubMemberManager(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, "Нет прав").write(w)
 		return
 	}
-	memberID, _ := parseInt64(chi.URLParam(r, "userId"))
+	memberID, err := parseInt64(chi.URLParam(r, "userId"))
+	if err != nil || memberID <= 0 {
+		fail(http.StatusBadRequest, "Неверный участник").write(w)
+		return
+	}
+	hub, err := a.store.HubByID(hubID)
+	if err != nil {
+		fail(http.StatusNotFound, "Канал не найден").write(w)
+		return
+	}
+	if memberID == hub.OwnerID {
+		fail(http.StatusBadRequest, "Нельзя изменить права владельца канала").write(w)
+		return
+	}
+	member, err := a.store.IsHubMember(hubID, memberID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось проверить участника канала").write(w)
+		return
+	}
+	if !member {
+		fail(http.StatusNotFound, "Участник канала не найден").write(w)
+		return
+	}
 	var request struct {
 		Manager bool `json:"manager"`
 	}
@@ -321,9 +374,22 @@ func (a *server) hubMemberNickname(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный канал").write(w)
 		return
 	}
-	memberID, _ := parseInt64(chi.URLParam(r, "userId"))
+	memberID, err := parseInt64(chi.URLParam(r, "userId"))
+	if err != nil || memberID <= 0 {
+		fail(http.StatusBadRequest, "Неверный участник").write(w)
+		return
+	}
 	if memberID != user.ID && !a.hubManager(hubID, user.ID) {
 		fail(http.StatusForbidden, "Нет прав").write(w)
+		return
+	}
+	member, err := a.store.IsHubMember(hubID, memberID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось проверить участника канала").write(w)
+		return
+	}
+	if !member {
+		fail(http.StatusNotFound, "Участник канала не найден").write(w)
 		return
 	}
 	name := ""
@@ -335,7 +401,11 @@ func (a *server) hubMemberNickname(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 			return
 		}
-		name = request.Name
+		name = strings.TrimSpace(request.Name)
+		if name == "" || utf8.RuneCountInString(name) > 32 {
+			fail(http.StatusBadRequest, "Имя в канале должно содержать от 1 до 32 символов").write(w)
+			return
+		}
 	}
 	if err := a.store.SetHubNickname(hubID, memberID, name); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
@@ -356,13 +426,45 @@ func (a *server) hubMemberRole(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, "Нет прав").write(w)
 		return
 	}
-	memberID, _ := parseInt64(chi.URLParam(r, "userId"))
+	memberID, err := parseInt64(chi.URLParam(r, "userId"))
+	if err != nil || memberID <= 0 {
+		fail(http.StatusBadRequest, "Неверный участник").write(w)
+		return
+	}
+	member, err := a.store.IsHubMember(hubID, memberID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось проверить участника канала").write(w)
+		return
+	}
+	if !member {
+		fail(http.StatusNotFound, "Участник канала не найден").write(w)
+		return
+	}
+	hub, err := a.store.HubByID(hubID)
+	if err != nil {
+		fail(http.StatusNotFound, "Канал не найден").write(w)
+		return
+	}
+	if memberID == hub.OwnerID {
+		fail(http.StatusBadRequest, "Роль владельца канала нельзя изменить").write(w)
+		return
+	}
 	var request struct {
 		RoleID int64 `json:"roleId"`
 	}
-	if err := decode(r, &request); err != nil {
+	if err := decode(r, &request); err != nil || request.RoleID < 0 {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
+	}
+	if request.RoleID != 0 {
+		if _, err := a.store.HubRoleByID(hubID, request.RoleID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				fail(http.StatusNotFound, "Роль канала не найдена").write(w)
+			} else {
+				fail(http.StatusInternalServerError, "Не удалось проверить роль").write(w)
+			}
+			return
+		}
 	}
 	if err := a.store.AssignHubRole(hubID, memberID, request.RoleID); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
@@ -388,7 +490,7 @@ func (a *server) hubBan(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodDelete {
 		memberID, err := parseInt64(chi.URLParam(r, "userId"))
-		if err != nil {
+		if err != nil || memberID <= 0 {
 			fail(http.StatusBadRequest, "Неверный пользователь").write(w)
 			return
 		}
@@ -396,6 +498,7 @@ func (a *server) hubBan(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 			return
 		}
+		a.broadcastHub(hubID)
 		if hub := a.hubOr404(w, hubID); hub != nil {
 			writeJSON(w, http.StatusOK, a.hubJSON(hub))
 		}
@@ -404,15 +507,34 @@ func (a *server) hubBan(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		UserID int64 `json:"userId"`
 	}
-	if err := decode(r, &request); err != nil || request.UserID == 0 {
+	if err := decode(r, &request); err != nil || request.UserID <= 0 {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
+		return
+	}
+	hub, err := a.store.HubByID(hubID)
+	if err != nil {
+		fail(http.StatusNotFound, "Канал не найден").write(w)
+		return
+	}
+	if request.UserID == hub.OwnerID {
+		fail(http.StatusBadRequest, "Владельца канала нельзя заблокировать").write(w)
+		return
+	}
+	if _, err := a.store.UserByID(request.UserID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(http.StatusBadRequest, "Пользователь не найден").write(w)
+		} else {
+			fail(http.StatusInternalServerError, "Не удалось проверить пользователя").write(w)
+		}
 		return
 	}
 	if err := a.store.BanFromHub(hubID, request.UserID, user.ID); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	a.hub.Send(request.UserID, map[string]any{"type": "hub:removed", "hubId": hubID})
+	a.hub.Send(request.UserID, map[string]any{"type": "hub:removed", "hubId": hubID, "reason": "banned"})
+	a.broadcastHubRooms(hubID)
+	a.broadcastHub(hubID)
 	if hub := a.hubOr404(w, hubID); hub != nil {
 		writeJSON(w, http.StatusOK, a.hubJSON(hub))
 	}
@@ -435,6 +557,10 @@ func (a *server) hubRole(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 			return
 		}
+		if request.Color != "" && !isHexColor(request.Color) {
+			fail(http.StatusBadRequest, "Неверный цвет роли").write(w)
+			return
+		}
 		if _, err := a.store.CreateHubRole(hubID, request.Name, request.Color, request.Perms); err != nil {
 			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 			return
@@ -447,7 +573,11 @@ func (a *server) hubRole(w http.ResponseWriter, r *http.Request) {
 		}
 		if r.Method == http.MethodDelete {
 			if err := a.store.DeleteHubRole(hubID, roleID); err != nil {
-				fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+				if errors.Is(err, store.ErrNotFound) {
+					fail(http.StatusNotFound, "Роль канала не найдена").write(w)
+				} else {
+					fail(http.StatusInternalServerError, "Не удалось удалить роль").write(w)
+				}
 				return
 			}
 		} else {
@@ -460,8 +590,16 @@ func (a *server) hubRole(w http.ResponseWriter, r *http.Request) {
 				fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 				return
 			}
+			if request.Color != nil && *request.Color != "" && !isHexColor(*request.Color) {
+				fail(http.StatusBadRequest, "Неверный цвет роли").write(w)
+				return
+			}
 			if err := a.store.UpdateHubRole(hubID, roleID, request.Name, request.Color, request.Perms); err != nil {
-				fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+				if errors.Is(err, store.ErrNotFound) {
+					fail(http.StatusNotFound, "Роль канала не найдена").write(w)
+				} else {
+					fail(http.StatusInternalServerError, "Не удалось изменить роль").write(w)
+				}
 				return
 			}
 		}
@@ -530,30 +668,73 @@ func (a *server) roomAdminAction(w http.ResponseWriter, r *http.Request, action 
 		fail(http.StatusForbidden, "Нет прав").write(w)
 		return
 	}
+	// A channel room owner may manage that room, but channel-wide bans and
+	// channel roles affect the entire hub and require hub-manager authority.
+	if room.HubID != nil && (action == "bans" || action == "role" || action == "roles") && !a.hubManager(*room.HubID, user.ID) {
+		fail(http.StatusForbidden, "Для управления каналом нужны права управляющего").write(w)
+		return
+	}
 	switch action {
 	case "bans":
 		if r.Method == http.MethodDelete {
-			userID, _ := parseInt64(chi.URLParam(r, "userId"))
+			userID, err := parseInt64(chi.URLParam(r, "userId"))
+			if err != nil || userID <= 0 {
+				fail(http.StatusBadRequest, "Неверный пользователь").write(w)
+				return
+			}
 			if room.HubID != nil {
-				_ = a.store.UnbanFromHub(*room.HubID, userID)
+				err = a.store.UnbanFromHub(*room.HubID, userID)
 			} else {
-				_ = a.store.UnbanFromRoom(roomID, userID)
+				err = a.store.UnbanFromRoom(roomID, userID)
+			}
+			if err != nil {
+				fail(http.StatusInternalServerError, "Не удалось снять блокировку").write(w)
+				return
+			}
+			if room.HubID != nil {
+				a.broadcastHub(*room.HubID)
 			}
 		} else {
 			var request struct {
 				UserID int64 `json:"userId"`
 			}
-			if err := decode(r, &request); err != nil || request.UserID == 0 {
+			if err := decode(r, &request); err != nil || request.UserID <= 0 {
 				fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 				return
 			}
+			if _, err := a.store.UserByID(request.UserID); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					fail(http.StatusBadRequest, "Пользователь не найден").write(w)
+				} else {
+					fail(http.StatusInternalServerError, "Не удалось проверить пользователя").write(w)
+				}
+				return
+			}
 			if room.HubID != nil {
+				hub, err := a.store.HubByID(*room.HubID)
+				if err != nil {
+					fail(http.StatusNotFound, "Канал не найден").write(w)
+					return
+				}
+				if request.UserID == hub.OwnerID {
+					fail(http.StatusBadRequest, "Владельца канала нельзя заблокировать").write(w)
+					return
+				}
 				// В канале бан общий: убираем из канала и всех его комнат
-				_ = a.store.BanFromHub(*room.HubID, request.UserID, user.ID)
+				err = a.store.BanFromHub(*room.HubID, request.UserID, user.ID)
+				if err != nil {
+					fail(http.StatusInternalServerError, "Не удалось заблокировать пользователя").write(w)
+					return
+				}
 				a.hub.Send(request.UserID, map[string]any{"type": "hub:removed", "hubId": *room.HubID, "reason": "banned"})
+				a.broadcastHubRooms(*room.HubID)
 				a.broadcastHub(*room.HubID)
 			} else {
-				_ = a.store.BanFromRoom(roomID, request.UserID, user.ID)
+				err = a.store.BanFromRoom(roomID, request.UserID, user.ID)
+				if err != nil {
+					fail(http.StatusInternalServerError, "Не удалось заблокировать пользователя").write(w)
+					return
+				}
 				a.hub.Send(request.UserID, map[string]any{"type": "room:removed", "roomId": roomID, "reason": "banned"})
 				a.notifyRoom(roomID)
 			}
@@ -564,37 +745,100 @@ func (a *server) roomAdminAction(w http.ResponseWriter, r *http.Request, action 
 			a.broadcastVoice(roomID)
 		}
 	case "members":
-		userID, _ := parseInt64(chi.URLParam(r, "userId"))
+		userID, err := parseInt64(chi.URLParam(r, "userId"))
+		if err != nil || userID <= 0 {
+			fail(http.StatusBadRequest, "Неверный пользователь").write(w)
+			return
+		}
 		if userID == room.OwnerID {
 			fail(http.StatusBadRequest, "Создатель не может выйти из своей комнаты — её можно только удалить").write(w)
+			return
+		}
+		member, err := a.store.IsRoomMember(roomID, userID)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Не удалось проверить участника комнаты").write(w)
+			return
+		}
+		if !member {
+			fail(http.StatusNotFound, "Участник комнаты не найден").write(w)
+			return
+		}
+		if err := a.store.RemoveRoomMember(roomID, userID); err != nil {
+			fail(http.StatusInternalServerError, "Не удалось удалить участника комнаты").write(w)
 			return
 		}
 		if part := a.voice.participant(roomID, userID); part != nil {
 			a.voice.setMuted(roomID, userID, true)
 		}
-		_ = a.store.RemoveRoomMember(roomID, userID)
 		a.voice.leave(roomID, userID)
 		a.hub.Send(userID, map[string]any{"type": "room:removed", "roomId": roomID, "reason": "kicked"})
 		a.broadcastVoice(roomID)
 		a.notifyRoom(roomID)
 	case "role":
-		userID, _ := parseInt64(chi.URLParam(r, "userId"))
+		userID, err := parseInt64(chi.URLParam(r, "userId"))
+		if err != nil || userID <= 0 {
+			fail(http.StatusBadRequest, "Неверный пользователь").write(w)
+			return
+		}
+		member := false
+		if room.HubID != nil {
+			member, err = a.store.IsHubMember(*room.HubID, userID)
+		} else {
+			member, err = a.store.IsRoomMember(roomID, userID)
+		}
+		if err != nil {
+			fail(http.StatusInternalServerError, "Не удалось проверить участника").write(w)
+			return
+		}
+		if !member {
+			fail(http.StatusNotFound, "Участник не найден").write(w)
+			return
+		}
 		var request struct {
 			RoleID int64 `json:"roleId"`
 		}
-		if err := decode(r, &request); err != nil {
+		if err := decode(r, &request); err != nil || request.RoleID < 0 {
 			fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 			return
 		}
 		if room.HubID != nil {
-			_ = a.store.AssignHubRole(*room.HubID, userID, request.RoleID)
-			if role, err := a.store.HubRoleByID(*room.HubID, request.RoleID); err == nil && role.Perms&2 != 0 {
+			var role *store.RoleRow
+			if request.RoleID != 0 {
+				role, err = a.store.HubRoleByID(*room.HubID, request.RoleID)
+				if err != nil {
+					if errors.Is(err, sql.ErrNoRows) {
+						fail(http.StatusNotFound, "Роль канала не найдена").write(w)
+					} else {
+						fail(http.StatusInternalServerError, "Не удалось проверить роль").write(w)
+					}
+					return
+				}
+			}
+			if err := a.store.AssignHubRole(*room.HubID, userID, request.RoleID); err != nil {
+				fail(http.StatusInternalServerError, "Не удалось назначить роль").write(w)
+				return
+			}
+			if role != nil && role.Perms&2 != 0 {
 				a.voice.setMuted(roomID, userID, false)
 			}
 		} else {
-			_ = a.store.EnsureRoomMember(roomID, userID)
-			_ = a.store.AssignRoomRole(roomID, userID, request.RoleID)
-			if role, err := a.store.RoomRoleByID(roomID, request.RoleID); err == nil && role.Perms&2 != 0 {
+			var role *store.RoleRow
+			if request.RoleID != 0 {
+				role, err = a.store.RoomRoleByID(roomID, request.RoleID)
+				if err != nil {
+					if errors.Is(err, sql.ErrNoRows) {
+						fail(http.StatusNotFound, "Роль комнаты не найдена").write(w)
+					} else {
+						fail(http.StatusInternalServerError, "Не удалось проверить роль").write(w)
+					}
+					return
+				}
+			}
+			if err := a.store.AssignRoomRole(roomID, userID, request.RoleID); err != nil {
+				fail(http.StatusInternalServerError, "Не удалось назначить роль").write(w)
+				return
+			}
+			if role != nil && role.Perms&2 != 0 {
 				a.voice.setMuted(roomID, userID, false)
 			}
 		}
@@ -602,7 +846,12 @@ func (a *server) roomAdminAction(w http.ResponseWriter, r *http.Request, action 
 	case "roles":
 		if room.HubID != nil {
 			if err := a.hubRoomRoles(r, roomID, *room.HubID, user); err != nil {
-				err.(*apiError).write(w)
+				if apiErr, ok := err.(*apiError); ok {
+					apiErr.write(w)
+				} else {
+					fail(http.StatusInternalServerError, "Не удалось изменить роли").write(w)
+				}
+				return
 			}
 			break
 		}
@@ -616,12 +865,34 @@ func (a *server) roomAdminAction(w http.ResponseWriter, r *http.Request, action 
 				fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 				return
 			}
-			_, _ = a.store.CreateRoomRole(roomID, request.Name, request.Color, request.Perms)
+			if request.Color != "" && !isHexColor(request.Color) {
+				fail(http.StatusBadRequest, "Неверный цвет роли").write(w)
+				return
+			}
+			if _, err := a.store.CreateRoomRole(roomID, request.Name, request.Color, request.Perms); err != nil {
+				fail(http.StatusInternalServerError, "Не удалось создать роль").write(w)
+				return
+			}
 		} else if r.Method == http.MethodDelete {
-			roleID, _ := parseInt64(chi.URLParam(r, "roleId"))
-			_ = a.store.DeleteRoomRole(roomID, roleID)
+			roleID, err := parseInt64(chi.URLParam(r, "roleId"))
+			if err != nil || roleID <= 0 {
+				fail(http.StatusBadRequest, "Неверная роль").write(w)
+				return
+			}
+			if err := a.store.DeleteRoomRole(roomID, roleID); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					fail(http.StatusNotFound, "Роль комнаты не найдена").write(w)
+				} else {
+					fail(http.StatusInternalServerError, "Не удалось удалить роль").write(w)
+				}
+				return
+			}
 		} else {
-			roleID, _ := parseInt64(chi.URLParam(r, "roleId"))
+			roleID, err := parseInt64(chi.URLParam(r, "roleId"))
+			if err != nil || roleID <= 0 {
+				fail(http.StatusBadRequest, "Неверная роль").write(w)
+				return
+			}
 			var request struct {
 				Name  *string `json:"name"`
 				Color *string `json:"color"`
@@ -631,7 +902,18 @@ func (a *server) roomAdminAction(w http.ResponseWriter, r *http.Request, action 
 				fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 				return
 			}
-			_ = a.store.UpdateRoomRole(roomID, roleID, request.Name, request.Color, request.Perms)
+			if request.Color != nil && *request.Color != "" && !isHexColor(*request.Color) {
+				fail(http.StatusBadRequest, "Неверный цвет роли").write(w)
+				return
+			}
+			if err := a.store.UpdateRoomRole(roomID, roleID, request.Name, request.Color, request.Perms); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					fail(http.StatusNotFound, "Роль комнаты не найдена").write(w)
+				} else {
+					fail(http.StatusInternalServerError, "Не удалось изменить роль").write(w)
+				}
+				return
+			}
 		}
 	default:
 		fail(http.StatusNotFound, "Не найдено").write(w)
@@ -675,12 +957,44 @@ func (a *server) hubAddMembers(w http.ResponseWriter, r *http.Request) {
 	if request.UserID != 0 {
 		ids = append(ids, request.UserID)
 	}
+	if len(ids) == 0 {
+		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
+		return
+	}
+	// Direct member addition must enforce the same ban policy as invitations.
+	// Validate the full batch before mutating any memberships.
 	for _, id := range ids {
-		if err := a.store.AddHubMember(hubID, id); err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		if id <= 0 {
+			fail(http.StatusBadRequest, "Неверный пользователь").write(w)
 			return
 		}
-		_ = a.store.AddMemberToHubRooms(hubID, id)
+		if _, err := a.store.UserByID(id); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				fail(http.StatusBadRequest, "Пользователь не найден").write(w)
+			} else {
+				fail(http.StatusInternalServerError, "Не удалось проверить пользователя").write(w)
+			}
+			return
+		}
+		banned, err := a.store.IsHubBanned(hubID, id)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Не удалось проверить ограничения канала").write(w)
+			return
+		}
+		if banned {
+			fail(http.StatusForbidden, "Заблокированного пользователя нельзя добавить в канал").write(w)
+			return
+		}
+	}
+	for _, id := range ids {
+		if err := a.store.AddHubMemberWithRooms(hubID, id, 0); err != nil {
+			if errors.Is(err, store.ErrHubBanned) {
+				fail(http.StatusForbidden, "Заблокированного пользователя нельзя добавить в канал").write(w)
+			} else {
+				fail(http.StatusInternalServerError, "Не удалось добавить участника в канал").write(w)
+			}
+			return
+		}
 		a.hub.Send(id, map[string]any{"type": "hub:added", "hubId": hubID})
 	}
 	a.broadcastHubRooms(hubID)
@@ -702,16 +1016,28 @@ func (a *server) hubRoomRoles(r *http.Request, roomID, hubID int64, user *store.
 		if err := decode(r, &request); err != nil {
 			return &apiError{status: http.StatusBadRequest, body: map[string]any{"error": "Неверный формат запроса"}}
 		}
+		if request.Color != "" && !isHexColor(request.Color) {
+			return &apiError{status: http.StatusBadRequest, body: map[string]any{"error": "Неверный цвет роли"}}
+		}
 		if _, err := a.store.CreateHubRole(hubID, request.Name, request.Color, request.Perms); err != nil {
 			return &apiError{status: http.StatusInternalServerError, body: map[string]any{"error": "Внутренняя ошибка сервера"}}
 		}
 	case http.MethodDelete:
-		roleID, _ := parseInt64(chi.URLParam(r, "roleId"))
+		roleID, err := parseInt64(chi.URLParam(r, "roleId"))
+		if err != nil || roleID <= 0 {
+			return &apiError{status: http.StatusBadRequest, body: map[string]any{"error": "Неверная роль"}}
+		}
 		if err := a.store.DeleteHubRole(hubID, roleID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return &apiError{status: http.StatusNotFound, body: map[string]any{"error": "Роль канала не найдена"}}
+			}
 			return &apiError{status: http.StatusInternalServerError, body: map[string]any{"error": "Внутренняя ошибка сервера"}}
 		}
 	default:
-		roleID, _ := parseInt64(chi.URLParam(r, "roleId"))
+		roleID, err := parseInt64(chi.URLParam(r, "roleId"))
+		if err != nil || roleID <= 0 {
+			return &apiError{status: http.StatusBadRequest, body: map[string]any{"error": "Неверная роль"}}
+		}
 		var request struct {
 			Name  *string `json:"name"`
 			Color *string `json:"color"`
@@ -720,7 +1046,13 @@ func (a *server) hubRoomRoles(r *http.Request, roomID, hubID int64, user *store.
 		if err := decode(r, &request); err != nil {
 			return &apiError{status: http.StatusBadRequest, body: map[string]any{"error": "Неверный формат запроса"}}
 		}
+		if request.Color != nil && *request.Color != "" && !isHexColor(*request.Color) {
+			return &apiError{status: http.StatusBadRequest, body: map[string]any{"error": "Неверный цвет роли"}}
+		}
 		if err := a.store.UpdateHubRole(hubID, roleID, request.Name, request.Color, request.Perms); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return &apiError{status: http.StatusNotFound, body: map[string]any{"error": "Роль канала не найдена"}}
+			}
 			return &apiError{status: http.StatusInternalServerError, body: map[string]any{"error": "Внутренняя ошибка сервера"}}
 		}
 	}
@@ -749,10 +1081,30 @@ func (a *server) roomTimeouts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodDelete {
-		userID, _ := parseInt64(chi.URLParam(r, "userId"))
-		_ = a.store.ClearRoomTimeout(roomID, userID)
+		userID, err := parseInt64(chi.URLParam(r, "userId"))
+		if err != nil || userID <= 0 {
+			fail(http.StatusBadRequest, "Неверный участник").write(w)
+			return
+		}
+		member, err := a.store.IsRoomMember(roomID, userID)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Не удалось проверить участника комнаты").write(w)
+			return
+		}
+		if !member {
+			fail(http.StatusNotFound, "Участник комнаты не найден").write(w)
+			return
+		}
+		if err := a.store.ClearRoomTimeout(roomID, userID); err != nil {
+			fail(http.StatusInternalServerError, "Не удалось снять ограничение").write(w)
+			return
+		}
 		a.notifyRoom(roomID)
-		updated, _ := a.store.RoomByID(roomID)
+		updated, err := a.store.RoomByID(roomID)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Не удалось обновить комнату").write(w)
+			return
+		}
 		writeJSON(w, http.StatusOK, a.roomJSON(updated))
 		return
 	}
@@ -760,11 +1112,19 @@ func (a *server) roomTimeouts(w http.ResponseWriter, r *http.Request) {
 		UserID  int64 `json:"userId"`
 		Seconds int64 `json:"seconds"`
 	}
-	if err := decode(r, &request); err != nil || request.UserID == 0 || request.Seconds < 1 {
+	if err := decode(r, &request); err != nil || request.UserID <= 0 || request.Seconds < 1 {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
 	}
-	_ = a.store.EnsureRoomMember(roomID, request.UserID)
+	member, err := a.store.IsRoomMember(roomID, request.UserID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось проверить участника комнаты").write(w)
+		return
+	}
+	if !member {
+		fail(http.StatusNotFound, "Участник комнаты не найден").write(w)
+		return
+	}
 	if err := a.store.SetRoomTimeout(roomID, request.UserID, request.Seconds); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
@@ -777,7 +1137,11 @@ func (a *server) roomTimeouts(w http.ResponseWriter, r *http.Request) {
 	a.voice.leave(roomID, request.UserID)
 	a.broadcastVoice(roomID)
 	a.notifyRoom(roomID)
-	updated, _ := a.store.RoomByID(roomID)
+	updated, err := a.store.RoomByID(roomID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось обновить комнату").write(w)
+		return
+	}
 	writeJSON(w, http.StatusOK, a.roomJSON(updated))
 }
 func (a *server) addRoomMember(w http.ResponseWriter, r *http.Request) {
@@ -813,21 +1177,53 @@ func (a *server) addRoomMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, id := range ids {
-		// Вернувшийся в комнату канала снова становится участником канала:
-		// иначе он не увидит канал и не сможет писать
+		if id <= 0 {
+			fail(http.StatusBadRequest, "Неверный пользователь").write(w)
+			return
+		}
+		if _, err := a.store.UserByID(id); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				fail(http.StatusBadRequest, "Пользователь не найден").write(w)
+			} else {
+				fail(http.StatusInternalServerError, "Не удалось проверить пользователя").write(w)
+			}
+			return
+		}
 		if room.HubID != nil {
-			if err := a.store.AddHubMember(*room.HubID, id); err != nil {
-				fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+			banned, err := a.store.IsHubBanned(*room.HubID, id)
+			if err != nil {
+				fail(http.StatusInternalServerError, "Не удалось проверить ограничения канала").write(w)
+				return
+			}
+			if banned {
+				fail(http.StatusForbidden, "Заблокированного пользователя нельзя вернуть в комнату канала").write(w)
 				return
 			}
 		}
-		if err := a.store.AddRoomMember(roomID, id); err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+	}
+	for _, id := range ids {
+		// Вернувшийся в комнату канала снова становится участником канала:
+		// иначе он не увидит канал и не сможет писать
+		if room.HubID != nil {
+			if err := a.store.AddHubMemberWithRooms(*room.HubID, id, roomID); err != nil {
+				if errors.Is(err, store.ErrHubBanned) {
+					fail(http.StatusForbidden, "Заблокированного пользователя нельзя вернуть в комнату канала").write(w)
+				} else {
+					fail(http.StatusInternalServerError, "Не удалось добавить участника в комнату").write(w)
+				}
+				return
+			}
+		} else if err := a.store.AddRoomMember(roomID, id); err != nil {
+			fail(http.StatusInternalServerError, "Не удалось добавить участника в комнату").write(w)
 			return
 		}
 	}
 	a.notifyRoom(roomID)
-	updated, _ := a.store.RoomByID(roomID)
+	updated, err := a.store.RoomByID(roomID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось обновить комнату").write(w)
+		return
+	}
 	for _, id := range ids {
 		a.hub.Send(id, map[string]any{"type": "room:updated", "room": a.roomJSON(updated)})
 	}
@@ -847,14 +1243,18 @@ func (a *server) disconnectMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	room, err := a.store.RoomByID(roomID)
-	if err != nil || !a.roomManager(room, user.ID) {
+	if err != nil {
+		fail(http.StatusNotFound, "Комната не найдена").write(w)
+		return
+	}
+	if !a.roomManager(room, user.ID) {
 		fail(http.StatusForbidden, "Нет прав").write(w)
 		return
 	}
 	var request struct {
 		UserID int64 `json:"userId"`
 	}
-	if err := decode(r, &request); err != nil || request.UserID == 0 {
+	if err := decode(r, &request); err != nil || request.UserID <= 0 {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
 	}
@@ -863,7 +1263,11 @@ func (a *server) disconnectMember(w http.ResponseWriter, r *http.Request) {
 	}
 	a.voice.leave(roomID, request.UserID)
 	a.broadcastVoice(roomID)
-	updated, _ := a.store.RoomByID(roomID)
+	updated, err := a.store.RoomByID(roomID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось обновить комнату").write(w)
+		return
+	}
 	writeJSON(w, http.StatusOK, a.roomJSON(updated))
 }
 func (a *server) voiceKick(w http.ResponseWriter, r *http.Request) {
@@ -874,16 +1278,28 @@ func (a *server) voiceKick(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	room, err := a.store.RoomByID(roomID)
-	if err != nil || !a.roomManager(room, user.ID) {
+	if err != nil {
+		fail(http.StatusNotFound, "Комната не найдена").write(w)
+		return
+	}
+	if !a.roomManager(room, user.ID) {
 		fail(http.StatusForbidden, "Нет прав").write(w)
 		return
 	}
-	targetID, _ := parseInt64(chi.URLParam(r, "userId"))
+	targetID, err := parseInt64(chi.URLParam(r, "userId"))
+	if err != nil || targetID <= 0 {
+		fail(http.StatusBadRequest, "Неверный пользователь").write(w)
+		return
+	}
 	if part := a.voice.participant(roomID, targetID); part != nil && part.conn != nil {
 		part.conn.Send(map[string]any{"type": "room:left", "roomId": roomID, "reason": "kicked"})
 	}
 	a.voice.leave(roomID, targetID)
 	a.broadcastVoice(roomID)
-	updated, _ := a.store.RoomByID(roomID)
+	updated, err := a.store.RoomByID(roomID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось обновить комнату").write(w)
+		return
+	}
 	writeJSON(w, http.StatusOK, a.roomJSON(updated))
 }

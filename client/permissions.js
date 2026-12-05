@@ -7,9 +7,19 @@ const ALLOWED_PERMISSIONS = ['media', 'notifications', 'speaker-selection', 'dis
 function isTrustedAppUrl(value) {
   try {
     const url = new URL(String(value || ''));
-    if (url.protocol !== 'file:') return false;
+    if (url.protocol !== 'file:' || (url.hostname !== '' && url.hostname !== 'localhost')) return false;
     const pathname = decodeURIComponent(url.pathname).replace(/\\/g, '/');
     return /\/renderer\/(?:index|pip)\.html$/i.test(pathname);
+  } catch {
+    return false;
+  }
+}
+
+function isTrustedPermissionAppUrl(value) {
+  if (!isTrustedAppUrl(value)) return false;
+  try {
+    const url = new URL(String(value));
+    return /\/renderer\/index\.html$/i.test(decodeURIComponent(url.pathname).replace(/\\/g, '/'));
   } catch {
     return false;
   }
@@ -22,7 +32,8 @@ function isTrustedRequester(value) {
   // Electron represents the packaged app's origin as `file://` (no path).
   try {
     const url = new URL(String(value));
-    return url.protocol === 'file:' && (url.pathname === '' || url.pathname === '/') && !url.search && !url.hash;
+    return url.protocol === 'file:' && (url.hostname === '' || url.hostname === 'localhost') &&
+      (url.pathname === '' || url.pathname === '/') && !url.search && !url.hash;
   } catch {
     return false;
   }
@@ -30,7 +41,9 @@ function isTrustedRequester(value) {
 
 function isTrustedRequest(webContents, requestingUrl, isMainFrame) {
   if (isMainFrame !== true) return false;
-  if (!isTrustedAppUrl(webContents?.getURL?.())) return false;
+  // The PiP document only renders frames and closes itself; it must not be
+  // able to request camera, microphone, notifications, or screen capture.
+  if (!isTrustedPermissionAppUrl(webContents?.getURL?.())) return false;
   // Permission checks may expose only the origin. The owning top-level
   // document must still be one of our packaged renderer pages.
   return isTrustedRequester(requestingUrl);
@@ -46,4 +59,4 @@ function applyPermissions(ses) {
     isTrustedRequest(webContents, details.requestingUrl || requestingOrigin, details.isMainFrame));
 }
 
-module.exports = { applyPermissions, isTrustedAppUrl, isTrustedRequester, isTrustedRequest };
+module.exports = { applyPermissions, isTrustedAppUrl, isTrustedPermissionAppUrl, isTrustedRequester, isTrustedRequest };

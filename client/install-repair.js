@@ -26,6 +26,24 @@ function shortcutDirs() {
 
 const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 
+/** HKCU is user-writable; only recognize a real app folder under Program Files as an old install. */
+function isSafeLegacyInstallPath(dir, env = process.env, fsImpl = fs) {
+  if (!dir) return false;
+  let candidate;
+  try {
+    candidate = path.resolve(String(dir));
+    if (fsImpl.lstatSync(candidate).isSymbolicLink()) return false;
+  } catch {
+    return false;
+  }
+  const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramW6432].filter(Boolean);
+  return roots.some((root) => {
+    const absoluteRoot = path.resolve(root);
+    const relative = path.relative(absoluteRoot, candidate);
+    return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+  });
+}
+
 /** Ярлыки «Созвон» / «Sozvon», которые ведут не на эту копию приложения, перенаправляем на неё */
 function repairShortcuts(dirs = shortcutDirs(), exe = process.execPath) {
   let fixed = 0;
@@ -78,8 +96,9 @@ function findOldCopies() {
           const dir = /^"?(.*?)\\Uninstall Sozvon\.exe/i.exec(cmd || '')?.[1];
           if (isCopy(dir) && fs.existsSync(path.join(dir, 'Uninstall Sozvon.exe'))) copies.push({ dir, kind: 'machine' });
         }
-        if (isCopy(data.moved) && fs.existsSync(path.join(data.moved, 'resources'))) copies.push({ dir: data.moved, kind: 'folder' });
-        else if (data.moved) forgetMovedCopy();
+        if (isCopy(data.moved) && fs.existsSync(path.join(data.moved, 'resources')) && isSafeLegacyInstallPath(data.moved)) {
+          copies.push({ dir: data.moved, kind: 'folder' });
+        } else if (data.moved) forgetMovedCopy();
         resolve(copies);
       } catch {
         resolve([]);
@@ -91,18 +110,21 @@ function findOldCopies() {
 const forgetMovedCopy = () =>
   execFile('reg.exe', ['delete', 'HKCU\\Software\\Sozvon', '/v', 'OldInstallLocation', '/f'], { windowsHide: true }, () => {});
 
-// Удаление старой копии требует прав администратора — Windows спросит подтверждение.
-// Путь передаём через переменную окружения, а в команду для окна администратора — закодированным
-function removeCopy({ dir, kind }) {
+// HKCU-controlled old folders are never deleted by an elevated process. If normal
+// access is denied, the UI asks the user to remove that old folder manually.
+function removeLegacyFolder(dir, fsImpl = fs) {
+  fsImpl.rmSync(dir, { recursive: true, force: true });
+}
+
+// Machine-wide uninstall location comes from HKLM and its signed NSIS uninstaller
+// requests elevation. A moved path from HKCU must never be passed to elevated PowerShell.
+function removeCopy({ dir, kind }, execFileImpl = execFile) {
+  if (kind === 'folder') return Promise.resolve().then(() => removeLegacyFolder(dir));
+  if (kind !== 'machine') return Promise.reject(new Error('Неизвестный тип старой установки'));
   const script =
-    kind === 'machine'
-      ? `Start-Process -FilePath (Join-Path $env:SOZVON_OLD_DIR 'Uninstall Sozvon.exe') -ArgumentList '/S','/allusers' -Verb RunAs -Wait`
-      : `$d = $env:SOZVON_OLD_DIR -replace "'", "''"
-         $cmd = "Remove-Item -LiteralPath '$d' -Recurse -Force"
-         $b = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
-         Start-Process powershell.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-EncodedCommand',$b`;
+    `Start-Process -FilePath (Join-Path $env:SOZVON_OLD_DIR 'Uninstall Sozvon.exe') -ArgumentList '/S','/allusers' -Verb RunAs -Wait`;
   return new Promise((resolve, reject) => {
-    execFile(
+    execFileImpl(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', script],
       { windowsHide: true, env: { ...process.env, SOZVON_OLD_DIR: dir } },
@@ -132,7 +154,7 @@ async function offerRemoveOldCopy(parent) {
     message: 'Найдена старая копия Созвона',
     detail:
       `${why}\n\nТеперь он стоит только для вас и обновляется без прав администратора, а старая копия больше не обновляется: ` +
-      'из-за неё может запускаться старая версия. Удалить её? Windows попросит подтверждение. Ваш вход и настройки останутся.',
+      `из-за неё может запускаться старая версия. Удалить её? ${copy.kind === 'machine' ? 'Windows попросит подтверждение.' : 'Удаление не будет запрашивать повышение прав.'} Ваш вход и настройки останутся.`,
     buttons: ['Удалить старую копию', 'Не сейчас'],
     defaultId: 0,
     cancelId: 1,
@@ -160,4 +182,4 @@ async function offerRemoveOldCopy(parent) {
   dialog.showMessageBox(parent, { type: 'info', title: 'Созвон', message: 'Старая копия удалена', detail: 'Ярлыки теперь открывают новую версию.' });
 }
 
-module.exports = { repairShortcuts, offerRemoveOldCopy };
+module.exports = { repairShortcuts, offerRemoveOldCopy, isSafeLegacyInstallPath, removeLegacyFolder, removeCopy };

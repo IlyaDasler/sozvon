@@ -20,7 +20,7 @@ func (a *server) publicUser(user *store.User) map[string]any {
 		"id":          user.ID,
 		"username":    user.Username,
 		"displayName": user.DisplayName,
-		"avatarColor": user.AvatarColor,
+		"avatarColor": safeHexColor(user.AvatarColor, "#555555"),
 		"avatarUrl":   nil,
 		"bio":         user.Bio,
 		"bannerColor": nil,
@@ -36,13 +36,13 @@ func (a *server) publicUser(user *store.User) map[string]any {
 	if user.Banner != "" {
 		body["bannerUrl"] = "/api/banners/" + user.Banner
 	}
-	if user.BannerColor != "" {
+	if isHexColor(user.BannerColor) {
 		body["bannerColor"] = user.BannerColor
 	}
 	if user.Game != "" && user.PrivacyGame {
 		body["game"] = user.Game
 	}
-	if user.NameColor != "" {
+	if isHexColor(user.NameColor) {
 		body["nameColor"] = user.NameColor
 	}
 	if user.PublicKey != "" {
@@ -333,7 +333,14 @@ func (a *server) unblockUser(w http.ResponseWriter, r *http.Request) {
 // ---------- каналы ----------
 
 func (a *server) roleJSON(role store.RoleRow) map[string]any {
-	return map[string]any{"id": role.ID, "name": role.Name, "color": role.Color, "perms": role.Perms}
+	return map[string]any{"id": role.ID, "name": role.Name, "color": safeHexColor(role.Color, "#8a93a6"), "perms": role.Perms}
+}
+
+func safeHexColor(value, fallback string) string {
+	if isHexColor(value) {
+		return value
+	}
+	return fallback
 }
 
 func (a *server) hubJSON(hub *store.HubRow) map[string]any {
@@ -380,7 +387,7 @@ func (a *server) hubJSON(hub *store.HubRow) map[string]any {
 		"id":               hub.ID,
 		"name":             hub.Name,
 		"ownerId":          hub.OwnerID,
-		"iconColor":        hub.IconColor,
+		"iconColor":        safeHexColor(hub.IconColor, "#0090ff"),
 		"iconUrl":          iconURL,
 		"createdAt":        hub.CreatedAt,
 		"defaultPerms":     hub.DefaultPerms,
@@ -516,7 +523,7 @@ func (a *server) patchHub(w http.ResponseWriter, r *http.Request) {
 
 func (a *server) hubInviteBody(invite store.HubInvite) map[string]any {
 	return map[string]any{
-		"hub":       map[string]any{"id": invite.HubID, "name": invite.HubName, "iconColor": invite.IconColor, "iconUrl": nil, "memberCount": invite.MemberCount},
+		"hub":       map[string]any{"id": invite.HubID, "name": invite.HubName, "iconColor": safeHexColor(invite.IconColor, "#0090ff"), "iconUrl": nil, "memberCount": invite.MemberCount},
 		"from":      a.publicUser(invite.From),
 		"createdAt": invite.CreatedAt,
 	}
@@ -711,6 +718,10 @@ func (a *server) createRoom(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusNotFound, "Канал не найден").write(w)
 		return
 	}
+	if !a.hubManager(request.HubID, user.ID) {
+		fail(http.StatusForbidden, "Создавать комнаты может только владелец или менеджер канала").write(w)
+		return
+	}
 	// В комнату канала можно звать только участников этого канала:
 	// иначе через memberIds можно было добавить постороннего.
 	for _, memberID := range request.MemberIDs {
@@ -902,10 +913,9 @@ func (a *server) setMyStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	a.statusMu.Unlock()
 	// Как в Node: текущее устройство сразу узнаёт, что статус применился
-	a.hub.Send(user.ID, map[string]any{"type": "me:status", "status": request.Status})
+	a.broadcastMyStatus(user.ID, request.Status)
 	a.broadcastPresence(user.ID)
-	fresh, _ := a.store.UserByID(user.ID)
-	self, err := a.self(fresh)
+	self, err := a.currentSelf(user.ID)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return

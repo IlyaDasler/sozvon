@@ -11,7 +11,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function loadModeration(request) {
+function loadModeration(request, { token = 'test-session' } = {}) {
   const classes = new Map();
   const timers = [];
   const notices = [];
@@ -30,14 +30,15 @@ function loadModeration(request) {
     addEventListener: () => {},
   };
   const window = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/moderation-capabilities.js'), 'utf8'), { window });
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/moderation.js'), 'utf8'), {
     window,
     document,
-    Api: { request },
+    Api: { request, token },
     toast: (...args) => notices.push(args),
     setTimeout: (callback, delay) => timers.push({ callback, delay }),
   });
-  return { refresh: window.refreshModerationAccess, classes, timers, notices };
+  return { refresh: window.refreshModerationAccess, openAdmin: window.openAdminTab, classes, timers, notices };
 }
 
 test('a late pre-auth moderation response cannot hide access granted by the current session', async () => {
@@ -67,4 +68,31 @@ test('super-admin TOTP enforcement is explained instead of silently hiding moder
   assert.equal(await harness.refresh(), false);
   assert.deepEqual(harness.notices, [[message, 10000]]);
   assert.equal(harness.classes.get('settings-admin-tab').has('hidden'), true);
+});
+
+test('unauthenticated startup does not request moderation access', async () => {
+  let calls = 0;
+  const harness = loadModeration(async () => { calls += 1; }, { token: '' });
+
+  assert.equal(await harness.refresh(), false);
+  assert.equal(calls, 0);
+  assert.equal(harness.classes.get('settings-admin-tab').has('hidden'), true);
+  assert.equal(harness.timers.length, 0);
+});
+
+test('zero-permission moderation access and access loss never load a fallback tab', async () => {
+  let calls = 0;
+  const harness = loadModeration(async (method, path) => {
+    calls += 1;
+    if (path === '/moderation/me') return { id: 12, isSuper: false, permissions: 0 };
+    throw new Error(`unexpected request: ${path}`);
+  });
+
+  assert.equal(await harness.refresh(), true);
+  assert.equal(await harness.openAdmin('roles'), false);
+  assert.equal(calls, 1);
+
+  const failedRefresh = loadModeration(async () => { throw Object.assign(new Error('session expired'), { status: 401 }); });
+  assert.equal(await failedRefresh.refresh(), false);
+  assert.equal(await failedRefresh.openAdmin('users'), undefined);
 });

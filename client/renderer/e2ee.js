@@ -15,6 +15,9 @@ const e2ee = {
   convs: new Map(), // переписка -> { keys: Map<epoch, ключ>, epoch, missing, rotate, loading }
   files: new Map(), // id вложения -> Promise<адрес расшифрованного файла>
   accountCopySync: new Set(), // legacy v4 message keys currently being migrated
+  accountCopyPending: new Map(), // migration key -> queued server write
+  roomHistoryBackfillRuns: new Map(), // server/account scope -> background legacy-history scan
+  sessionEpoch: 0,
 };
 const serializeRatchetDecrypt = createRatchetDecryptQueue();
 
@@ -71,7 +74,6 @@ function readScoped(name, fallback) {
   return moved;
 }
 
-const identityLooksValid = (value) => Boolean(value && value.publicKey);
 const identityContext = () => ({ server: serverScope(), userId: Number(state.me?.id) || 0 });
 let cachedDeviceHash = '';
 async function deviceHash() {
@@ -174,6 +176,7 @@ async function useIdentity(identity) {
   $('e2ee-setup').classList.add('hidden');
   redecryptAll();
   await publishPrekey();
+  scheduleRoomHistoryBackfill();
 }
 
 async function publishIdentity(identity, password = '', totpCode = '') {
@@ -257,7 +260,7 @@ async function setupE2EE(password = '') {
   } catch (err) {
     console.error('Локальный ключ шифрования не удалось безопасно открыть:', err);
     toast('Не удалось открыть локальный ключ шифрования. Ключи переписки сохранены; повторите запуск приложения.', 10000);
-    return;
+    return false;
   }
   const server = state.me.publicKey;
   try {
@@ -284,7 +287,7 @@ async function setupE2EE(password = '') {
         await window.desktop.identity.acceptBackup(identityContext(), fromBackup.candidateToken);
         await useIdentity(fromBackup);
         if (!server) await publishIdentity(fromBackup, password);
-        return;
+        return true;
       }
       if (fromBackup?.candidateToken) await window.desktop.identity.discardBackup(fromBackup.candidateToken).catch(() => {});
       if (recovery === 'local') {
@@ -292,16 +295,18 @@ async function setupE2EE(password = '') {
         if (!server) await publishIdentity(local, password);
         // Обновляем/создаём копию: при следующем входе новое устройство
         // подхватит ключ само.
-        if (!await uploadKeyBackup(password)) notifyKeyBackupFailure();
-        return;
+        const saved = await uploadKeyBackup(password);
+        if (!saved) notifyKeyBackupFailure();
+        return saved;
       }
       if (recovery === 'generate') {
         const generated = await window.desktop.identity.generate(identityContext());
         const identity = { publicKey: generated.publicKey };
         await useIdentity(identity);
         await publishIdentity(identity, password);
-        if (!await uploadKeyBackup(password)) notifyKeyBackupFailure();
-        return;
+        const saved = await uploadKeyBackup(password);
+        if (!saved) notifyKeyBackupFailure();
+        return saved;
       }
       // Пароль аккаунта сам по себе не доказывает, что другой локальный ключ
       // относится к опубликованной идентичности. Preserve both key and backup.
@@ -315,7 +320,7 @@ async function setupE2EE(password = '') {
         $('e2ee-setup-error').textContent = lastKeyBackupError;
       }
       else toast(lastKeyBackupError, 8000);
-      return;
+      return false;
     }
     // Пароля нет (вход через Яндекс) или серверная копия не открылась.
     // Локальный ключ всё равно используем — он уже есть на этом устройстве.
@@ -324,7 +329,7 @@ async function setupE2EE(password = '') {
       if (!server) {
         if (state.me?.hasPassword) {
           openKeyUnlock();
-          return;
+          return false;
         }
         await publishIdentity(local);
       }
@@ -332,7 +337,11 @@ async function setupE2EE(password = '') {
       if (!state.me?.hasPassword) {
         toast('Сначала задайте пароль аккаунта — без него ключ нельзя восстановить на новом устройстве.', 8000);
         openSettings('account');
-        return;
+        return false;
+      }
+      if (identityCreationNeedsPassword({ hasPassword: state.me.hasPassword, password, serverKey: server, localKey: local?.publicKey })) {
+        openKeyUnlock();
+        return false;
       }
       const generated = await window.desktop.identity.generate(identityContext());
       const identity = { publicKey: generated.publicKey };
@@ -343,11 +352,15 @@ async function setupE2EE(password = '') {
       // устройство. Вместо кода переноса просим пароль — серверная копия
       // открывается автоматически.
       openKeyUnlock();
+      return false;
     } else {
       toast('Ключ шифрования этого аккаунта сохранён на другом устройстве. Задайте пароль в настройках, чтобы включить автовосстановление.');
+      return false;
     }
+    return e2eeReady();
   } catch (err) {
     toast(`Шифрование: ${err.message}`);
+    return false;
   }
 }
 
@@ -395,8 +408,24 @@ async function shareKeys(conv, c) {
   if (!targets.length || !c.keys.has(c.epoch)) return;
   for (const [epoch, key] of c.keys) {
     const sealed = {};
-    for (const id of targets) sealed[id] = await E2EE.seal(key, publicKeyOf(id));
-    await Api.post(`/keys/${conv}`, { epoch, sealed });
+    const keyHashes = {};
+    for (const id of targets) {
+      const publicKey = publicKeyOf(id);
+      sealed[id] = await E2EE.seal(key, publicKey);
+      keyHashes[id] = await sha256Hex(publicKey);
+    }
+    await Api.post(`/keys/${conv}`, { epoch, sealed, keyHashes });
+  }
+}
+
+/** Refresh cached recipient identities after the server rejects an envelope as stale. */
+async function refreshConversationRecipientKeys(conv) {
+  for (const id of new Set(convMembersLocal(conv))) {
+    if (id === state.me.id) continue;
+    const member = userById(id);
+    if (!member) continue;
+    const current = await Api.get(`/users/${id}/prekeys`);
+    if (current?.identityPublic) member.publicKey = current.identityPublic;
   }
 }
 
@@ -406,20 +435,35 @@ async function sendKey(conv, retry = true) {
   if (c.epoch && !c.rotate && c.keys.has(c.epoch)) return { epoch: c.epoch, key: c.keys.get(c.epoch) };
   const key = E2EE.newConvKey();
   const sealed = {};
+  const keyHashes = {};
   for (const id of new Set([state.me.id, ...convMembersLocal(conv)])) {
     const pub = publicKeyOf(id);
-    if (pub) sealed[id] = await E2EE.seal(key, pub);
+    if (pub) {
+      sealed[id] = await E2EE.seal(key, pub);
+      keyHashes[id] = await sha256Hex(pub);
+    }
   }
   try {
-    await Api.post(`/keys/${conv}`, { epoch: c.epoch + 1, sealed });
+    await Api.post(`/keys/${conv}`, { epoch: c.epoch + 1, sealed, keyHashes });
   } catch (err) {
     // Кто-то успел раньше — берём его версию
     e2ee.convs.delete(conv);
+    if (retry && err.status === 409 && err.message.includes('Ключ участника изменился')) {
+      await refreshConversationRecipientKeys(conv);
+      return sendKey(conv, false);
+    }
     if (retry && (err.status === 409 || err.status === 403)) return sendKey(conv, false);
     throw err;
   }
+  // Несколько участников могут одновременно запросить ротацию и предложить
+  // разные ключи для одного epoch. Сервер сохраняет первую запись каждого
+  // получателя; перечитываем принятую копию, чтобы голос и следующие сообщения
+  // использовали ровно тот же ключ.
   e2ee.convs.delete(conv);
-  return { epoch: c.epoch + 1, key };
+  const accepted = await loadConv(conv);
+  const acceptedKey = accepted.keys.get(c.epoch + 1);
+  if (!acceptedKey) throw new Error('Не удалось получить принятый ключ переписки');
+  return { epoch: c.epoch + 1, key: acceptedKey };
 }
 
 // ---------- Отправка ----------
@@ -450,6 +494,7 @@ async function encryptV2Outgoing(conv, peerId, plain) {
   const role = state.me.id < peerId ? 'a' : 'b';
   const myDevice = await deviceHash();
   const copies = [];
+  const accountCopies = [];
   for (const device of list.devices) {
     if (!device?.deviceHash || !device?.signature || !device?.signedPrekeyPublic) continue;
     const bundle = {
@@ -463,18 +508,19 @@ async function encryptV2Outgoing(conv, peerId, plain) {
     const stateKey = `${conv}|to:${device.deviceHash}`;
     await window.desktop.identity.ratchetEnsureStatic(context, stateKey, init.root, role, bundle.identityPublic);
     await window.desktop.identity.ratchetRotate(context, stateKey);
-    const ratchet = await window.desktop.identity.ratchetEncrypt(context, stateKey, plain, `${conv}|v3|${device.deviceHash}`);
+    const { envelope: ratchet, messageKey } = await window.desktop.identity.ratchetEncryptWithKey(context, stateKey, plain, `${conv}|v3|${device.deviceHash}`);
     copies.push({
       deviceHash: device.deviceHash,
       fromDevice: myDevice,
       x3dh: { identityPublic: e2ee.identity.publicKey, ephemeralPublic: init.ephemeralPublic },
       ratchet,
     });
+    accountCopies.push({ userId: Number(peerId), deviceHash: device.deviceHash, sealedKey: await E2EE.seal(messageKey, list.identityPublic) });
   }
   if (!copies.length) return null;
   const { epoch, key } = await sendKey(conv);
   const self = await E2EE.encryptMessage(key, plain, { conv, epoch, from: state.me.id });
-  return { v: 3, conv, from: state.me.id, fromDevice: myDevice, copies, self };
+  return { v: 3, conv, from: state.me.id, fromDevice: myDevice, copies, accountCopies, self };
 }
 
 async function wrapWithRoot(rootB64, bytes) {
@@ -496,14 +542,15 @@ async function unwrapWithRoot(rootB64, sealed) {
 function backfillRoomAccountCopy(m, conv, rawKey) {
   const userId = Number(state.me?.id);
   const identityPublic = e2ee.identity?.publicKey;
-  if (!m?.id || !userId || !identityPublic || (m.enc.accountCopies || []).some((copy) => copy.userId === userId)) return;
+  const sessionEpoch = e2ee.sessionEpoch;
+  if (!m?.id || !userId || !identityPublic || (m.enc.accountCopies || []).some((copy) => copy.userId === userId)) return null;
   const syncKey = `${serverScope()}:${userId}:${conv}:${m.id}`;
-  if (e2ee.accountCopySync.has(syncKey)) return;
+  if (e2ee.accountCopySync.has(syncKey)) return e2ee.accountCopyPending.get(syncKey) || null;
   e2ee.accountCopySync.add(syncKey);
   const keyB64 = btoa(String.fromCharCode(...rawKey));
   const sealedKeyPromise = E2EE.seal(keyB64, identityPublic);
   const roomId = Number(conv.slice(5));
-  const isCurrent = () => Number(state.me?.id) === userId && e2ee.identity?.publicKey === identityPublic;
+  const isCurrent = () => e2ee.sessionEpoch === sessionEpoch && Number(state.me?.id) === userId && e2ee.identity?.publicKey === identityPublic;
   const task = enqueueRoomAccountCopy(async () => {
     const sealedKey = await sealedKeyPromise;
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -523,7 +570,131 @@ function backfillRoomAccountCopy(m, conv, rawKey) {
       }
     }
   });
-  task.finally(() => e2ee.accountCopySync.delete(syncKey)).catch(() => {});
+  e2ee.accountCopyPending.set(syncKey, task);
+  task.finally(() => {
+    e2ee.accountCopySync.delete(syncKey);
+    e2ee.accountCopyPending.delete(syncKey);
+  }).catch(() => {});
+  return task;
+}
+
+const ROOM_KEY_BACKFILL_PAGE = 50;
+const roomKeyBackfillCursor = (server, userId, roomId) =>
+	`e2ee:room-copy-backfill:v3:${server}:${Number(userId)}:${Number(roomId)}`;
+
+/**
+ * Normal room history loads only fetch the latest page until the user scrolls
+ * upward. Migrate older v4 per-device key copies in the background so the
+ * account-level recovery key is not dependent on manually visiting every page.
+ */
+function scheduleRoomHistoryBackfill() {
+  const userId = Number(state.me?.id);
+  const server = serverScope();
+  if (!userId || !e2eeReady() || !state.rooms?.size) return;
+  const runKey = `${server}:${userId}`;
+  if (e2ee.roomHistoryBackfillRuns.has(runKey)) return;
+  const sessionEpoch = e2ee.sessionEpoch;
+  const isCurrent = () => e2ee.sessionEpoch === sessionEpoch && Number(state.me?.id) === userId && serverScope() === server && e2eeReady();
+  const task = (async () => {
+    // Keep login and the visible chat responsive before starting bulk history IO.
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    for (const roomId of [...state.rooms.keys()]) {
+      if (!isCurrent()) return;
+      const cursorKey = roomKeyBackfillCursor(server, userId, roomId);
+      const savedCursor = Number(localStorage.getItem(cursorKey)) || 0;
+      let newestScanned = 0;
+      let roomComplete = false;
+      const conv = roomConvOf(roomId);
+      let localDeviceHash = null;
+      let before;
+      while (isCurrent() && state.rooms.has(roomId)) {
+        const query = new URLSearchParams({ limit: String(ROOM_KEY_BACKFILL_PAGE), includeThreads: '1' });
+        if (before) query.set('before', String(before));
+        let page;
+        try {
+          page = await Api.get(`/rooms/${roomId}/messages?${query}`);
+        } catch {
+          // Do not advance this room's cursor on offline/revoked access. The
+          // next run restarts from the previous complete scan boundary.
+          break;
+        }
+        if (!Array.isArray(page)) break;
+        if (!page.length) {
+          roomComplete = true;
+          break;
+        }
+        const ids = page.map((message) => Number(message.id)).filter((id) => Number.isSafeInteger(id) && id > 0);
+        if (!ids.length) break;
+        const oldest = Math.min(...ids);
+        newestScanned = Math.max(newestScanned, ...ids);
+        const reachedCursor = Boolean(savedCursor && oldest <= savedCursor);
+
+        let pageComplete = true;
+        for (const message of page) {
+          if (!isCurrent() || !state.rooms.has(roomId)) return;
+          if (savedCursor && Number(message.id) <= savedCursor) continue;
+          if (message?.enc?.v !== 4 || !message.id) continue;
+          const hasAccountCopy = (message.enc.accountCopies || []).some((copy) => Number(copy.userId) === userId);
+          if (hasAccountCopy) continue;
+          localDeviceHash ||= await deviceHash();
+          const hasLocalDeviceCopy = (message.enc.copies || []).some((copy) => Number(copy.userId) === userId && copy.deviceHash === localDeviceHash);
+          if (!hasLocalDeviceCopy) continue;
+          const syncKey = `${server}:${userId}:${conv}:${message.id}`;
+          let pending = null;
+          try {
+            await decryptV4Room(message, conv);
+            pending = e2ee.accountCopyPending.get(syncKey);
+            if (pending) await pending;
+          } catch {
+            // decryptV4Room queues the account copy as soon as the device key
+            // unwraps, before authenticating the message payload. Await that
+            // write even if payload decryption itself fails.
+            pending ||= e2ee.accountCopyPending.get(syncKey);
+            if (pending) {
+              try {
+                await pending;
+              } catch {
+                // Retry this page next time instead of marking it migrated.
+                pageComplete = false;
+                break;
+              }
+            } else {
+              // A copy for this device exists, but it could not be opened. Do
+              // not permanently advance past it; a later unlock/recovery may
+              // make the same local key usable.
+              pageComplete = false;
+              break;
+            }
+          }
+        }
+        if (!pageComplete) break;
+        if (reachedCursor) {
+          roomComplete = true;
+          break;
+        }
+        before = oldest;
+        if (page.length < ROOM_KEY_BACKFILL_PAGE) {
+          roomComplete = true;
+          break;
+        }
+        // The account-copy queue itself enforces the server rate limit. This
+        // small gap also bounds read traffic for rooms with no legacy envelopes.
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      // Persist the newest ID observed only after a complete pass. On later
+      // runs, scan new IDs until reaching this high-water mark, avoiding a full
+      // history walk on every startup. The v3 key intentionally ignores older
+      // cursor versions because this pass now includes previously unscanned
+      // thread replies as well as root messages.
+      if (roomComplete && isCurrent() && state.rooms.has(roomId) && newestScanned > savedCursor) {
+        localStorage.setItem(cursorKey, String(newestScanned));
+      }
+    }
+  })();
+  e2ee.roomHistoryBackfillRuns.set(runKey, task);
+  task.finally(() => {
+    if (e2ee.roomHistoryBackfillRuns.get(runKey) === task) e2ee.roomHistoryBackfillRuns.delete(runKey);
+  }).catch(() => {});
 }
 
 async function encryptV4Room(conv, room, plain) {
@@ -658,12 +829,59 @@ async function decryptV2(m, conv) {
   }
   const myHash = await deviceHash();
   const copy = (m.enc.copies || []).find((c) => c.deviceHash === myHash);
-  if (!copy) throw new Error('Нет копии для этого устройства');
+  if (!copy) {
+    const accountCopy = (m.enc.accountCopies || []).find((candidate) => Number(candidate.userId) === Number(state.me.id) && candidate.sealedKey);
+    const archivedCopy = accountCopy && (m.enc.copies || []).find((candidate) => candidate.deviceHash === accountCopy.deviceHash);
+    if (!accountCopy || !archivedCopy) throw new Error('Нет копии для этого устройства');
+    const key = await window.desktop.identity.open(identityContext(), accountCopy.sealedKey);
+    return window.desktop.identity.ratchetDecryptWithMessageKey(archivedCopy.ratchet, `${conv}|v3|${accountCopy.deviceHash}`, key);
+  }
   const root = await window.desktop.identity.x3dhResponder(identityContext(), copy.x3dh.identityPublic, copy.x3dh.ephemeralPublic);
   const role = state.me.id < Number(m.fromId) ? 'a' : 'b';
   const stateKey = `${conv}|peer:${copy.fromDevice}`;
   await window.desktop.identity.ratchetEnsureStatic(identityContext(), stateKey, root.root, role, copy.x3dh.identityPublic);
-  return window.desktop.identity.ratchetDecrypt(identityContext(), stateKey, copy.ratchet, `${conv}|v3|${myHash}`);
+  const opened = await window.desktop.identity.ratchetDecryptWithKey(identityContext(), stateKey, copy.ratchet, `${conv}|v3|${myHash}`);
+  backfillDMAccountCopy(m, conv, opened.messageKey, myHash);
+  return opened.payload;
+}
+
+function backfillDMAccountCopy(m, conv, messageKey, deviceHashValue) {
+  const userId = Number(state.me?.id);
+  const peerId = Number(m?.fromId);
+  const identityPublic = e2ee.identity?.publicKey;
+  const sessionEpoch = e2ee.sessionEpoch;
+  if (!m?.id || !userId || Number(m.toId) !== userId || !peerId || !identityPublic || !deviceHashValue ||
+      (m.enc.accountCopies || []).some((copy) => Number(copy.userId) === userId && copy.deviceHash === deviceHashValue)) return null;
+  const syncKey = `${serverScope()}:${userId}:${conv}:${m.id}:${deviceHashValue}`;
+  if (e2ee.accountCopySync.has(syncKey)) return e2ee.accountCopyPending.get(syncKey) || null;
+  e2ee.accountCopySync.add(syncKey);
+  const isCurrent = () => e2ee.sessionEpoch === sessionEpoch && Number(state.me?.id) === userId && e2ee.identity?.publicKey === identityPublic;
+  const task = enqueueRoomAccountCopy(async () => {
+    const sealedKey = await E2EE.seal(messageKey, identityPublic);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (!isCurrent()) throw new Error('Account changed during DM-key migration');
+      try {
+        const updated = await Api.post(`/messages/${peerId}/${m.id}/account-copy`, { deviceHash: deviceHashValue, sealedKey });
+        if (!isCurrent()) throw new Error('Account changed during DM-key migration');
+        if (updated?.enc) m.enc = updated.enc;
+        else {
+          m.enc.accountCopies ||= [];
+          m.enc.accountCopies.push({ userId, deviceHash: deviceHashValue, sealedKey });
+        }
+        return;
+      } catch (error) {
+        const retryable = error?.network || error?.status === 429 || error?.status >= 500;
+        if (!retryable || attempt === 2) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+      }
+    }
+  });
+  e2ee.accountCopyPending.set(syncKey, task);
+  task.finally(() => {
+    e2ee.accountCopySync.delete(syncKey);
+    e2ee.accountCopyPending.delete(syncKey);
+  }).catch(() => {});
+  return task;
 }
 
 async function decryptV4Room(m, conv) {
@@ -698,7 +916,7 @@ async function decryptMessages(list, conv) {
   }
   const v2 = encrypted.filter((m) => m.enc.v === 2 || m.enc.v === 3).sort((a, b) => Number(a.id) - Number(b.id));
   const v4 = encrypted.filter((m) => m.enc.v === 4);
-  const v1 = encrypted.filter((m) => m.enc.v !== 2 && m.enc.v !== 4);
+  const v1 = encrypted.filter((m) => m.enc.v !== 2 && m.enc.v !== 3 && m.enc.v !== 4);
   let c = await loadConv(conv).catch(() => null);
   // Ключа нужной версии нет — возможно, им только что поделились: перечитываем один раз
   if (c && v1.some((m) => !c.keys.has(m.enc.epoch))) {
@@ -722,12 +940,15 @@ async function decryptMessages(list, conv) {
         const cached = localStorage.getItem(cacheKey);
         if (cached) {
           try {
-            m.plain = JSON.parse(await window.desktop.identity.cacheOpen(identityContext(), cached));
-            delete m.locked;
-            return;
+            const opened = await window.desktop.identity.cacheOpen(identityContext(), cached);
+            if (opened !== null) {
+              m.plain = JSON.parse(opened);
+              delete m.locked;
+              return;
+            }
           } catch (err) {
-            localStorage.removeItem(cacheKey);
           }
+          localStorage.removeItem(cacheKey);
         }
         const plain = await serializeRatchetDecrypt(conv, () => decryptV2(m, conv));
         try {
@@ -747,15 +968,18 @@ async function decryptMessages(list, conv) {
         const cached = localStorage.getItem(cacheKey);
         if (cached) {
           try {
-            m.plain = JSON.parse(await window.desktop.identity.cacheOpen(identityContext(), cached));
-            delete m.locked;
-            const hasAccountCopy = (m.enc.accountCopies || []).some((copy) => copy.userId === state.me.id);
-            const hasDeviceCopy = (m.enc.copies || []).some((copy) => copy.userId === state.me.id);
-            if (!hasAccountCopy && hasDeviceCopy) decryptV4Room(m, conv).catch(() => {});
-            return;
-          } catch {
-            localStorage.removeItem(cacheKey);
+            const opened = await window.desktop.identity.cacheOpen(identityContext(), cached);
+            if (opened !== null) {
+              m.plain = JSON.parse(opened);
+              delete m.locked;
+              const hasAccountCopy = (m.enc.accountCopies || []).some((copy) => copy.userId === state.me.id);
+              const hasDeviceCopy = (m.enc.copies || []).some((copy) => copy.userId === state.me.id);
+              if (!hasAccountCopy && hasDeviceCopy) decryptV4Room(m, conv).catch(() => {});
+              return;
+            }
+          } catch (err) {
           }
+          localStorage.removeItem(cacheKey);
         }
         const plain = await decryptV4Room(m, conv);
         try {
@@ -933,9 +1157,12 @@ function retryFailedKeyShares() {
 
 /** Выход из аккаунта: ключи и расшифрованные файлы — из памяти */
 function resetE2EE() {
+  e2ee.sessionEpoch++;
   e2ee.identity = e2ee.privateKey = null;
   e2ee.convs.clear();
   e2ee.accountCopySync.clear();
+  e2ee.accountCopyPending.clear();
+  e2ee.roomHistoryBackfillRuns.clear();
   for (const p of e2ee.files.values()) p.then(URL.revokeObjectURL, () => {});
   e2ee.files.clear();
   $('e2ee-setup').classList.add('hidden');

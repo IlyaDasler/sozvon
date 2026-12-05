@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -89,7 +90,14 @@ func (a *server) accountPurgeLoop() {
 		} else if n > 0 {
 			slog.Info("удалены аккаунты с истёкшим сроком", "count", n)
 		}
-		a.cleanupOrphanFiles()
+		deletedUploadIDs := []string(nil)
+		if ids, err := a.store.DeleteOrphanedUploads(time.Now().Unix()); err != nil {
+			slog.Error("не удалось удалить вложения без сообщений", "error", err)
+		} else if len(ids) > 0 {
+			deletedUploadIDs = ids
+			slog.Info("удалены вложения без сообщений после периода хранения", "count", len(ids))
+		}
+		a.cleanupOrphanFiles(deletedUploadIDs...)
 	}
 	purge()
 	ticker := time.NewTicker(time.Hour)
@@ -100,26 +108,67 @@ func (a *server) accountPurgeLoop() {
 }
 
 // cleanupOrphanFiles убирает файлы, на которые больше не ссылается база.
-func (a *server) cleanupOrphanFiles() {
+func (a *server) cleanupOrphanFiles(deletedUploadIDs ...string) {
+	deleted := make(map[string]bool, len(deletedUploadIDs))
+	for _, id := range deletedUploadIDs {
+		if fileIDPattern.MatchString(id) {
+			deleted[id] = true
+		}
+	}
+	staleBefore := time.Now().Add(-(uploadReadTimeout + time.Minute))
 	uploads, err := a.store.UploadIDs()
-	if err == nil {
+	if err != nil {
+		slog.Error("не удалось получить список вложений для очистки", "error", err)
+	} else {
 		entries, readErr := os.ReadDir(a.filesDir())
-		if readErr == nil {
+		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+			slog.Error("не удалось прочитать каталог вложений для очистки", "error", readErr)
+		} else if readErr == nil {
 			for _, entry := range entries {
-				if !entry.IsDir() && !uploads[entry.Name()] {
-					_ = os.Remove(filepath.Join(a.filesDir(), entry.Name()))
+				if entry.IsDir() || uploads[entry.Name()] {
+					continue
+				}
+				if deleted[entry.Name()] {
+					if err := removePrivateFile(filepath.Join(a.filesDir(), entry.Name())); err != nil {
+						slog.Warn("не удалось удалить подтверждённое вложение", "error", err)
+					}
+					continue
+				}
+				info, err := entry.Info()
+				if err != nil {
+					slog.Warn("не удалось проверить возраст вложения", "error", err)
+					continue
+				}
+				if info.ModTime().Before(staleBefore) {
+					if err := removePrivateFile(filepath.Join(a.filesDir(), entry.Name())); err != nil {
+						slog.Warn("не удалось удалить старое вложение", "error", err)
+					}
 				}
 			}
 		}
 	}
 	media, err := a.store.MediaNames()
-	if err == nil {
+	if err != nil {
+		slog.Error("не удалось получить список медиа для очистки", "error", err)
+	} else {
 		entries, readErr := os.ReadDir(a.mediaDir())
-		if readErr == nil {
+		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+			slog.Error("не удалось прочитать каталог медиа для очистки", "error", readErr)
+		} else if readErr == nil {
 			for _, entry := range entries {
 				name := strings.TrimSuffix(entry.Name(), ".webp")
-				if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".webp") && !media[name] {
-					_ = os.Remove(filepath.Join(a.mediaDir(), entry.Name()))
+				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".webp") || media[name] {
+					continue
+				}
+				info, err := entry.Info()
+				if err != nil {
+					slog.Warn("не удалось проверить возраст медиа", "error", err)
+					continue
+				}
+				if info.ModTime().Before(staleBefore) {
+					if err := removePrivateFile(filepath.Join(a.mediaDir(), entry.Name())); err != nil {
+						slog.Warn("не удалось удалить старое медиа", "error", err)
+					}
 				}
 			}
 		}

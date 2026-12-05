@@ -53,6 +53,12 @@ func (a *server) broadcastPresence(userID int64) {
 	a.hub.Send(userID, message)
 }
 
+// broadcastMyStatus keeps the account's own clients in sync with stored status,
+// including automatic online/idle transitions caused by another device.
+func (a *server) broadcastMyStatus(userID int64, status string) {
+	a.hub.Send(userID, map[string]any{"type": "me:status", "status": status})
+}
+
 // handleAutoStatus — клиент сообщает, что человек давно не активен (или вернулся)
 func (a *server) handleAutoStatus(conn *realtime.Conn, user *store.User, message map[string]any) {
 	idle, ok := message["idle"].(bool)
@@ -75,12 +81,17 @@ func (a *server) reconcileAutoStatus(userID int64) bool {
 	}
 	connected, active := a.hub.Activity(userID)
 	allIdle := connected && !active
+	nextStatus := ""
 	if allIdle && current.Status == "online" {
-		return a.store.UpdateUserStatus(userID, "idle") == nil
+		nextStatus = "idle"
 	} else if active && current.Status == "idle" {
-		return a.store.UpdateUserStatus(userID, "online") == nil
+		nextStatus = "online"
 	}
-	return false
+	if nextStatus == "" || a.store.UpdateUserStatus(userID, nextStatus) != nil {
+		return false
+	}
+	a.broadcastMyStatus(userID, nextStatus)
+	return true
 }
 
 // ---------- WebSocket ----------
@@ -292,6 +303,7 @@ func (a *server) handleStatus(user *store.User, message map[string]any) {
 		return
 	}
 	a.statusMu.Unlock()
+	a.broadcastMyStatus(user.ID, status)
 	a.broadcastPresence(user.ID)
 }
 

@@ -139,6 +139,9 @@ func (h *Hub) DropSession(userID int64, sid string) {
 }
 
 func (c *Conn) Send(message any) {
+	if c == nil || c.ws == nil {
+		return
+	}
 	body, err := json.Marshal(message)
 	if err != nil {
 		return

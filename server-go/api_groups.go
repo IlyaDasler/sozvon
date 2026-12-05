@@ -2,9 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -102,26 +102,31 @@ func (a *server) hubEmoji(w http.ResponseWriter, r *http.Request) {
 	if decoded, err := url.QueryUnescape(name); err == nil && decoded != name {
 		name = strings.ToLower(strings.TrimSpace(decoded))
 	}
-	if !emojiNamePattern.MatchString(name) {
-		fail(http.StatusBadRequest, "Имя смайлика — от 2 до 24 букв, цифр или _").write(w)
-		return
-	}
 	if r.Method == http.MethodDelete {
-		// Клиент удаляет по id, старые версии — по имени
+		// Клиент удаляет по id, старые версии — по имени. ID нужно разбирать
+		// до проверки emojiNamePattern: ID состоит только из цифр и не является именем.
 		var file string
 		var err error
 		if id, parseErr := parseInt64(name); parseErr == nil {
 			file, err = a.store.DeleteHubEmojiByID(hubID, id)
 		} else {
+			if !emojiNamePattern.MatchString(name) {
+				fail(http.StatusBadRequest, "Имя смайлика — от 2 до 24 букв, цифр или _").write(w)
+				return
+			}
 			file, err = a.store.DeleteHubEmoji(hubID, name)
 		}
 		if err != nil {
 			fail(http.StatusNotFound, "Смайлик не найден").write(w)
 			return
 		}
-		_ = os.Remove(filepath.Join(a.mediaDir(), file+".webp"))
+		a.removeMedia(file)
 		a.broadcastHub(hubID)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	if !emojiNamePattern.MatchString(name) {
+		fail(http.StatusBadRequest, "Имя смайлика — от 2 до 24 букв, цифр или _").write(w)
 		return
 	}
 	body, ok := readLimited(w, r, maxAvatarBytes)
@@ -133,17 +138,19 @@ func (a *server) hubEmoji(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Нужна картинка в формате WebP").write(w)
 		return
 	}
-	if err := os.MkdirAll(a.mediaDir(), 0o755); err != nil {
+	if err := ensurePrivateDir(a.mediaDir()); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
 	file := auth.RandomID(16)
-	if err := os.WriteFile(filepath.Join(a.mediaDir(), file+".webp"), body, 0o644); err != nil {
+	if err := writePrivateFile(filepath.Join(a.mediaDir(), file+".webp"), body); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
 	if err := a.store.AddHubEmoji(hubID, name, file, user.ID); err != nil {
-		_ = os.Remove(filepath.Join(a.mediaDir(), file+".webp"))
+		if cleanupErr := removePrivateFile(filepath.Join(a.mediaDir(), file+".webp")); cleanupErr != nil {
+			slog.Warn("new hub emoji cleanup failed", "error", cleanupErr)
+		}
 		fail(http.StatusConflict, "Смайлик с таким именем уже есть").write(w)
 		return
 	}
@@ -193,7 +200,11 @@ func (a *server) patchRoomGroup(w http.ResponseWriter, r *http.Request) {
 	if room.HubID != nil {
 		a.broadcastHub(*room.HubID)
 	}
-	updated, _ := a.store.RoomByID(roomID)
+	updated, err := a.store.RoomByID(roomID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
 	writeJSON(w, http.StatusOK, a.roomJSON(updated))
 }
 

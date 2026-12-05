@@ -29,7 +29,7 @@ $('dialog').onclick = (e) => e.target === $('dialog') && closeDialog(false);
 
 // Вопрос с полем ввода: Promise<string|null> — текст или отмена.
 // Ввод однострочный и в том же оформлении, что остальные окна приложения
-function askText(title, value = '', { hint = '', maxlength = 120 } = {}) {
+function askText(title, value = '', { hint = '', maxlength = 120, type = 'text', autocomplete = 'off' } = {}) {
   return new Promise((resolve) => {
     const wrap = document.createElement('div');
     wrap.className = 'modal';
@@ -38,7 +38,7 @@ function askText(title, value = '', { hint = '', maxlength = 120 } = {}) {
         <h3></h3>
         <label class="field">
           <span class="ask-text-label">Название</span>
-          <input class="ask-text-input" spellcheck="false" autocomplete="off">
+          <input class="ask-text-input" spellcheck="false">
         </label>
         <p class="hint-text ask-text-hint"></p>
         <div class="row">
@@ -49,6 +49,8 @@ function askText(title, value = '', { hint = '', maxlength = 120 } = {}) {
       </div>`;
     wrap.querySelector('h3').textContent = title;
     const input = wrap.querySelector('.ask-text-input');
+    input.type = type;
+    input.autocomplete = autocomplete;
     input.maxLength = maxlength;
     input.value = value;
     wrap.querySelector('.ask-text-hint').textContent = hint || 'Enter — сохранить, Esc — отмена';

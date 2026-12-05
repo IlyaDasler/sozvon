@@ -2,7 +2,7 @@
 // группа из двух каналов перетаскиванием (раскладка у каждого своя), список участников и его скрытие,
 // вид во всех темах и в узком окне.
 // Запуск (сервер должен работать): npx electron scripts/e2e-hubs.js [адрес сервера]
-const { ACCEPT_DIALOGS, api, befriend, register, js, waitFor, sleep, openClient, screenshot, runTest } = require('./e2e-lib');
+const { ACCEPT_DIALOGS, api, befriend, register, js, waitFor, sleep, openClient, closeClient, screenshot, runTest } = require('./e2e-lib');
 
 const THEMES = ['sozvon', 'midnight', 'light', 'forest', 'dusk'];
 
@@ -219,7 +219,7 @@ runTest(async () => {
   console.log('✔ имя в канале обновляется в реальном времени у всех');
 
   // Вася закрыл приложение — у Ильи он «Не в сети»
-  winB.destroy();
+  await closeClient(winB);
   await waitFor(winA, `[...document.querySelectorAll('#members-list .members-group')].some((g) => g.textContent.startsWith('Не в сети — 1'))`, 'Вася не в сети');
 
   // Снимки окон канала (для глаз; на проверку не влияют)

@@ -54,7 +54,8 @@ const store = {
     if (raw === null) return fallback;
     let value;
     try { value = JSON.parse(raw); } catch { return fallback; }
-    if (!isSecret(key) || !window.desktop?.vault) return value ?? fallback;
+    if (!isSecret(key) || isWeb) return value ?? fallback;
+    if (!window.desktop?.vault) throw new Error('Защищённое хранилище недоступно. Перезапустите приложение и войдите снова.');
     if (value?.vault) {
       const opened = await window.desktop.vault.open(value.vault);
       if (!opened?.ok) throw new Error('Не удалось открыть защищённые данные. Исходная запись сохранена.');
@@ -70,7 +71,7 @@ const store = {
   },
   set(key, value) {
     try {
-      if (value === null || !isSecret(key) || !window.desktop?.vault) {
+      if (value === null || !isSecret(key) || isWeb) {
         localStorage.setItem(key, JSON.stringify(value));
         return;
       }
@@ -79,10 +80,11 @@ const store = {
     } catch {}
   },
   async setSecret(key, value) {
-    if (value === null || !isSecret(key) || !window.desktop?.vault) {
+    if (value === null || !isSecret(key) || isWeb) {
       localStorage.setItem(key, JSON.stringify(value));
       return;
     }
+    if (!window.desktop?.vault) throw new Error('Защищённое хранилище недоступно. Перезапустите приложение и войдите снова.');
     const sealed = await window.desktop.vault.seal(JSON.stringify(value));
     if (!sealed) throw new Error('Защищённое хранилище временно недоступно.');
     localStorage.setItem(key, JSON.stringify({ vault: sealed }));
@@ -307,11 +309,14 @@ function renderAuthFields() {
   $('auth-title').textContent = register ? 'Создайте аккаунт' : reset ? 'Сброс пароля' : 'Войдите в Созвон';
   $('auth-eyebrow').textContent = register ? 'Первый раз здесь' : reset ? 'Восстановление доступа' : 'С возвращением';
   $('auth-submit').textContent = register ? 'Создать аккаунт' : reset ? 'Сменить пароль' : 'Войти';
-  $('auth-subtitle').textContent = register
+  // Подпись нужна при регистрации и восстановлении; на экране входа заголовка достаточно.
+  const subtitle = register
     ? 'Создайте аккаунт по почте или телефону — это займёт полминуты'
     : reset
       ? 'Введите почту или телефон — пришлём код или откроем Telegram'
-      : 'Войдите, чтобы созвониться с друзьями';
+      : '';
+  $('auth-subtitle').textContent = subtitle;
+  $('auth-subtitle').classList.toggle('hidden', !subtitle);
   $('auth-switch-text').textContent = register ? 'Уже есть аккаунт?' : reset ? 'Вспомнили пароль?' : 'Нет аккаунта?';
   $('auth-toggle').textContent = mode === 'login' ? 'Зарегистрироваться' : 'Войти';
   renderOAuthButtons();
@@ -378,6 +383,7 @@ function showPendingSignup(ticket, provider) {
   for (const id of ['username-field', 'email-field', 'code-field', 'password-field', 'display-field', 'oauth-block', 'forgot-row'])
     $(id).classList.add('hidden');
   $('auth-subtitle').textContent = `Аккаунт ${name} подтверждён. Осталось ввести код приглашения — его даёт владелец сервера`;
+  $('auth-subtitle').classList.remove('hidden');
   $('auth-submit').textContent = 'Создать профиль';
   $('auth-switch-text').textContent = 'Передумали?';
   $('auth-toggle').textContent = 'Назад ко входу';
@@ -386,7 +392,6 @@ function showPendingSignup(ticket, provider) {
 
 let recoveryTimer = null;
 let recoveryPassword = '';
-let recoveryUser = null;
 
 function stopRecoveryTimer() {
   if (recoveryTimer) clearInterval(recoveryTimer);
@@ -395,7 +400,6 @@ function stopRecoveryTimer() {
 
 function showRecovery(user, password = '') {
   stopRecoveryTimer();
-  recoveryUser = user;
   recoveryPassword = password;
   state.me = user;
   $('recovery-error').textContent = '';
@@ -406,6 +410,7 @@ function showRecovery(user, password = '') {
     if (left <= 0) {
       $('recovery-timer').textContent = 'Срок истёк';
       $('recovery-btn').disabled = true;
+      recoveryPassword = '';
       stopRecoveryTimer();
       return;
     }
@@ -428,6 +433,7 @@ $('recovery-btn').onclick = async () => {
     const result = await Api.post('/account/restore', {});
     stopRecoveryTimer();
     await finishLogin(Api.base, { token: Api.token, user: result.user }, recoveryPassword);
+    recoveryPassword = '';
   } catch (err) {
     $('recovery-error').textContent = err.message;
     button.disabled = false;
@@ -437,8 +443,11 @@ $('recovery-btn').onclick = async () => {
 async function finishLogin(base, { token, user, created }, password = '') {
   // «Запомнить меня»: без галочки вход действует до закрытия приложения
   const remember = $('auth-remember')?.checked !== false;
-  Api.token = token;
+  // Persist the credential before activating it. If the OS vault is
+  // unavailable, keep the auth screen unauthenticated instead of retaining a
+  // bearer that the user cannot safely resume after restart.
   await store.setSecret('session', { base, token, remember });
+  Api.token = token;
   if (remember) sessionStorage.removeItem('sozvon.tab');
   else sessionStorage.setItem('sozvon.tab', '1');
   store.set('server', base);
@@ -567,18 +576,6 @@ function normalizeServer(url) {
   catch { return ''; }
 }
 
-// Свой сервер: ссылка на экране входа открывает поле адреса
-$('server-toggle').onclick = () => {
-  const field = $('server-field');
-  if (field.classList.contains('hidden')) {
-    field.classList.remove('hidden');
-    $('server-url').focus();
-    $('server-url').select();
-  } else {
-    field.classList.add('hidden');
-  }
-};
-
 // Настройки → Сервер: сменить адрес (аккаунты на разных серверах не связаны)
 $('server-change-btn').onclick = async () => {
   const host = $('server-current-main').textContent;
@@ -587,11 +584,12 @@ $('server-change-btn').onclick = async () => {
     { title: 'Сменить сервер?', ok: 'Сменить' }
   );
   if (!ok) return;
-  await store.setSecret('session', null);
+  // Clear the active identity before waiting for vault IO so background
+  // migrations and key work cannot continue against the old server session.
   Api.token = '';
   state.me = null;
-  // Ключ прежнего сервера в памяти не держим: на новом свои ключи и своя личность
   resetE2EE();
+  await store.setSecret('session', null);
   showScreen('auth');
   $('server-field').classList.remove('hidden');
   $('server-url').focus();
@@ -921,6 +919,8 @@ $('auth-form').onsubmit = async (e) => {
   }
 };
 
+let initialE2eeSetup = Promise.resolve();
+
 function enterMain(user, password = '') {
   if (user.deletedAt) {
     showRecovery(user, password);
@@ -935,7 +935,7 @@ function enterMain(user, password = '') {
   applyAudioState();
   showScreen('main');
   selectContact(null);
-  setupE2EE(password);
+  initialE2eeSetup = setupE2EE(password);
   loadCustomSounds();
 
   socket = new ServerSocket({
@@ -994,8 +994,20 @@ async function logout(message) {
   if (state.incoming) declineIncoming();
   socket?.close();
   socket = null;
-  await store.setSecret('session', null);
+  // Drop the in-memory bearer credential before any asynchronous vault work.
+  Api.token = '';
+  // Invalidate the E2EE session before the asynchronous vault write. Queued
+  // account-key backfills must stop as soon as logout begins, not after disk IO.
   resetE2EE();
+  let sessionClearError = null;
+  try {
+    await store.setSecret('session', null);
+  } catch (err) {
+    // Still erase the in-memory profile and show sign-in if the OS vault is
+    // unavailable. The next boot will reject and clear any persisted stale
+    // bearer; leaving the account UI open would be less safe.
+    sessionClearError = err;
+  }
   Object.assign(state, {
     me: null,
     selectedId: null,
@@ -1021,6 +1033,9 @@ async function logout(message) {
   setAuthMode(false);
   showScreen('auth');
   if (message) $('auth-error').textContent = message;
+  if (sessionClearError) {
+    $('auth-error').textContent = `${$('auth-error').textContent}${$('auth-error').textContent ? ' ' : ''}Сохранённую сессию не удалось удалить из защищённого хранилища; перезапустите приложение и войдите снова.`;
+  }
 }
 
 // ---------- Друзья ----------
@@ -1124,6 +1139,7 @@ async function selectContact(id) {
   $('chat').classList.toggle('hidden', !contact);
   $('room-view').classList.add('hidden');
   renderHubChrome();
+  window.sozvonGlassTabs?.refresh('rail');
   renderVoice();
   renderTyping();
   if (!contact) return;
@@ -1375,6 +1391,14 @@ function loadedText(chat, id) {
 }
 
 async function refreshPinned(chat) {
+  const chatId = chat.kind === 'dm' ? Number(chat.peerId) : Number(chat.roomId);
+  const bar = $(chat.kind === 'dm' ? 'chat-pinned' : 'room-pinned');
+  if (!Number.isSafeInteger(chatId) || chatId <= 0) {
+    bar?.classList.add('hidden');
+    bar?.replaceChildren();
+    if (bar) bar.onclick = null;
+    return;
+  }
   const path = chat.kind === 'dm' ? `/messages/${chat.peerId}/pins` : `/rooms/${chat.roomId}/pins`;
   let list = [];
   try {
@@ -1382,7 +1406,6 @@ async function refreshPinned(chat) {
   } catch {
     list = [];
   }
-  const bar = $(chat.kind === 'dm' ? 'chat-pinned' : 'room-pinned');
   if (!bar) return;
   if (!list.length) {
     bar.classList.add('hidden');
@@ -1414,12 +1437,7 @@ async function refreshPinned(chat) {
 
 /** Сообщения нет среди загруженных — листаем историю назад, пока не дойдём до него */
 async function seekMessage(box, id) {
-  if (!Number.isSafeInteger(Number(id)) || Number(id) <= 0) return false;
-  const first = () => Number(box.querySelector('[data-msg-id]')?.dataset.msgId);
-  while (Number.isFinite(first()) && first() > id && (await box.older()));
-  if (box.querySelector(`[data-msg-id="${Number(id)}"]`)) return jumpToMessage(box, Number(id));
-  toast('Сообщение удалено');
-  return false;
+  return window.SozvonMessageSeek.seek(box, id, jumpToMessage, () => toast('Сообщение удалено'));
 }
 
 /** Пролистать ленту к сообщению и подсветить его; false — перейти некуда */
@@ -1452,7 +1470,11 @@ function jumpToMessage(box, id) {
 
 // Корзина у сообщения: Shift — удалить сразу, без вопроса
 async function deleteMessage(m, remove, skipConfirm) {
-  if (!skipConfirm && !(await ask('Его больше не увидит никто. Совет: с Shift сообщение удаляется сразу, без этого вопроса.', { title: 'Удалить сообщение?', ok: 'Удалить', danger: true }))) return;
+  const threadReplies = !m.threadRoot ? Number(m.replies || 0) : 0;
+  const warning = threadReplies > 0
+    ? `При удалении корня также удалятся ответы обсуждения: ${threadReplies}. Это нельзя отменить.`
+    : 'Его больше не увидит никто. Совет: с Shift сообщение удаляется сразу, без этого вопроса.';
+  if (!skipConfirm && !(await ask(warning, { title: 'Удалить сообщение?', ok: 'Удалить', danger: true }))) return;
   try {
     await remove(m);
   } catch (err) {
@@ -1953,13 +1975,14 @@ function syncJumpBar(box) {
 function addMessage(m) {
   const peerId = m.fromId === state.me.id ? m.toId : m.fromId;
   stopTyping(`dm:${peerId}`, m.fromId);
-  const list = state.history.get(peerId);
-  // Своё сообщение приходит дважды (ответ на отправку и событие) — храним одно, с расшифровкой
-  const known = list?.find((x) => x.id === m.id);
-  if (known) {
-    known.plain ??= m.plain;
-    m = known;
-  } else list?.push(m);
+  let list = state.history.get(peerId);
+  // При первом открытии начальная история ещё может загружаться; не теряем live-сообщение в этом окне.
+  if (!list && state.selectedId === peerId) {
+    list = [];
+    state.history.set(peerId, list);
+  }
+  // Ответы параллельных отправок могут приходить не по ID; сохраняем серверный порядок и дедупликацию.
+  m = insertMessageChronologically(list, m);
   decryptMessages([m], dmConvOf(peerId)).then(() => showNewMessage(m, peerId));
 }
 
@@ -2829,9 +2852,11 @@ function emailIdentityRow() {
       return;
     }
     if (!(await ask(`Входить по почте ${email} будет нельзя.`, { title: 'Отвязать почту?', ok: 'Отвязать', danger: true }))) return;
+    const credentials = await emailChangeCredentials();
+    if (!credentials) return;
     button.disabled = true;
     try {
-      state.me = await Api.del('/me/email');
+      state.me = await Api.del('/me/email', credentials);
       renderIdentities();
     } catch (err) {
       $('settings-error').textContent = err.message;
@@ -2870,6 +2895,26 @@ $('link-send').onclick = async () => {
   linkTimer = setInterval(tick, 1000);
 };
 
+async function emailChangeCredentials() {
+  const credentials = {};
+  if (state.me?.hasPassword) {
+    credentials.currentPassword = await askText('Подтвердите текущий пароль', '', {
+      hint: 'Пароль нужен для защиты почты и восстановления доступа.',
+      type: 'password', autocomplete: 'current-password', maxlength: 128
+    });
+    if (credentials.currentPassword === null || !credentials.currentPassword) return null;
+  }
+  // A passwordless OAuth account must use a recently authenticated session.
+  if (state.me?.twoFactor) {
+    credentials.totpCode = await askText('Код двухфакторной аутентификации', '', {
+      hint: 'Введите текущий код из приложения-аутентификатора.',
+      autocomplete: 'one-time-code', maxlength: 8
+    });
+    if (credentials.totpCode === null || !credentials.totpCode) return null;
+  }
+  return credentials;
+}
+
 $('link-confirm').onclick = async () => {
   const email = $('link-email').value.trim();
   const code = $('link-code').value.trim();
@@ -2877,11 +2922,25 @@ $('link-confirm').onclick = async () => {
   const needsPassword = !state.me.hasPassword;
   if (!email || !code) return ($('settings-error').textContent = 'Введите почту и код из письма');
   if (!state.me.hasPassword && !newPassword) return ($('settings-error').textContent = 'Придумайте пароль для аккаунта');
+  const credentials = await emailChangeCredentials();
+  if (!credentials) return;
   $('link-confirm').disabled = true;
   $('settings-error').textContent = '';
   try {
-    state.me = await Api.put('/me/email', { email, code, ...(state.me.hasPassword ? {} : { newPassword }) });
-    const backupSaved = !needsPassword || await backupKeyWithPassword(newPassword);
+    state.me = await Api.put('/me/email', { email, code, ...credentials, ...(state.me.hasPassword ? {} : { newPassword }) });
+    // OAuth-only accounts can reach this form before E2EE has a local identity:
+    // the initial setup asks them to create a password first. Once email linking
+    // establishes that password, initialize/recover the identity before sealing
+    // its backup. Otherwise wrapBackup fails with "Ключ не загружен".
+    let backupSaved = !needsPassword;
+    if (needsPassword) {
+      // Wait for the login-time setup before retrying with the newly-created
+      // password. The first pass may still be loading the local identity when
+      // email linking starts; checking only e2eeReady() can mistake that
+      // intermediate state for a fully initialized identity and skip backup.
+      await initialE2eeSetup;
+      backupSaved = await setupE2EE(newPassword);
+    }
     $('email-link').classList.add('hidden');
     renderIdentities();
     if (backupSaved) toast('Почта привязана');
@@ -3012,6 +3071,7 @@ function showSettingsTab(tab, { loadAdmin = true } = {}) {
   const current = SETTINGS_TABS[tab] ? tab : 'profile';
   $('set-title').textContent = SETTINGS_TABS[current];
   for (const b of document.querySelectorAll('#set-nav [data-tab]')) b.classList.toggle('active', b.dataset.tab === current);
+  window.sozvonGlassTabs?.refresh('set-nav');
   for (const p of document.querySelectorAll('#settings .set-pane')) p.classList.toggle('hidden', p.dataset.pane !== current);
   document.getElementById('privacy-subnav')?.classList.toggle('hidden', current !== 'privacy');
   document.getElementById('settings')?.classList.toggle('privacy-mode', current === 'privacy');
@@ -3063,6 +3123,7 @@ async function openSettings(tab, options) {
   $('settings-error').textContent = '';
   $('set-speaker').closest('.field').classList.toggle('hidden', !HTMLMediaElement.prototype.setSinkId);
   $('settings').classList.remove('hidden');
+  window.sozvonGlassTabs?.refresh('set-nav');
   try {
     await fillDeviceSelect($('set-mic'), 'audioinput', state.settings.micId);
     await fillDeviceSelect($('set-speaker'), 'audiooutput', state.settings.speakerId);
@@ -3348,8 +3409,8 @@ $('settings-form').onsubmit = async (e) => {
   const displayName = $('set-display').value.trim();
   if (displayName !== state.me.displayName) body.displayName = displayName;
   if (pickedColor !== state.me.avatarColor) body.avatarColor = pickedColor;
-  if (pickedBanner !== (state.me.bannerColor || null)) body.bannerColor = pickedBanner;
-  if (pickedName !== (state.me.nameColor || null)) body.nameColor = pickedName;
+  if (pickedBanner !== (state.me.bannerColor || null)) body.bannerColor = pickedBanner || '';
+  if (pickedName !== (state.me.nameColor || null)) body.nameColor = pickedName || '';
   const bio = $('set-bio').value.trim();
   if (bio !== (state.me.bio || '')) body.bio = bio;
   if ($('set-new-pass').value) {
@@ -3408,6 +3469,7 @@ const UPDATE_TEXT = {
   downloading: (s) => `Скачивается версия ${s.version} (${s.percent ?? 0}%)`,
   unpacking: (s) => `Распаковываем версию ${s.version}…`,
   ready: (s) => `Версия ${s.version} скачана и готова к установке`,
+  installing: () => 'Запрашиваем разрешение macOS…',
   latest: () => 'У вас последняя версия',
   error: () => 'Не удалось проверить обновления',
   unsupported: () => 'Обновления работают только в установленной версии',
@@ -3609,7 +3671,7 @@ async function startUpdate() {
 
 function onUpdateStatus(s) {
   updateStatus = { ...updateStatus, ...s };
-  const { state: st, version } = updateStatus;
+  const { state: st } = updateStatus;
   // Окно «Что нового» само открывается только по кнопке; при запуске — плашка и точка (renderUpdate)
   if (st === 'available' && manualCheck) openUpdateModal();
   if (manualCheck && st === 'latest') openUpdateModal('latest');
@@ -3874,7 +3936,14 @@ async function bootAfterConnection() {
     try {
       return enterMain(await Api.get('/me'));
     } catch (err) {
-      if (err.status === 401) await store.setSecret('session', null);
+      if (err.status === 401) {
+        // The saved bearer is no longer valid. Drop it from memory before the
+        // vault write, so a storage failure cannot leave the auth screen using
+        // the expired account's credentials.
+        Api.token = '';
+        resetE2EE();
+        await store.setSecret('session', null);
+      }
       if (err.network) {
         // Сеть пропала между проверкой и запросом: возвращаемся к карточке «нет соединения»
         net.pendingBoot = true;
@@ -3899,17 +3968,11 @@ async function boot() {
   setAuthMode(false);
   applySpeaker();
   Api.onUpdateRequired = showVersionGate;
-  // Сервер по умолчанию общий; свой адрес вводят по ссылке «Свой сервер» (docs/self-hosting.md)
+  // Сервер по умолчанию общий; свой адрес настраивается в разделе сервера приложения.
   const applyServer = () => {
     const url = isWeb ? normalizeServer(location.origin) : normalizeServer($('server-url').value) || DEFAULT_SERVER;
-    if (!url) {
-      $('server-hint').classList.remove('hidden');
-      $('server-hint').textContent = 'Удалённый сервер должен иметь HTTPS. HTTP доступен только для localhost на компьютере.';
-      return '';
-    }
+    if (!url) return '';
     const host = url.replace(/^https?:\/\//, '');
-    $('server-hint').classList.toggle('hidden', isWeb || url === DEFAULT_SERVER);
-    $('server-current').textContent = host;
     $('server-current-main').textContent = host;
     return url;
   };
@@ -3917,11 +3980,7 @@ async function boot() {
   $('server-url').onchange = () => {
     if (isWeb) return;
     const url = normalizeServer($('server-url').value);
-    if (!url) {
-      $('server-hint').classList.remove('hidden');
-      $('server-hint').textContent = 'Удалённый сервер должен иметь HTTPS. HTTP доступен только для localhost на компьютере.';
-      return;
-    }
+    if (!url) return;
     store.set('customServer', url === DEFAULT_SERVER ? '' : url);
     $('server-url').value = url;
     applyServer();

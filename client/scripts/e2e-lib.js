@@ -1,9 +1,11 @@
 process.env.SOZVON_E2E = '1';
 // Общее для сквозных тестов: окна приложения с виртуальными микрофоном и камерой, вход, ожидание условий
-const { app, BrowserWindow, desktopCapturer, ipcMain, session } = require('electron');
+const { app, BrowserWindow, desktopCapturer, ipcMain, safeStorage, session } = require('electron');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { requestE2EExit } = require('./e2e-exit');
+const { writeE2EResult } = require('./e2e-result-file');
 
 // E2E uses real identity-vault IPC; never let its test accounts or E2EE keys
 // enter the user's normal Electron profile.
@@ -35,6 +37,9 @@ require('./e2e-target-policy').assertE2EServerAllowed(SERVER, process.env.SOZVON
 // настоящей трансляции E2E_REAL_DEVICES=1 включает настоящие устройства
 if (process.env.E2E_REAL_DEVICES !== '1') app.commandLine.appendSwitch('use-fake-device-for-media-stream');
 app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
+// Let localhost-only SFU tests negotiate 127.0.0.1 ICE candidates without
+// opening the disposable media server on the host's LAN/VPN interfaces.
+if (process.env.E2E_LOCAL_WEBRTC_LOOPBACK === '1') app.commandLine.appendSwitch('allow-loopback-in-peer-connection');
 // E2E_SWITCHES="имя=значение …" — проверить переключатели Chromium
 for (const s of (process.env.E2E_SWITCHES || '').split(' ').filter(Boolean)) app.commandLine.appendSwitch(...s.split('='));
 
@@ -68,7 +73,25 @@ async function register(name, displayName) {
   });
 }
 
-const js = (win, code) => win.webContents.executeJavaScript(code);
+const e2eTrace = (message) => {
+  if (process.env.E2E_TRACE === '1') console.log(`[e2e] ${message}`);
+};
+
+async function withE2ETimeout(promise, label, timeout = Number(process.env.E2E_STEP_TIMEOUT_MS) || 60_000) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`E2E timeout after ${timeout} ms: ${label}`)), timeout);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const js = (win, code, label = 'renderer JavaScript evaluation') => withE2ETimeout(win.webContents.executeJavaScript(code), label);
 
 async function waitFor(win, expr, what, timeout = 30000) {
   const start = Date.now();
@@ -83,6 +106,40 @@ async function waitFor(win, expr, what, timeout = 30000) {
 let screenSources = new Map();
 let screenChoice = null;
 let windowCount = 0;
+const appVersionByWebContents = new Map();
+const legacyIdentityByWebContents = new Map();
+ipcMain.on('app:version', (event) => {
+  event.returnValue = appVersionByWebContents.get(event.sender.id) || require('../package.json').version;
+});
+// v3.8 and older preloads use synchronous IPC. Keep the compatibility E2E
+// harness equivalent to main.js so tagged clients can be tested against the
+// current renderer/server without hanging during preload startup.
+ipcMain.on('device:key', (event) => {
+  event.returnValue = process.env.SOZVON_E2E_DEVICE_KEY || 'e2e-device-key';
+});
+ipcMain.on('vault:seal', (event, text) => {
+  try {
+    event.returnValue = safeStorage.isEncryptionAvailable()
+      ? safeStorage.encryptString(String(text)).toString('base64')
+      : null;
+  } catch {
+    event.returnValue = null;
+  }
+});
+ipcMain.on('vault:open', (event, sealed) => {
+  try {
+    event.returnValue = safeStorage.decryptString(Buffer.from(String(sealed), 'base64'));
+  } catch {
+    event.returnValue = null;
+  }
+});
+ipcMain.on('identity:save', (event, text) => {
+  legacyIdentityByWebContents.set(event.sender.id, String(text));
+  event.returnValue = true;
+});
+ipcMain.on('identity:load', (event) => {
+  event.returnValue = legacyIdentityByWebContents.get(event.sender.id) || null;
+});
 ipcMain.handle('screen:sources', async () => {
   const all = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 400, height: 225 }, fetchWindowIcons: true });
   // На машинах с несколькими мониторами окно выбора не выбирает экран само —
@@ -107,6 +164,12 @@ registerVault();
 registerIdentityVault();
 registerDeviceKey();
 registerClipboardImage();
+// E2E windows intentionally do not run main.js. Model an unavailable native
+// PiP window explicitly so renderer tests exercise the documented in-window
+// fallback without Electron logging a missing-handler error.
+ipcMain.handle('pip:open', () => ({ ok: false }));
+ipcMain.on('pip:frame', () => {});
+ipcMain.on('pip:close', () => {});
 ipcMain.handle('screen:choose', (_e, id) => {
   screenChoice = screenSources.get(id) || null;
   return Boolean(screenChoice);
@@ -141,6 +204,7 @@ ipcMain.handle('preview:fetch', (_e, url) => {
 // opts.serverUrl — свой адрес сервера (localStorage customServer), если сессии ещё нет
 async function openClient(name, auth, root = path.join(__dirname, '..'), opts = {}) {
   const ses = session.fromPartition(`e2e-${name}`);
+  const version = require(path.join(root, 'package.json')).version;
   applyPermissions(ses);
   ses.setDisplayMediaRequestHandler((_req, cb) => {
     const source = screenChoice;
@@ -156,32 +220,68 @@ async function openClient(name, auth, root = path.join(__dirname, '..'), opts = 
     webPreferences: {
       session: ses,
       preload: path.join(root, 'preload.js'),
-      additionalArguments: [`--sozvon-app-version=${require(path.join(root, 'package.json')).version}`],
+      additionalArguments: [`--sozvon-app-version=${version}`],
       backgroundThrottling: false,
       autoplayPolicy: 'no-user-gesture-required',
     },
   });
+  const contents = win.webContents;
+  const contentsId = contents.id;
+  appVersionByWebContents.set(contentsId, version);
+  contents.on('destroyed', () => {
+    // The WebContents native wrapper is already invalid during `destroyed`;
+    // retain its id now instead of dereferencing win.webContents in the callback.
+    appVersionByWebContents.delete(contentsId);
+    legacyIdentityByWebContents.delete(contentsId);
+  });
   // Ошибки страницы — в вывод теста, иначе падение видно только как «не дождались»
   const ownCode = root === path.join(__dirname, '..');
   win.webContents.on('console-message', (e) => {
+    if (process.env.E2E_TRACE === '1' && e.message.startsWith('[feed-stage]')) console.log(`[${name}] ${e.message}`);
     if (e.level !== 'error') return;
     const line = `[${name}] ${e.message} (${path.basename(e.sourceId || '')}:${e.lineNumber})`;
     console.error(`  ${line}`);
     if (ownCode && e.message.startsWith('Uncaught')) pageErrors.push(line);
   });
-  await win.loadFile(path.join(root, 'renderer', 'index.html'));
+  e2eTrace(`${name}: loadFile start`);
+  await withE2ETimeout(win.loadFile(path.join(root, 'renderer', 'index.html')), `${name}: loadFile`);
+  e2eTrace(`${name}: loadFile complete`);
   const storage = [];
   if (auth) storage.push(`localStorage.setItem('session', ${JSON.stringify(JSON.stringify({ base: SERVER, token: auth.token }))})`);
   if (opts.serverUrl) storage.push(`localStorage.setItem('customServer', ${JSON.stringify(JSON.stringify(opts.serverUrl))})`);
-  if (storage.length) await js(win, `${storage.join('; ')}; location.reload()`);
+  if (storage.length) {
+    e2eTrace(`${name}: session seed and reload start`);
+    await js(win, `${storage.join('; ')}; location.reload()`);
+    e2eTrace(`${name}: session seed and reload complete`);
+  }
   await sleep(500);
   if (opts.waitReady !== false) {
+    e2eTrace(`${name}: waiting for connection`);
     await waitFor(win, `document.getElementById('conn-dot').classList.contains('ok')`, `${name}: подключение`);
+    e2eTrace(`${name}: connection ready`);
   }
   // Первая публикация ключа с 3.7 требует пароль. В e2e сессия создаётся
   // напрямую, поэтому пароль передаём тем же тестовым значением, что и регистрация.
-  if (auth && !opts.skipE2EE) await js(win, `setupE2EE('test-pass-1')`).catch((err) => console.error(`[${name}] e2ee setup: ${err.message}`));
+  if (auth && !opts.skipE2EE) {
+    e2eTrace(`${name}: setupE2EE start`);
+    const setup = await js(
+      win,
+      `setupE2EE('test-pass-1').then(result => ({ result, ready: e2eeReady(), hasPassword: Boolean(state.me?.hasPassword), published: Boolean(state.me?.publicKey && e2ee.identity?.publicKey === state.me.publicKey), toast: document.getElementById('toast')?.textContent || '' }))`
+    );
+    if (!setup.ready || !setup.published) {
+      throw new Error(`${name}: E2EE setup did not publish an active identity (${JSON.stringify(setup)})`);
+    }
+    e2eTrace(`${name}: setupE2EE complete`);
+  }
   return win;
+}
+
+// Test windows stay hidden unless the caller explicitly opts into visible UI.
+function showE2EWindow(win) {
+  if (process.env.E2E_SHOW !== '1') return false;
+  win.show();
+  win.focus();
+  return true;
 }
 
 // Сколько байт пришло от каждого собеседника: { id: { audio, video } }
@@ -201,7 +301,7 @@ const received = (win) =>
   );
 
 // Видео в плитке действительно показывает кадры
-const tilePlaying = (win, key) =>
+const tilePlaying = (_win, key) =>
   `(() => { const v = document.querySelector('.tile[data-key="${key}"] video'); return Boolean(v && v.srcObject && v.videoWidth > 0 && !v.paused); })()`;
 
 async function screenshot(win, name) {
@@ -215,6 +315,21 @@ async function screenshot(win, name) {
   }
 }
 
+async function closeClient(win, timeout = 10_000) {
+  if (!win || win.isDestroyed()) return;
+  let timer;
+  const closed = new Promise((resolve, reject) => {
+    win.once('closed', resolve);
+    timer = setTimeout(() => reject(new Error('Тестовое окно не закрылось штатно')), timeout);
+  });
+  win.close();
+  try {
+    await closed;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Необработанные ошибки на страницах текущей версии: тест с ними не считается пройденным
 const pageErrors = [];
 
@@ -223,11 +338,20 @@ function runTest(run) {
     try {
       await run();
       if (pageErrors.length) throw new Error(`Ошибки на странице: ${[...new Set(pageErrors)].join('; ')}`);
+      writeE2EResult(process.env.E2E_RESULT_FILE, { status: 'passed' });
       console.log('\nВсе проверки пройдены');
-      app.exit(0);
+      requestE2EExit(app, process, 0);
     } catch (err) {
+      writeE2EResult(process.env.E2E_RESULT_FILE, { status: 'failed', error: err.message });
       console.error('✖', err.message, process.env.E2E_DEBUG ? err.stack : '');
-      app.exit(1);
+      // Stop renderer timers/IPC retries before reporting a failed scenario. Without
+      // this, a failing assertion can leave hidden test windows flooding the log.
+      for (const win of BrowserWindow.getAllWindows()) {
+        try {
+          win.destroy();
+        } catch {}
+      }
+      requestE2EExit(app, process, 1);
     }
   });
 }
@@ -235,4 +359,4 @@ function runTest(run) {
 // Отвечать «да» на все вопросы «вы уверены?» в этом окне — нажимая кнопку, как человек
 const ACCEPT_DIALOGS = `window.acceptDialogs ??= new MutationObserver(() => { if (!document.getElementById('dialog').classList.contains('hidden')) document.getElementById('dialog-ok').click(); }); window.acceptDialogs.observe(document.getElementById('dialog'), { attributes: true });`;
 
-module.exports = { ACCEPT_DIALOGS, SERVER, api, befriend, register, js, waitFor, sleep, openClient, received, tilePlaying, screenshot, runTest };
+module.exports = { ACCEPT_DIALOGS, SERVER, api, befriend, register, js, waitFor, sleep, openClient, closeClient, showE2EWindow, received, tilePlaying, screenshot, runTest };

@@ -24,7 +24,8 @@ runTest(async () => {
   for (const w of [win, winB]) await waitFor(w, `e2eeReady() && Boolean(roomById(${room.id}))`, 'ключ');
 
   // Скачивание уходит в папку теста, а не в окно выбора файла
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-image-'));
+  const downloadRoot = process.env.SOZVON_E2E_USER_DATA || os.tmpdir();
+  const folder = fs.mkdtempSync(path.join(downloadRoot, 'sozvon-image-'));
   const saved = [];
   winB.webContents.session.on('will-download', (_event, item) => {
     const file = path.join(folder, `${saved.length}-${item.getFilename()}`);

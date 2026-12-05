@@ -20,8 +20,9 @@ const { Readable } = require('node:stream');
 const blockedIPv6 = new net.BlockList();
 for (const subnet of [
   ['::', 96], ['::ffff:0:0', 96], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8],
-  ['2001::', 32], ['2001:10::', 28], ['2001:20::', 28], ['2001:db8::', 32],
+  ['2001::', 32], ['2001:2::', 48], ['2001:10::', 28], ['2001:20::', 28], ['2001:db8::', 32],
   ['2002::', 16], ['3fff::', 20], ['fec0::', 10], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['100::', 64],
+  ['100:0:0:1::', 64], ['5f00::', 16],
 ]) blockedIPv6.addSubnet(subnet[0], subnet[1], 'ipv6');
 
 // Тесты поднимают сайт на 127.0.0.1 — им разрешаем, боевому приложению нет
@@ -150,6 +151,12 @@ function parseMediaRange(value) {
   return `bytes=${start}-${end}`;
 }
 
+function cancelResponseBody(response) {
+  try {
+    response?.body?.cancel()?.catch(() => {});
+  } catch {}
+}
+
 /** Download preview media only in the main process, pinning public DNS and rechecking every redirect. */
 async function fetchPreviewAsset(value, kind, range, fetchImpl = safeFetch, hostCheck = hostIsPublic) {
   let url = previewableUrl(value);
@@ -168,13 +175,17 @@ async function fetchPreviewAsset(value, kind, range, fetchImpl = safeFetch, host
       const upstream = await fetchImpl(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
       if (upstream.status >= 300 && upstream.status < 400) {
         const location = upstream.headers.get('location');
-        upstream.body?.cancel().catch(() => {});
+        cancelResponseBody(upstream);
         if (!location || hop === MAX_REDIRECTS) return new Response(null, { status: 502 });
         url = previewableUrl(new URL(location, url).toString());
         if (!url) return new Response(null, { status: 403 });
         continue;
       }
       const type = (upstream.headers.get('content-type') || '').split(';', 1)[0].trim().toLowerCase();
+      if (upstream.status !== 200 && !(upstream.status === 206 && rangeHeader)) {
+        cancelResponseBody(upstream);
+        return new Response(null, { status: 415 });
+      }
       const imageTypes = new Set(['image/avif', 'image/gif', 'image/jpeg', 'image/png', 'image/webp']);
       const videoTypes = new Set(['video/mp4', 'video/webm', 'video/ogg', 'video/quicktime']);
       const allowedType = (kind === 'image' ? imageTypes : videoTypes).has(type);
@@ -210,13 +221,13 @@ async function fetchPreviewAsset(value, kind, range, fetchImpl = safeFetch, host
 }
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', laquo: '«', raquo: '»', mdash: '—', ndash: '–', hellip: '…' };
-const unescape = (s) =>
+const decodeEntities = (s) =>
   s
     .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
     .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
     .replace(/&([a-z]+);/gi, (m, name) => ENTITIES[name.toLowerCase()] ?? m);
 const clean = (s, max) => {
-  const text = unescape(String(s || '')).replace(/\s+/g, ' ').trim();
+  const text = decodeEntities(String(s || '')).replace(/\s+/g, ' ').trim();
   return text ? (text.length > max ? `${text.slice(0, max - 1)}…` : text) : null;
 };
 
@@ -243,7 +254,7 @@ function parsePreview(html, url) {
   if (rawImage) {
     try {
       // Некоторые сайты экранируют адрес дважды (&amp;amp;) — раскрываем до конца
-      const resolved = new URL(unescape(unescape(rawImage)), url);
+      const resolved = new URL(decodeEntities(decodeEntities(rawImage)), url);
       if (/^https?:$/.test(resolved.protocol)) image = resolved.toString();
     } catch {}
   }
@@ -252,7 +263,7 @@ function parsePreview(html, url) {
   const rawVideo = meta['og:video:secure_url'] || meta['og:video:url'] || meta['og:video'] || meta['twitter:player:stream'];
   if (rawVideo) {
     try {
-      const resolved = new URL(unescape(rawVideo), url);
+      const resolved = new URL(decodeEntities(rawVideo), url);
       if (/^https?:$/.test(resolved.protocol) && /\.(mp4|webm|ogv|m4v|mov|m3u8)(\?|#|$)/i.test(resolved.pathname)) video = resolved.toString();
     } catch {}
   }
@@ -319,7 +330,7 @@ async function youtubePreview(start, fetchImpl) {
     try {
       data = JSON.parse((await readLimitedBody(res, MAX_OEMBED_BYTES)).toString('utf8'));
     } catch {}
-  }
+  } else cancelResponseBody(res);
   if (!data?.title) return null;
   return {
     url: start.toString(),
@@ -346,12 +357,17 @@ async function fetchPreview(value, fetchImpl = fetch) {
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SozvonPreview/1.0)', Accept: 'text/html,application/xhtml+xml', 'Accept-Language': 'ru,en;q=0.8' },
       });
       const location = res.headers.get('location');
-      if (res.status >= 300 && res.status < 400 && location) {
+      if (res.status >= 300 && res.status < 400) {
+        cancelResponseBody(res);
+        if (!location || hop === MAX_REDIRECTS) return null;
         url = previewableUrl(new URL(location, url).toString());
         if (!url) return null;
         continue;
       }
-      if (res.status !== 200 || !/text\/html|application\/xhtml/i.test(res.headers.get('content-type') || '')) break;
+      if (res.status !== 200 || !/text\/html|application\/xhtml/i.test(res.headers.get('content-type') || '')) {
+        cancelResponseBody(res);
+        break;
+      }
       const parsed = parsePreview(await readHtml(res), start.toString());
       if (parsed) return parsed;
       break; // страница без заголовка (YouTube отдаёт заглушку) — пробуем oEmbed

@@ -1,17 +1,22 @@
 package main
 
 import (
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"sozvon/server/internal/auth"
+	"sozvon/server/internal/backupaccess"
 	"sozvon/server/internal/linkpreview"
+	"sozvon/server/internal/securefile"
 	"sozvon/server/internal/store"
 )
 
@@ -27,15 +32,102 @@ var mediaName = regexp.MustCompile(`^[a-f0-9]{32}\.webp$`)
 
 func (a *server) mediaDir() string { return filepath.Join(a.cfg.DataDir, "avatars") }
 
+func ensurePrivateDir(dir string) error {
+	directoryMode := backupaccess.DirectoryMode()
+	if err := os.MkdirAll(dir, directoryMode); err != nil {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("каталог пользовательских файлов должен быть обычным каталогом")
+	}
+	// #nosec G302 -- private by default; the deployment opt-in grants the
+	// separate backup group read/traverse access only.
+	return os.Chmod(dir, directoryMode)
+}
+
+func writePrivateFile(path string, body []byte) error {
+	// Random, unguessable names are created exclusively; any backup-group
+	// access is read-only and enabled only by the VPS deployment.
+	f, err := openPrivateFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, backupaccess.FileMode())
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(body); err != nil {
+		return errors.Join(err, f.Close(), removePrivateFile(path))
+	}
+	if err := f.Sync(); err != nil {
+		return errors.Join(err, f.Close(), removePrivateFile(path))
+	}
+	if err := f.Close(); err != nil {
+		return errors.Join(err, removePrivateFile(path))
+	}
+	return nil
+}
+
+func removePrivateFile(path string) error {
+	dir := filepath.Dir(path)
+	name := filepath.Base(path)
+	if name == "." || name == ".." || strings.ContainsAny(name, `/\\`) {
+		return errors.New("invalid private file path")
+	}
+	root, err := openPrivateDirectory(dir)
+	if err != nil {
+		return err
+	}
+	err = root.Remove(name)
+	closeErr := root.Close()
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	return errors.Join(err, closeErr)
+}
+
+func openPrivateDirectory(dir string) (*os.Root, error) {
+	return securefile.OpenDirectory(dir)
+}
+
+func openPrivateFile(path string, flags int, mode os.FileMode) (*os.File, error) {
+	name := filepath.Base(path)
+	if name == "." || name == ".." || strings.ContainsAny(name, `/\\`) {
+		return nil, errors.New("invalid private file path")
+	}
+	root, err := openPrivateDirectory(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	f, openErr := root.OpenFile(name, flags, mode)
+	closeErr := root.Close()
+	if openErr != nil || closeErr != nil {
+		return nil, errors.Join(openErr, closeErr)
+	}
+	return f, nil
+}
+
 func (a *server) storeMedia(data []byte) (string, error) {
-	if err := os.MkdirAll(a.mediaDir(), 0o755); err != nil {
+	if err := ensurePrivateDir(a.mediaDir()); err != nil {
 		return "", err
 	}
 	id := auth.RandomID(16)
-	if err := os.WriteFile(filepath.Join(a.mediaDir(), id+".webp"), data, 0o644); err != nil {
+	if err := writePrivateFile(filepath.Join(a.mediaDir(), id+".webp"), data); err != nil {
 		return "", err
 	}
 	return id, nil
+}
+
+func (a *server) removeMedia(id string) {
+	if id != "" && mediaName.MatchString(id+".webp") {
+		if err := removePrivateFile(filepath.Join(a.mediaDir(), id+".webp")); err != nil {
+			slog.Warn("media cleanup failed", "error", err)
+		}
+	}
+}
+
+func mediaWriteFailed(w http.ResponseWriter) {
+	fail(http.StatusInternalServerError, "Не удалось сохранить изображение").write(w)
 }
 
 // serveMedia — публичная раздача /api/avatars/<id>.webp
@@ -45,7 +137,7 @@ func (a *server) serveMedia(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	file, err := os.Open(filepath.Join(a.mediaDir(), name))
+	file, err := openRegularMediaFile(a.cfg.DataDir, "avatars", name)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -77,13 +169,18 @@ func readLimited(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, b
 func (a *server) uploadAvatar(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
 	if r.Method == http.MethodDelete {
-		if user.Avatar != "" {
-			_ = os.Remove(filepath.Join(a.mediaDir(), user.Avatar+".webp"))
+		old := user.Avatar
+		if err := a.store.SetUserAvatar(user.ID, ""); err != nil {
+			mediaWriteFailed(w)
+			return
 		}
-		_ = a.store.SetUserAvatar(user.ID, "")
+		a.removeMedia(old)
 		a.announceProfile(user.ID)
-		fresh, _ := a.store.UserByID(user.ID)
-		self, _ := a.self(fresh)
+		self, err := a.currentSelf(user.ID)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+			return
+		}
 		writeJSON(w, http.StatusOK, self)
 		return
 	}
@@ -96,26 +193,36 @@ func (a *server) uploadAvatar(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	if user.Avatar != "" {
-		_ = os.Remove(filepath.Join(a.mediaDir(), user.Avatar+".webp"))
+	if err := a.store.SetUserAvatar(user.ID, id); err != nil {
+		a.removeMedia(id)
+		mediaWriteFailed(w)
+		return
 	}
-	_ = a.store.SetUserAvatar(user.ID, id)
+	a.removeMedia(user.Avatar)
 	a.announceProfile(user.ID)
-	fresh, _ := a.store.UserByID(user.ID)
-	self, _ := a.self(fresh)
+	self, err := a.currentSelf(user.ID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
 	writeJSON(w, http.StatusOK, self)
 }
 
 func (a *server) uploadBanner(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
 	if r.Method == http.MethodDelete {
-		if user.Banner != "" {
-			_ = os.Remove(filepath.Join(a.mediaDir(), user.Banner+".webp"))
+		old := user.Banner
+		if err := a.store.SetUserBanner(user.ID, ""); err != nil {
+			mediaWriteFailed(w)
+			return
 		}
-		_ = a.store.SetUserBanner(user.ID, "")
+		a.removeMedia(old)
 		a.announceProfile(user.ID)
-		fresh, _ := a.store.UserByID(user.ID)
-		self, _ := a.self(fresh)
+		self, err := a.currentSelf(user.ID)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+			return
+		}
 		writeJSON(w, http.StatusOK, self)
 		return
 	}
@@ -128,13 +235,18 @@ func (a *server) uploadBanner(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	if user.Banner != "" {
-		_ = os.Remove(filepath.Join(a.mediaDir(), user.Banner+".webp"))
+	if err := a.store.SetUserBanner(user.ID, id); err != nil {
+		a.removeMedia(id)
+		mediaWriteFailed(w)
+		return
 	}
-	_ = a.store.SetUserBanner(user.ID, id)
+	a.removeMedia(user.Banner)
 	a.announceProfile(user.ID)
-	fresh, _ := a.store.UserByID(user.ID)
-	self, _ := a.self(fresh)
+	self, err := a.currentSelf(user.ID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
 	writeJSON(w, http.StatusOK, self)
 }
 
@@ -155,10 +267,12 @@ func (a *server) roomBackground(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodDelete {
-		if room.Background != "" {
-			_ = os.Remove(filepath.Join(a.mediaDir(), room.Background+".webp"))
+		old := room.Background
+		if err := a.store.SetRoomBackground(roomID, ""); err != nil {
+			mediaWriteFailed(w)
+			return
 		}
-		_ = a.store.SetRoomBackground(roomID, "")
+		a.removeMedia(old)
 	} else {
 		body, ok := readLimited(w, r, maxBackgroundBytes)
 		if !ok {
@@ -169,10 +283,12 @@ func (a *server) roomBackground(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 			return
 		}
-		if room.Background != "" {
-			_ = os.Remove(filepath.Join(a.mediaDir(), room.Background+".webp"))
+		if err := a.store.SetRoomBackground(roomID, id); err != nil {
+			a.removeMedia(id)
+			mediaWriteFailed(w)
+			return
 		}
-		_ = a.store.SetRoomBackground(roomID, id)
+		a.removeMedia(room.Background)
 	}
 	updated, err := a.store.RoomByID(roomID)
 	if err != nil {
@@ -214,10 +330,12 @@ func (a *server) hubIcon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodDelete {
-		if hub.Icon != "" {
-			_ = os.Remove(filepath.Join(a.mediaDir(), hub.Icon+".webp"))
+		old := hub.Icon
+		if err := a.store.SetHubIcon(hubID, ""); err != nil {
+			mediaWriteFailed(w)
+			return
 		}
-		_ = a.store.SetHubIcon(hubID, "")
+		a.removeMedia(old)
 		a.broadcastHub(hubID)
 		if updated := a.hubOr404(w, hubID); updated != nil {
 			writeJSON(w, http.StatusOK, a.hubJSON(updated))
@@ -233,10 +351,12 @@ func (a *server) hubIcon(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	if hub.Icon != "" {
-		_ = os.Remove(filepath.Join(a.mediaDir(), hub.Icon+".webp"))
+	if err := a.store.SetHubIcon(hubID, id); err != nil {
+		a.removeMedia(id)
+		mediaWriteFailed(w)
+		return
 	}
-	_ = a.store.SetHubIcon(hubID, id)
+	a.removeMedia(hub.Icon)
 	a.broadcastHub(hubID)
 	if updated := a.hubOr404(w, hubID); updated != nil {
 		writeJSON(w, http.StatusOK, a.hubJSON(updated))
@@ -251,13 +371,21 @@ func (a *server) serveHubIcon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hub, err := a.store.HubByID(hubID)
-	if err != nil || hub.Icon == "" {
+	if err != nil || !mediaName.MatchString(hub.Icon+".webp") {
 		http.NotFound(w, r)
 		return
 	}
+	file, err := openRegularMediaFile(a.cfg.DataDir, "avatars", hub.Icon+".webp")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer file.Close()
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
-	http.ServeFile(w, r, filepath.Join(a.mediaDir(), hub.Icon+".webp"))
+	w.Header().Set("Content-Type", "image/webp")
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	_, _ = io.Copy(w, file)
 }
 func (a *server) linkPreview(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)

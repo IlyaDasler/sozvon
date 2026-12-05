@@ -415,12 +415,12 @@ func (s *Store) UpdateProfile(userID int64, displayName, avatarColor, bio *strin
 		}
 	}
 	if bannerColor != nil {
-		if _, err := s.db.Exec(`UPDATE users SET banner_color = ? WHERE id = ?`, *bannerColor, userID); err != nil {
+		if _, err := s.db.Exec(`UPDATE users SET banner_color = ? WHERE id = ?`, nullIfEmpty(*bannerColor), userID); err != nil {
 			return err
 		}
 	}
 	if nameColor != nil {
-		if _, err := s.db.Exec(`UPDATE users SET name_color = ? WHERE id = ?`, *nameColor, userID); err != nil {
+		if _, err := s.db.Exec(`UPDATE users SET name_color = ? WHERE id = ?`, nullIfEmpty(*nameColor), userID); err != nil {
 			return err
 		}
 	}

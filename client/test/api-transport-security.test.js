@@ -1,10 +1,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const http = require('node:http');
+const { once } = require('node:events');
+const serverUrlPolicy = require('../renderer/server-url.js');
+const nativeFetch = globalThis.fetch;
 
 test('API refuses remote HTTP before sending credentials', async () => {
-  globalThis.window = { desktop: { version: 'test' } };
+  globalThis.window = { desktop: { version: 'test' }, SozvonServerUrl: serverUrlPolicy };
   let fetchCalls = 0;
-  globalThis.fetch = async () => { fetchCalls++; throw new Error('fetch should not run'); };
+  globalThis.fetch = async () => {
+    fetchCalls++;
+    throw new Error('fetch should not run');
+  };
   const { Api } = await import('../renderer/api.mjs');
   Api.base = 'http://attacker.example:3000';
   Api.token = 'sensitive-session-token';
@@ -14,18 +21,99 @@ test('API refuses remote HTTP before sending credentials', async () => {
   Api.base = 'http://localhost:3000';
   await assert.rejects(Api.post('/me'), (error) => error.network === true);
   assert.equal(fetchCalls, 1);
-
 });
 
 test('API refuses to downgrade a desktop request when the device key cannot be read', async () => {
   let fetchCalls = 0;
   globalThis.window = {
-    desktop: { version: 'test', device: { key: async () => { throw new Error('secure storage unavailable'); } } },
-    SozvonServerUrl: { normalizeServerUrl: (value) => value },
+    desktop: {
+      version: 'test',
+      device: {
+        key: async () => {
+          throw new Error('secure storage unavailable');
+        }
+      }
+    },
+    SozvonServerUrl: { normalizeServerUrl: (value) => value }
   };
-  globalThis.fetch = async () => { fetchCalls++; throw new Error('fetch should not run'); };
+  globalThis.fetch = async () => {
+    fetchCalls++;
+    throw new Error('fetch should not run');
+  };
   const { Api } = await import('../renderer/api.mjs');
   Api.base = 'https://server.example';
   await assert.rejects(Api.get('/me'), /secure storage unavailable/);
   assert.equal(fetchCalls, 0);
+});
+
+test('API and upload requests reject redirects before credentials can leave the selected server', async () => {
+  const calls = [];
+  globalThis.window = {
+    desktop: { version: 'test', device: { key: async () => 'device-secret' } },
+    SozvonServerUrl: serverUrlPolicy
+  };
+  globalThis.fetch = async (_url, options) => {
+    calls.push(options);
+    return { ok: true, json: async () => ({}) };
+  };
+  const { Api } = await import('../renderer/api.mjs');
+  Api.base = 'https://server.example';
+  Api.token = 'session-secret';
+
+  await Api.get('/me');
+  await Api.upload('POST', '/avatar', new Blob(['image'], { type: 'image/png' }));
+
+  assert.equal(calls.length, 2);
+  assert.deepEqual(
+    calls.map(({ redirect }) => redirect),
+    ['error', 'error']
+  );
+  assert.equal(calls[0].headers.Authorization, 'Bearer session-secret');
+  assert.equal(calls[0].headers['X-Device-Key'], 'device-secret');
+  assert.equal(calls[1].headers.Authorization, 'Bearer session-secret');
+  assert.equal(calls[1].headers['X-Device-Key'], 'device-secret');
+});
+
+test('real API redirects do not forward session or device credentials to another origin', async () => {
+  const seenAtSource = [];
+  let attackerHits = 0;
+  const attacker = http.createServer((_req, res) => {
+    attackerHits++;
+    res.end('{}');
+  });
+  const source = http.createServer((req, res) => {
+    seenAtSource.push({ authorization: req.headers.authorization, deviceKey: req.headers['x-device-key'] });
+    res.writeHead(req.method === 'POST' ? 307 : 302, { Location: `http://127.0.0.1:${attacker.address().port}/steal` });
+    res.end();
+  });
+  attacker.listen(0, '127.0.0.1');
+  await once(attacker, 'listening');
+  source.listen(0, '127.0.0.1');
+  await once(source, 'listening');
+
+  try {
+    globalThis.window = {
+      desktop: { version: 'test', device: { key: async () => 'device-secret' } },
+      SozvonServerUrl: serverUrlPolicy
+    };
+    globalThis.fetch = nativeFetch;
+    const { Api } = await import('../renderer/api.mjs');
+    Api.base = `http://127.0.0.1:${source.address().port}`;
+    Api.token = 'session-secret';
+
+    await assert.rejects(Api.request('GET', '/me', undefined, false), (error) => error.network === true);
+    await assert.rejects(Api.upload('POST', '/file', new Blob(['payload'])), (error) => error.network === true);
+
+    assert.equal(seenAtSource.length, 2);
+    assert.deepEqual(seenAtSource, [
+      { authorization: 'Bearer session-secret', deviceKey: 'device-secret' },
+      { authorization: 'Bearer session-secret', deviceKey: 'device-secret' }
+    ]);
+    assert.equal(attackerHits, 0);
+  } finally {
+    await Promise.all([
+      new Promise((resolve) => source.close(resolve)),
+      new Promise((resolve) => attacker.close(resolve))
+    ]);
+  }
 });

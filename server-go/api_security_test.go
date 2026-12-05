@@ -12,8 +12,198 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"sozvon/server/internal/realtime"
 	"sozvon/server/internal/store"
 )
+
+func TestPatchMeRejectsUntrustedCSSColorsAndAllowsClearing(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	user, err := st.CreateUser("profile-color-owner", "", "Owner", "#336699")
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialBanner, initialName := "#445566", "#778899"
+	if err := st.UpdateProfile(user.ID, nil, nil, nil, &initialBanner, &initialName); err != nil {
+		t.Fatal(err)
+	}
+	app := &server{store: st, hub: realtime.NewHub()}
+
+	for _, body := range []string{
+		`{"avatarColor":"url(https://attacker.example/pixel)"}`,
+		`{"bannerColor":"url(https://attacker.example/pixel)"}`,
+		`{"nameColor":"#112233; background-image:url(https://attacker.example/pixel)"}`,
+	} {
+		request := httptest.NewRequest(http.MethodPatch, "/api/me", strings.NewReader(body))
+		request = request.WithContext(context.WithValue(request.Context(), userKey, user))
+		response := httptest.NewRecorder()
+		app.patchMe(response, request)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("patch %s status=%d body=%s, want 400", body, response.Code, response.Body.String())
+		}
+	}
+
+	current, err := st.UserByID(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.AvatarColor != "#336699" || current.BannerColor != initialBanner || current.NameColor != initialName {
+		t.Fatalf("rejected colors changed profile: avatar=%q banner=%q name=%q", current.AvatarColor, current.BannerColor, current.NameColor)
+	}
+
+	request := httptest.NewRequest(http.MethodPatch, "/api/me", strings.NewReader(`{"bannerColor":"","nameColor":""}`))
+	request = request.WithContext(context.WithValue(request.Context(), userKey, user))
+	response := httptest.NewRecorder()
+	app.patchMe(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("clear colors status=%d body=%s, want 200", response.Code, response.Body.String())
+	}
+	current, err = st.UserByID(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.BannerColor != "" || current.NameColor != "" {
+		t.Fatalf("empty color did not clear optional colors: banner=%q name=%q", current.BannerColor, current.NameColor)
+	}
+
+	storedUnsafeColor := "url(https://attacker.example/pixel)"
+	if err := st.UpdateProfile(user.ID, nil, &storedUnsafeColor, nil, &storedUnsafeColor, &storedUnsafeColor); err != nil {
+		t.Fatal(err)
+	}
+	current, err = st.UserByID(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := app.publicUser(current)
+	if public["avatarColor"] != "#555555" || public["bannerColor"] != nil || public["nameColor"] != nil {
+		t.Fatalf("unsafe legacy profile colors leaked to clients: %#v", public)
+	}
+	self, err := app.self(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if self.AvatarColor != "#555555" || self.BannerColor != nil || self.NameColor != nil {
+		t.Fatalf("unsafe legacy self colors leaked to client: avatar=%q banner=%v name=%v", self.AvatarColor, self.BannerColor, self.NameColor)
+	}
+}
+
+func TestRoleColorEndpointsRejectCSSURLsBeforeMutation(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := st.CreateUser("role-color-owner", "", "Owner", "#336699")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := st.CreateHub(owner.ID, "Role colors", "#336699")
+	if err != nil {
+		t.Fatal(err)
+	}
+	room, err := st.CreateRoom(hub.ID, owner.ID, "Role color room", "text", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &server{store: st, hub: realtime.NewHub(), voice: newVoiceManager()}
+
+	call := func(handler http.HandlerFunc, method, path, body string, routeValues map[string]string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		route := chi.NewRouteContext()
+		for key, value := range routeValues {
+			route.URLParams.Add(key, value)
+		}
+		ctx := context.WithValue(request.Context(), chi.RouteCtxKey, route)
+		ctx = context.WithValue(ctx, userKey, owner)
+		response := httptest.NewRecorder()
+		handler(response, request.WithContext(ctx))
+		return response
+	}
+	badColor := `"url(https://attacker.example/pixel)"`
+
+	response := call(app.hubRole, http.MethodPost, "/api/hubs/1/roles", `{"name":"Injected","color":`+badColor+`}`, map[string]string{"id": itoa(hub.ID)})
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("hub role create status=%d body=%s, want 400", response.Code, response.Body.String())
+	}
+	hubAfter, err := st.HubByID(hub.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hubAfter.Roles) != 1 {
+		t.Fatalf("rejected hub role color created %d roles, want only the default role", len(hubAfter.Roles))
+	}
+
+	roleID := itoa(hubAfter.Roles[0].ID)
+	response = call(app.hubRole, http.MethodPatch, "/api/hubs/1/roles/1", `{"color":`+badColor+`}`, map[string]string{"id": itoa(hub.ID), "roleId": roleID})
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("hub role update status=%d body=%s, want 400", response.Code, response.Body.String())
+	}
+
+	response = call(app.roomRoles, http.MethodPost, "/api/rooms/1/roles", `{"name":"Injected","color":`+badColor+`}`, map[string]string{"id": itoa(room.ID)})
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("room role create status=%d body=%s, want 400", response.Code, response.Body.String())
+	}
+	roomAfter, err := st.RoomByID(room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(roomAfter.Roles) != 1 {
+		t.Fatalf("rejected room role color created %d roles, want only the default role", len(roomAfter.Roles))
+	}
+	response = call(app.roomRoles, http.MethodPatch, "/api/rooms/1/roles/1", `{"color":`+badColor+`}`, map[string]string{"id": itoa(room.ID), "roleId": itoa(roomAfter.Roles[0].ID)})
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("room role update status=%d body=%s, want 400", response.Code, response.Body.String())
+	}
+	if _, err := st.CreateHubRole(hub.ID, "Legacy unsafe role", "url(https://attacker.example/pixel)", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetHubIconColor(hub.ID, "url(https://attacker.example/pixel)"); err != nil {
+		t.Fatal(err)
+	}
+	hubAfter, err = st.HubByID(hub.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicHub := app.hubJSON(hubAfter)
+	if publicHub["iconColor"] != "#0090ff" {
+		t.Fatalf("unsafe legacy hub color leaked to clients: %#v", publicHub["iconColor"])
+	}
+	roles, ok := publicHub["roles"].([]map[string]any)
+	if !ok {
+		t.Fatalf("hub roles have unexpected type %T", publicHub["roles"])
+	}
+	for _, role := range roles {
+		if role["name"] == "Legacy unsafe role" && role["color"] != "#8a93a6" {
+			t.Fatalf("unsafe legacy role color leaked to clients: %#v", role)
+		}
+	}
+	if _, err := st.CreateRoomRole(room.ID, "Legacy unsafe room role", "url(https://attacker.example/pixel)", 0); err != nil {
+		t.Fatal(err)
+	}
+	roomAfter, err = st.RoomByID(room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicRoom := app.roomJSON(roomAfter)
+	roomRoles, ok := publicRoom["roles"].([]map[string]any)
+	if !ok {
+		t.Fatalf("room roles have unexpected type %T", publicRoom["roles"])
+	}
+	for _, role := range roomRoles {
+		if role["name"] == "Legacy unsafe room role" && role["color"] != "#8a93a6" {
+			t.Fatalf("unsafe legacy room role color leaked to clients: %#v", role)
+		}
+	}
+}
 
 func TestDecodeRejectsOversizedJSON(t *testing.T) {
 	var payload map[string]string

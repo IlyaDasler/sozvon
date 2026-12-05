@@ -90,11 +90,14 @@ func (m *Mailer) Send(purpose, email string) error {
 
 	if m.opts.TestFile != "" {
 		line, _ := json.Marshal(map[string]any{"to": email, "purpose": purpose, "code": code})
-		file, err := os.OpenFile(m.opts.TestFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		file, err := os.OpenFile(m.opts.TestFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 		if err != nil {
 			return err
 		}
 		defer file.Close()
+		if err := file.Chmod(0o600); err != nil {
+			return err
+		}
 		if _, err := file.Write(append(line, '\n')); err != nil {
 			return err
 		}

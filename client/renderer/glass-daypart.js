@@ -79,7 +79,16 @@
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 3500);
-      const base = (typeof Api !== 'undefined' && Api.base) || `${location.protocol}//${location.host}`;
+      // This script runs before app.js initializes Api.base. In Electron the
+      // document is loaded from file://, so falling back to location produces
+      // the bogus file:///api/time request seen in the console. Web builds can
+      // safely use their own HTTP(S) origin while Api is still booting.
+      const apiBase = typeof Api !== 'undefined' ? Api.base : '';
+      const base = apiBase || (location.protocol === 'https:' || location.protocol === 'http:' ? location.origin : '');
+      if (!base) {
+        paint();
+        return;
+      }
       const res = await fetch(`${base}/api/time`, {
         signal: controller.signal,
         headers: { 'X-Client-Version': (typeof window.desktop?.version === 'string' && window.desktop.version) || '3.3.1' },

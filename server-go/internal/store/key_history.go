@@ -110,14 +110,12 @@ func (s *Store) SetPublicKeyWithHistory(userID int64, expectedKey, publicKey, ip
 		for rows.Next() {
 			var id string
 			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return "", false, nil, err
+				return "", false, nil, errors.Join(err, rows.Close())
 			}
 			revoked = append(revoked, id)
 		}
 		if err := rows.Err(); err != nil {
-			rows.Close()
-			return "", false, nil, err
+			return "", false, nil, errors.Join(err, rows.Close())
 		}
 		if err := rows.Close(); err != nil {
 			return "", false, nil, err

@@ -220,11 +220,15 @@ function renderRail() {
   list.replaceChildren();
   if (indicator) list.append(indicator);
   for (const invite of state.hubInvites) list.append(inviteItem(invite));
-  if (!state.hubsLoaded) return;
+  if (!state.hubsLoaded) {
+    window.sozvonGlassTabs?.refresh('rail');
+    return;
+  }
   const layout = currentLayout();
   // Битые или устаревшие сохранённые данные чиним сразу
   if (JSON.stringify(layout) !== JSON.stringify(store.get(layoutKey(), null))) store.set(layoutKey(), layout);
   for (const item of layout.items) list.append(typeof item === 'number' ? hubItem(hubById(item)) : folderItem(item));
+  window.sozvonGlassTabs?.refresh('rail');
 }
 
 /** Значок идущего личного звонка: аватарка собеседника (или «+N» для группы) и зелёная пульсация */

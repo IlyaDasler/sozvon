@@ -3,6 +3,8 @@
 const http = require('node:http');
 const { BrowserWindow, shell } = require('electron');
 const { openExternalSafely } = require('./external-open');
+const { isExpectedOAuthCallback } = require('./oauth-callback-policy');
+const { isAllowedOAuthNavigation, isInAppOAuthUrl } = require('./oauth-navigation-policy');
 
 const LOOPBACK = ['localhost', '127.0.0.1'];
 const TIMEOUT_MS = 5 * 60_000;
@@ -21,16 +23,23 @@ const page = (ok) => `<!doctype html>
 async function listenForOAuth(authUrl) {
   const auth = new URL(authUrl);
   const redirect = new URL(auth.searchParams.get('redirect_uri') || 'invalid:');
+  const expectedState = auth.searchParams.get('state') || '';
   if (auth.protocol !== 'https:' && !LOOPBACK.includes(auth.hostname))
     throw new Error('Небезопасная ссылка входа');
   if (redirect.protocol !== 'http:' || !LOOPBACK.includes(redirect.hostname) || !redirect.port)
     throw new Error('Неверный адрес возврата');
+  if (!expectedState) throw new Error('В ссылке входа отсутствует проверка state');
 
   let resolve, reject;
-  const result = new Promise((res, rej) => ((resolve = res), (reject = rej)));
+  const result = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
 
   const servers = [];
-  const close = () => servers.forEach((s) => s.close());
+  const close = () => {
+    for (const server of servers) server.close();
+  };
   const timer = setTimeout(() => reject(new Error('Время на вход истекло')), TIMEOUT_MS);
   result.finally(() => {
     clearTimeout(timer);
@@ -38,11 +47,11 @@ async function listenForOAuth(authUrl) {
   }).catch(() => {});
 
   const onRequest = (req, res) => {
-    const url = new URL(req.url, redirect.origin);
-    if (url.pathname !== redirect.pathname) {
-      res.writeHead(404).end();
+    if (!isExpectedOAuthCallback(req, redirect, expectedState)) {
+      res.writeHead(400).end();
       return;
     }
+    const url = new URL(req.url, redirect.origin);
     const params = Object.fromEntries(url.searchParams);
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', Connection: 'close' }).end(page(!params.error));
     resolve(params);
@@ -68,15 +77,14 @@ async function listenForOAuth(authUrl) {
   return { result, close: () => reject(new Error('Вход отменён')) };
 }
 
-// Яндекс открываем в окне приложения — после входа оно закрывается само
-const IN_APP_OAUTH_HOSTS = ['oauth.yandex.ru', 'oauth.yandex.com'];
-
-const opensInApp = (authUrl) => IN_APP_OAUTH_HOSTS.includes(new URL(authUrl).hostname);
+// Яндекс открываем в окне приложения — после входа оно закрывается само.
+const opensInApp = isInAppOAuthUrl;
 
 /** Окно входа внутри приложения: закрывается само, как только сервис вернул ответ */
-function openOAuthWindow(authUrl, pending, parent) {
+function openOAuthWindow(authUrl, pending, parent, { show = true } = {}) {
   const auth = new BrowserWindow({
     parent,
+    show,
     width: 520,
     height: 720,
     title: 'Вход через Яндекс',
@@ -91,6 +99,14 @@ function openOAuthWindow(authUrl, pending, parent) {
       onError: (error) => console.warn('Не удалось открыть внешнюю ссылку OAuth:', error?.message || error),
     });
     return { action: 'deny' };
+  });
+  auth.webContents.on('will-navigate', (event, url) => {
+    if (isAllowedOAuthNavigation(url, authUrl)) return;
+    event.preventDefault();
+    openExternalSafely(shell, url, {
+      allowMailto: false,
+      onError: (error) => console.warn('Не удалось открыть внешнюю ссылку OAuth:', error?.message || error),
+    });
   });
   auth.on('page-title-updated', (e) => e.preventDefault());
   // Закрыли окно, не войдя, — вход отменён (после успешного входа это ничего не меняет)

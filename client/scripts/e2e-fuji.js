@@ -1,6 +1,6 @@
 // Фуджи: отдельная японская тема на стеклянном движке, динамический пейзаж
 // по времени суток и активный указатель в рейле каналов.
-const { api, register, js, sleep, openClient, runTest } = require('./e2e-lib');
+const { api, register, js, waitFor, sleep, openClient, showE2EWindow, runTest } = require('./e2e-lib');
 
 runTest(async () => {
   const a = await register('fj' + Date.now().toString(36).slice(-4), 'Аня');
@@ -10,8 +10,7 @@ runTest(async () => {
   const w = await openClient('fj', a);
   await sleep(1000);
   w.setSize(1084, 655);
-  w.show();
-  w.focus();
+  showE2EWindow(w);
   w.webContents.setBackgroundThrottling(false);
   await js(w, `setTheme('fuji'); openHub(${hub.id}); true`);
   await sleep(900);
@@ -35,14 +34,19 @@ runTest(async () => {
   // а не остаётся отдельной плашкой только в списке каналов.
   await js(w, `selectContact(null); true`);
   await sleep(350);
-  const homeMarker = await js(w, `(() => { const h=document.querySelector('#rail-home-item.active'); const i=document.querySelector('#rail > .glass-tab-indicator'); return JSON.stringify({home:Boolean(h), hidden:i?.hidden !== false, y:i?.getBoundingClientRect().y || 0}); })()`);
+  await waitFor(w, `Boolean(document.querySelector('#rail-home-item.active')) && !document.querySelector('#rail-list .rail-item.active')`, 'активный раздел «Друзья» в рейле');
+  await sleep(80);
+  const homeMarker = await js(w, `(() => { const h=document.querySelector('#rail-home-item.active'); const i=document.querySelector('#rail > .glass-tab-indicator'); const a=document.querySelector('#rail .rail-item.active .rail-tile'); const r=document.querySelector('#rail').getBoundingClientRect(); return JSON.stringify({home:Boolean(h), hidden:i?.hidden !== false, y:i?.getBoundingClientRect().y || 0, transform:i?.style.transform, active:a?.className, activeY:a?.getBoundingClientRect().y, activeHub:a?.closest('[data-hub]')?.dataset.hub, view:state.view, rootTop:r.top, rootScroll:document.querySelector('#rail').scrollTop, activeRelative:a?.getBoundingClientRect().top-r.top, debug:document.querySelector('#rail').dataset.glassTabsDebug, hubsLoaded:state.hubsLoaded, hubItems:[...document.querySelectorAll('#rail [data-hub]')].map(e=>e.dataset.hub), theme:document.documentElement.dataset.theme, themeId:document.documentElement.dataset.themeId}); })()`);
   const hm = JSON.parse(homeMarker);
   if (!hm.home || hm.hidden) throw new Error(`верхний раздел не подсвечен: ${homeMarker}`);
+  if (Math.abs(hm.y - (hm.activeY - 7)) > 2) throw new Error(`указатель не совпал с «Друзьями»: ${homeMarker}`);
   await js(w, `openHub(${hub.id}); true`);
-  await sleep(350);
-  const hubMarker = await js(w, `(() => { const i=document.querySelector('#rail > .glass-tab-indicator'); return JSON.stringify({hidden:i?.hidden !== false, y:i?.getBoundingClientRect().y || 0}); })()`);
+  await waitFor(w, `Boolean(document.querySelector('#rail [data-hub="${hub.id}"].active')) && !document.querySelector('#rail-home-item.active')`, 'активный канал в рейле');
+  await sleep(80);
+  const hubMarker = await js(w, `(() => { const i=document.querySelector('#rail > .glass-tab-indicator'); const a=document.querySelector('#rail .rail-item.active .rail-tile'); const root=document.querySelector('#rail'); const r=root.getBoundingClientRect(); const ir=i?.getBoundingClientRect(); return JSON.stringify({hidden:i?.hidden !== false, y:ir?.y || 0, transform:i?.style.transform, cssTop:i&&getComputedStyle(i).top, offsetParent:i?.offsetParent?.id, offsetTop:i?.offsetTop, active:a?.className, activeY:a?.getBoundingClientRect().y, activeHub:a?.closest('[data-hub]')?.dataset.hub, view:state.view, refresh:root.dataset.glassTabsRefresh, rootTop:r.top, rootScroll:root.scrollTop, activeRelative:a?.getBoundingClientRect().top-r.top, debug:root.dataset.glassTabsDebug, theme:document.documentElement.dataset.theme, themeId:document.documentElement.dataset.themeId}); })()`);
   const hm2 = JSON.parse(hubMarker);
   if (hm2.hidden || hm2.y <= hm.y) throw new Error(`указатель не переехал с верхнего раздела: ${homeMarker} -> ${hubMarker}`);
+  if (Math.abs(hm2.y - (hm2.activeY - 7)) > 2) throw new Error(`указатель не совпал с каналом: ${hubMarker}`);
 
   // Указатель рейла виден и в Фуджи, и в «Глубине»; раскрытая папка тоже
   // остаётся выделенным разделом, а не теряет подсветку.

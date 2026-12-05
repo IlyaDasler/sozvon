@@ -118,7 +118,12 @@ func (a *server) roomMessages(w http.ResponseWriter, r *http.Request) {
 			limit = int(parsed)
 		}
 	}
-	list, err := a.store.RoomMessages(roomID, limit, before)
+	var list []*store.Message
+	if r.URL.Query().Get("includeThreads") == "1" {
+		list, err = a.store.RoomMessagesForHistory(roomID, limit, before)
+	} else {
+		list, err = a.store.RoomMessages(roomID, limit, before)
+	}
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
@@ -133,7 +138,10 @@ func (a *server) roomMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		body = append(body, item)
 	}
-	a.enrichRoomMessages(roomID, body, list, user.ID)
+	if err := a.enrichRoomMessages(roomID, body, list, user.ID); err != nil {
+		fail(http.StatusInternalServerError, "Не удалось загрузить реакции и закрепления").write(w)
+		return
+	}
 	writeJSON(w, http.StatusOK, body)
 }
 
@@ -285,6 +293,14 @@ func (a *server) sendRoomMessage(w http.ResponseWriter, r *http.Request) {
 	if hasEnc {
 		envelope = string(request.Enc)
 	}
+	attachmentIDs := make([]string, 0, len(request.Attachments))
+	for _, attachment := range request.Attachments {
+		attachmentIDs = append(attachmentIDs, attachment.ID)
+	}
+	if err := a.store.MarkUploadsUsed(attachmentIDs); err != nil {
+		fail(http.StatusBadRequest, "Неверное вложение").write(w)
+		return
+	}
 	message, err := a.store.CreateRoomMessageWithData(roomID, user.ID, text, request.MentionAll, threadRoot, request.ReplyTo, attachmentsJSON, previewJSON, envelope)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Не удалось сохранить сообщение целиком").write(w)
@@ -309,6 +325,7 @@ func (a *server) sendRoomMessage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.broadcastRoomMessage(roomID, message, request.MentionAll, threadRoot, mentions)
+	a.pushRoomMessage(roomID, user.ID, message.ID, threadRoot, text, hasEnc)
 	body := withMeta(a.messageJSON(message), message)
 	if len(mentions) > 0 {
 		body["mentions"] = mentions
@@ -367,7 +384,10 @@ func (a *server) roomMessageAccountCopy(w http.ResponseWriter, r *http.Request) 
 	if a.hub != nil {
 		if message, err := a.store.RoomMessageByID(messageID); err == nil && message.RoomID == roomID {
 			body := withMeta(a.messageJSON(message), message)
-			a.enrichRoomMessages(roomID, []map[string]any{body}, []*store.Message{message}, user.ID)
+			// This is a partial envelope refresh. Omit reaction and pin fields so a
+			// transient enrichment failure cannot clear already-rendered chat state.
+			delete(body, "reactions")
+			delete(body, "pinned")
 			a.hub.Send(user.ID, map[string]any{"type": "room:message:edited", "message": body})
 		}
 	}
@@ -410,7 +430,10 @@ func (a *server) threadMessages(w http.ResponseWriter, r *http.Request) {
 		// В треде Node отдаёт «плоскую» форму без replies/rootFrom
 		body = append(body, a.messageJSON(message))
 	}
-	a.enrichRoomMessages(roomID, body, list, user.ID)
+	if err := a.enrichRoomMessages(roomID, body, list, user.ID); err != nil {
+		fail(http.StatusInternalServerError, "Не удалось загрузить реакции и закрепления").write(w)
+		return
+	}
 	writeJSON(w, http.StatusOK, body)
 }
 
@@ -421,7 +444,11 @@ func (a *server) unread(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	dm, _ := a.store.UnreadDM(user.ID)
+	dm, err := a.store.UnreadDM(user.ID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
 	if dm == nil {
 		dm = []map[string]any{}
 	}
@@ -435,12 +462,32 @@ func (a *server) markRoomRead(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверная комната").write(w)
 		return
 	}
+	member, err := a.store.IsRoomMember(roomID, user.ID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось проверить доступ к комнате").write(w)
+		return
+	}
+	if !member {
+		fail(http.StatusNotFound, "Комната не найдена").write(w)
+		return
+	}
 	var request struct {
 		LastID int64 `json:"lastId"`
 	}
 	if err := decode(r, &request); err != nil {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
+	}
+	if request.LastID < 0 {
+		fail(http.StatusBadRequest, "Неверная отметка прочтения").write(w)
+		return
+	}
+	if request.LastID > 0 {
+		messageRoomID, _, err := a.store.MessageRoom(request.LastID)
+		if err != nil || messageRoomID != roomID {
+			fail(http.StatusBadRequest, "Отметка прочтения должна указывать на сообщение этой комнаты").write(w)
+			return
+		}
 	}
 	if err := a.store.MarkRoomRead(user.ID, roomID, request.LastID); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)

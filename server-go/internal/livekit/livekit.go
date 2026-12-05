@@ -43,6 +43,14 @@ type grant struct {
 	Token string `json:"token"`
 }
 
+func controlClient() *http.Client {
+	return &http.Client{
+		Timeout: 5 * time.Second,
+		// LiveKit admin bearer tokens must stay on the configured API origin.
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 func b64(value []byte) string { return base64.RawURLEncoding.EncodeToString(value) }
 
 func sign(secret string, claims map[string]any) string {
@@ -142,7 +150,7 @@ func (o Options) twirp(method string, body map[string]any) error {
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+o.adminToken(room, 60))
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := controlClient()
 	response, err := client.Do(request)
 	if err != nil {
 		return err
@@ -175,7 +183,7 @@ func (o Options) ListRooms() (int, error) {
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+o.adminToken("", 60))
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := controlClient()
 	response, err := client.Do(request)
 	if err != nil {
 		return 0, err

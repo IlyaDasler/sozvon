@@ -1,7 +1,7 @@
 // Обзор всего приложения глазами людей: каждая история идёт через интерфейс и не останавливает остальные.
 // В конце — список всего, что не работает. Запуск (сервер должен работать): npx electron scripts/e2e-stories.js
 // E2E_ONLY=слово — только истории с этим словом в названии
-const { ACCEPT_DIALOGS, SERVER, api, befriend, register, js, waitFor, sleep, openClient, tilePlaying, runTest } = require('./e2e-lib');
+const { ACCEPT_DIALOGS, SERVER, api, befriend, register, js, waitFor, sleep, openClient, closeClient, tilePlaying, runTest } = require('./e2e-lib');
 
 const crypto = require('node:crypto');
 const { clipboard } = require('electron');
@@ -499,6 +499,7 @@ runTest(async () => {
     await waitFor(winA, `hubById(${r.id}).roles.some((x) => x.name === 'Молчун')`, 'роль сохранена');
     await js(winA, `(() => { const s = document.getElementById('rm-role-assign'); s.value = [...s.options].find((o) => o.textContent.includes('Боря')).value; s.dispatchEvent(new Event('change')); return true; })()`);
     await waitFor(winA, `hubById(${r.id}).members.find((m) => m.id === ${b.user.id}).roleId === hubById(${r.id}).roles.find((x) => x.name === 'Молчун').id && document.getElementById('rm-role-editor').textContent.includes('Боря')`, 'роль видна в канале');
+    await js(winB, `selectRoom(${r.text}); true`);
     await waitFor(winB, `document.getElementById('room-message-input').disabled`, 'поле закрыто в этой комнате');
     await js(winB, `selectRoom(${second.id}); true`);
     await waitFor(winB, `document.getElementById('room-message-input').disabled`, 'поле закрыто во второй комнате');
@@ -715,7 +716,7 @@ runTest(async () => {
     if (!(await js(second, `${hidden('e2ee-setup')}`))) throw new Error('показано окно ручного переноса ключа');
     await js(second, `selectContact(${a.user.id}).then(() => true)`);
     await waitFor(second, `document.getElementById('messages').textContent.includes('перешли это')`, 'старая переписка читается', 5000);
-    second.destroy();
+    await closeClient(second);
   });
 
   // ---------- Всё остальное ----------
@@ -845,7 +846,7 @@ runTest(async () => {
     await js(w, fill('auth-code', lastCode()));
     await js(w, `document.getElementById('auth-form').requestSubmit(); true`);
     await waitFor(w, 'Boolean(state.me)', 'вход с новым паролем', 8000);
-    w.destroy();
+    await closeClient(w);
   });
 
   await story('привязка почты в настройках', async () => {

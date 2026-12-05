@@ -13,7 +13,7 @@ const https = require('node:https');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
-const { fetchSignedManifest } = require('./update-signature');
+const { fetchSignedManifest, isSafeReleaseVersion, signedManifestUpdateInfo } = require('./update-signature');
 
 // НЕРУШИМЫЙ ИНВАРИАНТ (с 3.3.5): автообновление macOS обязано работать.
 // Нельзя выпускать релиз, если падает тест mac-update или ломается установка.
@@ -37,20 +37,23 @@ function hashFileSha512Base64(filePath) {
   });
 }
 
-const REPO = 'IlyaDasler/sozvon';
-const RELEASES_API = `https://api.github.com/repos/${REPO}/releases/latest`;
-const DOWNLOAD_PREFIX = `https://github.com/${REPO}/releases/download/`;
 // Прод-клиент обновляется с нашего сервера, без GitHub: Caddy отдаёт
 // /updates/mac/latest-mac.yml и архивы как обычные файлы.
 const PRODUCTION_BASE = 'https://135-106-226-12.sslip.io';
+function isLocalTestFeed(base, testMode = process.env.SOZVON_UPDATE_TEST) {
+  const clean = String(base || '').replace(/\/+$/, '');
+  return testMode === '1' && /^http:\/\/127\.0\.0\.1:\d+$/.test(clean);
+}
+
 function feedBase(base) {
   const clean = String(base || '').replace(/\/+$/, '');
-  if (clean === PRODUCTION_BASE) return clean + '/updates/mac';
   // Только для e2e на macOS: локальный фид, никакого влияния на прод.
-  if (process.env.SOZVON_UPDATE_TEST === '1' && /^http:\/\/127\.0\.0\.1:\d+$/.test(clean)) {
+  if (isLocalTestFeed(clean)) {
     return clean + '/updates/mac';
   }
-  return null;
+  // Обновления клиента всегда берём из подписанного официального фида,
+  // независимо от того, к какому серверу чатов подключён пользователь.
+  return `${PRODUCTION_BASE}/updates/mac`;
 }
 
 /** Обновление качаем только по HTTPS; http разрешён лишь для локального e2e. */
@@ -88,21 +91,21 @@ function bundlePath(exe = process.execPath) {
 
 /** Имя ассета под нашу архитектуру: arm64 или x64 */
 function assetName(version, arch = process.arch) {
+  if (!isSafeReleaseVersion(version)) throw new Error('Некорректная версия архива обновления');
   return `Sozvon-${version}-${arch === 'arm64' ? 'arm64' : 'x64'}.zip`;
 }
 
-/** Разбор ответа GitHub: версия, ссылка и размер нужного архива */
-function pickAsset(release, arch = process.arch) {
-  const version = String(release?.tag_name || '').replace(/^v/, '');
-  if (!version) return null;
-  const want = assetName(version, arch);
-  const asset = (release.assets || []).find((a) => a.name === want);
-  if (!asset?.browser_download_url?.startsWith(DOWNLOAD_PREFIX)) return null;
-  return { version, url: asset.browser_download_url, size: asset.size, name: asset.name };
-}
-
 /** Разбор latest-mac.yml: размер и sha512 нужного архива (в base64, как у electron-builder) */
-function manifestEntry(text, name) {
+function manifestEntry(text, name, expectedVersion = '') {
+  if (expectedVersion) {
+    const signed = signedManifestUpdateInfo(text);
+    if (!isSafeReleaseVersion(signed.version) || signed.version !== expectedVersion) {
+      throw new Error('Версия в подписанном списке обновлений изменилась');
+    }
+    const signedFile = signed.files.find((file) => file.url === name);
+    if (!signedFile) return null;
+    return { size: signedFile.size, sha512: signedFile.sha512 };
+  }
   const lines = String(text).split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     if (!/^\s*-\s*url:\s*/.test(lines[i])) continue;
@@ -118,30 +121,6 @@ function manifestEntry(text, name) {
     return { size, sha512 };
   }
   return null;
-}
-
-function getJson(url) {
-  return new Promise((resolve, reject) => {
-    const req = https.get(url, { headers: { 'User-Agent': 'Sozvon-Updater', Accept: 'application/vnd.github+json' } }, (res) => {
-      if (res.statusCode !== 200) {
-        res.resume();
-        reject(new Error(`GitHub ответил ${res.statusCode}`));
-        return;
-      }
-      let body = '';
-      res.setEncoding('utf8');
-      res.on('data', (chunk) => (body += chunk));
-      res.on('end', () => {
-        try {
-          resolve(JSON.parse(body));
-        } catch (err) {
-          reject(err);
-        }
-      });
-    });
-    req.on('error', reject);
-    req.setTimeout(15000, () => req.destroy(new Error('Не дождались ответа GitHub')));
-  });
 }
 
 /** Качает файл, сообщая прогресс в процентах. Если соединение «замолчало» — обрываем:
@@ -213,6 +192,24 @@ function download(url, dest, onProgress = () => {}, expectedSize = 0) {
   });
 }
 
+function macReleaseSignatureFunction() {
+  return `verify_release_signature() {
+  candidate="$1"
+  details=$(/usr/bin/codesign -dv --verbose=4 "$candidate" 2>&1) || return 1
+  printf '%s\\n' "$details" | /usr/bin/grep -Fq 'Authority=Developer ID Application:' || return 1
+  team=$(printf '%s\\n' "$details" | /usr/bin/sed -n 's/^TeamIdentifier=//p')
+  [ -n "$team" ] && [ "$team" != 'not set' ] || return 1
+  /usr/bin/codesign --verify --deep --strict "$candidate" >/dev/null 2>&1 || return 1
+  current_details=$(/usr/bin/codesign -dv --verbose=4 "$APP" 2>&1 || true)
+  current_team=$(printf '%s\\n' "$current_details" | /usr/bin/sed -n 's/^TeamIdentifier=//p')
+  if [ -n "$current_team" ] && [ "$current_team" != 'not set' ] && [ "$current_team" != "$team" ]; then
+    echo "Team ID обновления не совпадает с установленной копией"
+    return 1
+  fi
+  return 0
+}`;
+}
+
 /** Скрипт подмены: ждёт выхода приложения (не дольше 30 секунд), ставит новую копию,
  *  запускает её и пишет каждый шаг в журнал — иначе «зависание» не отличить от ожидания */
 function swapScript({ pid, appDir, newApp, log, archive }) {
@@ -223,7 +220,12 @@ PID=${pid}
 APP=${q(appDir)}
 NEW=${q(newApp)}
 OLD="$APP.old"
+${macReleaseSignatureFunction()}
 echo "=== $(date '+%Y-%m-%d %H:%M:%S') старт: pid=$PID"
+if ! verify_release_signature "$NEW"; then
+  echo "подпись Developer ID новой версии недействительна — оставляем старую"
+  exit 1
+fi
 i=0
 while kill -0 "$PID" 2>/dev/null; do
   i=$((i+1))
@@ -235,7 +237,6 @@ while kill -0 "$PID" 2>/dev/null; do
   sleep 0.3
 done
 echo "приложение закрылось"
-xattr -dr com.apple.quarantine "$NEW" 2>/dev/null
 rm -rf "$OLD"
 if [ -d "$APP" ]; then
   mv "$APP" "$OLD" || { echo "не удалось отодвинуть старую копию"; open "$OLD" 2>/dev/null; exit 1; }
@@ -247,11 +248,9 @@ if ! mv "$NEW" "$APP"; then
   exit 1
 fi
 echo "новая версия на месте"
-xattr -dr com.apple.quarantine "$APP" 2>/dev/null
-# Подпись должна быть валидной, иначе macOS скажет «приложение повреждено».
-# Не оставляем нерабочую новую копию: возвращаем предыдущую и запускаем её.
-if ! codesign --force --deep --sign - "$APP" 2>/dev/null || ! codesign --verify --deep --strict "$APP" 2>/dev/null; then
-  echo "не удалось подписать новую копию — возвращаем старую"
+# Сохраняем Developer ID подпись из релизного архива и сверяем её после перемещения.
+if ! verify_release_signature "$APP"; then
+  echo "не удалось проверить подпись новой копии — возвращаем старую"
   rm -rf "$APP"
   if [ -d "$OLD" ]; then
     mv "$OLD" "$APP" || { echo "не удалось восстановить старую копию"; open "$OLD" 2>/dev/null; exit 1; }
@@ -290,6 +289,7 @@ ARCHIVE=${q(archive)}
 EXPECTED_SIZE=${q(size)}
 EXPECTED_SHA512=${q(sha512)}
 EXPECTED_VERSION=${q(version)}
+${macReleaseSignatureFunction()}
 echo "=== обновление запущено; pid=$PID"
 /bin/cp "$ARCHIVE" "$STAGE/archive.zip"
 /bin/rm -f "$ARCHIVE"
@@ -303,6 +303,10 @@ NEW=$(/usr/bin/find "$STAGE/unpacked" -maxdepth 4 -type d -name '*.app' -print -
 [ -n "$NEW" ] || { echo "в архиве нет приложения"; exit 1; }
 ACTUAL_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$NEW/Contents/Info.plist")
 [ "$ACTUAL_VERSION" = "$EXPECTED_VERSION" ] || { echo "версия приложения не совпадает"; exit 1; }
+if ! verify_release_signature "$NEW"; then
+  echo "подпись Developer ID новой версии недействительна — оставляем старую"
+  exit 1
+fi
 echo "архив проверен и распакован в защищённый каталог"
 i=0
 while /bin/kill -0 "$PID" 2>/dev/null; do
@@ -315,7 +319,6 @@ while /bin/kill -0 "$PID" 2>/dev/null; do
   /bin/sleep 0.3
 done
 OLD="$APP.old"
-/usr/bin/xattr -dr com.apple.quarantine "$NEW" 2>/dev/null || true
 /bin/rm -rf "$OLD"
 if [ -d "$APP" ]; then
   /bin/mv "$APP" "$OLD" || { echo "не удалось отодвинуть старую копию"; /usr/bin/open "$OLD" 2>/dev/null || true; exit 1; }
@@ -326,9 +329,8 @@ if ! /bin/mv "$NEW" "$APP"; then
   /usr/bin/open "$APP" 2>/dev/null || true
   exit 1
 fi
-/usr/bin/xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
-if ! /usr/bin/codesign --force --deep --sign - "$APP" 2>/dev/null || ! /usr/bin/codesign --verify --deep --strict "$APP" 2>/dev/null; then
-  echo "не удалось подписать новую копию — возвращаем старую"
+if ! verify_release_signature "$APP"; then
+  echo "не удалось проверить подпись новой копии — возвращаем старую"
   /bin/rm -rf "$APP"
   if [ -d "$OLD" ]; then
     /bin/mv "$OLD" "$APP" || { echo "не удалось восстановить старую копию"; /usr/bin/open "$OLD" 2>/dev/null || true; exit 1; }
@@ -343,6 +345,29 @@ echo "новая версия запущена"
 /bin/rm -rf "$OLD"
 echo "готово"
 `;
+}
+
+/** Run the elevated updater detached so its wait-for-app-exit loop does not block
+ * AppleScript's authorization result. A canceled admin prompt must keep Sozvon open. */
+function launchPrivilegedSwap(script, { spawnProcess = spawn, onAuthorized = () => {}, onError = () => {} } = {}) {
+  const encoded = Buffer.from(script, 'utf8').toString('base64');
+  const command = `/bin/sh -c '(printf %s ${encoded} | /usr/bin/base64 -D | /usr/bin/nohup /bin/sh) >/dev/null 2>&1 &'`;
+  const apple = `do shell script ${JSON.stringify(command)} with administrator privileges`;
+  const child = spawnProcess('/usr/bin/osascript', ['-e', apple], { detached: true, stdio: 'ignore' });
+  let settled = false;
+  child.once('error', () => {
+    if (settled) return;
+    settled = true;
+    onError();
+  });
+  child.once('exit', (code) => {
+    if (settled) return;
+    settled = true;
+    if (code === 0) onAuthorized();
+    else onError();
+  });
+  child.unref?.();
+  return child;
 }
 
 const workDir = () => path.join(os.tmpdir(), 'sozvon-update');
@@ -363,7 +388,7 @@ function createWorkDir() {
 
 /** Скачиваем файл и проверяем, что он совпал с latest-mac.yml: без этого можно исполнить
  *  подменённый архив. Проверка по sha512 — как у electron-updater на Windows */
-async function downloadVerified(name, url, dest, manifest, onProgress) {
+async function downloadVerified(url, dest, manifest, onProgress) {
   if (!Number.isSafeInteger(manifest?.size) || manifest.size < 1_048_576 || manifest.size > MAX_UPDATE_BYTES) {
     throw new Error('Некорректный размер архива в списке обновлений');
   }
@@ -434,24 +459,21 @@ function getText(url) {
 async function prepare({ version, onProgress, onStage = () => {}, base: clientBase = '' }) {
   const dir = createWorkDir();
   try {
-    // Прод-клиент берёт файлы с нашего сервера, остальные — с GitHub.
-    // Размер и sha512 берём из манифеста релиза — он публикуется вместе с архивом.
+    // Клиентские обновления идут с официального фида; только локальный E2E
+    // использует временный тестовый сервер и неподписанный тестовый манифест.
     const name = assetName(version);
     const feed = feedBase(clientBase);
-    const downloadBase = feed ? `${feed}/${name}` : `${DOWNLOAD_PREFIX}v${version}/${name}`;
-    const manifestUrl = feed ? `${feed}/latest-mac.yml` : `${DOWNLOAD_PREFIX}v${version}/latest-mac.yml`;
-    const manifestText = feed
-      ? await fetchSignedManifest(feed, 'latest-mac.yml')
-      : process.env.SOZVON_UPDATE_TEST === '1'
-        ? await getText(manifestUrl)
-        : null;
+    const downloadBase = `${feed}/${name}`;
+    const manifestText = isLocalTestFeed(clientBase)
+      ? await getText(`${feed}/latest-mac.yml`)
+      : await fetchSignedManifest(feed, 'latest-mac.yml');
     const manifest = manifestText
-      ? manifestEntry(manifestText, name)
+      ? manifestEntry(manifestText, name, version)
       : null;
     if (!manifest?.sha512) throw new Error('Не удалось получить подписанный список файлов релиза');
 
     const zip = path.join(dir, name);
-    await downloadVerified(name, downloadBase, zip, manifest, onProgress);
+    await downloadVerified(downloadBase, zip, manifest, onProgress);
     // Архив меньше мегабайта — значит скачалась страница ошибки, а не приложение
     if (fs.statSync(zip).size < 1024 * 1024) throw new Error('Скачался не архив приложения');
     const head = Buffer.alloc(2);
@@ -507,11 +529,18 @@ function apply({ newApp, app, onQuit }) {
       sha512: prepared.sha512,
       version: prepared.version,
     });
-    const encoded = Buffer.from(script, 'utf8').toString('base64');
-    const command = `/bin/sh -c 'printf %s ${encoded} | /usr/bin/base64 -D | /bin/sh'`;
-    const apple = `do shell script ${JSON.stringify(command)} with administrator privileges`;
-    const child = spawn('/usr/bin/osascript', ['-e', apple], { detached: true, stdio: 'ignore' });
-    child.unref();
+    try {
+      launchPrivilegedSwap(script, {
+        onAuthorized: () => {
+          preparedUpdates.delete(newApp);
+          onQuit?.();
+        },
+        onError: () => onError?.('Не удалось подтвердить права администратора. Приложение осталось открытым; обновление можно повторить.'),
+      });
+    } catch {
+      return { ok: false, reason: 'Не удалось запросить права администратора' };
+    }
+    return { ok: true, needsAdmin: true, pendingAuthorization: true };
   } else {
     const script = path.join(prepared.dir, 'swap.sh');
     fs.writeFileSync(log, `обновление запущено ${new Date().toISOString()}\n`);
@@ -524,4 +553,4 @@ function apply({ newApp, app, onQuit }) {
   return { ok: true, log, needsAdmin };
 }
 
-module.exports = { bundlePath, assetName, pickAsset, manifestEntry, swapScript, privilegedSwapScript, prepare, apply, getJson, swapLog, downloadVerified, createWorkDir, hashFileSha512Base64, MAC_UPDATE_INVARIANT };
+module.exports = { bundlePath, assetName, manifestEntry, feedBase, isLocalTestFeed, swapScript, privilegedSwapScript, launchPrivilegedSwap, prepare, apply, swapLog, downloadVerified, createWorkDir, hashFileSha512Base64, MAC_UPDATE_INVARIANT };

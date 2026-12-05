@@ -31,7 +31,9 @@ runTest(async () => {
   const onServer = await api('GET', `/messages/${b.user.id}`, null, a.token);
   const last = onServer.at(-1);
   if (JSON.stringify(onServer).includes('секрет-111')) throw new Error('Сервер хранит текст сообщения');
-  if (last.enc?.v !== 3 || !last.enc?.copies?.[0]?.ratchet?.ct || !last.text.startsWith('🔒')) throw new Error('Личное сообщение ушло не через v3');
+  if (last.enc?.v !== 3 || !last.enc?.copies?.[0]?.ratchet?.ct || !last.text.startsWith('🔒')) {
+    throw new Error(`Личное сообщение ушло не через v3 (v=${last.enc?.v ?? 'нет'}, copies=${last.enc?.copies?.length ?? 0}, placeholder=${JSON.stringify(last.text?.slice(0, 8))})`);
+  }
   console.log('✔ личное сообщение: на сервере только шифр, собеседник читает');
   await waitFor(winB, `Object.keys(localStorage).some((k) => k.includes('v2plain'))`, 'v2 cache записан');
   await js(winB, `location.reload()`).catch(() => {});
@@ -57,7 +59,7 @@ runTest(async () => {
   await sendDm(winA, 'держи файл');
   await waitFor(winB, `[...document.querySelectorAll('#messages .file-card')].at(-1)?.textContent.includes('план.txt')`, 'карточка файла у Бори');
   const stored = (await api('GET', `/messages/${b.user.id}`, null, a.token)).at(-1).attachments[0];
-  const raw = await (await fetch(`${process.argv.find((x) => /^https?:\/\//.test(x)) || 'http://127.0.0.1:3000'}${stored.url}`)).arrayBuffer();
+  const raw = await (await fetch(`${SERVER}${stored.url}`)).arrayBuffer();
   if (Buffer.from(raw).includes(Buffer.from('файл-секрет-222')) || stored.name.includes('план')) throw new Error('Сервер видит файл или его имя');
   await waitFor(winB, `[...document.querySelectorAll('#messages .file-card a')].at(-1)?.href.startsWith('blob:')`, 'файл расшифрован');
   const fileText = await js(winB, `fetch([...document.querySelectorAll('#messages .file-card a')].at(-1).href).then((r) => r.text())`);

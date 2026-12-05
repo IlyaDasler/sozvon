@@ -1,0 +1,74 @@
+/* Сова «Созвона» — один компонент на всё приложение: экран входа, плитка «Друзья» в рельсе,
+   заставка, восстановление аккаунта и окно обновления. Сама сова — PNG (подложка-квадрат из старого
+   logo.svg больше не используется), поэтому глаза наложены отдельно: каждый глаз — это кусок того же
+   рисунка (owl-eye-l.png / owl-eye-r.png) в масштабе исходника 1024 px. В покое он ложится пиксель в
+   пиксель, а на моргании спрайт гаснет и появляется полукруглое веко. Под спрайтом — заливка цветом
+   линзы, чтобы исходный зрачок не проступал, пока глаз закрыт. Размер задаётся через --owl. */
+.owl {
+  position: relative;
+  display: block;
+  width: var(--owl, 48px);
+  height: var(--owl, 48px);
+  flex: none;
+  background: url(logo-owl.png) center / 100% 100% no-repeat;
+}
+/* Покачивание — только в шапке входа, чтобы в рельсе иконка не дёргалась */
+.owl--float { animation: owl-float 4.2s ease-in-out infinite; }
+.owl-eye {
+  position: absolute;
+  width: 19.958%; height: 19.958%;
+  margin: -9.979% 0 0 -9.979%;
+  background: #faf9fc;
+}
+.owl-eye--l { left: 34.874%; top: 52.052%; }
+.owl-eye--r { left: 65.389%; top: 52.052%; }
+.owl-eye::before {
+  content: '';
+  position: absolute; inset: 0;
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+  transform-origin: 50% 50%;
+  animation: owl-blink 6.2s infinite;
+}
+.owl-eye--l::before { background-image: url(owl-eye-l.png); }
+.owl-eye--r::before { background-image: url(owl-eye-r.png); }
+
+/* Закрытое веко — полукруглая линия шириной чуть больше самого глаза: появляется, пока глаз «закрыт» */
+.owl-lid {
+  position: absolute;
+  left: 50%; top: 50%;
+  width: 118%; height: 66%;
+  overflow: visible;
+  animation: owl-lid 6.2s infinite;
+}
+.owl-lid path {
+  fill: none;
+  stroke: #140f23;
+  stroke-width: 17;
+  stroke-linecap: round;
+}
+
+/* Сова плавно покачивается вверх-вниз: 2 px за 4,2 с, дыхание вверх — половина цикла */
+@keyframes owl-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+
+/* 6,2 с цикл: закрытие за 90–93,4 %, короткая пауза и открытие — всё около 0,25 с */
+@keyframes owl-blink {
+  0%, 92% { transform: scaleY(1); opacity: 1; }
+  93.2% { transform: scaleY(0.35); opacity: 0; }
+  94.8% { transform: scaleY(0.35); opacity: 0; }
+  96%, 100% { transform: scaleY(1); opacity: 1; }
+}
+@keyframes owl-lid {
+  0%, 92% { opacity: 0; transform: translate(-50%, -50%) scaleY(0.45); }
+  93.4% { opacity: 1; transform: translate(-50%, -50%) scaleY(1); }
+  94.6% { opacity: 1; transform: translate(-50%, -50%) scaleY(1); }
+  96%, 100% { opacity: 0; transform: translate(-50%, -50%) scaleY(0.45); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .owl--float { animation: none; }
+  .owl-eye::before { animation: none; }
+  .owl-lid { animation: none; opacity: 0; }
+}

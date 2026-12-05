@@ -11,10 +11,12 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -30,6 +32,7 @@ import (
 	"sozvon/server/internal/mail"
 	"sozvon/server/internal/oauth"
 	"sozvon/server/internal/realtime"
+	"sozvon/server/internal/securefile"
 	"sozvon/server/internal/store"
 )
 
@@ -64,6 +67,13 @@ type server struct {
 
 func authRandomID() string { return auth.RandomID(16) }
 
+func resolveListenAddr(configured, port string) string {
+	if address := strings.TrimSpace(configured); address != "" {
+		return address
+	}
+	return "127.0.0.1:" + port
+}
+
 type ticket struct {
 	userID  int64
 	sid     string
@@ -76,10 +86,13 @@ func (a *server) backfillKeyHistory() {
 		return
 	}
 	unsigned, err := a.store.UnsignedKeyHistory()
-	if err == nil {
+	if err != nil {
+		slog.Error("key history signature backfill query", "error", err)
+	} else {
 		for _, entry := range unsigned {
 			signature := a.signKeyHistory(entry.EntryHash)
 			if signature == "" {
+				slog.Error("key history signature backfill stopped: signing key unavailable")
 				break
 			}
 			if err := a.store.SetKeyHistorySignature(entry.ID, signature); err != nil {
@@ -89,6 +102,7 @@ func (a *server) backfillKeyHistory() {
 	}
 	users, err := a.store.UsersMissingKeyHistory()
 	if err != nil {
+		slog.Error("key history backfill query", "error", err)
 		return
 	}
 	for _, user := range users {
@@ -101,25 +115,44 @@ func (a *server) backfillKeyHistory() {
 	}
 }
 
-func loadKeySigningKey() ed25519.PrivateKey {
-	path := strings.TrimSpace(os.Getenv("UPDATE_SIGNING_KEY"))
+func loadKeySigningKey() (ed25519.PrivateKey, error) {
+	configuredPath := strings.TrimSpace(os.Getenv("UPDATE_SIGNING_KEY"))
+	path := configuredPath
 	if path == "" {
 		path = "/etc/sozvon-update-signing.key"
 	}
-	data, err := os.ReadFile(path)
+	file, info, err := securefile.OpenRegular(path)
 	if err != nil {
-		return nil
+		if configuredPath == "" && errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, errors.Join(errors.New("read update signing key"), err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		_ = file.Close()
+		return nil, errors.New("update signing key permissions must be owner-only")
+	}
+	data, readErr := io.ReadAll(io.LimitReader(file, 16*1024+1))
+	closeErr := file.Close()
+	if readErr != nil || closeErr != nil {
+		return nil, errors.Join(errors.New("read update signing key"), readErr, closeErr)
+	}
+	if len(data) > 16*1024 {
+		return nil, errors.New("update signing key file is too large")
 	}
 	block, _ := pem.Decode(data)
-	if block == nil {
-		return nil
+	if block == nil || block.Type != "PRIVATE KEY" {
+		return nil, errors.New("update signing key is not a PKCS#8 PEM private key")
 	}
 	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	if err != nil {
-		return nil
+		return nil, errors.Join(errors.New("parse update signing key"), err)
 	}
-	signingKey, _ := key.(ed25519.PrivateKey)
-	return signingKey
+	signingKey, ok := key.(ed25519.PrivateKey)
+	if !ok {
+		return nil, errors.New("update signing key is not Ed25519")
+	}
+	return signingKey, nil
 }
 
 func (a *server) signKeyHistory(entryHash string) string {
@@ -144,7 +177,11 @@ func main() {
 		logger.Error("не удалось применить миграции", "error", err)
 		os.Exit(1)
 	}
-	applied, _ := st.Applied()
+	applied, err := st.Applied()
+	if err != nil {
+		logger.Error("не удалось прочитать применённые миграции", "error", err)
+		os.Exit(1)
+	}
 	logger.Info("миграции применены", "versions", applied)
 
 	secret, err := auth.Secret(cfg.DataDir)
@@ -154,7 +191,12 @@ func main() {
 	}
 
 	allowPrivatePreview := linkpreview.AllowPrivateForTests(os.Getenv("SOZVON_E2E"), os.Getenv("LINK_PREVIEW_ALLOW_PRIVATE"))
-	app := &server{cfg: cfg, store: st, secret: secret, tickets: map[string]ticket{}, hub: realtime.NewHub(), calls: newCallManager(), voice: newVoiceManager(), oauth: oauth.Options{ClientID: cfg.YandexClientID, ClientSecret: cfg.YandexClientSecret, TestBase: cfg.OAuthTestBase}, preview: linkpreview.New(allowPrivatePreview), mail: mail.New(mail.Options{Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.SMTPFrom, TestFile: cfg.MailTestFile}), livekit: livekit.Options{URL: cfg.LiveKitURL, APIURL: cfg.LiveKitAPIURL, Key: cfg.LiveKitKey, Secret: cfg.LiveKitSecret, MinMembers: cfg.LiveKitMinMembers}, limits: newLimiter(), keySigningKey: loadKeySigningKey()}
+	keySigningKey, err := loadKeySigningKey()
+	if err != nil {
+		logger.Error("не удалось загрузить ключ подписи обновлений", "error", err)
+		os.Exit(1)
+	}
+	app := &server{cfg: cfg, store: st, secret: secret, tickets: map[string]ticket{}, hub: realtime.NewHub(), calls: newCallManager(), voice: newVoiceManager(), oauth: oauth.Options{ClientID: cfg.YandexClientID, ClientSecret: cfg.YandexClientSecret, TestBase: cfg.OAuthTestBase}, preview: linkpreview.New(allowPrivatePreview), mail: mail.New(mail.Options{Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.SMTPFrom, TestFile: cfg.MailTestFile}), livekit: livekit.Options{URL: cfg.LiveKitURL, APIURL: cfg.LiveKitAPIURL, Key: cfg.LiveKitKey, Secret: cfg.LiveKitSecret, MinMembers: cfg.LiveKitMinMembers}, limits: newLimiter(), keySigningKey: keySigningKey}
 	if push, err := newPushService(os.Getenv("FIREBASE_SERVICE_ACCOUNT")); err != nil {
 		logger.Warn("FCM выключен", "error", err)
 	} else if push != nil {
@@ -162,7 +204,11 @@ func main() {
 		logger.Info("FCM включён", "project", push.projectID)
 	}
 	// Хеш для «пустой» проверки пароля (см. login): та же стоимость scrypt.
-	app.dummyHash, _ = auth.HashPassword(auth.RandomID(32))
+	app.dummyHash, err = auth.HashPassword(auth.RandomID(32))
+	if err != nil {
+		logger.Error("не удалось подготовить проверку пароля", "error", err)
+		os.Exit(1)
+	}
 	app.backfillKeyHistory()
 	app.ensureSuperAdmins()
 
@@ -174,17 +220,8 @@ func main() {
 
 	router := app.routes()
 
-	listenAddr := strings.TrimSpace(os.Getenv("LISTEN_ADDR"))
-	if listenAddr == "" {
-		listenAddr = ":" + cfg.Port
-	}
-	httpServer := &http.Server{
-		Addr:              listenAddr,
-		Handler:           router,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    64 << 10,
-	}
+	listenAddr := resolveListenAddr(os.Getenv("LISTEN_ADDR"), cfg.Port)
+	httpServer := newHTTPServer(listenAddr, router, defaultRequestReadTimeout)
 	// Напоминания о событиях: раз в полминуты, как в серверной логике
 	go app.eventRemindersLoop()
 	go app.accountPurgeLoop()
@@ -222,13 +259,16 @@ func (a *server) securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-// mobileCORS — Capacitor WebView запросы проходят с https://localhost.
+// appCORS разрешает только локальные origin оболочек приложения.
+// Electron сериализует свой file:// origin отдельно от opaque origin "null".
 // Оборачиваем весь chi router, чтобы OPTIONS не попадал в его 405 handler.
-func (a *server) mobileCORS(next http.Handler) http.Handler {
+func (a *server) appCORS(next http.Handler) http.Handler {
 	allowed := map[string]bool{
 		"https://localhost":     true,
 		"capacitor://localhost": true,
 		"http://localhost":      true,
+		"file://":               true,
+		"file://localhost":      true,
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
@@ -252,6 +292,11 @@ func (a *server) mobileCORS(next http.Handler) http.Handler {
 func (a *server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		if os.Getenv("E2E_TRACE") == "1" {
+			// E2E diagnostics only: identify a request stalled inside middleware or
+			// a handler without recording query strings, headers, or credentials.
+			slog.Info("http start", "method", r.Method, "path", r.URL.Path)
+		}
 		wrapped := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		next.ServeHTTP(wrapped, r)
 		slog.Info("http",
@@ -266,7 +311,7 @@ func (a *server) logRequests(next http.Handler) http.Handler {
 
 func (a *server) routes() http.Handler {
 	router := chi.NewRouter()
-	router.Use(middleware.RequestID, middleware.Recoverer, middleware.Timeout(30*time.Second), a.securityHeaders, a.logRequests)
+	router.Use(middleware.RequestID, middleware.Recoverer, requestTimeout(30*time.Second, uploadReadTimeout), a.securityHeaders, a.logRequests)
 	router.Get("/api/files/{id}/{name}", a.serveFile)
 	router.Get("/api/avatars/{name}", a.serveMedia)
 	router.Get("/api/banners/{name}", a.serveBanner)
@@ -395,6 +440,7 @@ func (a *server) routes() http.Handler {
 			r.Get("/messages/{peerId}", a.dmMessages)
 			r.Get("/messages/{peerId}/pins", a.dmPins)
 			r.Post("/messages/{peerId}", a.sendDM)
+			r.Post("/messages/{peerId}/{id}/account-copy", a.addDMMessageAccountCopy)
 			r.Patch("/messages/{peerId}/{id}", a.editDM)
 			r.Delete("/messages/{peerId}/{id}", a.deleteDM)
 			r.Get("/messages/{peerId}/{id}/reactions", a.dmReactions)
@@ -514,7 +560,7 @@ func (a *server) routes() http.Handler {
 		}
 		http.NotFound(w, r)
 	})
-	return a.mobileCORS(router)
+	return a.appCORS(router)
 }
 
 // staticHandler — раздача веб-клиента из WEB_DIR (если каталог задан и существует).
@@ -621,7 +667,7 @@ func (a *server) self(user *store.User) (selfJSON, error) {
 		HasPhone:    user.PhoneHMAC != "",
 		Username:    user.Username,
 		DisplayName: user.DisplayName,
-		AvatarColor: user.AvatarColor,
+		AvatarColor: safeHexColor(user.AvatarColor, "#555555"),
 		Bio:         user.Bio,
 		MemberSince: user.CreatedAt,
 		Status:      user.Status,
@@ -629,7 +675,6 @@ func (a *server) self(user *store.User) (selfJSON, error) {
 		TwoFactor:   user.TotpSecret != "",
 		Email:       optional(email),
 		PublicKey:   optional(user.PublicKey),
-		NameColor:   optional(user.NameColor),
 		Game:        optional(user.Game),
 		Privacy: privacyJSON{
 			Typing:         user.PrivacyTyping,
@@ -644,10 +689,16 @@ func (a *server) self(user *store.User) (selfJSON, error) {
 		body.AvatarURL = &url
 	}
 	if user.Banner != "" {
-		url := "/api/avatars/" + user.Banner + ".webp"
+		// /api/banners supports both current avatar-directory WebP IDs and
+		// legacy Node banner files kept in the banners directory.
+		url := "/api/banners/" + user.Banner
 		body.BannerURL = &url
 	}
-	if user.BannerColor != "" {
+	if isHexColor(user.NameColor) {
+		nameColor := user.NameColor
+		body.NameColor = &nameColor
+	}
+	if isHexColor(user.BannerColor) {
 		color := user.BannerColor
 		body.BannerColor = &color
 	}
@@ -660,6 +711,14 @@ func (a *server) self(user *store.User) (selfJSON, error) {
 		body.Identities = append(body.Identities, identityJSON{Provider: item.Provider, Email: item.Email})
 	}
 	return body, nil
+}
+
+func (a *server) currentSelf(userID int64) (selfJSON, error) {
+	user, err := a.store.UserByID(userID)
+	if err != nil {
+		return selfJSON{}, err
+	}
+	return a.self(user)
 }
 
 // ---------- вход и регистрация ----------
@@ -859,6 +918,10 @@ const sessionKey contextKey = "session"
 
 func (a *server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tracePrekey := os.Getenv("E2E_TRACE") == "1" && strings.HasSuffix(r.URL.Path, "/prekeys")
+		if tracePrekey {
+			slog.Info("e2e prekeys auth start")
+		}
 		header := r.Header.Get("Authorization")
 		token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
 		payload, err := auth.ReadToken(a.secret, token)
@@ -866,10 +929,16 @@ func (a *server) requireAuth(next http.Handler) http.Handler {
 			fail(http.StatusUnauthorized, "Требуется вход").write(w)
 			return
 		}
+		if tracePrekey {
+			slog.Info("e2e prekeys session lookup start")
+		}
 		session, err := a.store.SessionByID(payload.SID)
 		if err != nil || session.UserID != payload.UID {
 			fail(http.StatusUnauthorized, "Сессия недействительна").write(w)
 			return
+		}
+		if tracePrekey {
+			slog.Info("e2e prekeys session lookup done")
 		}
 		deviceKey := strings.TrimSpace(r.Header.Get("X-Device-Key"))
 		if session.DeviceKeyHash != "" {
@@ -891,10 +960,16 @@ func (a *server) requireAuth(next http.Handler) http.Handler {
 			}
 			session.DeviceKeyHash = bound
 		}
+		if tracePrekey {
+			slog.Info("e2e prekeys auth user lookup start")
+		}
 		user, err := a.store.UserByID(session.UserID)
 		if err != nil {
 			fail(http.StatusUnauthorized, "Требуется вход").write(w)
 			return
+		}
+		if tracePrekey {
+			slog.Info("e2e prekeys auth user lookup done")
 		}
 		if user.BannedAt != 0 {
 			fail(http.StatusForbidden, "Аккаунт забанен").write(w)
@@ -983,6 +1058,18 @@ func (a *server) patchMe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		request.DisplayName = &name
+	}
+	if request.AvatarColor != nil && !isHexColor(*request.AvatarColor) {
+		fail(http.StatusBadRequest, "Неверный цвет аватара").write(w)
+		return
+	}
+	if request.BannerColor != nil && *request.BannerColor != "" && !isHexColor(*request.BannerColor) {
+		fail(http.StatusBadRequest, "Неверный цвет баннера").write(w)
+		return
+	}
+	if request.NameColor != nil && *request.NameColor != "" && !isHexColor(*request.NameColor) {
+		fail(http.StatusBadRequest, "Неверный цвет имени").write(w)
+		return
 	}
 	if err := a.store.UpdateProfile(user.ID, request.DisplayName, request.AvatarColor, request.Bio, request.BannerColor, request.NameColor); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)

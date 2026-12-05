@@ -5,11 +5,15 @@ const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 
-function loadDeviceKey(t, safeStorage) {
+function loadDeviceKey(t, safeStorage, isPackaged = false) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-device-key-'));
   const handlers = new Map();
+  const previousE2E = process.env.SOZVON_E2E;
+  const previousE2EDeviceKey = process.env.SOZVON_E2E_DEVICE_KEY;
+  delete process.env.SOZVON_E2E;
+  delete process.env.SOZVON_E2E_DEVICE_KEY;
   const electron = {
-    app: { getPath: () => directory },
+    app: { getPath: () => directory, isPackaged },
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
     safeStorage,
   };
@@ -26,11 +30,11 @@ function loadDeviceKey(t, safeStorage) {
   try { deviceKey = require('../device-key'); }
   finally { Module._load = originalLoad; }
   deviceKey.registerDeviceKey(electron.ipcMain);
-  const previousE2E = process.env.SOZVON_E2E;
-  delete process.env.SOZVON_E2E;
   t.after(() => {
     if (previousE2E === undefined) delete process.env.SOZVON_E2E;
     else process.env.SOZVON_E2E = previousE2E;
+    if (previousE2EDeviceKey === undefined) delete process.env.SOZVON_E2E_DEVICE_KEY;
+    else process.env.SOZVON_E2E_DEVICE_KEY = previousE2EDeviceKey;
     delete require.cache[devicePath];
     delete require.cache[storagePath];
     fs.rmSync(directory, { recursive: true, force: true });
@@ -69,4 +73,20 @@ test('corrupt device-key ciphertext is preserved and never replaced silently', a
   await assert.rejects(invoke(), { code: 'SAFE_STORAGE_DECRYPT_FAILED' });
   assert.equal(fs.readFileSync(file, 'utf8'), 'preserve-ciphertext');
   assert.equal(encryptions, 0);
+});
+
+test('packaged app ignores E2E device-key environment variables', async (t) => {
+  const safeStorage = {
+    isAsyncEncryptionAvailable: async () => true,
+    decryptStringAsync: async (encrypted) => ({ result: Buffer.from(encrypted).toString(), shouldReEncrypt: false }),
+    encryptStringAsync: async (value) => Buffer.from(value),
+  };
+  const { directory, invoke } = loadDeviceKey(t, safeStorage, true);
+  process.env.SOZVON_E2E = '1';
+  process.env.SOZVON_E2E_DEVICE_KEY = 'shared-test-key';
+
+  const key = await invoke();
+
+  assert.notEqual(key, 'shared-test-key');
+  assert.equal(fs.readFileSync(path.join(directory, 'device-key.bin')).toString(), key);
 });

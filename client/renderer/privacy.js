@@ -26,6 +26,7 @@ function showPrivacyPage(page = 'data') {
   for (const button of document.querySelectorAll('#privacy-subnav [data-privacy]')) {
     button.classList.toggle('active', button.dataset.privacy === current);
   }
+  window.sozvonGlassTabs?.refresh('privacy-subnav');
   for (const section of document.querySelectorAll('#settings [data-privacy-page]')) {
     section.classList.toggle('hidden', section.dataset.privacyPage !== current);
   }

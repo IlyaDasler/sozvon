@@ -68,8 +68,14 @@ async function loadOlder(h) {
     const page = await fetchPage(h, first.id);
     if (page.length < HISTORY_PAGE) state.historyEnd.add(h.conv);
     const list = h.map.get(h.key);
-    if (list) {
-      const older = page.filter((m) => m.id < list[0].id);
+    if (list?.length) {
+      const older = findOlderHistory(list, page);
+      if (!older.length) {
+        // A server response that repeats the current boundary must not trigger
+        // the same request on every scroll. Keep the loaded history intact.
+        state.historyEnd.add(h.conv);
+        return false;
+      }
       list.unshift(...older);
       await decryptPageAfterIdentityReady(older, h.conv);
     }
@@ -99,10 +105,13 @@ function catchUpHistory() {
 
 /** Счётчики с сервера: при входе и после обрыва */
 async function refreshUnread() {
-  const { dm, rooms } = await Api.get('/unread').catch(() => ({ dm: [], rooms: [] }));
-  state.unread = new Map(dm.map((c) => [c.peerId, c.count]));
-  state.roomUnread = new Map(rooms.map((c) => [c.roomId, c.count]));
-  state.readMarks = new Map([...dm.map((c) => [`dm:${c.peerId}`, c.lastRead]), ...rooms.map((c) => [`room:${c.roomId}`, c.lastRead])]);
+  let snapshot;
+  try {
+    snapshot = await Api.get('/unread');
+  } catch {
+    return; // Preserve the last known counters until a complete server snapshot arrives.
+  }
+  if (!applyUnreadSnapshot(state, snapshot)) return;
   // Открытый чат человек и так видит
   if (document.hasFocus()) readOpenChat();
   renderContacts();

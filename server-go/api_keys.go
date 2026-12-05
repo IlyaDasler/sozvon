@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -18,6 +20,14 @@ var (
 	errInvalidConversation  = errors.New("invalid conversation")
 	errConversationNotFound = errors.New("conversation not found")
 )
+
+func convKeyRecipientHash(publicKey string) string {
+	if publicKey == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(publicKey))
+	return hex.EncodeToString(sum[:])
+}
 
 func (a *server) convMembers(conv string, userID int64) ([]int64, error) {
 	if strings.HasPrefix(conv, "room:") {
@@ -100,15 +110,21 @@ func (a *server) convKeys(w http.ResponseWriter, r *http.Request) {
 					break
 				}
 			}
-			if !holder {
-				member, err := a.store.UserByID(id)
-				if err != nil {
-					fail(http.StatusInternalServerError, "Не удалось загрузить участников переписки").write(w)
-					return
-				}
-				if member.PublicKey != "" {
-					missing = append(missing, id)
-				}
+			member, err := a.store.UserByID(id)
+			if err != nil {
+				fail(http.StatusInternalServerError, "Не удалось загрузить участников переписки").write(w)
+				return
+			}
+			if member.PublicKey == "" {
+				continue
+			}
+			storedHash, err := a.store.ConvKeyRecipientHash(conv, id, epoch)
+			if err != nil {
+				fail(http.StatusInternalServerError, "Не удалось проверить ключи переписки").write(w)
+				return
+			}
+			if !holder || storedHash != convKeyRecipientHash(member.PublicKey) {
+				missing = append(missing, id)
 			}
 		}
 		rotate := false
@@ -129,8 +145,9 @@ func (a *server) convKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		Epoch  int64                      `json:"epoch"`
-		Sealed map[string]json.RawMessage `json:"sealed"`
+		Epoch     int64                      `json:"epoch"`
+		Sealed    map[string]json.RawMessage `json:"sealed"`
+		KeyHashes map[string]string          `json:"keyHashes"`
 	}
 	if err := decode(r, &request); err != nil || request.Epoch < 1 || len(request.Sealed) == 0 {
 		fail(http.StatusBadRequest, "Неверные ключи").write(w)
@@ -146,6 +163,7 @@ func (a *server) convKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sealed := map[int64]string{}
+	recipientHashes := map[int64]string{}
 	for key, value := range request.Sealed {
 		id, err := strconv.ParseInt(key, 10, 64)
 		if err != nil {
@@ -163,12 +181,26 @@ func (a *server) convKeys(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusBadRequest, "Запечатать ключ можно только участникам переписки").write(w)
 			return
 		}
+		member, err := a.store.UserByID(id)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Не удалось проверить ключ участника").write(w)
+			return
+		}
+		keyHash := convKeyRecipientHash(member.PublicKey)
+		if request.KeyHashes != nil {
+			providedHash, ok := request.KeyHashes[key]
+			if !ok || providedHash != keyHash {
+				fail(http.StatusConflict, "Ключ участника изменился — обновите список участников и повторите отправку").write(w)
+				return
+			}
+		}
 		envelope := string(value)
 		var plain string
 		if json.Unmarshal(value, &plain) == nil {
 			envelope = plain
 		}
 		sealed[id] = envelope
+		recipientHashes[id] = keyHash
 	}
 	if request.Epoch == current+1 {
 		if _, ok := sealed[user.ID]; !ok {
@@ -186,7 +218,7 @@ func (a *server) convKeys(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := a.store.AddConvKeys(conv, request.Epoch, user.ID, sealed); err != nil {
+	if err := a.store.AddConvKeys(conv, request.Epoch, user.ID, sealed, recipientHashes); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}

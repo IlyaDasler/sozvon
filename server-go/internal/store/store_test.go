@@ -1,6 +1,11 @@
 package store
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -16,6 +21,143 @@ func newStore(t *testing.T) *Store {
 		t.Fatal(err)
 	}
 	return store
+}
+
+func TestOpenProtectsDatabaseAndDataDirectoryPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file modes do not model Windows ACLs")
+	}
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "sozvon.db")
+	if err := os.Chmod(dbPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dirInfo.Mode().Perm(); got != 0o700 {
+		t.Fatalf("data directory mode = %04o, want 0700", got)
+	}
+	dbInfo, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dbInfo.Mode().Perm(); got != 0o600 {
+		t.Fatalf("database mode = %04o, want 0600", got)
+	}
+}
+
+func TestOpenUsesReadOnlyBackupGroupModesOnlyWhenEnabled(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX group modes are not modeled on Windows")
+	}
+	t.Setenv("SOZVON_BACKUP_READ_GROUP", "1")
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dirInfo.Mode().Perm() != 0o750 || dirInfo.Mode()&os.ModeSetgid == 0 {
+		t.Fatalf("data directory mode = %v, want setgid 0750", dirInfo.Mode())
+	}
+	dbInfo, err := os.Stat(filepath.Join(dir, "sozvon.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dbInfo.Mode().Perm(); got != 0o640 {
+		t.Fatalf("database mode = %04o, want 0640", got)
+	}
+}
+
+func TestOpenRejectsSymlinkedDataDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks may require Windows developer mode")
+	}
+	root := t.TempDir()
+	target := filepath.Join(root, "real-data")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "data-link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(link); err == nil || !strings.Contains(err.Error(), "data dir must be a real directory") {
+		t.Fatalf("Open error = %v, want data-directory symlink rejection", err)
+	}
+	if got, err := os.Stat(target); err != nil || got.Mode().Perm() != 0o700 {
+		t.Fatalf("symlink target permissions changed: mode=%v err=%v", got, err)
+	}
+}
+
+func TestOpenRejectsSymlinkedSQLiteFilesAndSidecars(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks may require Windows developer mode")
+	}
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		t.Run(suffix, func(t *testing.T) {
+			dir := t.TempDir()
+			target := filepath.Join(t.TempDir(), "outside")
+			if err := os.WriteFile(target, []byte("outside data"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(dir, "sozvon.db"+suffix)
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			opened, err := Open(dir)
+			if err == nil {
+				_ = opened.Close()
+				t.Fatal("Open succeeded with a symlinked SQLite database path")
+			}
+			if got, readErr := os.ReadFile(target); readErr != nil || string(got) != "outside data" {
+				t.Fatalf("symlink target changed or unreadable: %q, %v", got, readErr)
+			}
+		})
+	}
+}
+
+func TestOpenUsesDurableWALCommits(t *testing.T) {
+	st := newStore(t)
+	var journalMode string
+	if err := st.db.QueryRow(`PRAGMA journal_mode`).Scan(&journalMode); err != nil {
+		t.Fatal(err)
+	}
+	if journalMode != "wal" {
+		t.Fatalf("journal_mode = %q, want wal", journalMode)
+	}
+	var synchronous int
+	if err := st.db.QueryRow(`PRAGMA synchronous`).Scan(&synchronous); err != nil {
+		t.Fatal(err)
+	}
+	if synchronous != 2 {
+		t.Fatalf("synchronous = %d, want FULL (2)", synchronous)
+	}
 }
 
 func TestMigrationsAreIdempotent(t *testing.T) {
@@ -36,6 +178,62 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 	}
 	if len(second) != len(first) {
 		t.Fatalf("после повтора %d миграций вместо %d: %v", len(second), len(first), second)
+	}
+}
+
+func TestDMHistoryPreservesMentionAllMetadata(t *testing.T) {
+	st := newStore(t)
+	from, err := st.CreateUser("mention-all-from", "hash", "From", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := st.CreateUser("mention-all-to", "hash", "To", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := st.InsertDM(from.ID, to.ID, "legacy mention", "", "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`UPDATE messages SET mention_all = 1 WHERE id = ?`, message.ID); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := st.DMByID(message.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.MentionAll {
+		t.Fatal("DMByID discarded mention_all metadata")
+	}
+	history, err := st.DMHistory(from.ID, to.ID, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 1 || !history[0].MentionAll {
+		t.Fatalf("DM history did not preserve mention_all: %#v", history)
+	}
+}
+
+func TestMediaNamesIncludesCustomHubEmojiFiles(t *testing.T) {
+	st := newStore(t)
+	owner, err := st.CreateUser("emoji-media-owner", "hash", "Owner", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := st.CreateHub(owner.ID, "Emoji media", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const fileID = "abcdef0123456789abcdef0123456789"
+	if err := st.AddHubEmoji(hub.ID, "custom", fileID, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	names, err := st.MediaNames()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !names[fileID] {
+		t.Fatalf("custom hub emoji file %q omitted from media references", fileID)
 	}
 }
 
@@ -76,6 +274,66 @@ func TestDeviceSessionDedupMigrationKeepsMostRecentlyUsedSession(t *testing.T) {
 	}
 	if len(sessions) != 2 || sessions[0].ID != "no-device-key" && sessions[1].ID != "no-device-key" || sessions[0].ID != "a-random-id-but-new" && sessions[1].ID != "a-random-id-but-new" {
 		t.Fatalf("dedup should keep the most recently used keyed session and legacy unkeyed session; got %+v", sessions)
+	}
+}
+
+func TestUpgradeFromPre030KeepsMostRecentlyUsedDeviceSession(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.db.Exec(`CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := migrations.ReadDir("migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".sql") && entry.Name() < "030_" {
+			names = append(names, entry.Name())
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		body, err := migrations.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.db.Exec(string(body)); err != nil {
+			t.Fatalf("apply legacy migration %s: %v", name, err)
+		}
+		if _, err := st.db.Exec(`INSERT INTO schema_migrations (version, applied_at) VALUES (?, unixepoch())`, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	user, err := st.CreateUser("pre030-session-upgrade", "hash", "Session", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range []struct {
+		id   string
+		seen int64
+	}{
+		{id: "z-random-id-but-old", seen: 200},
+		{id: "a-random-id-but-new", seen: 300},
+	} {
+		if _, err := st.db.Exec(`INSERT INTO sessions (id, user_id, device, device_key_hash, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)`,
+			session.id, user.ID, "test device", "same-device", session.seen-100, session.seen); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Migrate(); err != nil {
+		t.Fatalf("upgrade from pre-030 schema: %v", err)
+	}
+	sessions, err := st.SessionsOf(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 1 || sessions[0].ID != "a-random-id-but-new" {
+		t.Fatalf("upgrade should retain the most recently used session, got %+v", sessions)
 	}
 }
 
@@ -628,6 +886,13 @@ func TestMessagesAndThread(t *testing.T) {
 	}
 	if len(feed) != 2 || feed[0].Replies != 1 {
 		t.Fatalf("лента: %+v", feed)
+	}
+	history, err := store.RoomMessagesForHistory(room.ID, 50, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 3 || history[2].ID != reply.ID || history[2].ThreadRoot == nil || *history[2].ThreadRoot != root.ID {
+		t.Fatalf("страница recovery должна содержать root и reply в общем ID-порядке: %+v", history)
 	}
 	thread, err := store.ThreadMessages(room.ID, root.ID)
 	if err != nil {

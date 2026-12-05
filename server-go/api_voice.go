@@ -2,7 +2,7 @@ package main
 
 import (
 	"crypto/hmac"
-	"crypto/sha1"
+	"crypto/sha1" // #nosec G505 -- TURN REST credentials require HMAC-SHA1 and expire after 24 hours.
 	"encoding/base64"
 	"net/http"
 	"sort"

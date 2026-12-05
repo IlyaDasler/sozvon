@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,5 +98,29 @@ func TestTelegramContactShareConfirmsPhone(t *testing.T) {
 	}
 	if sent == 0 {
 		t.Fatal("бот не отправил ни одного сообщения")
+	}
+}
+
+func TestTelegramHTTPDoesNotForwardBotTokenAcrossRedirect(t *testing.T) {
+	targetHits := 0
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits++
+		_, _ = w.Write([]byte(`{"ok":true,"result":null}`))
+	}))
+	defer target.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "/bot123:test/") {
+			t.Errorf("request path did not contain expected bot token: %s", r.URL.Path)
+		}
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer origin.Close()
+
+	app := &server{telegramToken: "123:test", telegramAPIBase: origin.URL}
+	if _, err := app.telegramHTTP("sendMessage", map[string]any{"chat_id": 1, "text": "hello"}); err == nil {
+		t.Fatal("redirect response unexpectedly succeeded")
+	}
+	if targetHits != 0 {
+		t.Fatalf("redirect target received %d requests, want none", targetHits)
 	}
 }

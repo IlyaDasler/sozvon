@@ -27,15 +27,6 @@ function registerVault(ipc = ipcMain) {
     }
     return { ok: true, value: decrypted.result, sealed: decrypted.reEncrypted?.toString('base64') || null };
   });
-  ipc.handle('identity:save', async (_event, text) => {
-    try {
-      const encrypted = await storage.encryptString(String(text));
-      atomicReplaceFile(identityFile(), encrypted);
-      return true;
-    } catch {
-      return false;
-    }
-  });
   ipc.handle('identity:load', async () => {
     const file = identityFile();
     try {

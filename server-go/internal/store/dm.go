@@ -31,7 +31,7 @@ func scanDM(row interface{ Scan(...any) error }) (*DMMessage, error) {
 	var attachments, preview, enc sql.NullString
 	var mentionAll int
 	err := row.Scan(&message.ID, &message.FromID, &message.ToID, &message.Text, &message.CreatedAt,
-		&attachments, &preview, &enc, &replyTo, &editedAt, &threadRoot)
+		&attachments, &preview, &enc, &replyTo, &editedAt, &threadRoot, &mentionAll)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +54,9 @@ func scanDM(row interface{ Scan(...any) error }) (*DMMessage, error) {
 	return &message, nil
 }
 
-const dmColumns = `id, from_id, to_id, text, created_at, attachments, preview, enc, reply_to, edited_at, thread_root`
+const dmColumns = `id, from_id, to_id, text, created_at, attachments, preview, enc, reply_to, edited_at, thread_root, mention_all`
+
+var ErrDMMessageKeyCopyUnavailable = errors.New("dm message has no key copy for this user")
 
 func (s *Store) InsertDM(fromID, toID int64, text, attachments, preview, enc string, replyTo *int64) (*DMMessage, error) {
 	result, err := s.db.Exec(`
@@ -112,6 +114,33 @@ func (s *Store) DMHistory(a, b int64, beforeID int64, limit int) ([]*DMMessage, 
 	return list, rows.Err()
 }
 
+// DMHistoryAfter pages a conversation in chronological order from an exclusive
+// message-ID cursor for bounded background history migrations.
+func (s *Store) DMHistoryAfter(a, b, afterID int64, limit int) ([]*DMMessage, error) {
+	if afterID < 0 {
+		afterID = 0
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.db.Query(`SELECT `+dmColumns+` FROM messages
+		WHERE ((from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)) AND id > ?
+		ORDER BY id ASC LIMIT ?`, a, b, b, a, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []*DMMessage
+	for rows.Next() {
+		message, err := scanDM(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, message)
+	}
+	return list, rows.Err()
+}
+
 func (s *Store) SetDMEnc(id int64, enc string) (*DMMessage, error) {
 	if _, err := s.db.Exec(`UPDATE messages SET enc = ?, text = '', edited_at = ? WHERE id = ?`, enc, time.Now().UnixMilli(), id); err != nil {
 		return nil, err
@@ -119,9 +148,104 @@ func (s *Store) SetDMEnc(id int64, enc string) (*DMMessage, error) {
 	return s.DMByID(id)
 }
 
+// AddDMMessageAccountCopy appends a recipient-only, account-wrapped copy of a
+// legacy device ratchet key. The server stores the opaque sealed value only.
+func (s *Store) AddDMMessageAccountCopy(messageID, userID int64, deviceHash, sealedKey string) error {
+	for attempt := 0; attempt < 5; attempt++ {
+		message, err := s.DMByID(messageID)
+		if err != nil {
+			return err
+		}
+		if message.ToID != userID || message.Enc == "" {
+			return ErrDMMessageKeyCopyUnavailable
+		}
+		var envelope map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(message.Enc), &envelope); err != nil {
+			return err
+		}
+		var version int
+		if err := json.Unmarshal(envelope["v"], &version); err != nil || version != 3 {
+			return ErrDMMessageKeyCopyUnavailable
+		}
+		var deviceCopies []struct {
+			UserID     int64  `json:"userId"`
+			DeviceHash string `json:"deviceHash"`
+		}
+		if err := json.Unmarshal(envelope["copies"], &deviceCopies); err != nil {
+			return err
+		}
+		hasDeviceCopy := false
+		for _, copy := range deviceCopies {
+			if copy.DeviceHash == deviceHash && (copy.UserID == 0 || copy.UserID == userID) {
+				hasDeviceCopy = true
+				break
+			}
+		}
+		if !hasDeviceCopy {
+			return ErrDMMessageKeyCopyUnavailable
+		}
+		var copies []struct {
+			UserID     int64  `json:"userId"`
+			DeviceHash string `json:"deviceHash"`
+			SealedKey  string `json:"sealedKey"`
+		}
+		if raw := envelope["accountCopies"]; len(raw) != 0 && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &copies); err != nil {
+				return err
+			}
+		}
+		for _, copy := range copies {
+			if copy.UserID == userID && copy.DeviceHash == deviceHash {
+				return nil
+			}
+		}
+		if len(copies) >= 64 {
+			return ErrDMMessageKeyCopyUnavailable
+		}
+		copies = append(copies, struct {
+			UserID     int64  `json:"userId"`
+			DeviceHash string `json:"deviceHash"`
+			SealedKey  string `json:"sealedKey"`
+		}{userID, deviceHash, sealedKey})
+		raw, err := json.Marshal(copies)
+		if err != nil {
+			return err
+		}
+		envelope["accountCopies"] = raw
+		updated, err := json.Marshal(envelope)
+		if err != nil {
+			return err
+		}
+		result, err := s.db.Exec(`UPDATE messages SET enc = ? WHERE id = ? AND to_id = ? AND enc = ?`, string(updated), messageID, userID, message.Enc)
+		if err != nil {
+			return err
+		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if changed == 1 {
+			return nil
+		}
+	}
+	return errors.New("dm message key copy update conflicted repeatedly")
+}
+
 func (s *Store) DeleteDM(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM messages WHERE id = ?`, id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, table := range []string{"message_reactions", "message_pins"} {
+		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE kind = 'dm' AND message_id = ?`, id); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM messages WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func dmAttachmentJSON(raw string) []map[string]any {
@@ -179,14 +303,18 @@ func (s *Store) UnreadDM(userID int64) ([]map[string]any, error) {
 	for rows.Next() {
 		var row unreadRow
 		if err := rows.Scan(&row.peer, &row.lastID, &row.readID); err != nil {
-			rows.Close()
-			return nil, err
+			return nil, errors.Join(err, rows.Close())
 		}
 		if row.lastID > row.readID {
 			pending = append(pending, row)
 		}
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, errors.Join(err, rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	list := []map[string]any{}
 	for _, row := range pending {
 		var count int64

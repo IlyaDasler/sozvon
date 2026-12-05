@@ -4,7 +4,9 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
@@ -101,21 +103,29 @@ func (a *server) prekeyStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *server) getDevicePrekeys(w http.ResponseWriter, r *http.Request) {
+	trace := func(stage string) {
+		if os.Getenv("E2E_TRACE") == "1" { slog.Info("e2e device prekeys", "stage", stage) }
+	}
+	trace("handler start")
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		fail(http.StatusBadRequest, "Неверный пользователь").write(w)
 		return
 	}
+	trace("user lookup start")
 	user, err := a.store.UserByID(id)
 	if err != nil || user.PublicKey == "" {
 		fail(http.StatusNotFound, "Ключ не найден").write(w)
 		return
 	}
+	trace("user lookup done")
+	trace("device prekeys query start")
 	devices, err := a.store.DevicePrekeys(id)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
+	trace("device prekeys query done")
 	list := make([]map[string]any, 0, len(devices))
 	for _, device := range devices {
 		list = append(list, map[string]any{

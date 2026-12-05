@@ -5,10 +5,16 @@
 
   const state = { me: null, tab: 'users' };
   let moderationAccessRequest = 0;
+  const { bits: permissions, can, isSuper, visibleTabs, resolveTab } = window.ModerationCapabilities;
   const el = (id) => document.getElementById(id);
   const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   const fmt = (ms) => (ms ? new Date(Number(ms)).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }) : '—');
-  const isSuper = () => Boolean(state.me?.isSuper);
+  function updateTabVisibility() {
+    for (const [tab, visible] of Object.entries(visibleTabs(state.me))) {
+      const button = document.querySelector(`#admin-tabs [data-admin-tab="${tab}"]`);
+      if (button) button.classList.toggle('hidden', !visible);
+    }
+  }
 
   async function api(path, options = {}) {
     return Api.request(options.method || 'GET', `/moderation${path}`, options.body);
@@ -20,6 +26,16 @@
 
   async function refreshModerationAccess(retry = 2) {
     const requestId = ++moderationAccessRequest;
+    // The moderation script initializes before the saved desktop session is
+    // restored. Avoid sending an unauthenticated /me request (and a noisy 401)
+    // during that normal startup window; enterMain retries after authentication.
+    if (!Api.token) {
+      state.me = null;
+      el('settings-admin-tab').classList.add('hidden');
+      updateTabVisibility();
+      document.querySelectorAll('[data-super-only]').forEach((card) => card.classList.add('hidden'));
+      return false;
+    }
     try {
       const me = await api('/me');
       // Startup and session restoration can overlap. An older response must
@@ -27,16 +43,14 @@
       if (requestId !== moderationAccessRequest) return Boolean(state.me);
       state.me = me;
       el('settings-admin-tab').classList.remove('hidden');
-      for (const tab of ['approvals', 'roles']) {
-        const button = document.querySelector(`#admin-tabs [data-admin-tab="${tab}"]`);
-        if (button) button.classList.toggle('hidden', !isSuper());
-      }
+      updateTabVisibility();
       document.querySelectorAll('[data-super-only]').forEach((card) => card.classList.toggle('hidden', !isSuper()));
       return true;
     } catch (error) {
       if (requestId !== moderationAccessRequest) return Boolean(state.me);
       state.me = null;
       el('settings-admin-tab').classList.add('hidden');
+      updateTabVisibility();
       document.querySelectorAll('[data-super-only]').forEach((card) => card.classList.add('hidden'));
       if (error?.data?.needsTotp) toast(error.message, 10000);
       // После обновления приложение может стартовать раньше, чем восстановится
@@ -51,6 +65,7 @@
   }
 
   function actionButtons(id, banned, suspended) {
+    if (!can(permissions.usersBan)) return '';
     const buttons = [];
     if (banned) return `<button class="btn small" data-mod-action="unban" data-id="${esc(id)}">Разбанить</button>`;
     if (suspended) buttons.push(`<button class="btn small" data-mod-action="unsuspend" data-id="${esc(id)}">Разморозить</button>`);
@@ -111,8 +126,8 @@
         <td>${channel.Kind === 'hub' ? 'хаб' : 'комната'}</td>
         <td>${esc(channel.OwnerName)} <span class="muted small">#${esc(channel.OwnerID)}</span></td>
         <td>${esc(channel.Members)}</td>
-        <td><select data-mod-privacy="${esc(channel.Kind)}:${esc(channel.ID)}"><option value="public" ${channel.Privacy === 'public' ? 'selected' : ''}>public</option><option value="hidden" ${channel.Privacy === 'hidden' ? 'selected' : ''}>hidden</option></select></td>
-        <td><button class="btn small danger" data-mod-action="delete-channel" data-kind="${esc(channel.Kind)}" data-id="${esc(channel.ID)}">Удалить</button></td>`);
+        <td>${can(permissions.channelsEdit) ? `<select data-mod-privacy="${esc(channel.Kind)}:${esc(channel.ID)}"><option value="public" ${channel.Privacy === 'public' ? 'selected' : ''}>public</option><option value="hidden" ${channel.Privacy === 'hidden' ? 'selected' : ''}>hidden</option></select>` : esc(channel.Privacy)}</td>
+        <td>${can(permissions.channelsEdit) ? `<button class="btn small danger" data-mod-action="delete-channel" data-kind="${esc(channel.Kind)}" data-id="${esc(channel.ID)}">Удалить</button>` : ''}</td>`);
       for (const select of el('mod-channels-list').querySelectorAll('[data-mod-privacy]')) {
         select.onchange = async () => {
           const [kindValue, id] = select.dataset.modPrivacy.split(':');
@@ -198,23 +213,29 @@
   const tabs = { users: usersTab, channels: channelsTab, reports: reportsTab, appeals: appealsTab, approvals: approvalsTab, roles: rolesTab, audit: auditTab };
 
   async function openTab(tab) {
-    state.tab = tabs[tab] ? tab : 'users';
+    const requestedTab = tabs[tab] ? tab : 'users';
+    tab = resolveTab(state.me, requestedTab);
+    if (!tab || !tabs[tab]) return false;
+    state.tab = tab;
     fail('');
     for (const button of document.querySelectorAll('#admin-tabs [data-admin-tab]')) {
       button.classList.toggle('active', button.dataset.adminTab === state.tab);
     }
     try { await tabs[state.tab](); } catch (error) { fail(error.message); }
+    return tab === requestedTab;
   }
 
   async function openAdminTab(tab = 'users') {
     if (!state.me && !(await refreshModerationAccess())) return;
-    await openTab(tab);
+    return openTab(tab);
   }
 
   window.openModerationReport = async (reportId) => {
     if (!Number.isSafeInteger(Number(reportId)) || Number(reportId) <= 0) return;
-    await openAdminTab('reports');
-    const row = [...el('mod-reports-list').querySelectorAll('[data-report-id]')]
+    if (!(await openAdminTab('reports'))) return toast('Нет доступа к жалобам');
+    const reportList = el('mod-reports-list');
+    if (!reportList) return toast('Жалоба уже рассмотрена или не найдена');
+    const row = [...reportList.querySelectorAll('[data-report-id]')]
       .find((item) => item.dataset.reportId === String(reportId));
     if (!row) return toast('Жалоба уже рассмотрена или не найдена');
     row.scrollIntoView({ behavior: 'smooth', block: 'center' });

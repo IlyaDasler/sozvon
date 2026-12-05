@@ -257,12 +257,16 @@ func (s *Store) HubsOf(userID int64) ([]*HubRow, error) {
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
+			return nil, errors.Join(err, rows.Close())
 		}
 		ids = append(ids, id)
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, errors.Join(err, rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	list := make([]*HubRow, 0, len(ids))
 	for _, id := range ids {
 		hub, err := s.HubByID(id)
@@ -283,12 +287,16 @@ func (s *Store) fillHub(hub *HubRow) error {
 	for rows.Next() {
 		var role RoleRow
 		if err := rows.Scan(&role.ID, &role.Name, &role.Color, &role.Perms, &role.CreatedAt); err != nil {
-			rows.Close()
-			return err
+			return errors.Join(err, rows.Close())
 		}
 		hub.Roles = append(hub.Roles, role)
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		return errors.Join(err, rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
 
 	// участники + ник внутри канала
 	rows, err = s.db.Query(`
@@ -308,8 +316,7 @@ func (s *Store) fillHub(hub *HubRow) error {
 		var joined int64
 		user, err := scanUserWith(rows, &manager, &roleID, &nickname, &joined)
 		if err != nil {
-			rows.Close()
-			return err
+			return errors.Join(err, rows.Close())
 		}
 		member.User = user
 		member.Manager = manager != 0
@@ -324,7 +331,12 @@ func (s *Store) fillHub(hub *HubRow) error {
 		member.JoinedAt = joined
 		hub.Members = append(hub.Members, member)
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		return errors.Join(err, rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
 
 	// группы
 	rows, err = s.db.Query(`SELECT id, name FROM room_groups WHERE hub_id = ? ORDER BY id`, hub.ID)
@@ -334,12 +346,16 @@ func (s *Store) fillHub(hub *HubRow) error {
 	for rows.Next() {
 		var group GroupRow
 		if err := rows.Scan(&group.ID, &group.Name); err != nil {
-			rows.Close()
-			return err
+			return errors.Join(err, rows.Close())
 		}
 		hub.Groups = append(hub.Groups, group)
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		return errors.Join(err, rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
 
 	// эмодзи
 	rows, err = s.db.Query(`SELECT id, name, file, created_by FROM hub_emojis WHERE hub_id = ? ORDER BY id`, hub.ID)
@@ -349,22 +365,32 @@ func (s *Store) fillHub(hub *HubRow) error {
 	for rows.Next() {
 		var emoji EmojiRow
 		if err := rows.Scan(&emoji.ID, &emoji.Name, &emoji.File, &emoji.CreatedBy); err != nil {
-			rows.Close()
-			return err
+			return errors.Join(err, rows.Close())
 		}
 		hub.Emojis = append(hub.Emojis, emoji)
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		return errors.Join(err, rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
 
-	hub.Invited = s.hubUsers(`SELECT u.id FROM hub_invites i JOIN users u ON u.id = i.user_id WHERE i.hub_id = ?`, hub.ID)
-	hub.Bans = s.hubUsers(`SELECT u.id FROM hub_bans b JOIN users u ON u.id = b.user_id WHERE b.hub_id = ?`, hub.ID)
+	hub.Invited, err = s.hubUsers(`SELECT u.id FROM hub_invites i JOIN users u ON u.id = i.user_id WHERE i.hub_id = ?`, hub.ID)
+	if err != nil {
+		return err
+	}
+	hub.Bans, err = s.hubUsers(`SELECT u.id FROM hub_bans b JOIN users u ON u.id = b.user_id WHERE b.hub_id = ?`, hub.ID)
+	if err != nil {
+		return err
+	}
 	return nil
 }
 
-func (s *Store) hubUsers(query string, hubID int64) []*User {
+func (s *Store) hubUsers(query string, hubID int64) ([]*User, error) {
 	rows, err := s.db.Query(query, hubID)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	// Сначала собираем id и закрываем rows: при одном соединении вложенный
 	// запрос внутри цикла ждёт освобождения соединения и вешает обработчик
@@ -372,18 +398,25 @@ func (s *Store) hubUsers(query string, hubID int64) []*User {
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
-			break
+			return nil, errors.Join(err, rows.Close())
 		}
 		ids = append(ids, id)
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, errors.Join(err, rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	list := make([]*User, 0, len(ids))
 	for _, id := range ids {
-		if user, err := s.UserByID(id); err == nil {
-			list = append(list, user)
+		user, err := s.UserByID(id)
+		if err != nil {
+			return nil, err
 		}
+		list = append(list, user)
 	}
-	return list
+	return list, nil
 }
 
 func (s *Store) RoomsOf(userID int64) ([]*RoomRow, error) {
@@ -402,12 +435,16 @@ func (s *Store) RoomsOf(userID int64) ([]*RoomRow, error) {
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
+			return nil, errors.Join(err, rows.Close())
 		}
 		ids = append(ids, id)
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, errors.Join(err, rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	list := make([]*RoomRow, 0, len(ids))
 	for _, id := range ids {
 		room, err := s.RoomByID(id)
@@ -450,12 +487,16 @@ func (s *Store) RoomByID(id int64) (*RoomRow, error) {
 	for rows.Next() {
 		var role RoleRow
 		if err := rows.Scan(&role.ID, &role.Name, &role.Color, &role.Perms, &role.CreatedAt); err != nil {
-			rows.Close()
-			return nil, err
+			return nil, errors.Join(err, rows.Close())
 		}
 		room.Roles = append(room.Roles, role)
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, errors.Join(err, rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 
 	// Участники комнаты — только room_members; при вступлении в канал туда добавляются все
 	rows, err = s.db.Query(`
@@ -475,8 +516,7 @@ func (s *Store) RoomByID(id int64) (*RoomRow, error) {
 		var nickname sql.NullString
 		user, err := scanUserWith(rows, &roleID, &timeout, &nickname)
 		if err != nil {
-			rows.Close()
-			return nil, err
+			return nil, errors.Join(err, rows.Close())
 		}
 		member.User = user
 		if roleID.Valid {
@@ -493,9 +533,17 @@ func (s *Store) RoomByID(id int64) (*RoomRow, error) {
 		}
 		room.Members = append(room.Members, member)
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, errors.Join(err, rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 
-	room.Bans = s.hubUsers(`SELECT u.id FROM room_bans b JOIN users u ON u.id = b.user_id WHERE b.room_id = ?`, id)
+	room.Bans, err = s.hubUsers(`SELECT u.id FROM room_bans b JOIN users u ON u.id = b.user_id WHERE b.room_id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
 	return &room, nil
 }
 
@@ -580,18 +628,24 @@ func (s *Store) HubInvitesOf(userID int64) ([]HubInvite, error) {
 		var invite HubInvite
 		var byID int64
 		if err := rows.Scan(&invite.HubID, &invite.HubName, &invite.IconColor, &invite.CreatedAt, &byID, &invite.MemberCount); err != nil {
-			rows.Close()
-			return nil, err
+			return nil, errors.Join(err, rows.Close())
 		}
 		list = append(list, invite)
 		byIDs = append(byIDs, byID)
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, errors.Join(err, rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	// Пользователей догружаем после закрытия rows: одно соединение SQLite
 	for index, byID := range byIDs {
-		if from, err := s.UserByID(byID); err == nil {
-			list[index].From = from
+		from, err := s.UserByID(byID)
+		if err != nil {
+			return nil, err
 		}
+		list[index].From = from
 	}
 	return list, nil
 }
@@ -602,16 +656,21 @@ func (s *Store) RoomMemberIDs(roomID int64) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var ids []int64
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
-			return nil, err
+			return nil, errors.Join(err, rows.Close())
 		}
 		ids = append(ids, id)
 	}
-	return ids, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, errors.Join(err, rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	return ids, nil
 }
 
 // RoomsOfHub — все комнаты канала (для рассылки room:updated при вступлении).
@@ -624,17 +683,23 @@ func (s *Store) RoomsOfHub(hubID int64) ([]*RoomRow, error) {
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
+			return nil, errors.Join(err, rows.Close())
 		}
 		ids = append(ids, id)
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, errors.Join(err, rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	list := make([]*RoomRow, 0, len(ids))
 	for _, id := range ids {
-		if room, err := s.RoomByID(id); err == nil {
-			list = append(list, room)
+		room, err := s.RoomByID(id)
+		if err != nil {
+			return nil, err
 		}
+		list = append(list, room)
 	}
 	return list, nil
 }
@@ -646,8 +711,14 @@ func (s *Store) DeleteHub(hubID int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM room_messages WHERE room_id IN (SELECT id FROM rooms WHERE hub_id = ?)`, hubID); err != nil {
+	roomIDs, err := hubRoomIDs(tx, hubID)
+	if err != nil {
 		return err
+	}
+	for _, roomID := range roomIDs {
+		if err := deleteRoomMessagesAndReferencesTx(tx, roomID); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(`DELETE FROM room_members WHERE room_id IN (SELECT id FROM rooms WHERE hub_id = ?)`, hubID); err != nil {
 		return err
@@ -676,10 +747,46 @@ func (s *Store) DeleteHub(hubID int64) error {
 	if _, err := tx.Exec(`DELETE FROM hub_nicknames WHERE hub_id = ?`, hubID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM hubs WHERE id = ?`, hubID); err != nil {
+	result, err := tx.Exec(`DELETE FROM hubs WHERE id = ?`, hubID)
+	if err != nil {
 		return err
 	}
+	if affected, err := result.RowsAffected(); err != nil {
+		return err
+	} else if affected == 0 {
+		return ErrNotFound
+	}
 	return tx.Commit()
+}
+
+func hubRoomIDs(tx *sql.Tx, hubID int64) ([]int64, error) {
+	rows, err := tx.Query(`SELECT id FROM rooms WHERE hub_id = ?`, hubID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// Message reactions and pins intentionally have no message foreign key, so room
+// deletion must remove them explicitly before SQLite cascades the messages.
+func deleteRoomMessagesAndReferencesTx(tx *sql.Tx, roomID int64) error {
+	if _, err := tx.Exec(`DELETE FROM message_reactions WHERE kind = 'room' AND message_id IN (SELECT id FROM room_messages WHERE room_id = ?)`, roomID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM message_pins WHERE kind = 'room' AND (chat_id = ? OR message_id IN (SELECT id FROM room_messages WHERE room_id = ?))`, roomID, roomID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`DELETE FROM room_messages WHERE room_id = ?`, roomID)
+	return err
 }
 
 func (s *Store) UpdateRoomDefaultPerms(roomID, perms int64) error {

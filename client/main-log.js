@@ -1,19 +1,82 @@
 const fs = require('node:fs');
 const guardedWrite = Symbol.for('sozvon.mainLog.guardedWrite');
+const guardedStreamState = Symbol.for('sozvon.mainLog.guardedStreamState');
 const guardedConsoleMethods = Symbol.for('sozvon.mainLog.guardedConsoleMethods');
+const guardedUncaughtState = Symbol.for('sozvon.mainLog.guardedUncaughtState');
 
 function writeMainError(logPath, context, error) {
   const detail = error instanceof Error ? error.stack || error.message : String(error);
+  let descriptor;
   try {
-    fs.appendFileSync(logPath, `${new Date().toISOString()} [${context}] ${detail}\n`, 'utf8');
+    let before = null;
+    try {
+      before = fs.lstatSync(logPath);
+      if (!before.isFile() || before.isSymbolicLink()) return false;
+    } catch (statError) {
+      if (statError?.code !== 'ENOENT') return false;
+    }
+
+    const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT |
+      (fs.constants.O_NOFOLLOW || 0);
+    descriptor = fs.openSync(logPath, flags, 0o600);
+    const opened = fs.fstatSync(descriptor);
+    const current = fs.lstatSync(logPath);
+    if (!opened.isFile() || !current.isFile() || current.isSymbolicLink() ||
+        opened.dev !== current.dev || opened.ino !== current.ino ||
+        (before && (before.dev !== opened.dev || before.ino !== opened.ino))) return false;
+    if (process.platform !== 'win32') fs.fchmodSync(descriptor, 0o600);
+    fs.writeSync(descriptor, `${new Date().toISOString()} [${context}] ${detail}\n`, null, 'utf8');
     return true;
   } catch {
     return false;
+  } finally {
+    if (descriptor !== undefined) {
+      try { fs.closeSync(descriptor); } catch {}
+    }
   }
 }
 
-function guardConsoleStream(stream, report = () => {}) {
+// Electron's internal Console can throw after a launcher pipe closes, bypassing
+// the JS wrappers around process.stdout/stderr and console methods. Restrict the
+// process-level fallback to that exact logging stack so real EPIPE I/O failures
+// and unrelated uncaught exceptions keep their normal fatal behavior.
+function isConsoleWriteEpipe(error) {
+  if (error?.code !== 'EPIPE') return false;
+  const stack = typeof error.stack === 'string' ? error.stack : '';
+  return /\[kWriteToConsole\]|node:internal\/console\/constructor/.test(stack);
+}
+
+function guardUncaughtConsoleEpipe(processObject, report) {
+  if (!processObject || typeof processObject.on !== 'function') return false;
+  let state = processObject[guardedUncaughtState];
+  if (!state) {
+    state = { reported: false, report: null };
+    processObject[guardedUncaughtState] = state;
+    processObject.on('uncaughtException', (error) => {
+      if (!isConsoleWriteEpipe(error)) throw error;
+      if (state.reported) return;
+      state.reported = true;
+      try { state.report?.(error); } catch {}
+    });
+  }
+  if (typeof report === 'function') state.report = report;
+  return true;
+}
+
+function guardConsoleStream(stream, report) {
   if (!stream || typeof stream.on !== 'function') return false;
+  let state = stream[guardedStreamState];
+  if (!state) {
+    state = { report: null };
+    stream[guardedStreamState] = state;
+    stream.on('error', (error) => {
+      if (error?.code === 'EPIPE') return;
+      try {
+        state.report?.(error);
+      } catch {}
+    });
+  }
+  if (typeof report === 'function') state.report = report;
   if (typeof stream.write === 'function' && !stream[guardedWrite]) {
     const write = stream.write;
     stream.write = function guardedConsoleWrite(...args) {
@@ -26,38 +89,37 @@ function guardConsoleStream(stream, report = () => {}) {
     };
     stream[guardedWrite] = true;
   }
-  stream.on('error', (error) => {
-    if (error?.code === 'EPIPE') return;
-    try {
-      report(error);
-    } catch {}
-  });
   return true;
 }
 
 function guardConsoleMethods(consoleObject, methods = ['log', 'info', 'warn', 'error', 'debug'], report = () => {}) {
   if (!consoleObject || typeof consoleObject !== 'object') return false;
-  const guarded = consoleObject[guardedConsoleMethods] || new Set();
+  const guarded = consoleObject[guardedConsoleMethods] || new Map();
   for (const method of methods) {
+    const existing = guarded.get(method);
+    if (existing) {
+      if (typeof report === 'function') existing.report = report;
+      continue;
+    }
     const original = consoleObject[method];
-    if (typeof original !== 'function' || guarded.has(method)) continue;
-    let epipeReported = false;
+    if (typeof original !== 'function') continue;
+    const state = { epipeReported: false, report };
     consoleObject[method] = function guardedConsoleMethod(...args) {
       try {
         return original.apply(this, args);
       } catch (error) {
         if (error?.code !== 'EPIPE') throw error;
-        if (!epipeReported) {
-          epipeReported = true;
-          try { report(error, method); } catch {}
+        if (!state.epipeReported) {
+          state.epipeReported = true;
+          try { state.report(error, method); } catch {}
         }
         return undefined;
       }
     };
-    guarded.add(method);
+    guarded.set(method, state);
   }
   consoleObject[guardedConsoleMethods] = guarded;
   return true;
 }
 
-module.exports = { guardConsoleMethods, guardConsoleStream, writeMainError };
+module.exports = { guardConsoleMethods, guardConsoleStream, guardUncaughtConsoleEpipe, isConsoleWriteEpipe, writeMainError };

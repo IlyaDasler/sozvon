@@ -33,43 +33,43 @@ func (s *Store) UserIdentifiers(userID int64) (*UserIdentifiers, error) {
 	if err != nil {
 		return nil, err
 	}
-	for rows.Next() {
-		var value string
-		if err := rows.Scan(&value); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		out.OAuthIDs = append(out.OAuthIDs, value)
+	out.OAuthIDs, err = collectStringRows(rows)
+	if err != nil {
+		return nil, fmt.Errorf("read oauth identifiers: %w", err)
 	}
-	rows.Close()
 	rows, err = s.db.Query(`SELECT COALESCE(device_key_hash, '') FROM sessions WHERE user_id = ? AND COALESCE(device_key_hash, '') <> ''`, userID)
 	if err != nil {
 		return nil, err
 	}
-	for rows.Next() {
-		var value string
-		if err := rows.Scan(&value); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		out.Devices = append(out.Devices, value)
+	out.Devices, err = collectStringRows(rows)
+	if err != nil {
+		return nil, fmt.Errorf("read device identifiers: %w", err)
 	}
-	rows.Close()
 	// IP-хеши уже хранятся в сессиях только как хеши; сырых IP в базе нет.
 	rows, err = s.db.Query(`SELECT DISTINCT COALESCE(ip_hash, '') FROM sessions WHERE user_id = ? AND COALESCE(ip_hash, '') <> ''`, userID)
 	if err != nil {
 		return nil, err
 	}
+	out.IPHashes, err = collectStringRows(rows)
+	if err != nil {
+		return nil, fmt.Errorf("read IP identifiers: %w", err)
+	}
+	return &out, nil
+}
+
+// collectStringRows treats iteration and Close failures as incomplete reads.
+// This is important when the result is used to populate a security blacklist.
+func collectStringRows(rows *sql.Rows) ([]string, error) {
+	values := make([]string, 0)
 	for rows.Next() {
 		var value string
 		if err := rows.Scan(&value); err != nil {
-			rows.Close()
-			return nil, err
+			return nil, errors.Join(err, rows.Close())
 		}
-		out.IPHashes = append(out.IPHashes, value)
+		values = append(values, value)
 	}
-	rows.Close()
-	return &out, rows.Err()
+	err := rows.Err()
+	return values, errors.Join(err, rows.Close())
 }
 
 // PurgeUser удаляет серверную историю и ключи, оставляя tombstone для аудита.
@@ -139,7 +139,7 @@ func banAndPurgeUserTx(tx *sql.Tx, userID, by int64, reason string, entries []Bl
 func purgeUserTx(tx *sql.Tx, userID, by int64, reason string) error {
 	now := time.Now().UnixMilli()
 	// Личные переписки пользователя на сервере.
-	if _, err := tx.Exec(`DELETE FROM messages WHERE from_id = ? OR to_id = ?`, userID, userID); err != nil {
+	if err := deleteUserDMMessagesTx(tx, userID); err != nil {
 		return err
 	}
 	// Принадлежащие пользователю каналы и их комнаты.
@@ -148,8 +148,40 @@ func purgeUserTx(tx *sql.Tx, userID, by int64, reason string) error {
 		return err
 	}
 	for _, roomID := range roomIDs {
+		if err := deleteRoomMessagesAndReferencesTx(tx, roomID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`DELETE FROM rooms WHERE id = ?`, roomID); err != nil {
 			return err
+		}
+	}
+	var hubIDs []int64
+	hubRows, err := tx.Query(`SELECT id FROM hubs WHERE owner_id = ?`, userID)
+	if err != nil {
+		return err
+	}
+	for hubRows.Next() {
+		var hubID int64
+		if err := hubRows.Scan(&hubID); err != nil {
+			return errors.Join(err, hubRows.Close())
+		}
+		hubIDs = append(hubIDs, hubID)
+	}
+	if err := hubRows.Err(); err != nil {
+		return errors.Join(err, hubRows.Close())
+	}
+	if err := hubRows.Close(); err != nil {
+		return err
+	}
+	for _, hubID := range hubIDs {
+		ownedRooms, err := hubRoomIDs(tx, hubID)
+		if err != nil {
+			return err
+		}
+		for _, roomID := range ownedRooms {
+			if err := deleteRoomMessagesAndReferencesTx(tx, roomID); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err := tx.Exec(`DELETE FROM hubs WHERE owner_id = ?`, userID); err != nil {
@@ -188,6 +220,19 @@ func purgeUserTx(tx *sql.Tx, userID, by int64, reason string) error {
 		WHERE id = ?`, now, by, reason, userID)
 	if err != nil {
 		return err
+	}
+	return nil
+}
+
+func deleteUserDMMessagesTx(tx *sql.Tx, userID int64) error {
+	for _, query := range []string{
+		`DELETE FROM message_reactions WHERE kind = 'dm' AND message_id IN (SELECT id FROM messages WHERE from_id = ? OR to_id = ?)`,
+		`DELETE FROM message_pins WHERE kind = 'dm' AND message_id IN (SELECT id FROM messages WHERE from_id = ? OR to_id = ?)`,
+		`DELETE FROM messages WHERE from_id = ? OR to_id = ?`,
+	} {
+		if _, err := tx.Exec(query, userID, userID); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -254,24 +299,14 @@ func (s *Store) RestoreBannedUserAndClearBlacklist(userID, restoredBy int64, pas
 }
 
 func (s *Store) DeleteChannel(kind string, id int64) error {
-	var res sql.Result
-	var err error
 	switch kind {
 	case "hub":
-		res, err = s.db.Exec(`DELETE FROM hubs WHERE id = ?`, id)
+		return s.DeleteHub(id)
 	case "room":
-		res, err = s.db.Exec(`DELETE FROM rooms WHERE id = ?`, id)
+		return s.DeleteRoom(id)
 	default:
 		return fmt.Errorf("invalid channel kind")
 	}
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 // ApproveAndDeleteChannel claims a pending approval and deletes its target atomically.
@@ -287,8 +322,20 @@ func (s *Store) ApproveAndDeleteChannel(kind string, id, approvalID, approvedBy 
 	var res sql.Result
 	switch kind {
 	case "hub":
+		roomIDs, err := hubRoomIDs(tx, id)
+		if err != nil {
+			return err
+		}
+		for _, roomID := range roomIDs {
+			if err := deleteRoomMessagesAndReferencesTx(tx, roomID); err != nil {
+				return err
+			}
+		}
 		res, err = tx.Exec(`DELETE FROM hubs WHERE id = ?`, id)
 	case "room":
+		if err := deleteRoomMessagesAndReferencesTx(tx, id); err != nil {
+			return err
+		}
 		res, err = tx.Exec(`DELETE FROM rooms WHERE id = ?`, id)
 	default:
 		return fmt.Errorf("invalid channel kind")

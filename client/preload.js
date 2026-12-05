@@ -32,7 +32,6 @@ contextBridge.exposeInMainWorld('desktop', {
   openTelegram: (url) => ipcRenderer.invoke('open-telegram', String(url)),
   // Буфер обмена и правка текста (вырезать, вставить…) — средствами Electron, они надёжнее браузерных
   copy: (text) => ipcRenderer.invoke('clipboard:write', String(text)),
-  paste: () => ipcRenderer.invoke('clipboard:read'),
   copyImage: (dataUrl) => ipcRenderer.invoke('clipboard:image', String(dataUrl)),
   // Цвета из системы: акцент и тёмная/светлая тема (приложение подстраивается под ОС)
   system: {
@@ -41,7 +40,6 @@ contextBridge.exposeInMainWorld('desktop', {
   },  vault: {
     seal: (text) => ipcRenderer.invoke('vault:seal', String(text)),
     open: (sealed) => ipcRenderer.invoke('vault:open', String(sealed)),
-    saveIdentity: (text) => ipcRenderer.invoke('identity:save', String(text)),
     loadIdentity: () => ipcRenderer.invoke('identity:load'),
 
   },
@@ -62,6 +60,9 @@ contextBridge.exposeInMainWorld('desktop', {
     ratchetEnsureStatic: (context, conv, root, role, remotePublic) => ipcRenderer.invoke('identity-vault:ratchet-ensure-static', context, String(conv), String(root), String(role), String(remotePublic)),
     ratchetEncrypt: (context, conv, payload, aad) => ipcRenderer.invoke('identity-vault:ratchet-encrypt', context, String(conv), payload, String(aad)),
     ratchetDecrypt: (context, conv, envelope, aad) => ipcRenderer.invoke('identity-vault:ratchet-decrypt', context, String(conv), envelope, String(aad)),
+    ratchetEncryptWithKey: (context, conv, payload, aad) => ipcRenderer.invoke('identity-vault:ratchet-encrypt-with-key', context, String(conv), payload, String(aad)),
+    ratchetDecryptWithKey: (context, conv, envelope, aad) => ipcRenderer.invoke('identity-vault:ratchet-decrypt-with-key', context, String(conv), envelope, String(aad)),
+    ratchetDecryptWithMessageKey: (envelope, aad, messageKey) => ipcRenderer.invoke('identity-vault:ratchet-decrypt-with-message-key', envelope, String(aad), String(messageKey)),
     open: (context, sealed) => ipcRenderer.invoke('identity-vault:open', context, String(sealed)),
     wrapBackup: (context, password, userId) => ipcRenderer.invoke('identity-vault:wrap-backup', context, String(password), Number(userId)),
     unwrapBackup: (context, backup, password, userId) => ipcRenderer.invoke('identity-vault:unwrap-backup', context, backup, String(password), Number(userId)),

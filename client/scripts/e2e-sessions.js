@@ -98,6 +98,11 @@ runTest(async () => {
     await js(win, `openSettings(); showSettingsTab('account'); true`);
     await waitFor(win, `document.querySelectorAll('#device-list .identity-row').length === 2`, 'два устройства в списке');
     if (!(await js(win, `document.getElementById('device-list').textContent.includes('это устройство')`))) throw new Error('Не отмечено это устройство');
+    await js(win, `document.getElementById('devices-revoke').click(); true`);
+    await waitFor(win, `document.getElementById('devices-revoke-error').textContent.includes('24 часов')`, 'защита от выхода на других устройствах сразу после входа');
+    const sessionsAfterFreshRevoke = await js(win, `Api.get('/sessions').then((sessions) => sessions.length)`);
+    if (sessionsAfterFreshRevoke !== 2) throw new Error(`Свежий вход завершил другие сессии: осталось ${sessionsAfterFreshRevoke}`);
+    console.log('✔ свежий вход не позволяет завершить другие сессии в течение 24 часов');
     await js(win, `document.querySelector('#device-list .btn').click(); true`);
     const disconnectUntil = Date.now() + 8000;
     let disconnected = false;
@@ -109,15 +114,29 @@ runTest(async () => {
       await sleep(150);
     }
     if (!disconnected) throw new Error('отключённое устройство не вышло');
+    const revokedBearer = await other.command('Api.token');
+    if (revokedBearer !== '') throw new Error('отключённая сессия оставила bearer token в памяти');
+    const revokedSession = await other.command('store.getSecret("session", null)');
+    if (revokedSession) throw new Error('отключённая сессия осталась сохранённой после 401');
     await waitFor(win, `document.querySelectorAll('#device-list .identity-row').length === 1`, 'в списке одно устройство');
-    console.log('✔ отключённое устройство сразу выходит');
+    console.log('✔ отключённое устройство выходит и очищает сохранённый/in-memory bearer');
 
-    // Смена пароля: это устройство остаётся в сети, запросы работают.
-    await js(win, `Api.patch('/me', { currentPassword: 'test-pass-1', newPassword: 'новый-пароль-1' }).then(() => true)`);
-    await sleep(500);
+    // Смена пароля через тот же settings flow, которым пользуется человек;
+    // он также перевязывает защищённую копию E2EE ключа к новому паролю.
+    await js(win, `openSettings('account'); true`);
+    await waitFor(win, `!document.getElementById('settings').classList.contains('hidden') && document.querySelector('#settings .set-pane[data-pane="account"]:not(.hidden)')`, 'настройки аккаунта открыты');
+    await js(win, `document.getElementById('set-cur-pass').value='test-pass-1'; document.getElementById('set-new-pass').value='новый-пароль-1'; document.getElementById('settings-form').requestSubmit(); true`);
+    await waitFor(win, `document.getElementById('settings').classList.contains('hidden') && Api.token && Number(state.me?.id) === ${a.user.id}`, 'пароль обновлён и токен сохранён');
     if (!(await js(win, online))) throw new Error('Смена пароля оборвала это устройство');
     if (!(await js(win, `Api.get('/me').then((u) => u.id)`))) throw new Error('После смены пароля запросы не идут');
     console.log('✔ смена пароля не выбрасывает это устройство');
+
+    const stateAfterVaultFailure = await js(win, `(async () => { const original = store.setSecret; store.setSecret = async (key, value) => { if (key === 'session' && value?.token === 'e2e-rotated-token') throw new Error('simulated vault write failure'); return original(key, value); }; try { await rememberToken('e2e-rotated-token'); } catch {} finally { store.setSecret = original; } return JSON.stringify({ token: Api.token, me: state.me?.id || null, mainHidden: document.getElementById('main').classList.contains('hidden'), authVisible: !document.getElementById('auth-form').closest('.hidden'), saved: await store.getSecret('session', null) }); })()`);
+    if (stateAfterVaultFailure !== JSON.stringify({ token: '', me: null, mainHidden: true, authVisible: true, saved: null })) throw new Error(`ошибка записи rotated bearer не перевела профиль в безопасный sign-in: ${stateAfterVaultFailure}`);
+    console.log('✔ ошибка vault после server-side ротации очищает профиль и показывает вход');
+    await js(win, `document.getElementById('server-url').value=${JSON.stringify(SERVER)}; document.getElementById('auth-username').value=${JSON.stringify(a.user.username)}; document.getElementById('auth-password').value='новый-пароль-1'; document.getElementById('auth-form').requestSubmit(); true`);
+    await waitFor(win, `Boolean(Api.token) && Number(state.me?.id) === ${a.user.id} && !document.getElementById('main').classList.contains('hidden')`, 'повторный вход после неудачной ротации');
+    console.log('✔ повторный вход после неудачной ротации восстанавливает сессию');
   } finally {
     other?.close();
     await sleep(500);

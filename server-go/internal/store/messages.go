@@ -187,11 +187,25 @@ func (s *Store) RoomMessageByID(id int64) (*Message, error) {
 
 // RoomMessages — лента комнаты: только корневые сообщения, от старых к новым.
 func (s *Store) RoomMessages(roomID int64, limit int, before *int64) ([]*Message, error) {
+	return s.roomMessages(roomID, limit, before, false)
+}
+
+// RoomMessagesForHistory includes thread replies in the same ID-ordered page
+// stream as root messages. It is used by background account-key recovery; the
+// regular room feed intentionally remains root-only.
+func (s *Store) RoomMessagesForHistory(roomID int64, limit int, before *int64) ([]*Message, error) {
+	return s.roomMessages(roomID, limit, before, true)
+}
+
+func (s *Store) roomMessages(roomID int64, limit int, before *int64, includeThreads bool) ([]*Message, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	query := `SELECT ` + messageColumns + `, ` + repliesExpr + `, ` + rootFromExpr + `
-		FROM room_messages WHERE room_id = ? AND thread_root IS NULL`
+		FROM room_messages WHERE room_id = ?`
+	if !includeThreads {
+		query += ` AND thread_root IS NULL`
+	}
 	args := []any{roomID}
 	if before != nil {
 		query += ` AND id < ?`

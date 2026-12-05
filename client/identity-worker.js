@@ -68,7 +68,14 @@ async function cacheSeal(context, text) {
 async function cacheOpen(context, blob) {
   const key = await cacheKey(context);
   const [iv, ct] = String(blob).split('.');
-  const plain = await subtle.decrypt({ name: 'AES-GCM', iv: fromB64(iv) }, key, fromB64(ct));
+  let plain;
+  try {
+    plain = await subtle.decrypt({ name: 'AES-GCM', iv: fromB64(iv) }, key, fromB64(ct));
+  } catch {
+    // A local plaintext cache is disposable and can outlive a logout or key
+    // recovery. Authentication failure means cache miss, not an IPC failure.
+    return null;
+  }
   return dec.decode(plain);
 }
 
@@ -276,6 +283,18 @@ async function ratchetDecrypt(context, conv, envelope, aad) {
   return ratchet.decrypt(state, envelope, String(aad));
 }
 
+async function ratchetEncryptWithKey(context, conv, payload, aad) {
+  const state = ratchets.get(ratchetKey(context, conv));
+  if (!state) throw new Error('Ratchet не создан');
+  return ratchet.encryptWithKey(state, payload, String(aad));
+}
+
+async function ratchetDecryptWithKey(context, conv, envelope, aad) {
+  const state = ratchets.get(ratchetKey(context, conv));
+  if (!state) throw new Error('Ratchet не создан');
+  return ratchet.decryptWithKey(state, envelope, String(aad));
+}
+
 async function x3dhInit(context, bundle) {
   const value = ensure(context);
   return x3dh.initiatorSecret({ identityPrivateJwk: value.identity.privateJwk, bundle });
@@ -316,7 +335,7 @@ async function generate(context) {
 }
 
 async function exportAll() {
-  return [...vaults.entries()].map(([key, value]) => ({ context: value.context, identity: value.identity }));
+  return [...vaults.values()].map((value) => ({ context: value.context, identity: value.identity }));
 }
 
 async function replaceAll(entries) {
@@ -358,7 +377,10 @@ async function handleMessage(event) {
     else if (op === 'ratchet-handshake') result = await ratchetHandshake(message.context, message.conv, message.remotePublic);
     else if (op === 'ratchet-rotate') result = await ratchetRotate(message.context, message.conv);
     else if (op === 'ratchet-encrypt') result = await ratchetEncrypt(message.context, message.conv, message.payload, message.aad);
+    else if (op === 'ratchet-encrypt-with-key') result = await ratchetEncryptWithKey(message.context, message.conv, message.payload, message.aad);
     else if (op === 'ratchet-decrypt') result = await ratchetDecrypt(message.context, message.conv, message.envelope, message.aad);
+    else if (op === 'ratchet-decrypt-with-key') result = await ratchetDecryptWithKey(message.context, message.conv, message.envelope, message.aad);
+    else if (op === 'ratchet-decrypt-with-message-key') result = await ratchet.decryptWithMessageKey(message.envelope, String(message.aad), String(message.messageKey));
     else if (op === 'ratchet-export') result = await ratchetExportAll();
     else if (op === 'ratchet-export-one') result = await ratchetExportOne(message.context, message.conv);
     else if (op === 'ratchet-restore-one') result = await ratchetRestoreOne(message.context, message.conv, message.entry);
