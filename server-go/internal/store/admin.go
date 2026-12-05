@@ -530,9 +530,10 @@ func (s *Store) AdminChannels(query, kind string, limit, offset int) ([]AdminCha
 			return nil, 0, err
 		}
 		var count int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM hubs h`+strings.Replace(where, "h.name", "h.name", 1), args[:len(args)-2]...).Scan(&count); err == nil {
-			total += count
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM hubs h`+where, args[:len(args)-2]...).Scan(&count); err != nil {
+			return nil, 0, err
 		}
+		total += count
 	}
 	if kind == "" || kind == "room" {
 		where := " WHERE 1=1"
@@ -549,9 +550,10 @@ func (s *Store) AdminChannels(query, kind string, limit, offset int) ([]AdminCha
 			return nil, 0, err
 		}
 		var count int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM rooms r`+strings.Replace(where, "r.name", "r.name", 1), args[:len(args)-2]...).Scan(&count); err == nil {
-			total += count
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM rooms r`+where, args[:len(args)-2]...).Scan(&count); err != nil {
+			return nil, 0, err
 		}
+		total += count
 	}
 	return list, total, nil
 }
