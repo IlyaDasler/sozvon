@@ -175,7 +175,7 @@ function runDriver(driver, args, env) {
         `  const plist = fs.readFileSync(path.join(newApp, 'Contents', 'Info.plist'), 'utf8');\n` +
         `  const actual = /<key>CFBundleShortVersionString<\\/key>\\s*<string>([^<]+)<\\/string>/.exec(plist)?.[1] || '';\n` +
         `  if (actual !== version) throw new Error('prepared version mismatch: ' + actual);\n` +
-        `  const result = mac.apply({ newApp, app: process.argv[4], onQuit: () => { fs.writeSync(1, 'APPLY_ACCEPTED\\n'); process.exit(0); } });\n` +
+        `  const result = mac.apply({ newApp, app: process.argv[4], onQuit: () => { fs.writeSync(1, 'SWAP_LOG=' + mac.swapLog(path.dirname(path.dirname(newApp))) + '\\nAPPLY_ACCEPTED\\n'); process.exit(0); } });\n` +
         `  if (!result.ok) throw new Error(result.reason || 'apply rejected');\n` +
         `})().catch((err) => { console.error(err); process.exit(1); });\n`
     );
@@ -187,6 +187,7 @@ function runDriver(driver, args, env) {
     });
     assert.equal(applied.status, 0, `prepare/apply упал: ${applied.stderr || applied.stdout}`);
     assert.match(applied.stdout, /APPLY_ACCEPTED/, 'дочерний процесс не подтвердил запуск подмены');
+    const swapLogPath = /^SWAP_LOG=(.+)$/m.exec(applied.stdout)?.[1]?.trim();
 
     let installed = '';
     for (let i = 0; i < 60; i++) {
@@ -196,7 +197,19 @@ function runDriver(driver, args, env) {
       if (installed === version) break;
       await new Promise((r) => setTimeout(r, 500));
     }
-    assert.equal(installed, version, `после swap версия ${installed || 'нет'}, ждали ${version}`);
+    if (installed !== version) {
+      let swapLog = '';
+      try {
+        if (swapLogPath) swapLog = fs.readFileSync(swapLogPath, 'utf8');
+      } catch (error) {
+        swapLog = `не удалось прочитать ${swapLogPath || 'swap.log'}: ${error.message}`;
+      }
+      assert.equal(
+        installed,
+        version,
+        `после swap версия ${installed || 'нет'}, ждали ${version}. Журнал: ${swapLog || 'пуст'}`
+      );
+    }
     console.log(`✔ macOS updater e2e: ${previousVersion} → ${version}, swap и проверка версии`);
   } finally {
     server.close();
