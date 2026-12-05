@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -48,7 +50,7 @@ func TestPrivateMediaStorageTightensDirectoryAndCreatesExclusivePrivateFiles(t *
 	if mode := info.Mode().Perm(); mode != 0o600 {
 		t.Fatalf("media file permissions = %04o, want 0600", mode)
 	}
-	if err := writePrivateFile(path, []byte("overwrite")); !os.IsExist(err) {
+	if err := writePrivateFile(path, []byte("overwrite")); !errors.Is(err, fs.ErrExist) {
 		t.Fatalf("exclusive create error = %v, want file-exists", err)
 	}
 	body, err := os.ReadFile(path)
