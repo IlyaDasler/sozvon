@@ -22,11 +22,11 @@ test('all third-party GitHub Actions are pinned to full commit SHAs', () => {
   }
 });
 
-test('Apple signing secrets are scoped to release-tag steps, not PR builds', () => {
+test('Apple signing secrets are not required by the unsigned macOS release build', () => {
   const workflowPath = path.resolve(__dirname, '../../.github/workflows/build.yml');
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   const macBuilder = workflow
-    .split(/\n {2}mac-release:/, 1)[0]
+    .split(/\n {2}publish-release:/, 1)[0]
     .split(/\n {2}mac-builder:/)
     .pop();
 
@@ -36,34 +36,43 @@ test('Apple signing secrets are scoped to release-tag steps, not PR builds', () 
     /^\s{4}env:\s*\r?\n\s{6}MAC_CERT:/m,
     'job-level signing secret would be inherited by PR build/test steps'
   );
+  assert.doesNotMatch(macBuilder, /MAC_CERT_P12|APPLE_APP_SPECIFIC_PASSWORD|missing required signing\/notarization secrets/);
   assert.match(
     macBuilder,
-    /name: Проверить наличие сертификата Apple[\s\S]*?if: startsWith\(github\.ref, 'refs\/tags\/v'\)[\s\S]*?MAC_CERT: \$\{\{ secrets\.MAC_CERT_P12 \}\}[\s\S]*?MAC_CERT_PASSWORD: \$\{\{ secrets\.MAC_CERT_PASSWORD \}\}[\s\S]*?APPLE_ID: \$\{\{ secrets\.APPLE_ID \}\}[\s\S]*?APPLE_APP_SPECIFIC_PASSWORD: \$\{\{ secrets\.APPLE_APP_SPECIFIC_PASSWORD \}\}[\s\S]*?APPLE_TEAM_ID: \$\{\{ secrets\.APPLE_TEAM_ID \}\}[\s\S]*?missing required signing\/notarization secrets[\s\S]*?exit 1/,
-    'release tags must fail when signing or notarization credentials are missing'
-  );
-  assert.match(
-    macBuilder,
-    /name: Сборка без подписи \(только CI\)[\s\S]*?if: \$\{\{ !startsWith\(github\.ref, 'refs\/tags\/v'\) \}\}/,
-    'unsigned macOS builds should be limited to non-release CI'
-  );
-  assert.match(
-    macBuilder,
-    /name: Сборка без подписи \(только CI\)[\s\S]*?CSC_IDENTITY_AUTO_DISCOVERY: 'false'[\s\S]*?CSC_NAME: '-'/,
-    'CI should apply an ad-hoc signature after Electron fuses so updater E2E can verify the packaged app'
-  );
-  assert.match(
-    macBuilder,
-    /name: Сборка с подписью Apple[\s\S]*?if: startsWith\(github\.ref, 'refs\/tags\/v'\)[\s\S]*?npm run dist:mac:release/,
-    'release tags must use the hardened notarized build configuration'
+    /name: Сборка macOS без сертификата разработчика[\s\S]*?run: npm run dist:mac[\s\S]*?CSC_IDENTITY_AUTO_DISCOVERY: 'false'[\s\S]*?CSC_NAME: '-'/,
+    'macOS release and CI packages should use the existing ad-hoc build without Apple credentials'
   );
 });
 
-test('macOS release build requires hardened runtime, signing, and notarization', () => {
+test('optional hardened Apple signing configuration remains available', () => {
   const config = require(path.resolve(__dirname, '../electron-builder.mac-release.cjs'));
 
   assert.equal(config.mac.hardenedRuntime, true);
   assert.equal(config.mac.forceCodeSigning, true);
   assert.equal(config.mac.notarize, true);
+});
+
+test('release packages publish only after all platform builds and E2E pass', () => {
+  const workflowPath = path.resolve(__dirname, '../../.github/workflows/build.yml');
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  const publisher = workflow.split(/\n {2}publish-release:/).pop();
+
+  assert.match(publisher, /needs: \[go-tests, e2e, mac-builder, windows-installer\]/);
+  assert.match(publisher, /body_path: docs\/release-3\.9\.0\.md/);
+  assert.match(publisher, /overwrite_files: true/);
+});
+
+test('Windows release falls back to the unsigned installer when SignPath is unavailable', () => {
+  const workflowPath = path.resolve(__dirname, '../../.github/workflows/build.yml');
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  const windowsInstaller = workflow
+    .split(/\n {2}publish-release:/, 1)[0]
+    .split(/\n {2}windows-installer:/)
+    .pop();
+
+  assert.match(windowsInstaller, /id: signpath[\s\S]*?available=\$\(\$available\.ToString\(\)\.ToLowerInvariant\(\)\)/);
+  assert.match(windowsInstaller, /steps\.signpath\.outputs\.available == 'true'/);
+  assert.match(windowsInstaller, /name: Sozvon-Setup[\s\S]*?client\/dist\/\*\.exe/);
 });
 
 test('key witness write token is only exposed to the final push step', () => {
