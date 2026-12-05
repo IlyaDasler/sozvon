@@ -147,6 +147,14 @@ test('macOS updater test mode accepts only a valid ad-hoc signature and remains 
   assert.match(script, /Team ID обновления не совпадает с установленной копией/);
 });
 
+test('macOS updater E2E signs and verifies only its extracted test fixture', () => {
+  const runner = fs.readFileSync(path.join(__dirname, '../scripts/e2e-mac-update.js'), 'utf8');
+  assert.match(runner, /codesign', \['--force', '--deep', '--sign', '-', newApp\]/);
+  assert.match(runner, /codesign', \['--verify', '--deep', '--strict', newApp\]/);
+  assert.match(runner, /test fixture ad-hoc signing failed/);
+  assert.match(runner, /test fixture signature verification failed/);
+});
+
 test('отмена запроса прав macOS не закрывает приложение и не теряет готовое обновление', () => {
   const child = new EventEmitter();
   let command = '';

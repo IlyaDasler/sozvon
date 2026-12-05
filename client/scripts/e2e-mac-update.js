@@ -168,10 +168,15 @@ function runDriver(driver, args, env) {
       driver,
       `const fs = require('node:fs');\n` +
         `const path = require('node:path');\n` +
+        `const { spawnSync } = require('node:child_process');\n` +
         `const mac = require(${JSON.stringify(path.join(client, 'mac-update.js'))});\n` +
         `(async () => {\n` +
         `  const version = process.argv[2];\n` +
         `  const newApp = await mac.prepare({ version, base: process.argv[3] });\n` +
+        `  const signed = spawnSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', newApp], { encoding: 'utf8' });\n` +
+        `  if (signed.status !== 0) throw new Error('test fixture ad-hoc signing failed: ' + (signed.stderr || signed.stdout));\n` +
+        `  const verified = spawnSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', newApp], { encoding: 'utf8' });\n` +
+        `  if (verified.status !== 0) throw new Error('test fixture signature verification failed: ' + (verified.stderr || verified.stdout));\n` +
         `  const plist = fs.readFileSync(path.join(newApp, 'Contents', 'Info.plist'), 'utf8');\n` +
         `  const actual = /<key>CFBundleShortVersionString<\\/key>\\s*<string>([^<]+)<\\/string>/.exec(plist)?.[1] || '';\n` +
         `  if (actual !== version) throw new Error('prepared version mismatch: ' + actual);\n` +
