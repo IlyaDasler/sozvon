@@ -155,6 +155,14 @@ test('macOS updater E2E signs and verifies only its extracted test fixture', () 
   assert.match(runner, /test fixture signature verification failed/);
 });
 
+test('macOS updater E2E selects its previous release from the signed production feed', () => {
+  const runner = fs.readFileSync(path.join(__dirname, '../scripts/e2e-mac-update.js'), 'utf8');
+  assert.match(runner, /fetchSignedManifest\(productionFeed, 'latest-mac\.yml'\)/);
+  assert.match(runner, /signedManifestUpdateInfo\(previousManifestText\)/);
+  assert.match(runner, /hashFileSha512Base64\(previousZip\)/);
+  assert.doesNotMatch(runner, /api\.github\.com\/repos\/IlyaDasler\/sozvon\/releases/);
+});
+
 test('отмена запроса прав macOS не закрывает приложение и не теряет готовое обновление', () => {
   const child = new EventEmitter();
   let command = '';

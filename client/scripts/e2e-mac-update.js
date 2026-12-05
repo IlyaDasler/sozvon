@@ -11,6 +11,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const mac = require('../mac-update');
+const { fetchSignedManifest, signedManifestUpdateInfo } = require('../update-signature');
 
 if (process.platform !== 'darwin') {
   console.log('SKIP: macOS-only e2e');
@@ -26,44 +27,6 @@ const zipPath = path.join(dist, zipName);
 const manifestPath = path.join(dist, 'latest-mac.yml');
 assert.ok(fs.existsSync(zipPath), `нет ${zipPath}: сначала npm run dist:mac`);
 assert.ok(fs.existsSync(manifestPath), `нет ${manifestPath}`);
-
-const REPO = 'IlyaDasler/sozvon';
-const API = `https://api.github.com/repos/${REPO}/releases?per_page=10`;
-const GH_TOKEN = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '';
-
-function getJson(url) {
-  return new Promise((resolve, reject) => {
-    https
-      .get(
-        url,
-        {
-          headers: {
-            'User-Agent': 'Sozvon-E2E',
-            Accept: 'application/vnd.github+json',
-            ...(GH_TOKEN && { Authorization: `Bearer ${GH_TOKEN}` })
-          }
-        },
-        (res) => {
-          if (res.statusCode !== 200) {
-            res.resume();
-            reject(new Error(`GitHub API ${res.statusCode}`));
-            return;
-          }
-          let body = '';
-          res.setEncoding('utf8');
-          res.on('data', (c) => (body += c));
-          res.on('end', () => {
-            try {
-              resolve(JSON.parse(body));
-            } catch (err) {
-              reject(err);
-            }
-          });
-        }
-      )
-      .on('error', reject);
-  });
-}
 
 function downloadFile(url, dest, hops = 0) {
   return new Promise((resolve, reject) => {
@@ -112,23 +75,38 @@ function runDriver(driver, args, env) {
 }
 
 (async () => {
-  // Предыдущий опубликованный релиз, а не фикстура: список нужен и после
-  // того, как текущая версия станет latest.
-  const releases = await getJson(API);
-  const previous = releases.find((r) => String(r.tag_name || '').replace(/^v/, '') !== version);
-  assert.ok(previous, 'не найден предыдущий релиз');
-  const previousVersion = String(previous.tag_name).replace(/^v/, '');
+  // Используем production feed, как реальный updater, и криптографически
+  // проверяем предыдущий опубликованный манифест вместо GitHub Releases API.
+  const productionFeed = mac.feedBase();
+  const previousManifestText = await fetchSignedManifest(productionFeed, 'latest-mac.yml');
+  const previousManifest = signedManifestUpdateInfo(previousManifestText);
+  const previousVersion = previousManifest.version;
+  assert.notEqual(previousVersion, version, 'production feed уже указывает на тестируемую версию');
   const previousName = mac.assetName(previousVersion, arch);
-  const previousAsset = (previous.assets || []).find((a) => a.name === previousName);
-  assert.ok(previousAsset?.browser_download_url, `в ${previousVersion} нет ${previousName}`);
+  const previousAsset = previousManifest.files.find((file) => file.url === previousName);
+  assert.ok(
+    previousAsset && Number.isSafeInteger(previousAsset.size) && previousAsset.size > 0,
+    `в подписанном feed нет ${previousName}`
+  );
+  assert.match(previousAsset.sha512, /^[A-Za-z0-9+/]{86}==$/, 'в подписанном feed некорректный SHA-512');
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-mac-e2e-'));
   const previousZip = path.join(root, previousName);
   console.log(`предыдущая версия: ${previousVersion}`);
   // GitHub release-assets из России и на macOS-раннере отдаёт 504.
   // Тест качает тот же предыдущий архив с нашего сервера обновлений.
-  const previousZipUrl = `https://135-106-226-12.sslip.io/updates/mac/${previousName}`;
+  const previousZipUrl = `${productionFeed}/${previousName}`;
   await downloadFile(previousZipUrl, previousZip);
+  assert.equal(
+    fs.statSync(previousZip).size,
+    previousAsset.size,
+    'размер предыдущего архива не совпадает с подписанным feed'
+  );
+  assert.equal(
+    await mac.hashFileSha512Base64(previousZip),
+    previousAsset.sha512,
+    'SHA-512 предыдущего архива не совпадает с подписанным feed'
+  );
 
   const previousDir = path.join(root, 'previous');
   const unpack = spawnSync('ditto', ['-x', '-k', previousZip, previousDir], { encoding: 'utf8' });
