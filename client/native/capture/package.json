@@ -4,6 +4,16 @@
   "private": true,
   "description": "Захват экрана для трансляции: DXGI → уменьшение на видеокарте → общая текстура для Electron sharedTexture",
   "main": "index.js",
-  "scripts": { "build": "node-gyp rebuild" },
-  "devDependencies": { "node-addon-api": "8.3.1", "node-gyp": "13.1.0" }
+  "scripts": {
+    "build": "node-gyp rebuild"
+  },
+  "devDependencies": {
+    "node-addon-api": "8.3.1",
+    "node-gyp": "13.1.0"
+  },
+  "overrides": {
+    "node-gyp": {
+      "tar": "^8.1.3"
+    }
+  }
 }
