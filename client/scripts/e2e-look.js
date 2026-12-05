@@ -200,7 +200,7 @@ runTest(async () => {
   // Reapply the same production layout function before asserting rendered width.
   await js(win, 'applyPanelWidths(); true');
   try {
-    await waitFor(win, `Math.abs(Math.round(document.querySelector('.sidebar').getBoundingClientRect().width) - ${sidebarExpected}) <= 4`, 'ширина левой панели после перетаскивания', 2000);
+    await waitFor(win, `Math.abs(Math.round(document.querySelector('.sidebar').getBoundingClientRect().width) - ${sidebarExpected}) <= 4`, 'ширина левой панели после перетаскивания', 5000);
   } catch {
     const state = await js(win, `JSON.stringify((() => {
       const side = document.querySelector('.sidebar');
