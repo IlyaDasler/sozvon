@@ -291,11 +291,14 @@ function renderAuthFields() {
   $('auth-title').textContent = register ? 'Создайте аккаунт' : reset ? 'Сброс пароля' : 'Войдите в Созвон';
   $('auth-eyebrow').textContent = register ? 'Первый раз здесь' : reset ? 'Восстановление доступа' : 'С возвращением';
   $('auth-submit').textContent = register ? 'Создать аккаунт' : reset ? 'Сменить пароль' : 'Войти';
-  $('auth-subtitle').textContent = register
+  // Подпись под заголовком нужна только в регистрации и сбросе пароля; при входе её нет
+  const subtitle = register
     ? 'Создайте аккаунт по почте или телефону — это займёт полминуты'
     : reset
       ? 'Введите почту или телефон — пришлём код или откроем Telegram'
-      : 'Войдите, чтобы созвониться с друзьями';
+      : '';
+  $('auth-subtitle').textContent = subtitle;
+  $('auth-subtitle').classList.toggle('hidden', !subtitle);
   $('auth-switch-text').textContent = register ? 'Уже есть аккаунт?' : reset ? 'Вспомнили пароль?' : 'Нет аккаунта?';
   $('auth-toggle').textContent = mode === 'login' ? 'Зарегистрироваться' : 'Войти';
   renderOAuthButtons();
@@ -362,6 +365,7 @@ function showPendingSignup(ticket, provider) {
   for (const id of ['username-field', 'email-field', 'code-field', 'password-field', 'display-field', 'oauth-block', 'forgot-row'])
     $(id).classList.add('hidden');
   $('auth-subtitle').textContent = `Аккаунт ${name} подтверждён. Осталось ввести код приглашения — его даёт владелец сервера`;
+  $('auth-subtitle').classList.remove('hidden');
   $('auth-submit').textContent = 'Создать профиль';
   $('auth-switch-text').textContent = 'Передумали?';
   $('auth-toggle').textContent = 'Назад ко входу';
@@ -550,18 +554,6 @@ function normalizeServer(url) {
   try { return window.SozvonServerUrl.normalizeServerUrl(url); }
   catch { return ''; }
 }
-
-// Свой сервер: ссылка на экране входа открывает поле адреса
-$('server-toggle').onclick = () => {
-  const field = $('server-field');
-  if (field.classList.contains('hidden')) {
-    field.classList.remove('hidden');
-    $('server-url').focus();
-    $('server-url').select();
-  } else {
-    field.classList.add('hidden');
-  }
-};
 
 // Настройки → Сервер: сменить адрес (аккаунты на разных серверах не связаны)
 $('server-change-btn').onclick = async () => {
@@ -3863,17 +3855,11 @@ async function boot() {
   setAuthMode(false);
   applySpeaker();
   Api.onUpdateRequired = showVersionGate;
-  // Сервер по умолчанию общий; свой адрес вводят по ссылке «Свой сервер» (docs/self-hosting.md)
+  // Сервер по умолчанию общий; свой адрес можно указать в настройках приложения
   const applyServer = () => {
     const url = isWeb ? normalizeServer(location.origin) : normalizeServer($('server-url').value) || DEFAULT_SERVER;
-    if (!url) {
-      $('server-hint').classList.remove('hidden');
-      $('server-hint').textContent = 'Удалённый сервер должен иметь HTTPS. HTTP доступен только для localhost на компьютере.';
-      return '';
-    }
+    if (!url) return '';
     const host = url.replace(/^https?:\/\//, '');
-    $('server-hint').classList.toggle('hidden', isWeb || url === DEFAULT_SERVER);
-    $('server-current').textContent = host;
     $('server-current-main').textContent = host;
     return url;
   };
@@ -3881,11 +3867,7 @@ async function boot() {
   $('server-url').onchange = () => {
     if (isWeb) return;
     const url = normalizeServer($('server-url').value);
-    if (!url) {
-      $('server-hint').classList.remove('hidden');
-      $('server-hint').textContent = 'Удалённый сервер должен иметь HTTPS. HTTP доступен только для localhost на компьютере.';
-      return;
-    }
+    if (!url) return;
     store.set('customServer', url === DEFAULT_SERVER ? '' : url);
     $('server-url').value = url;
     applyServer();

@@ -198,6 +198,8 @@ body:has(#auth:not(.hidden)) .nav-btn { display: none; }
 .auth-word { font-size: 20px; font-weight: 800; letter-spacing: .06em; }
 .auth-word .dot { color: color-mix(in srgb, var(--accent) 55%, #a855f7); }
 
+/* Сова «Созвона» — в отдельном файле owl.css: он же подключается на заставке */
+
 .auth-pill {
   align-self: flex-start;
   display: inline-flex; align-items: center; gap: 7px;
@@ -301,6 +303,8 @@ body:has(#auth:not(.hidden)) .nav-btn { display: none; }
 .auth-eyebrow { margin: 0 0 6px; font-size: 10.5px; font-weight: 700; letter-spacing: .13em; text-transform: uppercase; color: color-mix(in srgb, var(--accent) 45%, var(--text)); }
 .auth-title { font-size: 23px; line-height: 1.15; letter-spacing: -.02em; }
 .auth-sub { margin: 5px 0 16px; font-size: 12.5px; }
+/* Подписи под заголовком на входе нет — заголовок сам держит отступ до первого поля */
+.auth-card:has(.auth-sub.hidden) .auth-title { margin-bottom: 16px; }
 
 #auth .field { margin-bottom: 12px; }
 #auth .field > span { font-size: 11.5px; font-weight: 600; text-transform: none; letter-spacing: 0; color: color-mix(in srgb, var(--muted) 80%, var(--text)); }
@@ -328,10 +332,6 @@ body:has(#auth:not(.hidden)) .nav-btn { display: none; }
 #auth .btn.primary.wide::after { content: '\2192'; font-size: 15px; line-height: 1; }
 
 .auth-switch { margin: 13px 0 0; text-align: center; font-size: 12.5px; color: var(--muted); }
-/* Ссылка «Свой сервер» на экране входа и подпись с текущим адресом */
-.auth-server { margin: 6px 0 0; }
-.linkish { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; cursor: pointer; }
-.linkish:hover { text-decoration: underline; }
 #server-section .row { margin-top: 10px; }
 .auth-switch a { margin-left: 4px; }
 .auth-version { margin-top: 9px; font-size: 11px; }
@@ -1335,7 +1335,9 @@ kbd {
 .pc-banner { height: 92px; border-radius: 8px 8px 0 0; background: var(--banner); }
 .profile-card .pc-avatar.avatar { position: absolute; top: 44px; left: 16px; width: 88px; height: 88px; font-size: 34px; box-shadow: 0 0 0 6px var(--bg-deep); }
 .profile-card .pc-avatar .status { width: 28px; height: 28px; right: -2px; bottom: -2px; border: 5px solid var(--bg-deep); }
-.pc-edit { position: absolute; top: 100px; right: 12px; }
+/* Кнопка «Изменить профиль»: держим абсолютное позиционирование через id карточки, иначе тема
+   стекла (glass2) перебивает его своим «все иконочные кнопки relative» и кнопка уезжает влево */
+#profile-card .pc-edit { position: absolute; top: 100px; right: 12px; z-index: 2; }
 .pc-edit svg { width: 18px; height: 18px; }
 .pc-body { margin: 52px 12px 12px; padding: 12px; border-radius: 8px; background: var(--bg-2); }
 .pc-name { font-size: 20px; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
@@ -1761,6 +1763,10 @@ kbd {
 .rail-tile:active { transform: scale(.94); }
 .rail-home { background: var(--bg-3); }
 .rail-home img { display: block; }
+/* Сова «Друзей»: размер как у прежнего логотипа в каждой теме */
+.rail-home .owl { --owl: 28px; }
+[data-theme='glass'] .rail-home .owl { --owl: 30px; }
+[data-theme='glass2'] .rail-home .owl { --owl: 32px; }
 .rail-item.active .rail-home, .rail-home:hover { background: var(--accent); }
 .rail-add { flex: none; color: var(--ok); }
 .rail-add:hover { background: var(--ok); color: var(--bg-deep); }
@@ -3034,6 +3040,7 @@ html.is-win .titlebar { padding-right: 146px; }
 .recovery { display: grid; place-items: center; padding: 24px; }
 .recovery-card { width: min(420px, calc(100% - 32px)); padding: 28px; border-radius: var(--r-xl); background: var(--bg-2); border: 1px solid var(--line-strong); box-shadow: var(--shadow); text-align: center; }
 .recovery-card img { margin-bottom: 14px; }
+.recovery-card .owl { margin: 0 auto 14px; }
 .recovery-card h1 { margin: 0 0 12px; font-size: 22px; }
 .recovery-timer { margin: 10px 0; font: 700 28px/1.2 var(--font-mono); letter-spacing: .02em; color: var(--accent); }
 .recovery-card p { line-height: 1.5; }
