@@ -202,7 +202,30 @@ runTest(async () => {
   try {
     await waitFor(win, `Math.abs(Math.round(document.querySelector('.sidebar').getBoundingClientRect().width) - ${sidebarExpected}) <= 4`, 'ширина левой панели после перетаскивания', 2000);
   } catch {
-    const state = await js(win, `JSON.stringify({actual: Math.round(document.querySelector('.sidebar').getBoundingClientRect().width), stored: store.get('panelWidths', {}).sidebar ?? null, viewport: innerWidth, css: getComputedStyle(document.documentElement).getPropertyValue('--sidebar-w').trim(), members: document.querySelector('#members-panel').classList.contains('hidden') ? 'hidden' : Math.round(document.querySelector('#members-panel').getBoundingClientRect().width)})`);
+    const state = await js(win, `JSON.stringify((() => {
+      const side = document.querySelector('.sidebar');
+      const style = getComputedStyle(side);
+      const root = getComputedStyle(document.documentElement);
+      const main = document.querySelector('.main');
+      const members = document.querySelector('#members-panel');
+      return {
+        actual: Math.round(side.getBoundingClientRect().width),
+        computed: style.width,
+        offset: side.offsetWidth,
+        client: side.clientWidth,
+        inline: side.getAttribute('style'),
+        flex: style.flex,
+        transform: style.transform,
+        zoom: style.zoom,
+        stored: store.get('panelWidths', {}).sidebar ?? null,
+        viewport: { inner: innerWidth, root: document.documentElement.clientWidth, visual: visualViewport?.width, scale: visualViewport?.scale, dpr: devicePixelRatio },
+        media: { narrow900: matchMedia('(max-width: 900px)').matches, narrow760: matchMedia('(max-width: 760px)').matches },
+        theme: { name: document.documentElement.dataset.theme, id: document.documentElement.dataset.themeId },
+        css: root.getPropertyValue('--sidebar-w').trim(),
+        main: Math.round(main.getBoundingClientRect().width),
+        members: members.classList.contains('hidden') ? 'hidden' : Math.round(members.getBoundingClientRect().width),
+      };
+    })())`);
     throw new Error(`Левая панель после drag: ждали ${sidebarExpected}; ${state}`);
   }
   const sidebarAfter = await width('.sidebar');
