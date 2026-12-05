@@ -48,6 +48,11 @@ test('Apple signing secrets are scoped to release-tag steps, not PR builds', () 
   );
   assert.match(
     macBuilder,
+    /name: Сборка без подписи \(только CI\)[\s\S]*?CSC_IDENTITY_AUTO_DISCOVERY: 'false'[\s\S]*?CSC_NAME: '-'/,
+    'CI should apply an ad-hoc signature after Electron fuses so updater E2E can verify the packaged app'
+  );
+  assert.match(
+    macBuilder,
     /name: Сборка с подписью Apple[\s\S]*?if: startsWith\(github\.ref, 'refs\/tags\/v'\)[\s\S]*?npm run dist:mac:release/,
     'release tags must use the hardened notarized build configuration'
   );
