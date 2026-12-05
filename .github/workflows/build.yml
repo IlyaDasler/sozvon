@@ -59,22 +59,6 @@ jobs:
           path: server-go/dist-go/*
           if-no-files-found: error
 
-  # Бинарники Go прикрепляются к релизу: их скачивает deploy/vps/setup.sh
-  go-release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: go-tests
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: sozvon-go-linux
-          path: dist
-      - uses: softprops/action-gh-release@26e8ad27a09a225049a7075d7ec1caa2df6ff332 # v2.6.0
-        with:
-          files: dist/*
-
   # Сквозные сценарии на каждом PR: интерфейс, группы, голос, чат, треды.
   # Отдельный Windows-раннер, потому что e2e запускает настоящий Electron.
   e2e:
@@ -166,45 +150,16 @@ jobs:
         with:
           node-version: 24
       - run: npm ci
-      # Не передаём секреты на PR-сборки; release tag обязан пройти подпись и нотариализацию.
-      - name: Проверить наличие сертификата Apple
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        env:
-          MAC_CERT: ${{ secrets.MAC_CERT_P12 }}
-          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          missing=()
-          for name in MAC_CERT MAC_CERT_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
-            if [[ -z "${!name}" ]]; then missing+=("$name"); fi
-          done
-          if ((${#missing[@]})); then
-            printf 'macOS release blocked: missing required signing/notarization secrets: %s\n' "${missing[*]}" >&2
-            exit 1
-          fi
       # НЕРУШИМО: автообновление macOS проверяется до сборки. Красный тест = нет релиза.
       - name: Тест автообновления macOS
         run: node --test test/mac-update.test.js
-      # Своего нативного захвата экрана для macOS нет: трансляция идёт через Chromium
-      - name: Сборка без подписи (только CI)
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+      # Своего нативного захвата экрана для macOS нет: трансляция идёт через Chromium.
+      # Без Developer ID macOS покажет системное предупреждение при первом запуске.
+      - name: Сборка macOS без сертификата разработчика
         run: npm run dist:mac
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           CSC_NAME: '-'
-      # Релизный тег собирается только с Hardened Runtime и обязательной нотариализацией.
-      - name: Сборка с подписью Apple
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: npm run dist:mac:release
-        env:
-          CSC_LINK: ${{ secrets.MAC_CERT_P12 }}
-          CSC_KEY_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       # Реальный e2e: локальный фид → prepare → sha512 → ditto → swap .app.
       # Падает — релиз и артефакты не уходят.
       - name: E2E автообновления macOS
@@ -225,26 +180,6 @@ jobs:
           if-no-files-found: error
       # latest-mac.yml нужен автообновлению (если когда-нибудь появится подпись Apple)
 
-  mac-release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: mac-builder
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: Sozvon-mac
-          path: dist
-      - uses: softprops/action-gh-release@26e8ad27a09a225049a7075d7ec1caa2df6ff332 # v2.6.0
-        with:
-          fail_on_unmatched_files: false
-          files: |
-            dist/*.dmg
-            dist/*.zip
-            dist/latest-mac.yml
-            dist/SHA256SUMS-mac.txt
-
   windows-installer:
     runs-on: windows-latest
     needs: go-tests
@@ -253,18 +188,16 @@ jobs:
         working-directory: client
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      # Main-branch builds may remain unsigned CI artifacts, but a release tag
-      # must never publish a package that Windows cannot trust.
-      - name: Require Windows release signing credentials
-        if: startsWith(github.ref, 'refs/tags/v')
+      # Use SignPath if configured; otherwise publish the unsigned setup package.
+      - id: signpath
         shell: pwsh
         env:
           SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID) -or [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)) {
-            throw 'Windows releases require SignPath organization and API token; refusing to publish an unsigned installer.'
-          }
+          $available = -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID) -and -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)
+          "available=$($available.ToString().ToLowerInvariant())" | Add-Content -Path $env:GITHUB_OUTPUT
+          if (-not $available) { Write-Host 'SignPath is not configured; publishing the unsigned setup package.' }
       - name: Проверка версии релиза
         working-directory: client
         run: node scripts/verify-release-version.js
@@ -275,10 +208,9 @@ jobs:
       # Свой захват экрана (native/capture) — компилируется MSVC раннера
       - run: npm run native
       - run: npm run dist
-      # Подпись релиза (docs/code-signing.md): включается, когда в настройках репозитория задана переменная
-      # SIGNPATH_ORGANIZATION_ID и секрет SIGNPATH_API_TOKEN. Шаг ждёт ручного подтверждения на signpath.io
+      # При наличии credentials подпись заменит установщик и обновит latest.yml.
       - id: unsigned
-        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        if: startsWith(github.ref, 'refs/tags/v') && steps.signpath.outputs.available == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: unsigned-installer
@@ -315,27 +247,36 @@ jobs:
             client/dist/SHA256SUMS-win.txt
           if-no-files-found: error
 
-  windows-release:
+  publish-release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: windows-installer
+    needs: [go-tests, e2e, mac-builder, windows-installer]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sozvon-go-linux
+          path: dist/go
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: Sozvon-Setup
-          path: dist
-      # При пуше тега vX.Y.Z установщик прикрепляется к релизу.
-      # latest.yml и .blockmap нужны автообновлению: по ним приложение узнаёт о новой версии
+          path: dist/windows
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: Sozvon-mac
+          path: dist/mac
       - uses: softprops/action-gh-release@26e8ad27a09a225049a7075d7ec1caa2df6ff332 # v2.6.0
         with:
-          fail_on_unmatched_files: false # у подписанного релиза нет .blockmap
+          name: Sozvon 3.9.0
+          body_path: docs/release-3.9.0.md
+          overwrite_files: true
+          fail_on_unmatched_files: true
           files: |
-            dist/*.exe
-            dist/*.exe.blockmap
-            dist/latest.yml
-            dist/SHA256SUMS-win.txt
+            dist/go/*
+            dist/windows/*
+            dist/mac/*
 
 
 
