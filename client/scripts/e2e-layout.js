@@ -349,7 +349,12 @@ runTest(async () => {
   // ---------- Адаптив: 480 / 760 / 1280 ----------
   for (const width of [480, 760, 1280]) {
     win.setSize(width, 900);
-    await sleep(550);
+    // BrowserWindow resize is asynchronous on hosted Windows runners. Wait for
+    // the renderer viewport to catch up before asserting responsive breakpoints.
+    // setSize uses outer-window DIPs; native borders can reduce the renderer's
+    // CSS viewport by a few pixels depending on the Windows runner.
+    await waitFor(win, `innerWidth <= ${width} && innerWidth >= ${width - 32}`, `ширина окна ${width}px`, 5000);
+    await sleep(100);
     const probe = await js(win, `(() => {
       const out = { width: innerWidth, scroll: document.documentElement.scrollWidth, overflow: [] };
       for (const sel of ['.composer-bar', '.chat-head', '.sidebar', '.content', '.call-panel']) {
