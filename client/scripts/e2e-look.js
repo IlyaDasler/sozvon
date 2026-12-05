@@ -196,7 +196,7 @@ runTest(async () => {
   const sidebarExpected = await expectedWidth('.sidebar', 80, 'right');
   await drag('.sidebar', 80);
   try {
-    await waitFor(win, `Math.abs(document.querySelector('.sidebar').getBoundingClientRect().width - ${sidebarExpected}) <= 4`, 'ширина левой панели после перетаскивания', 2000);
+    await waitFor(win, `Math.abs(Math.round(document.querySelector('.sidebar').getBoundingClientRect().width) - ${sidebarExpected}) <= 4`, 'ширина левой панели после перетаскивания', 2000);
   } catch {
     const actual = await width('.sidebar');
     const stored = await js(win, `store.get('panelWidths', {}).sidebar ?? null`);
@@ -208,7 +208,7 @@ runTest(async () => {
   const membersBefore = await width('#members-panel');
   const membersExpected = await expectedWidth('#members-panel', -60, 'left');
   await drag('#members-panel', -60);
-  await waitFor(win, `Math.abs(document.querySelector('#members-panel').getBoundingClientRect().width - ${membersExpected}) <= 4`, 'ширина панели участников после перетаскивания', 2000);
+  await waitFor(win, `Math.abs(Math.round(document.querySelector('#members-panel').getBoundingClientRect().width) - ${membersExpected}) <= 4`, 'ширина панели участников после перетаскивания', 2000);
   const membersAfter = await width('#members-panel');
   if (Math.abs(membersAfter - membersExpected) > 4)
     throw new Error(`Участники: ждали ${membersExpected}, стало ${membersAfter}`);
