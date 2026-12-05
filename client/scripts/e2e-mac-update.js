@@ -9,7 +9,7 @@ const http = require('node:http');
 const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const mac = require('../mac-update');
 
 if (process.platform !== 'darwin') {
