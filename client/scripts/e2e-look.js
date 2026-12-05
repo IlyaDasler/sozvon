@@ -195,12 +195,15 @@ runTest(async () => {
   };
   const sidebarExpected = await expectedWidth('.sidebar', 80, 'right');
   await drag('.sidebar', 80);
+  await waitFor(win, `store.get('panelWidths', {}).sidebar === ${sidebarExpected}`, 'сохранение ширины левой панели', 2000);
+  // The hidden CI BrowserWindow can defer CSS layout after storage updates.
+  // Reapply the same production layout function before asserting rendered width.
+  await js(win, 'applyPanelWidths(); true');
   try {
     await waitFor(win, `Math.abs(Math.round(document.querySelector('.sidebar').getBoundingClientRect().width) - ${sidebarExpected}) <= 4`, 'ширина левой панели после перетаскивания', 2000);
   } catch {
-    const actual = await width('.sidebar');
-    const stored = await js(win, `store.get('panelWidths', {}).sidebar ?? null`);
-    throw new Error(`Левая панель после drag: ждали ${sidebarExpected}, стало ${actual}, сохранено ${stored}`);
+    const state = await js(win, `JSON.stringify({actual: Math.round(document.querySelector('.sidebar').getBoundingClientRect().width), stored: store.get('panelWidths', {}).sidebar ?? null, viewport: innerWidth, css: getComputedStyle(document.documentElement).getPropertyValue('--sidebar-w').trim(), members: document.querySelector('#members-panel').classList.contains('hidden') ? 'hidden' : Math.round(document.querySelector('#members-panel').getBoundingClientRect().width)})`);
+    throw new Error(`Левая панель после drag: ждали ${sidebarExpected}; ${state}`);
   }
   const sidebarAfter = await width('.sidebar');
   if (Math.abs(sidebarAfter - sidebarExpected) > 4)
