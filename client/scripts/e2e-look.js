@@ -179,20 +179,29 @@ runTest(async () => {
     return Math.round('${edge}' === 'right' ? (center + ${dx}) - p.left : p.right - (center + ${dx}));
   })()`);
   const drag = async (sel, dx) => {
-    await js(win, `(() => {
+    const at = await js(win, `(() => {
       const h = document.querySelector('${sel} > .panel-resizer');
       const r = h.getBoundingClientRect();
       const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + 200);
-      h.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, buttons: 1, pointerId: 81, clientX: x, clientY: y }));
-      for (let i = 1; i <= 8; i++) window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 1, pointerId: 81, clientX: x + Math.round((${dx} * i) / 8), clientY: y }));
-      window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerId: 81, clientX: x + ${dx}, clientY: y }));
-      return true;
+      h.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, buttons: 1, pointerId: 81, pointerType: 'mouse', isPrimary: true, clientX: x, clientY: y }));
+      return { x, y };
     })()`);
+    for (let i = 1; i <= 8; i++) {
+      await sleep(20);
+      await js(win, `window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 1, pointerId: 81, pointerType: 'mouse', isPrimary: true, clientX: ${at.x + Math.round((dx * i) / 8)}, clientY: ${at.y} })); true`);
+    }
+    await js(win, `window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerId: 81, pointerType: 'mouse', isPrimary: true, clientX: ${at.x + dx}, clientY: ${at.y} })); true`);
     await sleep(300);
   };
   const sidebarExpected = await expectedWidth('.sidebar', 80, 'right');
   await drag('.sidebar', 80);
-  await waitFor(win, `Math.abs(document.querySelector('.sidebar').getBoundingClientRect().width - ${sidebarExpected}) <= 4`, 'ширина левой панели после перетаскивания', 2000);
+  try {
+    await waitFor(win, `Math.abs(document.querySelector('.sidebar').getBoundingClientRect().width - ${sidebarExpected}) <= 4`, 'ширина левой панели после перетаскивания', 2000);
+  } catch {
+    const actual = await width('.sidebar');
+    const stored = await js(win, `store.get('panelWidths', {}).sidebar ?? null`);
+    throw new Error(`Левая панель после drag: ждали ${sidebarExpected}, стало ${actual}, сохранено ${stored}`);
+  }
   const sidebarAfter = await width('.sidebar');
   if (Math.abs(sidebarAfter - sidebarExpected) > 4)
     throw new Error(`Левая панель: ждали ${sidebarExpected}, стало ${sidebarAfter}`);
