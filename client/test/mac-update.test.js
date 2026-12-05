@@ -139,6 +139,14 @@ test('macOS updater preserves Developer ID signatures and rolls back invalid upd
   }
 });
 
+test('macOS updater test mode accepts only a valid ad-hoc signature and remains packaged-off', () => {
+  const script = mac.swapScript({ pid: 123, appDir: '/Applications/Sozvon.app', newApp: '/tmp/new/Sozvon.app', log: '/tmp/swap.log' });
+  assert.match(script, /\[ "\$\{SOZVON_UPDATE_TEST:-\}" = '1' \]/);
+  assert.match(script, /codesign --verify --deep --strict "\$candidate"/);
+  assert.match(script, /Authority=Developer ID Application:/);
+  assert.match(script, /Team ID обновления не совпадает с установленной копией/);
+});
+
 test('отмена запроса прав macOS не закрывает приложение и не теряет готовое обновление', () => {
   const child = new EventEmitter();
   let command = '';

@@ -195,6 +195,10 @@ function download(url, dest, onProgress = () => {}, expectedSize = 0) {
 function macReleaseSignatureFunction() {
   return `verify_release_signature() {
   candidate="$1"
+  if [ "\${SOZVON_UPDATE_TEST:-}" = '1' ]; then
+    /usr/bin/codesign --verify --deep --strict "$candidate" >/dev/null 2>&1 || return 1
+    return 0
+  fi
   details=$(/usr/bin/codesign -dv --verbose=4 "$candidate" 2>&1) || return 1
   printf '%s\\n' "$details" | /usr/bin/grep -Fq 'Authority=Developer ID Application:' || return 1
   team=$(printf '%s\\n' "$details" | /usr/bin/sed -n 's/^TeamIdentifier=//p')

@@ -144,27 +144,31 @@ function plistVersion(app) {
   try {
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${server.address().port}`;
-    const newApp = await mac.prepare({
-      version,
-      base,
-      onProgress: (p) => process.stdout.write(`\rскачано ${p}%`)
-    });
-    console.log('\nраспаковано:', newApp);
-    assert.equal(plistVersion(newApp), version, `в новом архиве ${plistVersion(newApp)}, ждали ${version}`);
-
-    // apply ждёт выхода своего pid. Вызываем в дочернем процессе и проверяем,
-    // что настоящий .app предыдущего релиза заменён новой версией.
+    // prepare и apply обязаны жить в одном процессе: проверенный payload
+    // привязан к private preparedUpdates map этого процесса. Потом дочерний
+    // updater завершается, чтобы отдельный swap-процесс смог заменить его .app.
     const driver = path.join(root, 'driver.js');
     fs.writeFileSync(
       driver,
-      `const mac = require(${JSON.stringify(path.join(client, 'mac-update.js'))});\n` +
-        `mac.apply({ newApp: process.argv[2], app: process.argv[3], onQuit: () => {} });\n`
+      `const fs = require('node:fs');\n` +
+        `const path = require('node:path');\n` +
+        `const mac = require(${JSON.stringify(path.join(client, 'mac-update.js'))});\n` +
+        `(async () => {\n` +
+        `  const version = process.argv[2];\n` +
+        `  const newApp = await mac.prepare({ version, base: process.argv[3] });\n` +
+        `  const plist = fs.readFileSync(path.join(newApp, 'Contents', 'Info.plist'), 'utf8');\n` +
+        `  const actual = /<key>CFBundleShortVersionString<\\/key>\\s*<string>([^<]+)<\\/string>/.exec(plist)?.[1] || '';\n` +
+        `  if (actual !== version) throw new Error('prepared version mismatch: ' + actual);\n` +
+        `  const result = mac.apply({ newApp, app: process.argv[4], onQuit: () => { fs.writeSync(1, 'APPLY_ACCEPTED\\n'); process.exit(0); } });\n` +
+        `  if (!result.ok) throw new Error(result.reason || 'apply rejected');\n` +
+        `})().catch((err) => { console.error(err); process.exit(1); });\n`
     );
-    const applied = spawnSync(process.execPath, [driver, newApp, oldApp], {
+    const applied = spawnSync(process.execPath, [driver, version, base, oldApp], {
       env: { ...process.env, SOZVON_UPDATE_TEST: '1' },
       encoding: 'utf8'
     });
-    assert.equal(applied.status, 0, `apply упал: ${applied.stderr || applied.stdout}`);
+    assert.equal(applied.status, 0, `prepare/apply упал: ${applied.stderr || applied.stdout}`);
+    assert.match(applied.stdout, /APPLY_ACCEPTED/, 'дочерний процесс не подтвердил запуск подмены');
 
     let installed = '';
     for (let i = 0; i < 60; i++) {
