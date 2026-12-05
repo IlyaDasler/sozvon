@@ -56,7 +56,43 @@ func (v *voiceManager) participant(roomID, userID int64) *voiceParticipant {
 	if room == nil {
 		return nil
 	}
-	return room.parts[userID]
+	part := room.parts[userID]
+	if part == nil {
+		return nil
+	}
+	// Do not leak a mutable participant past the lock. Request handlers only
+	// need a point-in-time view of its connection and media state.
+	snapshot := *part
+	return &snapshot
+}
+
+func (v *voiceManager) setPreview(roomID, userID int64, conn *realtime.Conn, image string) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	room := v.rooms[roomID]
+	if room == nil {
+		return false
+	}
+	part := room.parts[userID]
+	if part == nil || part.conn != conn || !part.screen {
+		return false
+	}
+	part.preview = image
+	return true
+}
+
+func (v *voiceManager) preview(roomID, userID int64) (string, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	room := v.rooms[roomID]
+	if room == nil {
+		return "", false
+	}
+	part := room.parts[userID]
+	if part == nil || !part.screen || part.preview == "" {
+		return "", false
+	}
+	return part.preview, true
 }
 
 func (v *voiceManager) roomOf(userID int64) int64 {
@@ -403,17 +439,13 @@ func (a *server) roomPreview(conn *realtime.Conn, user *store.User, message map[
 	if !ok {
 		return
 	}
-	part := a.voice.participant(roomID, user.ID)
-	if part == nil || part.conn != conn || !part.screen {
-		return
-	}
 	image, _ := message["image"].(string)
 	if image == "" || len(image) > 40_000 || !hasPrefix(image, "data:image/jpeg;base64,") {
 		return
 	}
-	a.voice.mu.Lock()
-	part.preview = image
-	a.voice.mu.Unlock()
+	if !a.voice.setPreview(roomID, user.ID, conn, image) {
+		return
+	}
 	a.broadcastVoice(roomID)
 }
 
@@ -430,10 +462,9 @@ func (a *server) roomPreviewGet(conn *realtime.Conn, user *store.User, message m
 	if !member {
 		return
 	}
-	part := a.voice.participant(roomID, userID)
-	image := any(nil)
-	if part != nil && part.screen && part.preview != "" {
-		image = part.preview
+	var image any
+	if preview, ok := a.voice.preview(roomID, userID); ok {
+		image = preview
 	}
 	conn.Send(map[string]any{"type": "room:preview", "roomId": roomID, "userId": userID, "image": image})
 }
