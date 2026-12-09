@@ -57,8 +57,11 @@ test('release packages publish only after all platform builds and E2E pass', () 
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   const publisher = workflow.split(/\n {2}publish-release:/).pop();
 
+  const version = require('../package.json').version;
   assert.match(publisher, /needs: \[go-tests, e2e, mac-builder, windows-installer\]/);
-  assert.match(publisher, /body_path: docs\/release-3\.9\.0\.md/);
+  assert.ok(publisher.includes(`name: Sozvon ${version}`));
+  assert.ok(publisher.includes(`body_path: docs/release-${version}.md`));
+  assert.ok(fs.existsSync(path.resolve(__dirname, `../../docs/release-${version}.md`)));
   assert.match(publisher, /overwrite_files: true/);
 });
 
