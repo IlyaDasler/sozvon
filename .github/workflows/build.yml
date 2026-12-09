@@ -54,7 +54,6 @@ jobs:
           done
           (cd dist-go && sha256sum sozvon-go-linux-* sozvon-backup-linux-* sozvon-mailtest-linux-* > SHA256SUMS-go.txt)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: sozvon-go-linux
           path: server-go/dist-go/*
@@ -129,8 +128,7 @@ jobs:
           }
           exit $code
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: failure()
-        continue-on-error: true
+        if: always()
         with:
           name: e2e-logs
           path: client/e2e-logs/*
@@ -172,7 +170,6 @@ jobs:
         working-directory: client/dist
         run: shasum -a 256 *.dmg *.zip > SHA256SUMS-mac.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: Sozvon-mac
           path: |
@@ -241,7 +238,6 @@ jobs:
             "{0}  {1}" -f $_.Hash.ToLower(), (Split-Path $_.Path -Leaf)
           } | Set-Content -Encoding utf8 SHA256SUMS-win.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: Sozvon-Setup
           path: |
@@ -273,8 +269,8 @@ jobs:
           path: dist/mac
       - uses: softprops/action-gh-release@26e8ad27a09a225049a7075d7ec1caa2df6ff332 # v2.6.0
         with:
-          name: Sozvon 3.9.0
-          body_path: docs/release-3.9.0.md
+          name: Sozvon 3.9.1
+          body_path: docs/release-3.9.1.md
           overwrite_files: true
           fail_on_unmatched_files: true
           files: |
