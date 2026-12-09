@@ -972,15 +972,35 @@ async function decryptMessages(list, conv) {
     e2ee.convs.delete(conv);
     c = await loadConv(conv).catch(() => null);
   }
+  let freshConvPromise;
+  const refreshConvKeys = () => {
+    if (!freshConvPromise) {
+      e2ee.convs.delete(conv);
+      freshConvPromise = loadConv(conv);
+    }
+    return freshConvPromise;
+  };
   await Promise.all([
     ...v1.map(async (m) => {
-      const key = c?.keys.get(m.enc.epoch);
-      if (!key) return (m.locked = c?.unreadableEpochs.includes(Number(m.enc.epoch)) ? 'key-open-failed' : 'no-key');
+      const epoch = Number(m.enc.epoch);
+      const key = c?.keys.get(epoch);
+      if (!key) return (m.locked = c?.unreadableEpochs.includes(epoch) ? 'key-open-failed' : 'no-key');
       try {
         m.plain = await E2EE.decryptMessage(key, m.enc, { conv, epoch: m.enc.epoch, from: m.fromId });
         delete m.locked;
       } catch {
-        m.locked = 'broken';
+        try {
+          const fresh = await refreshConvKeys();
+          const freshKey = fresh.keys.get(epoch);
+          if (!freshKey) {
+            m.locked = fresh.unreadableEpochs.includes(epoch) ? 'key-open-failed' : 'no-key';
+            return;
+          }
+          m.plain = await E2EE.decryptMessage(freshKey, m.enc, { conv, epoch: m.enc.epoch, from: m.fromId });
+          delete m.locked;
+        } catch {
+          m.locked = 'broken';
+        }
       }
     }),
     ...v2.map(async (m) => {
