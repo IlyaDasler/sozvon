@@ -443,8 +443,12 @@ async function sendKey(conv, retry = true) {
       keyHashes[id] = await sha256Hex(pub);
     }
   }
+  let acceptedSealed = '';
   try {
-    await Api.post(`/keys/${conv}`, { epoch: c.epoch + 1, sealed, keyHashes });
+    const response = await Api.post(`/keys/${conv}`, { epoch: c.epoch + 1, sealed, keyHashes });
+    if (Number(response?.acceptedEpoch) === c.epoch + 1 && typeof response.acceptedSealed === 'string') {
+      acceptedSealed = response.acceptedSealed;
+    }
   } catch (err) {
     // Кто-то успел раньше — берём его версию
     e2ee.convs.delete(conv);
@@ -455,15 +459,54 @@ async function sendKey(conv, retry = true) {
     if (retry && (err.status === 409 || err.status === 403)) return sendKey(conv, false);
     throw err;
   }
-  // Несколько участников могут одновременно запросить ротацию и предложить
-  // разные ключи для одного epoch. Сервер сохраняет первую запись каждого
-  // получателя; перечитываем принятую копию, чтобы голос и следующие сообщения
-  // использовали ровно тот же ключ.
+
+  // Новые серверы возвращают канонический envelope прямо из записи. Это
+  // исключает гонку между записью и отдельным GET; старые серверы используют fallback.
+  let acceptedKey = null;
+  if (acceptedSealed) {
+    try {
+      acceptedKey = await window.desktop.identity.open(identityContext(), acceptedSealed);
+    } catch (err) {
+      console.error('Принятый ключ переписки сохранён, но не открылся на этом устройстве:', err);
+    }
+  }
+
   e2ee.convs.delete(conv);
-  const accepted = await loadConv(conv);
-  const acceptedKey = accepted.keys.get(c.epoch + 1);
-  if (!acceptedKey) throw new Error('Не удалось получить принятый ключ переписки');
-  return { epoch: c.epoch + 1, key: acceptedKey };
+  let accepted = null;
+  try {
+    accepted = await loadConv(conv);
+  } catch (err) {
+    if (!acceptedKey) throw err;
+    console.warn('Не удалось обновить состояние ключей переписки после записи:', err);
+  }
+
+  const acceptedEpoch = c.epoch + 1;
+  if (!acceptedKey) acceptedKey = accepted?.keys.get(acceptedEpoch) ?? null;
+  if (!acceptedKey) throw new Error('Сервер не вернул ключ для этого устройства. Проверьте синхронизацию ключа аккаунта и повторите отправку.');
+
+  if (accepted) {
+    accepted.keys.set(acceptedEpoch, acceptedKey);
+    accepted.missing = accepted.missing.filter((id) => id !== state.me.id);
+    if (accepted.epoch === acceptedEpoch) accepted.rotate = false;
+  } else {
+    accepted = {
+      ...c,
+      keys: new Map(c.keys),
+      epoch: acceptedEpoch,
+      missing: c.missing.filter((id) => id !== state.me.id),
+      rotate: false,
+      loading: null,
+    };
+    accepted.keys.set(acceptedEpoch, acceptedKey);
+    accepted.loading = Promise.resolve(accepted);
+    e2ee.convs.set(conv, accepted);
+  }
+
+  const latestEpoch = accepted.epoch > acceptedEpoch && !accepted.rotate && accepted.keys.has(accepted.epoch)
+    ? accepted.epoch
+    : acceptedEpoch;
+  const latestKey = accepted.keys.get(latestEpoch) ?? acceptedKey;
+  return { epoch: latestEpoch, key: latestKey };
 }
 
 // ---------- Отправка ----------
