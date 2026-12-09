@@ -385,15 +385,18 @@ function openKeyUnlock(mode = 'restore') {
 function loadConv(conv) {
   const cached = e2ee.convs.get(conv);
   if (cached) return cached.loading;
-  const c = { keys: new Map(), epoch: 0, missing: [], rotate: false };
+  const c = { keys: new Map(), epoch: 0, missing: [], rotate: false, unreadableEpochs: [] };
   c.loading = (async () => {
     const data = await Api.get(`/keys/${conv}`);
-    for (const [epoch, sealed] of Object.entries(data.mine)) {
+    for (const [epoch, sealed] of Object.entries(data.mine || {})) {
       try {
         c.keys.set(Number(epoch), await window.desktop.identity.open(identityContext(), sealed));
-      } catch {}
+      } catch (error) {
+        c.unreadableEpochs.push(Number(epoch));
+        console.warn(`Не удалось открыть конверт ключа переписки ${conv}, версия ${epoch}:`, error?.message || error);
+      }
     }
-    Object.assign(c, { epoch: data.epoch, missing: data.missing, rotate: data.rotate });
+    Object.assign(c, { epoch: Number(data.epoch) || 0, missing: data.missing || [], rotate: Boolean(data.rotate) });
     E2EEShareRetry.sendTracked(conv, c, shareKeys).catch(() => {});
     return c;
   })();
@@ -433,6 +436,9 @@ async function refreshConversationRecipientKeys(conv) {
 async function sendKey(conv, retry = true) {
   const c = await loadConv(conv);
   if (c.epoch && !c.rotate && c.keys.has(c.epoch)) return { epoch: c.epoch, key: c.keys.get(c.epoch) };
+  if (c.epoch && c.unreadableEpochs.includes(c.epoch)) {
+    throw new Error('Сохранённый ключ переписки не удалось открыть на этом устройстве. Восстановите ключ аккаунта; новый ключ не создавайте, чтобы сохранить доступ к истории.');
+  }
   const key = E2EE.newConvKey();
   const sealed = {};
   const keyHashes = {};
@@ -969,7 +975,7 @@ async function decryptMessages(list, conv) {
   await Promise.all([
     ...v1.map(async (m) => {
       const key = c?.keys.get(m.enc.epoch);
-      if (!key) return (m.locked = 'no-key');
+      if (!key) return (m.locked = c?.unreadableEpochs.includes(Number(m.enc.epoch)) ? 'key-open-failed' : 'no-key');
       try {
         m.plain = await E2EE.decryptMessage(key, m.enc, { conv, epoch: m.enc.epoch, from: m.fromId });
         delete m.locked;
