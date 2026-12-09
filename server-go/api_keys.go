@@ -222,9 +222,18 @@ func (a *server) convKeys(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
+	// Return the accepted envelope from storage. Concurrent devices may submit
+	// different keys for one epoch; the sender must use the canonical stored copy.
+	acceptedSealed, err := a.store.ConvKeyMine(conv, user.ID, request.Epoch)
+	if err != nil || acceptedSealed == "" {
+		fail(http.StatusInternalServerError, "Не удалось подтвердить сохранение ключа переписки").write(w)
+		return
+	}
 	// Как в Node: участники переписки узнают, что появилась новая версия ключа
 	for _, member := range members {
 		a.hub.Send(member, map[string]any{"type": "keys:updated", "conv": conv})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "acceptedEpoch": request.Epoch, "acceptedSealed": acceptedSealed,
+	})
 }
