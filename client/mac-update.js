@@ -193,17 +193,13 @@ function download(url, dest, onProgress = () => {}, expectedSize = 0) {
 }
 
 function macReleaseSignatureFunction() {
-  // ZIP-файл и его SHA-512 проверяются по подписанному Ed25519-манифесту
-  // до распаковки. Apple Developer ID в проекте нет, поэтому отсутствие
-  // code signature само по себе не должно блокировать официальный релиз.
-  return `verify_release_signature() {
+  // ZIP-файл и SHA-512 уже сверены с подписанным Ed25519-манифестом до распаковки.
+  // В релизе без Apple Developer ID допускаем валидный ad-hoc bundle и
+  // полностью unsigned bundle; неизвестные authority остаются запрещены.
+  return \`verify_release_signature() {
   candidate="$1"
   details=$(/usr/bin/codesign -dv --verbose=4 "$candidate" 2>&1 || true)
-  if printf '%s\\n' "$details" | /usr/bin/grep -Fq 'Authority='; then
-    printf '%s\\n' "$details" | /usr/bin/grep -Fq 'Authority=Developer ID Application:' || {
-      echo "неподдерживаемая подпись приложения"
-      return 1
-    }
+  if printf '%s\\n' "$details" | /usr/bin/grep -Fq 'Authority=Developer ID Application:'; then
     /usr/bin/codesign --verify --deep --strict "$candidate" >/dev/null 2>&1 || return 1
     team=$(printf '%s\\n' "$details" | /usr/bin/sed -n 's/^TeamIdentifier=//p')
     [ -n "$team" ] && [ "$team" != 'not set' ] || return 1
@@ -222,9 +218,9 @@ function macReleaseSignatureFunction() {
   if printf '%s\\n' "$details" | /usr/bin/grep -Fq 'code object is not signed at all'; then
     return 0
   fi
-  echo "не удалось определить подпись приложения"
+  echo "неподдерживаемая или нераспознанная подпись приложения"
   return 1
-}`;
+}\`;
 }
 
 /** Скрипт подмены: ждёт выхода приложения (не дольше 30 секунд), ставит новую копию,
