@@ -198,7 +198,7 @@ function macReleaseSignatureFunction() {
   // полностью unsigned bundle; неизвестные authority остаются запрещены.
   return `verify_release_signature() {
   candidate="$1"
-  if [ "${SOZVON_UPDATE_TEST:-}" = '1' ]; then
+  if [ "\${SOZVON_UPDATE_TEST:-}" = '1' ]; then
     /usr/bin/codesign --verify --deep --strict "$candidate" >/dev/null 2>&1 || return 1
     return 0
   fi
