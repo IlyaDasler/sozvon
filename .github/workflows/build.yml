@@ -139,6 +139,9 @@ jobs:
   mac-builder:
     runs-on: macos-latest
     needs: go-tests
+    # On main, validate the client even if the unrelated Ubuntu server runner cannot start.
+    # Release tags remain gated on successful server tests.
+    if: always() && (github.ref == 'refs/heads/main' || needs.go-tests.result == 'success')
     defaults:
       run:
         working-directory: client
