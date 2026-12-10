@@ -1,4 +1,4 @@
-﻿name: Сборка
+name: Сборка
 
 env:
   # GitHub release-assets периодически отдаёт 504; зеркало Electron стабильнее
@@ -52,7 +52,7 @@ jobs:
               -o dist-go/sozvon-mailtest-linux-$arch ./cmd/mailtest
           done
           (cd dist-go && sha256sum sozvon-go-linux-* sozvon-backup-linux-* sozvon-mailtest-linux-* > SHA256SUMS-go.txt)
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: sozvon-go-linux
@@ -127,7 +127,7 @@ jobs:
             }
           }
           exit $code
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         continue-on-error: true
         with:
@@ -170,7 +170,7 @@ jobs:
       - name: Контрольные суммы
         working-directory: client/dist
         run: shasum -a 256 *.dmg *.zip > SHA256SUMS-mac.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: Sozvon-mac
@@ -213,7 +213,7 @@ jobs:
       # При наличии credentials подпись заменит установщик и обновит latest.yml.
       - id: unsigned
         if: startsWith(github.ref, 'refs/tags/v') && steps.signpath.outputs.available == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-installer
           path: client/dist/Sozvon-Setup-*.exe
@@ -239,7 +239,7 @@ jobs:
           Get-FileHash -Algorithm SHA256 *.exe | ForEach-Object {
             "{0}  {1}" -f $_.Hash.ToLower(), (Split-Path $_.Path -Leaf)
           } | Set-Content -Encoding utf8 SHA256SUMS-win.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: Sozvon-Setup
