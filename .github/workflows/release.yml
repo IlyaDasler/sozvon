@@ -39,8 +39,9 @@ jobs:
           fi
           git fetch --no-tags origin "refs/tags/$tag:refs/tags/$tag" --depth=1
           release_sha="$(git rev-parse "$tag^{commit}")"
-          if ! git merge-base --is-ancestor "$release_sha" origin/main; then
-            echo "Релиз $tag отменён: тег не указывает на коммит из main" >&2
+          main_sha="$(git rev-parse origin/main)"
+          if [[ "$release_sha" != "$main_sha" ]]; then
+            echo "Релиз $tag отменён: тег должен указывать точно на текущий коммит main" >&2
             exit 1
           fi
           version="$(git show "$tag:client/package.json" | node -e 'let s=""; process.stdin.on("data", d => s += d).on("end", () => process.stdout.write(JSON.parse(s).version))')"
@@ -72,7 +73,7 @@ jobs:
       - run: go test ./...
       - name: Проверка скриптов VPS и шифрования offsite backup
         run: |
-          bash -n ../deploy/vps/setup.sh ../deploy/vps/backup-offsite.sh ../deploy/vps/test-backup-offsite.sh ../deploy/vps/test-setup-contract.sh
+          bash -n ../deploy/vps/setup.sh ../deploy/vps/backup-offsite.sh ../deploy/vps/test-backup-offsite.sh ../deploy/vps/test-setup-contract.sh ../deploy/vps/publish-update-feeds.sh
           bash ../deploy/vps/test-setup-contract.sh
       - name: Проверка шифрования offsite backup
         run: bash ../deploy/vps/test-backup-offsite.sh
@@ -96,6 +97,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag
         uses: softprops/action-gh-release@26e8ad27a09a225049a7075d7ec1caa2df6ff332
         with:
+          draft: true
           tag_name: ${{ inputs.release_tag || github.ref_name }}
           overwrite_files: true
           fail_on_unmatched_files: true
@@ -217,6 +219,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag
         uses: softprops/action-gh-release@26e8ad27a09a225049a7075d7ec1caa2df6ff332
         with:
+          draft: true
           tag_name: ${{ inputs.release_tag || github.ref_name }}
           overwrite_files: true
           fail_on_unmatched_files: true
@@ -225,7 +228,16 @@ jobs:
             client/dist/*.zip
             client/dist/SHA256SUMS-mac.txt
             client/dist/latest-mac.yml
-      # latest-mac.yml нужен автообновлению (если когда-нибудь появится подпись Apple)
+      - name: Передача файлов Mac для production-фида
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mac-update-feed
+          path: |
+            client/dist/*.dmg
+            client/dist/*.zip
+            client/dist/latest-mac.yml
+          if-no-files-found: error
+      # Signed update manifests are published to the production feed after validation.
 
   windows-installer:
     permissions:
@@ -292,6 +304,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag
         uses: softprops/action-gh-release@26e8ad27a09a225049a7075d7ec1caa2df6ff332
         with:
+          draft: true
           tag_name: ${{ inputs.release_tag || github.ref_name }}
           overwrite_files: true
           fail_on_unmatched_files: true
@@ -300,10 +313,50 @@ jobs:
             client/dist/*.exe.blockmap
             client/dist/latest.yml
             client/dist/SHA256SUMS-win.txt
+      - name: Передача файлов Windows для production-фида
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: win-update-feed
+          path: |
+            client/dist/*.exe
+            client/dist/*.exe.blockmap
+            client/dist/latest.yml
+          if-no-files-found: error
+
+  publish-update-feeds:
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag
+    needs: [mac-builder, windows-installer]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: win-update-feed
+          path: ${{ runner.temp }}/updates/win
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mac-update-feed
+          path: ${{ runner.temp }}/updates/mac
+      - name: Сверка ключа подписи манифестов
+        working-directory: client
+        run: |
+          node -e "const fs=require('node:fs');const s=fs.readFileSync('update-signature.js','utf8');const m=/const PUBLIC_KEY = '([^']+)'/.exec(s);if(!m)process.exit(1);fs.appendFileSync(process.env.GITHUB_ENV,'SOZVON_UPDATE_PUBLIC_KEY='+m[1]+'\\n');"
+      - name: Атомарная публикация Windows и macOS фидов на VPS
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: 135.106.226.12
+          VPS_USER: root
+        run: |
+          bash deploy/vps/publish-update-feeds.sh "${GITHUB_REF_NAME#v}" "${{ runner.temp }}/updates/win" "${{ runner.temp }}/updates/mac"
 
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag
-    needs: [go-tests, e2e, mac-builder, windows-installer]
+    needs: [go-tests, e2e, mac-builder, windows-installer, publish-update-feeds]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -323,6 +376,7 @@ jobs:
           fi
       - uses: softprops/action-gh-release@26e8ad27a09a225049a7075d7ec1caa2df6ff332
         with:
+          draft: false
           tag_name: ${{ inputs.release_tag || github.ref_name }}
           name: ${{ steps.release.outputs.name }}
           body_path: ${{ steps.release.outputs.body_path }}
