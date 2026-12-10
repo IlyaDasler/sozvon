@@ -1,4 +1,4 @@
-// Обновление macOS-версии своими руками: GitHub Releases → zip → подмена .app → перезапуск.
+// Обновление macOS: подписанный production feed → проверенный zip → подмена .app → перезапуск.
 //
 // Почему так: системный автоапдейтер (Squirrel.Mac) ставит только подписанное приложение,
 // а сертификата Apple у нас нет. Поэтому качаем архив сами, снимаем с него карантин
@@ -47,7 +47,7 @@ function isLocalTestFeed(base, testMode = process.env.SOZVON_UPDATE_TEST) {
 
 function feedBase(base) {
   const clean = String(base || '').replace(/\/+$/, '');
-  // Только для e2e на macOS: локальный фид, никакого влияния на прод.
+  // Только для E2E на macOS: локальный фид, никакого влияния на прод.
   if (isLocalTestFeed(clean)) {
     return clean + '/updates/mac';
   }
