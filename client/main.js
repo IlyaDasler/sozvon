@@ -470,9 +470,16 @@ function releaseNotes(info) {
   return typeof notes === 'string' ? notes : '';
 }
 
-// electron-builder embeds the platform-specific Generic feed in resources/app-update.yml.
-// Keep that file as the single source of truth for electron-updater.
+// The updater config file is not guaranteed to exist in older or repaired installs.
+// Use the public production feed explicitly so checking updates never depends on it.
+const UPDATE_SERVER = 'https://135-106-226-12.sslip.io';
+function configureUpdateFeed() {
+  const platformPath = process.platform === 'win32' ? '/updates/win' : process.platform === 'darwin' ? '/updates/mac' : null;
+  if (platformPath) autoUpdater.setFeedURL({ provider: 'generic', url: `${UPDATE_SERVER}${platformPath}` });
+}
+
 function setupUpdater({ checkNow = true } = {}) {
+  configureUpdateFeed();
   // Сами не качаем: сначала спрашиваем пользователя в окне обновления
   autoUpdater.autoDownload = false;
   // Установку при выходе не разрешаем: сначала hash установщика должен
