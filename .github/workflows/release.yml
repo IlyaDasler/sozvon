@@ -40,11 +40,14 @@ jobs:
           git fetch --no-tags origin "refs/tags/$tag:refs/tags/$tag" --depth=1
           release_sha="$(git rev-parse "$tag^{commit}")"
           main_sha="$(git rev-parse origin/main)"
-          if [[ "$release_sha" != "$main_sha" ]]; then
+          manual_main_dispatch="${{ github.event_name == 'workflow_dispatch' && github.ref_name == 'main' }}"
+          if [[ "$release_sha" != "$main_sha" && "$manual_main_dispatch" != "true" ]]; then
             echo "Релиз $tag отменён: тег должен указывать точно на текущий коммит main" >&2
             exit 1
           fi
-          version="$(git show "$tag:client/package.json" | node -e 'let s=""; process.stdin.on("data", d => s += d).on("end", () => process.stdout.write(JSON.parse(s).version))')"
+          source_ref="$tag"
+          if [[ "$manual_main_dispatch" == "true" ]]; then source_ref=origin/main; fi
+          version="$(git show "$source_ref:client/package.json" | node -e 'let s=""; process.stdin.on("data", d => s += d).on("end", () => process.stdout.write(JSON.parse(s).version))')"
           if [[ "$tag" != "v$version" ]]; then
             echo "Релиз $tag отменён: версия package.json равна $version" >&2
             exit 1
@@ -64,7 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ inputs.release_tag || github.ref }}
+          ref: ${{ github.ref_name == 'main' && inputs.release_tag && 'main' || inputs.release_tag || github.ref }}
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
           go-version-file: server-go/go.mod
@@ -116,7 +119,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ inputs.release_tag || github.ref }}
+          ref: ${{ github.ref_name == 'main' && inputs.release_tag && 'main' || inputs.release_tag || github.ref }}
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
           go-version-file: server-go/go.mod
@@ -188,7 +191,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ inputs.release_tag || github.ref }}
+          ref: ${{ github.ref_name == 'main' && inputs.release_tag && 'main' || inputs.release_tag || github.ref }}
       - name: Проверка версии релиза
         working-directory: client
         run: node scripts/verify-release-version.js
@@ -241,7 +244,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ inputs.release_tag || github.ref }}
+          ref: ${{ github.ref_name == 'main' && inputs.release_tag && 'main' || inputs.release_tag || github.ref }}
       # Use SignPath if configured; otherwise publish the unsigned setup package.
       - id: signpath
         shell: pwsh
@@ -315,7 +318,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ inputs.release_tag || github.ref }}
+          ref: ${{ github.ref_name == 'main' && inputs.release_tag && 'main' || inputs.release_tag || github.ref }}
       - name: Скачать проверенные файлы из черновика релиза
         env:
           GH_TOKEN: ${{ github.token }}
@@ -335,8 +338,9 @@ jobs:
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           VPS_HOST: 135.106.226.12
           VPS_USER: root
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          bash deploy/vps/publish-update-feeds.sh "${GITHUB_REF_NAME#v}" "${{ runner.temp }}/updates/win" "${{ runner.temp }}/updates/mac"
+          bash deploy/vps/publish-update-feeds.sh "${RELEASE_TAG#v}" "${{ runner.temp }}/updates/win" "${{ runner.temp }}/updates/mac"
       - name: Проверка опубликованных фидов через HTTPS
         working-directory: client
         env:
@@ -364,7 +368,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ inputs.release_tag || github.ref }}
+          ref: ${{ github.ref_name == 'main' && inputs.release_tag && 'main' || inputs.release_tag || github.ref }}
       - id: release
         shell: bash
         env:
