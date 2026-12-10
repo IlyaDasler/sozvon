@@ -325,7 +325,7 @@ jobs:
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "${{ runner.temp }}/updates/win" \
             --pattern 'Sozvon-Setup-*.exe' --pattern '*.exe.blockmap' --pattern 'latest.yml'
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "${{ runner.temp }}/updates/mac" \
-            --pattern '*.dmg' --pattern '*.zip' --pattern 'latest-mac.yml'
+            --pattern '*.zip' --pattern 'latest-mac.yml'
       - name: Сверка ключа подписи манифестов
         working-directory: client
         run: |
