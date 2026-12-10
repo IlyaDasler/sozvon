@@ -74,6 +74,40 @@ chmod 700 "$ssh_dir"
 printf '%s\n' '135.106.226.12 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHKLHbbprqXzbs05wbJkZmlp4BuII4lOPVPo6dvpgim3' > "$ssh_dir/known_hosts"
 chmod 600 "$ssh_dir/known_hosts"
 ssh_opts=(-i "$key_file" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$ssh_dir/known_hosts")
+
+# Estimate the actual staged payload and make room before uploading. Old failed
+# runs left staging directories because SCP can fail before the apply step trap.
+payload_bytes="$(python3 - "$win_dir" "$mac_dir" <<'PY'
+import os, sys
+print(sum(os.path.getsize(os.path.join(directory, name))
+          for directory in sys.argv[1:]
+          for name in os.listdir(directory)
+          if os.path.isfile(os.path.join(directory, name))))
+PY
+)"
+ssh "${ssh_opts[@]}" "$user@$host" "VERSION='$version' PAYLOAD_BYTES='$payload_bytes' bash -s" <<'PREFLIGHT'
+set -euo pipefail
+version="$VERSION"
+root=/opt/sozvon-web/updates
+find /tmp -maxdepth 1 -type d -name "sozvon-update-${version}-*" -mmin +30 -exec rm -rf -- {} +
+# Match only explicitly retired assets; keep active feed files and rollback packages.
+rm -f "$root/mac"/Sozvon-3.6.2-* "$root/mac"/Sozvon-3.8.6-* "$root/mac"/Sozvon-3.8.7-*
+rm -f "$root/win"/Sozvon-Setup-3.5.0.exe.blockmap "$root/win"/Sozvon-Setup-3.5.1.exe.blockmap "$root/win"/Sozvon-Setup-3.5.2.exe.blockmap
+rm -f "$root/win"/Sozvon-Setup-3.6.2.exe "$root/win"/Sozvon-Setup-3.6.2.exe.blockmap "$root/win"/Sozvon-Setup-3.8.7.exe "$root/win"/Sozvon-Setup-3.8.7.exe.blockmap
+required=$((PAYLOAD_BYTES + 67108864))
+if [[ "$(stat -c %d /tmp)" == "$(stat -c %d "$root")" ]]; then
+  required=$((required + PAYLOAD_BYTES))
+fi
+for path in /tmp "$root"; do
+  available_kb="$(df -Pk "$path" | awk 'NR==2 {print $4}')"
+  available_bytes=$((available_kb * 1024))
+  if (( available_bytes < required )); then
+    echo "Insufficient free space on $path: need $required bytes, have $available_bytes" >&2
+    exit 1
+  fi
+done
+df -h /tmp "$root"
+PREFLIGHT
 remote_stage="/tmp/sozvon-update-$version-${GITHUB_RUN_ID:-$}-${GITHUB_RUN_ATTEMPT:-1}"
 ssh "${ssh_opts[@]}" "$user@$host" "mkdir -m 700 '$remote_stage' && mkdir '$remote_stage/win' '$remote_stage/mac'"
 scp "${ssh_opts[@]}" "$win_dir/"* "$user@$host:$remote_stage/win/"
