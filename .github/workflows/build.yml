@@ -32,7 +32,7 @@ jobs:
       - run: go test ./...
       - name: Проверка скриптов VPS и шифрования offsite backup
         run: |
-          bash -n ../deploy/vps/setup.sh ../deploy/vps/backup-offsite.sh ../deploy/vps/test-backup-offsite.sh ../deploy/vps/test-setup-contract.sh
+          bash -n ../deploy/vps/setup.sh ../deploy/vps/backup-offsite.sh ../deploy/vps/test-backup-offsite.sh ../deploy/vps/test-setup-contract.sh ../deploy/vps/publish-update-feeds.sh
           bash ../deploy/vps/test-setup-contract.sh
       - name: Проверка шифрования offsite backup
         run: bash ../deploy/vps/test-backup-offsite.sh
@@ -135,7 +135,7 @@ jobs:
           path: client/e2e-logs/*
 
   # macOS собирается только на macOS-раннере: electron-builder не умеет делать .dmg с Windows.
-  # Сборка без сертификата Apple: приложение не подписано, автообновление на macOS отключено в main.js
+  # Сборка без сертификата Apple: updater macOS проверяет подписанный production feed
   mac-builder:
     runs-on: macos-latest
     needs: go-tests
@@ -180,7 +180,7 @@ jobs:
             client/dist/SHA256SUMS-mac.txt
             client/dist/latest-mac.yml
           if-no-files-found: error
-      # latest-mac.yml нужен автообновлению (если когда-нибудь появится подпись Apple)
+      # latest-mac.yml нужен собственному проверенному updater macOS
 
   windows-installer:
     runs-on: windows-latest
