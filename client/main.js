@@ -623,24 +623,53 @@ async function startWithSplash() {
       return verified;
     },
     verifyCandidate: verifyUpdateCandidate,
+    downloadMacUpdate: process.platform === 'darwin' ? async (info, onProgress) => {
+      const version = String(info?.version || '');
+      updateStatus = { ...updateStatus, state: 'checking', version };
+      await verifyUpdateFeed();
+      macUpdateApp = await macUpdate.prepare({
+        version,
+        onProgress,
+        onStage: () => showSplashStatus({ state: 'downloading', version, percent: 100 }),
+      });
+      setUpdateStatus({ state: 'ready', version });
+      return macUpdateApp;
+    } : undefined,
   });
   // Страховка: что бы ни случилось с обновлением, приложение обязано открыться
   // На macOS обновление ставим своим механизмом, а не Squirrel: quitAndInstall здесь
   // не отвечает и оставляет человека на заставке навсегда
   if (canAutoInstall(process.platform, result)) {
-    // Keep the splash visible briefly, then re-hash immediately before passing
-    // control to electron-updater. The earlier manifest check alone is not
-    // sufficient if the cached installer changed while the splash was shown.
     await new Promise((resolve) => setTimeout(resolve, 600));
-    if (canInstallStartupPayload(process.platform, result, startupVerifiedPayload, updateStatus.version, fileSha512Base64)) {
+    if (process.platform === 'darwin') {
+      const bundle = macUpdate.bundlePath();
+      const installed = macUpdateApp && bundle ? macUpdate.apply({
+        newApp: macUpdateApp,
+        app: bundle,
+        onQuit: () => {
+          quitting = true;
+          app.removeAllListeners('window-all-closed');
+          try { if (!splash?.isDestroyed?.()) splash.close(); } catch {}
+          try { if (!win?.isDestroyed?.()) win.destroy(); } catch {}
+          app.quit();
+        },
+        onError: (message) => {
+          setUpdateStatus({ state: 'error', message, checkedAt: Date.now() });
+          revealWindowWithWatchdog(win, splash, { timeoutMs: WINDOW_LOAD_TIMEOUT_MS });
+        },
+      }) : { ok: false, reason: 'Проверенный архив обновления не подготовлен' };
+      if (installed.ok) return;
+      setUpdateStatus({ state: 'error', message: `${installed.reason}. Запускаем текущую версию.`, checkedAt: Date.now() });
+    } else if (canInstallStartupPayload(process.platform, result, startupVerifiedPayload, updateStatus.version, fileSha512Base64)) {
       quitting = true;
       app.removeAllListeners('window-all-closed');
       win?.destroy();
       autoUpdater.quitAndInstall(true, true);
       return;
+    } else {
+      updateDownloadVerified = null;
+      setUpdateStatus({ state: 'error', message: 'Установщик изменился после проверки. Автоустановка отменена.', checkedAt: Date.now() });
     }
-    updateDownloadVerified = null;
-    setUpdateStatus({ state: 'error', message: 'Установщик изменился после проверки. Автоустановка отменена.', checkedAt: Date.now() });
   }
   // The main renderer can fail before the startup/update checks finish. Keep
   // that failure latched so the splash path still presents the retry page.
