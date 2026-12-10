@@ -151,7 +151,7 @@ test('macOS updater accepts an unsigned bundle only after signed-manifest hash v
 test('macOS updater E2E uses the same unsigned bundle format as production', () => {
   const runner = fs.readFileSync(path.join(__dirname, '../scripts/e2e-mac-update.js'), 'utf8');
   assert.doesNotMatch(runner, /codesign', \['--force', '--deep', '--sign', '-', newApp\]/);
-  assert.match(runner, /unsigned production archive/);
+  assert.match(runner, /намеренно остаётся неподписанным/);
 });
 
 test('macOS updater E2E selects its previous release from the signed production feed', () => {
