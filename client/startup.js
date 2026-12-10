@@ -84,7 +84,7 @@ function revealWindowWithWatchdog(win, splash, { timeoutMs = WINDOW_LOAD_TIMEOUT
 }
 
 /** Чем кончился запуск: 'install' — обновление скачано, ставим; 'start' — открываем приложение */
-function runStartup(updater, { onStatus, timeoutMs = CHECK_TIMEOUT_MS, downloadTimeoutMs = DOWNLOAD_STALL_TIMEOUT_MS, platform = process.platform, verifyCandidate, verifyDownloaded }) {
+function runStartup(updater, { onStatus, timeoutMs = CHECK_TIMEOUT_MS, downloadTimeoutMs = DOWNLOAD_STALL_TIMEOUT_MS, platform = process.platform, verifyCandidate, verifyDownloaded, downloadMacUpdate }) {
   return new Promise((resolve) => {
     let version = null;
     let timer = null;
@@ -102,9 +102,25 @@ function runStartup(updater, { onStatus, timeoutMs = CHECK_TIMEOUT_MS, downloadT
         }
         if (settled || generation !== candidateGeneration) return;
         clearTimeout(timer);
-        // На macOS Squirrel.Mac без подписи не ставит обновление и может
-        // оставить приложение на заставке. Не качаем им — обновление делает mac-update.
-        if (platform === 'darwin') return finish('start');
+        // macOS uses the verified ZIP swapper because Squirrel.Mac requires an Apple signature.
+        // Do not finish startup until our updater has prepared the complete, verified app bundle.
+        if (platform === 'darwin') {
+          if (typeof downloadMacUpdate !== 'function') return finish('start');
+          onStatus({ state: 'downloading', version, percent: 0 });
+          timer = setTimeout(() => finish('start'), downloadTimeoutMs);
+          try {
+            await downloadMacUpdate(info, (percent) => {
+              if (settled || generation !== candidateGeneration) return;
+              onStatus({ state: 'downloading', version, percent: Math.round(percent) });
+              clearTimeout(timer);
+              timer = setTimeout(() => finish('start'), downloadTimeoutMs);
+            });
+            if (!settled && generation === candidateGeneration) finish('install');
+          } catch {
+            finish('start');
+          }
+          return;
+        }
         onStatus({ state: 'downloading', version, percent: 0 });
         timer = setTimeout(() => finish('start'), downloadTimeoutMs);
         updater.downloadUpdate().catch(() => {}); // ошибка придёт событием 'error'
@@ -145,9 +161,8 @@ function runStartup(updater, { onStatus, timeoutMs = CHECK_TIMEOUT_MS, downloadT
   });
 }
 
-// Ставим ли обновление при запуске этим путём (Squirrel/NSIS). На macOS нельзя: Squirrel.Mac
-// ставит только подписанное приложение и на неподписанном зависает на заставке «Устанавливаем…»
-const canAutoInstall = (platform, result) => result === 'install' && platform !== 'darwin';
+// Startup auto-install is supported on Windows (electron-updater) and macOS (verified ZIP swap).
+const canAutoInstall = (platform, result) => result === 'install' && (platform === 'darwin' || platform === 'win32');
 
 function createRendererRecovery(loadFallback) {
   let loadingFallback = false;
