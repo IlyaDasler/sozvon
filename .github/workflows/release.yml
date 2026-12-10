@@ -1,0 +1,297 @@
+﻿name: Сборка релиза
+
+env:
+  # GitHub release-assets периодически отдаёт 504; зеркало Electron стабильнее
+  ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
+  ELECTRON_BUILDER_BINARIES_MIRROR: https://npmmirror.com/mirrors/electron-builder-binaries/
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Тег существующего релиза для сборки
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  # Go — единственный сервер. Тесты включают сторожа контракта:
+  # маршруты и имена событий WebSocket сверяются с фикстурами server-go/contract/*.json
+  go-tests:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server-go
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: server-go/go.mod
+          cache-dependency-path: server-go/go.sum
+      - run: go vet ./...
+      - run: go test ./...
+      - name: Проверка скриптов VPS и шифрования offsite backup
+        run: |
+          bash -n ../deploy/vps/setup.sh ../deploy/vps/backup-offsite.sh ../deploy/vps/test-backup-offsite.sh ../deploy/vps/test-setup-contract.sh
+          bash ../deploy/vps/test-setup-contract.sh
+      - name: Проверка шифрования offsite backup
+        run: bash ../deploy/vps/test-backup-offsite.sh
+      - run: go build -o /tmp/sozvon-server-go .
+      # Утилита резервных копий собирается отдельно: её запускает таймер на сервере
+      - run: go build -o /tmp/sozvon-backup ./cmd/backup
+      # Готовые бинарники для VPS: setup.sh скачивает их из релиза
+      - name: Бинарники для Linux
+        run: |
+          mkdir -p dist-go
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w" \
+              -o dist-go/sozvon-go-linux-$arch .
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w" \
+              -o dist-go/sozvon-backup-linux-$arch ./cmd/backup
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w" \
+              -o dist-go/sozvon-mailtest-linux-$arch ./cmd/mailtest
+          done
+          (cd dist-go && sha256sum sozvon-go-linux-* sozvon-backup-linux-* sozvon-mailtest-linux-* > SHA256SUMS-go.txt)
+      - name: Загрузка Linux-артефактов в релиз
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag
+        uses: softprops/action-gh-release@26e8ad27a09a225049a7075d7ec1caa2df6ff332
+        with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: server-go/dist-go/*
+
+  # Сквозные сценарии на каждом PR: интерфейс, группы, голос, чат, треды.
+  # Отдельный Windows-раннер, потому что e2e запускает настоящий Electron.
+  e2e:
+    runs-on: windows-latest
+    needs: go-tests
+    env:
+      E2E_NO_GPU: '1'
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: server-go/go.mod
+          cache-dependency-path: server-go/go.sum
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Клиентские unit-тесты
+        run: npm test
+      # npm 11 в этом образе не всегда запускает postinstall Electron — качаем бинарь явно.
+      - name: Бинарь Electron для e2e
+        run: node node_modules/electron/install.js
+      - run: npm run native
+      - name: Собрать Go-сервер
+        working-directory: server-go
+        run: go build -o "${{ runner.temp }}\sozvon-e2e.exe" .
+      - name: E2E
+        shell: pwsh
+        run: |
+          $env:DATA_DIR = Join-Path $env:RUNNER_TEMP 'sozvon-e2e-data'
+          $env:PORT = '3000'
+          $env:AUTH_RATE_LIMIT = '500'
+          $env:MESSAGE_RATE_LIMIT = '200'
+          $env:MAIL_TEST_FILE = Join-Path $env:RUNNER_TEMP 'mail.log'
+          $env:SOZVON_E2E = '1'
+          $env:LINK_PREVIEW_ALLOW_PRIVATE = '1'
+          $env:LIVEKIT_MIN_MEMBERS = '5'
+          $env:UPDATE_SIGNING_KEY = Join-Path $env:RUNNER_TEMP 'update-signing.key'
+          $env:UPDATE_PUBLIC_KEY_FILE = Join-Path $env:RUNNER_TEMP 'update-public.b64'
+          node -e "const {generateKeyPairSync}=require('crypto'); const fs=require('fs'); const {privateKey,publicKey}=generateKeyPairSync('ed25519'); fs.writeFileSync(process.env.UPDATE_SIGNING_KEY, privateKey.export({type:'pkcs8',format:'pem'})); fs.writeFileSync(process.env.UPDATE_PUBLIC_KEY_FILE, publicKey.export({type:'spki',format:'der'}).toString('base64'));"
+          $env:SOZVON_UPDATE_PUBLIC_KEY = (Get-Content $env:UPDATE_PUBLIC_KEY_FILE -Raw).Trim()
+          $server = Start-Process -FilePath (Join-Path $env:RUNNER_TEMP 'sozvon-e2e.exe') `
+            -WorkingDirectory (Join-Path $env:GITHUB_WORKSPACE 'server-go') `
+            -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP 'server.log') `
+            -RedirectStandardError (Join-Path $env:RUNNER_TEMP 'server.err') `
+            -PassThru
+          $code = 1
+          try {
+            for ($i = 0; $i -lt 30; $i++) {
+              try {
+                $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:3000/api/health -TimeoutSec 2
+                if ($r.StatusCode -eq 200) { break }
+              } catch {}
+              Start-Sleep -Milliseconds 500
+            }
+            node scripts/run-e2e.js e2e-layout e2e-window e2e-phone-link e2e-e2ee e2e-multidevice e2e-look e2e-spacing e2e-hubs e2e-contrast e2e-fuji e2e-themes e2e-call-multi-device e2e-screen-web-stop e2e-room-groups e2e-threads e2e-groups e2e-chat e2e-friends e2e-unread e2e-call-in-room e2e-oauth
+            $code = $LASTEXITCODE
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+            if ($code -ne 0) {
+              Get-Content (Join-Path $env:RUNNER_TEMP 'server.log') -ErrorAction SilentlyContinue | Select-Object -Last 40
+              Get-Content (Join-Path $env:RUNNER_TEMP 'server.err') -ErrorAction SilentlyContinue | Select-Object -Last 40
+            }
+          }
+          exit $code
+
+
+  # macOS собирается только на macOS-раннере: electron-builder не умеет делать .dmg с Windows.
+  # Сборка без сертификата Apple: приложение не подписано, автообновление на macOS отключено в main.js
+  mac-builder:
+    permissions:
+      contents: write
+    runs-on: macos-latest
+    needs: [go-tests, e2e]
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+      - name: Проверка версии релиза
+        working-directory: client
+        run: node scripts/verify-release-version.js
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: npm ci
+      # НЕРУШИМО: автообновление macOS проверяется до сборки. Красный тест = нет релиза.
+      - name: Тест автообновления macOS
+        run: node --test test/mac-update.test.js
+      # Своего нативного захвата экрана для macOS нет: трансляция идёт через Chromium.
+      # Без Developer ID macOS покажет системное предупреждение при первом запуске.
+      - name: Сборка macOS без сертификата разработчика
+        run: npm run dist:mac
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          CSC_NAME: '-'
+      # Реальный e2e: локальный фид → prepare → sha512 → ditto → swap .app.
+      # Падает — релиз и артефакты не уходят.
+      - name: E2E автообновления macOS
+        run: node scripts/e2e-mac-update.js
+      # Контрольные суммы: если загрузка оборвалась, macOS скажет «образ повреждён» —
+      # по этой сумме человек проверит файл до установки
+      - name: Контрольные суммы
+        working-directory: client/dist
+        run: shasum -a 256 *.dmg *.zip > SHA256SUMS-mac.txt
+      - name: Загрузка сборки macOS в релиз
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag
+        uses: softprops/action-gh-release@26e8ad27a09a225049a7075d7ec1caa2df6ff332
+        with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: |
+            client/dist/*.dmg
+            client/dist/*.zip
+            client/dist/SHA256SUMS-mac.txt
+            client/dist/latest-mac.yml
+      # latest-mac.yml нужен автообновлению (если когда-нибудь появится подпись Apple)
+
+  windows-installer:
+    permissions:
+      contents: write
+    runs-on: windows-latest
+    needs: [go-tests, e2e, mac-builder]
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+      # Use SignPath if configured; otherwise publish the unsigned setup package.
+      - id: signpath
+        shell: pwsh
+        env:
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          $available = -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID) -and -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)
+          "available=$($available.ToString().ToLowerInvariant())" | Add-Content -Path $env:GITHUB_OUTPUT
+          if (-not $available) { Write-Host 'SignPath is not configured; publishing the unsigned setup package.' }
+      - name: Проверка версии релиза
+        working-directory: client
+        run: node scripts/verify-release-version.js
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: npm ci
+      # Свой захват экрана (native/capture) — компилируется MSVC раннера
+      - run: npm run native
+      - run: npm run dist
+      # При наличии credentials подпись заменит установщик и обновит latest.yml.
+      - id: unsigned
+        if: startsWith(github.ref, 'refs/tags/v') && (inputs.release_tag || github.ref_name) != 'v3.9.1' && steps.signpath.outputs.available == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unsigned-installer
+          path: client/dist/Sozvon-Setup-*.exe
+          if-no-files-found: error
+      - if: steps.unsigned.outcome == 'success'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: sozvon
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 18000
+          output-artifact-directory: client/dist-signed
+      - if: steps.unsigned.outcome == 'success'
+        run: node scripts/use-signed-installer.js dist dist-signed
+      # Контрольная сумма установщика: по ней видно, что файл докачался целиком
+      - name: Контрольные суммы
+        shell: pwsh
+        working-directory: client/dist
+        run: |
+          Get-FileHash -Algorithm SHA256 *.exe | ForEach-Object {
+            "{0}  {1}" -f $_.Hash.ToLower(), (Split-Path $_.Path -Leaf)
+          } | Set-Content -Encoding utf8 SHA256SUMS-win.txt
+      - name: Загрузка сборки Windows в релиз
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag
+        uses: softprops/action-gh-release@26e8ad27a09a225049a7075d7ec1caa2df6ff332
+        with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: |
+            client/dist/*.exe
+            client/dist/*.exe.blockmap
+            client/dist/latest.yml
+            client/dist/SHA256SUMS-win.txt
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag
+    needs: [go-tests, e2e, mac-builder, windows-installer]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+      - id: release
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          echo "name=Sozvon $version" >> "$GITHUB_OUTPUT"
+          if [[ -f "docs/release-$version.md" ]]; then
+            echo "body_path=docs/release-$version.md" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: softprops/action-gh-release@26e8ad27a09a225049a7075d7ec1caa2df6ff332
+        with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          name: ${{ steps.release.outputs.name }}
+          body_path: ${{ steps.release.outputs.body_path }}
+          overwrite_files: true
