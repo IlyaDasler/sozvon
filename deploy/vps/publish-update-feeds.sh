@@ -74,7 +74,7 @@ chmod 700 "$ssh_dir"
 printf '%s\n' '135.106.226.12 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHKLHbbprqXzbs05wbJkZmlp4BuII4lOPVPo6dvpgim3' > "$ssh_dir/known_hosts"
 chmod 600 "$ssh_dir/known_hosts"
 ssh_opts=(-i "$key_file" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$ssh_dir/known_hosts")
-remote_stage="/tmp/sozvon-update-$version"
+remote_stage="/tmp/sozvon-update-$version-${GITHUB_RUN_ID:-$}-${GITHUB_RUN_ATTEMPT:-1}"
 ssh "${ssh_opts[@]}" "$user@$host" "mkdir -m 700 '$remote_stage' && mkdir '$remote_stage/win' '$remote_stage/mac'"
 scp "${ssh_opts[@]}" "$win_dir/"* "$user@$host:$remote_stage/win/"
 scp "${ssh_opts[@]}" "$mac_dir/"* "$user@$host:$remote_stage/mac/"
@@ -83,6 +83,7 @@ ssh "${ssh_opts[@]}" "$user@$host" "SOZVON_EXPECTED_UPDATE_PUBLIC_KEY='$expected
 set -euo pipefail
 version="$1"
 stage="$2"
+trap 'rm -rf "$stage"' EXIT
 root=/opt/sozvon-web/updates
 key=/etc/sozvon-update-signing.key
 win="$root/win"
