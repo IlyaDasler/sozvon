@@ -1,4 +1,4 @@
-﻿name: Сборка
+name: Сборка
 
 env:
   # GitHub release-assets периодически отдаёт 504; зеркало Electron стабильнее
@@ -23,7 +23,7 @@ jobs:
       run:
         working-directory: server-go
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
           go-version-file: server-go/go.mod
@@ -70,7 +70,7 @@ jobs:
       run:
         working-directory: client
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
           go-version-file: server-go/go.mod
@@ -143,7 +143,7 @@ jobs:
       run:
         working-directory: client
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Проверка версии релиза
         working-directory: client
         run: node scripts/verify-release-version.js
@@ -189,7 +189,7 @@ jobs:
       run:
         working-directory: client
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Use SignPath if configured; otherwise publish the unsigned setup package.
       - id: signpath
         shell: pwsh

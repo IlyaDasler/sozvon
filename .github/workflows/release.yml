@@ -1,4 +1,4 @@
-﻿name: Сборка релиза
+name: Сборка релиза
 
 env:
   # GitHub release-assets периодически отдаёт 504; зеркало Electron стабильнее
@@ -22,7 +22,7 @@ jobs:
   release-source:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
@@ -65,7 +65,7 @@ jobs:
       run:
         working-directory: server-go
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref_name == 'main' && inputs.release_tag && 'main' || inputs.release_tag || github.ref }}
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
@@ -117,7 +117,7 @@ jobs:
       run:
         working-directory: client
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref_name == 'main' && inputs.release_tag && 'main' || inputs.release_tag || github.ref }}
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
@@ -189,7 +189,7 @@ jobs:
       run:
         working-directory: client
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref_name == 'main' && inputs.release_tag && 'main' || inputs.release_tag || github.ref }}
       - name: Проверка версии релиза
@@ -242,7 +242,7 @@ jobs:
       run:
         working-directory: client
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref_name == 'main' && inputs.release_tag && 'main' || inputs.release_tag || github.ref }}
       # Use SignPath if configured; otherwise publish the unsigned setup package.
@@ -316,7 +316,7 @@ jobs:
       actions: read
       contents: read
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref_name == 'main' && inputs.release_tag && 'main' || inputs.release_tag || github.ref }}
       - name: Скачать проверенные файлы из черновика релиза
@@ -366,7 +366,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref_name == 'main' && inputs.release_tag && 'main' || inputs.release_tag || github.ref }}
       - id: release
