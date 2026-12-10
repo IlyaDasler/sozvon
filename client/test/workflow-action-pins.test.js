@@ -52,17 +52,22 @@ test('optional hardened Apple signing configuration remains available', () => {
   assert.equal(config.mac.notarize, true);
 });
 
-test('release packages publish only after all platform builds and E2E pass', () => {
-  const workflowPath = path.resolve(__dirname, '../../.github/workflows/build.yml');
-  const workflow = fs.readFileSync(workflowPath, 'utf8');
-  const publisher = workflow.split(/\n {2}publish-release:/).pop();
+test('production release publishes only after verified platform builds and update-feed deployment', () => {
+  const releasePath = path.resolve(__dirname, '../../.github/workflows/release.yml');
+  const buildPath = path.resolve(__dirname, '../../.github/workflows/build.yml');
+  const release = fs.readFileSync(releasePath, 'utf8');
+  const build = fs.readFileSync(buildPath, 'utf8');
+  const publisher = release.split(/\n {2}publish-release:/).pop();
 
   const version = require('../package.json').version;
-  assert.match(publisher, /needs: \[go-tests, e2e, mac-builder, windows-installer\]/);
-  assert.ok(publisher.includes(`name: Sozvon ${version}`));
-  assert.ok(publisher.includes(`body_path: docs/release-${version}.md`));
+  assert.match(publisher, /needs: \[go-tests, e2e, mac-builder, windows-installer, publish-update-feeds\]/);
+  assert.match(publisher, /name=Sozvon \$version/);
+  assert.match(publisher, /body_path: \$\{\{ steps\.release\.outputs\.body_path \}\}/);
   assert.ok(fs.existsSync(path.resolve(__dirname, `../../docs/release-${version}.md`)));
-  assert.match(publisher, /overwrite_files: true/);
+  assert.match(publisher, /draft: false/);
+  assert.match(release, /draft: true/);
+  assert.match(release, /publish-update-feeds:[\s\S]*?publish-update-feeds/);
+  assert.doesNotMatch(build, /^  publish-release:/m, 'the legacy workflow must not bypass feed deployment');
 });
 
 test('Windows release falls back to the unsigned installer when SignPath is unavailable', () => {
