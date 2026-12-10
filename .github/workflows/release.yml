@@ -179,7 +179,7 @@ jobs:
 
 
   # macOS собирается только на macOS-раннере: electron-builder не умеет делать .dmg с Windows.
-  # Сборка без сертификата Apple: приложение не подписано, автообновление на macOS отключено в main.js
+  # Сборка без Developer ID: проверенный автообновитель сам заменяет .app
   mac-builder:
     permissions:
       contents: write
