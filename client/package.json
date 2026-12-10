@@ -44,18 +44,19 @@
       "renderer/x3dh.js",
       "renderer/ratchet-dh.js"
     ],
-    "publish": {
-      "provider": "github",
-      "owner": "IlyaDasler",
-      "repo": "sozvon"
-    },
     "directories": {
       "output": "dist",
       "buildResources": "build"
     },
     "win": {
       "target": "nsis",
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "publish": [
+        {
+          "provider": "generic",
+          "url": "https://135-106-226-12.sslip.io/updates/win"
+        }
+      ]
     },
     "mac": {
       "category": "public.app-category.social-networking",
@@ -84,7 +85,13 @@
         "NSAudioCaptureUsageDescription": "Созвон передаёт звук с вашего экрана, чтобы друзья слышали видео и музыку при трансляции."
       },
       "hardenedRuntime": false,
-      "gatekeeperAssess": false
+      "gatekeeperAssess": false,
+      "publish": [
+        {
+          "provider": "generic",
+          "url": "https://135-106-226-12.sslip.io/updates/mac"
+        }
+      ]
     },
     "nsis": {
       "oneClick": false,
