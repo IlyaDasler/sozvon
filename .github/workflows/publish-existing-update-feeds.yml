@@ -1,0 +1,67 @@
+name: Publish existing updater feeds
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag whose updater files should be published
+        required: true
+        default: v3.9.2
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish-update-feeds:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Download updater payloads from the existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          mkdir -p "${{ runner.temp }}/updates/win" "${{ runner.temp }}/updates/mac"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "${{ runner.temp }}/updates/win" \
+            --pattern 'Sozvon-Setup-*.exe' --pattern '*.exe.blockmap' --pattern 'latest.yml'
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "${{ runner.temp }}/updates/mac" \
+            --pattern '*.zip' --pattern 'latest-mac.yml'
+      - name: Read the client update trust key
+        working-directory: client
+        run: |
+          node -e "const fs=require('node:fs');const s=fs.readFileSync('update-signature.js','utf8');const m=/const PUBLIC_KEY = '([^']+)'/.exec(s);if(!m)process.exit(1);fs.appendFileSync(process.env.GITHUB_ENV,'SOZVON_UPDATE_PUBLIC_KEY='+m[1]+'\\n');"
+      - name: Publish signed update feeds to the VPS
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: 135.106.226.12
+          VPS_USER: root
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          bash deploy/vps/publish-update-feeds.sh "${RELEASE_TAG#v}" "${{ runner.temp }}/updates/win" "${{ runner.temp }}/updates/mac"
+      - name: Verify the feeds over HTTPS
+        working-directory: client
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          node - <<'NODE'
+          const { fetchSignedManifest, signedManifestUpdateInfo } = require('./update-signature');
+          const expected = process.env.RELEASE_TAG.replace(/^v/, '');
+          (async () => {
+            for (const [platform, manifest] of [['win', 'latest.yml'], ['mac', 'latest-mac.yml']]) {
+              const text = await fetchSignedManifest(`https://135-106-226-12.sslip.io/updates/${platform}`, manifest);
+              const info = signedManifestUpdateInfo(text);
+              if (info.version !== expected) throw new Error(`${platform} feed points to ${info.version}, expected ${expected}`);
+              console.log(`✔ ${platform} feed signature and version ${info.version}`);
+            }
+          })().catch((error) => { console.error(error); process.exitCode = 1; });
+          NODE
