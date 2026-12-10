@@ -63,7 +63,8 @@ PY
 key_file="${RUNNER_TEMP:-$(mktemp -d)}/sozvon-vps-deploy-key"
 umask 077
 printf '%s\n' "$key_value" > "$key_file"
-ssh_dir="${RUNNER_TEMP:-$(dirname "$key_file")}/sozvon-ssh"
+ssh_dir="$(dirname "$key_file")/sozvon-ssh"
+trap 'rm -f "$key_file"; rm -rf "$ssh_dir"' EXIT
 mkdir -p "$ssh_dir"
 chmod 700 "$ssh_dir"
 printf '%s\n' '135.106.226.12 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHKLHbbprqXzbs05wbJkZmlp4BuII4lOPVPo6dvpgim3' > "$ssh_dir/known_hosts"
@@ -134,8 +135,12 @@ rm -f "$mac"/Sozvon-3.6.2-* "$mac"/Sozvon-3.8.6-* "$mac"/Sozvon-3.8.7-*
 rm -f "$win"/Sozvon-Setup-3.5.0.exe.blockmap "$win"/Sozvon-Setup-3.5.1.exe.blockmap "$win"/Sozvon-Setup-3.5.2.exe.blockmap
 rm -f "$win"/Sozvon-Setup-3.6.2.exe "$win"/Sozvon-Setup-3.6.2.exe.blockmap "$win"/Sozvon-Setup-3.8.7.exe "$win"/Sozvon-Setup-3.8.7.exe.blockmap
 
-install -m 0644 "$stage/win/"* "$win/"
-install -m 0644 "$stage/mac/"* "$mac/"
+for file in "$stage/win/"*; do
+  [[ "$(basename "$file")" == latest.yml ]] || install -m 0644 "$file" "$win/"
+done
+for file in "$stage/mac/"*; do
+  [[ "$(basename "$file")" == latest-mac.yml ]] || install -m 0644 "$file" "$mac/"
+done
 
 actual_public_key="$(openssl pkey -in "$key" -pubout -outform DER | base64 -w0)"
 [[ "$actual_public_key" == "$SOZVON_EXPECTED_UPDATE_PUBLIC_KEY" ]] || { echo "VPS update key does not match the client trust key" >&2; exit 1; }
@@ -154,17 +159,17 @@ sign_manifest() {
   mv -f "$tmp" "$manifest.sig"
   rm -f "$raw"
 }
-sign_manifest "$win/latest.yml"
-sign_manifest "$mac/latest-mac.yml"
+sign_manifest "$stage/win/latest.yml"
+sign_manifest "$stage/mac/latest-mac.yml"
 
 # Publish signature first and each manifest last so clients fail closed during
 # the very short promotion window instead of accepting a mismatched pair.
-install -m 0644 "$win/latest.yml.sig" "$win/latest.yml.sig.next"
-install -m 0644 "$mac/latest-mac.yml.sig" "$mac/latest-mac.yml.sig.next"
+install -m 0644 "$stage/win/latest.yml.sig" "$win/latest.yml.sig.next"
+install -m 0644 "$stage/mac/latest-mac.yml.sig" "$mac/latest-mac.yml.sig.next"
+install -m 0644 "$stage/win/latest.yml" "$win/latest.yml.next"
+install -m 0644 "$stage/mac/latest-mac.yml" "$mac/latest-mac.yml.next"
 mv -f "$win/latest.yml.sig.next" "$win/latest.yml.sig"
 mv -f "$mac/latest-mac.yml.sig.next" "$mac/latest-mac.yml.sig"
-mv -f "$win/latest.yml" "$win/latest.yml.next"
-mv -f "$mac/latest-mac.yml" "$mac/latest-mac.yml.next"
 mv -f "$win/latest.yml.next" "$win/latest.yml"
 mv -f "$mac/latest-mac.yml.next" "$mac/latest-mac.yml"
 rm -rf "$stage"
