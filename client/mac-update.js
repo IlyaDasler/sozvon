@@ -247,7 +247,7 @@ ${testGuard}
 
 /** Скрипт подмены: ждёт выхода приложения (не дольше 30 секунд), ставит новую копию,
  *  запускает её и пишет каждый шаг в журнал — иначе «зависание» не отличить от ожидания */
-function swapScript({ pid, appDir, newApp, log, archive }) {
+function swapScript({ pid, appDir, newApp, log, archive, workDir }) {
   const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
   return `#!/bin/sh
 exec >> ${q(log)} 2>&1
@@ -255,12 +255,14 @@ PID=${pid}
 APP=${q(appDir)}
 NEW=${q(newApp)}
 OLD="$APP.old"
+WORK=${q(workDir)}
 recover_on_error() {
   status=$?
   if [ "$status" -ne 0 ] && [ -d "$APP" ]; then
     echo "обновление не завершилось; запускаем прежнее приложение"
     open "$APP" 2>/dev/null || true
   fi
+  /bin/rm -rf "$WORK"
 }
 trap recover_on_error EXIT
 ${macReleaseSignatureFunction(process.env.SOZVON_UPDATE_TEST === '1')}
@@ -318,7 +320,7 @@ echo "готово"
 
 /** Для установки в защищённую папку: скрипт передаётся в памяти, а архив повторно
  *  проверяется и распаковывается уже в каталоге, созданном root с правами 0700. */
-function privilegedSwapScript({ pid, appDir, archive, size, sha512, version, log = path.join(os.homedir(), 'Library', 'Logs', 'Sozvon', 'mac-update.log') }) {
+function privilegedSwapScript({ pid, appDir, archive, size, sha512, version, workDir, log = path.join(os.homedir(), 'Library', 'Logs', 'Sozvon', 'mac-update.log') }) {
   const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
   return `#!/bin/sh
 set -eu
@@ -329,7 +331,8 @@ STAGE=$(/usr/bin/mktemp -d /private/tmp/sozvon-update.XXXXXX)
 /bin/chmod 700 "$STAGE"
 PID=${Number(pid)}
 APP=${q(appDir)}
-trap 'status=$?; echo "обновлятор завершён с кодом $status"; /bin/rm -rf "$STAGE"; if [ "$status" -ne 0 ] && [ -d "$APP" ]; then echo "запускаем прежнее приложение"; /usr/bin/open "$APP" 2>/dev/null || true; fi' EXIT
+SOURCE_DIR=${q(workDir)}
+trap 'status=$?; echo "обновлятор завершён с кодом $status"; /bin/rm -rf "$STAGE" "$SOURCE_DIR"; if [ "$status" -ne 0 ] && [ -d "$APP" ]; then echo "запускаем прежнее приложение"; /usr/bin/open "$APP" 2>/dev/null || true; fi' EXIT
 ARCHIVE=${q(archive)}
 EXPECTED_SIZE=${q(size)}
 EXPECTED_SHA512=${q(sha512)}
@@ -583,6 +586,7 @@ function apply({ newApp, app, onQuit, onError = () => {} }) {
       size: prepared.size,
       sha512: prepared.sha512,
       version: prepared.version,
+      workDir: prepared.dir,
       log,
     });
     try {
@@ -600,7 +604,7 @@ function apply({ newApp, app, onQuit, onError = () => {} }) {
   } else {
     const script = path.join(prepared.dir, 'swap.sh');
     fs.writeFileSync(log, `обновление запущено ${new Date().toISOString()}\n`);
-    fs.writeFileSync(script, swapScript({ pid: process.pid, appDir: app, newApp, log, archive: prepared.zip }), { mode: 0o700 });
+    fs.writeFileSync(script, swapScript({ pid: process.pid, appDir: app, newApp, log, archive: prepared.zip, workDir: prepared.dir }), { mode: 0o700 });
     const child = spawn('/bin/sh', [script], { detached: true, stdio: 'ignore' });
     let settled = false;
     child.once('error', (err) => {
