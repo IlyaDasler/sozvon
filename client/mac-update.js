@@ -192,16 +192,16 @@ function download(url, dest, onProgress = () => {}, expectedSize = 0) {
   });
 }
 
-function macReleaseSignatureFunction() {
+function macReleaseSignatureFunction(testMode = process.env.SOZVON_UPDATE_TEST === '1') {
+  const testGuard = testMode
+    ? ['  /usr/bin/codesign --verify --deep --strict "$candidate" >/dev/null 2>&1 || return 1', '  return 0'].join('\n')
+    : '';
   // ZIP-файл и SHA-512 уже сверены с подписанным Ed25519-манифестом до распаковки.
   // В релизе без Apple Developer ID допускаем валидный ad-hoc bundle и
   // полностью unsigned bundle; неизвестные authority остаются запрещены.
   return `verify_release_signature() {
   candidate="$1"
-  if [ "\${SOZVON_UPDATE_TEST:-}" = '1' ]; then
-    /usr/bin/codesign --verify --deep --strict "$candidate" >/dev/null 2>&1 || return 1
-    return 0
-  fi
+${testGuard}
   details=$(/usr/bin/codesign -dv --verbose=4 "$candidate" 2>&1 || true)
   if printf '%s\\n' "$details" | /usr/bin/grep -Fq 'Authority=Developer ID Application:'; then
     /usr/bin/codesign --verify --deep --strict "$candidate" >/dev/null 2>&1 || return 1
@@ -237,7 +237,7 @@ PID=${pid}
 APP=${q(appDir)}
 NEW=${q(newApp)}
 OLD="$APP.old"
-${macReleaseSignatureFunction()}
+${macReleaseSignatureFunction(process.env.SOZVON_UPDATE_TEST === '1')}
 echo "=== $(date '+%Y-%m-%d %H:%M:%S') старт: pid=$PID"
 if ! verify_release_signature "$NEW"; then
   echo "подпись Developer ID новой версии недействительна — оставляем старую"
@@ -306,7 +306,7 @@ ARCHIVE=${q(archive)}
 EXPECTED_SIZE=${q(size)}
 EXPECTED_SHA512=${q(sha512)}
 EXPECTED_VERSION=${q(version)}
-${macReleaseSignatureFunction()}
+${macReleaseSignatureFunction(process.env.SOZVON_UPDATE_TEST === '1')}
 echo "=== обновление запущено; pid=$PID"
 /bin/cp "$ARCHIVE" "$STAGE/archive.zip"
 /bin/rm -f "$ARCHIVE"
