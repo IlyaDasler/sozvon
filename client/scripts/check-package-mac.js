@@ -51,6 +51,13 @@ for (const { dir, app } of apps) {
     process.exit(1);
   }
 
+  const updateConfig = fs.readFileSync(path.join(resources, 'app-update.yml'), 'utf8');
+  const updateConfigLines = updateConfig.split('\n').map((line) => line.trim());
+  if (!updateConfigLines.includes('provider: generic') || !updateConfigLines.includes('url: https://135-106-226-12.sslip.io/updates/mac')) {
+    console.error(`✖ ${dir}: неверно настроен Generic feed автообновления`);
+    process.exit(1);
+  }
+
   // Рация: нативный модуль должен быть распакован рядом с app.asar, иначе голос по клавише не работает
   const unpacked = path.join(resources, 'app.asar.unpacked', 'node_modules', 'uiohook-napi', 'prebuilds');
   const arch = dir.includes('arm64') ? 'darwin-arm64' : 'darwin-x64';
