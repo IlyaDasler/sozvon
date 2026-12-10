@@ -300,14 +300,16 @@ echo "готово"
 
 /** Для установки в защищённую папку: скрипт передаётся в памяти, а архив повторно
  *  проверяется и распаковывается уже в каталоге, созданном root с правами 0700. */
-function privilegedSwapScript({ pid, appDir, archive, size, sha512, version }) {
+function privilegedSwapScript({ pid, appDir, archive, size, sha512, version, log = path.join(os.homedir(), 'Library', 'Logs', 'Sozvon', 'mac-update.log') }) {
   const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
   return `#!/bin/sh
 set -eu
+LOG=${q(log)}
+(/bin/mkdir -p "$(/usr/bin/dirname "$LOG")" && : >> "$LOG") || exit 1
+exec >> "$LOG" 2>&1
 STAGE=$(/usr/bin/mktemp -d /private/tmp/sozvon-update.XXXXXX)
 /bin/chmod 700 "$STAGE"
-trap '/bin/rm -rf "$STAGE"' EXIT
-exec >> "$STAGE/swap.log" 2>&1
+trap 'status=$?; echo "обновлятор завершён с кодом $status"; /bin/rm -rf "$STAGE"' EXIT
 PID=${Number(pid)}
 APP=${q(appDir)}
 ARCHIVE=${q(archive)}
@@ -544,7 +546,13 @@ function apply({ newApp, app, onQuit, onError = () => {} }) {
   } catch {
     needsAdmin = true;
   }
-  const log = swapLog(prepared.dir);
+  const log = path.join(os.homedir(), 'Library', 'Logs', 'Sozvon', 'mac-update.log');
+  try {
+    fs.mkdirSync(path.dirname(log), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(log, `обновление запущено ${new Date().toISOString()}\n`, { mode: 0o600 });
+  } catch (err) {
+    return { ok: false, reason: `Не удалось создать журнал обновления: ${err.message}` };
+  }
 
   // Из /Applications обычный пользователь не может заменить .app. Показываем
   // системный запрос пароля. Привилегированный код не читается из папки, которую
@@ -557,6 +565,7 @@ function apply({ newApp, app, onQuit, onError = () => {} }) {
       size: prepared.size,
       sha512: prepared.sha512,
       version: prepared.version,
+      log,
     });
     try {
       launchPrivilegedSwap(script, {
