@@ -68,6 +68,21 @@ test('macOS updater rejects a signed feed whose version differs from the selecte
   );
 });
 
+test('bundleVersion validates the version embedded in the downloaded macOS app', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-version-'));
+  const app = path.join(root, 'Sozvon.app');
+  const contents = path.join(app, 'Contents');
+  fs.mkdirSync(contents, { recursive: true });
+  fs.writeFileSync(path.join(contents, 'Info.plist'), '<plist><dict><key>CFBundleShortVersionString</key><string>3.9.2</string></dict></plist>');
+  try {
+    assert.equal(mac.bundleVersion(app), '3.9.2');
+    fs.writeFileSync(path.join(contents, 'Info.plist'), '<plist><dict></dict></plist>');
+    assert.throws(() => mac.bundleVersion(app), /не найдена версия/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('bundlePath находит .app из Contents/MacOS', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-bundle-'));
   const bundle = path.join(root, 'Sozvon.app');
