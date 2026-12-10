@@ -1,4 +1,4 @@
-// Обновление macOS-версии своими руками: GitHub Releases → zip → подмена .app → перезапуск.
+// Обновление macOS: подписанный production feed → проверенный zip → подмена .app → перезапуск.
 //
 // Почему так: системный автоапдейтер (Squirrel.Mac) ставит только подписанное приложение,
 // а сертификата Apple у нас нет. Поэтому качаем архив сами, снимаем с него карантин
@@ -47,7 +47,7 @@ function isLocalTestFeed(base, testMode = process.env.SOZVON_UPDATE_TEST) {
 
 function feedBase(base) {
   const clean = String(base || '').replace(/\/+$/, '');
-  // Только для e2e на macOS: локальный фид, никакого влияния на прод.
+  // Только для E2E на macOS: локальный фид, никакого влияния на прод.
   if (isLocalTestFeed(clean)) {
     return clean + '/updates/mac';
   }
@@ -193,24 +193,37 @@ function download(url, dest, onProgress = () => {}, expectedSize = 0) {
 }
 
 function macReleaseSignatureFunction() {
+  // ZIP-файл и его SHA-512 проверяются по подписанному Ed25519-манифесту
+  // до распаковки. Apple Developer ID в проекте нет, поэтому отсутствие
+  // code signature само по себе не должно блокировать официальный релиз.
   return `verify_release_signature() {
   candidate="$1"
-  if [ "\${SOZVON_UPDATE_TEST:-}" = '1' ]; then
+  details=$(/usr/bin/codesign -dv --verbose=4 "$candidate" 2>&1 || true)
+  if printf '%s\\n' "$details" | /usr/bin/grep -Fq 'Authority='; then
+    printf '%s\\n' "$details" | /usr/bin/grep -Fq 'Authority=Developer ID Application:' || {
+      echo "неподдерживаемая подпись приложения"
+      return 1
+    }
     /usr/bin/codesign --verify --deep --strict "$candidate" >/dev/null 2>&1 || return 1
+    team=$(printf '%s\\n' "$details" | /usr/bin/sed -n 's/^TeamIdentifier=//p')
+    [ -n "$team" ] && [ "$team" != 'not set' ] || return 1
+    current_details=$(/usr/bin/codesign -dv --verbose=4 "$APP" 2>&1 || true)
+    current_team=$(printf '%s\\n' "$current_details" | /usr/bin/sed -n 's/^TeamIdentifier=//p')
+    if [ -n "$current_team" ] && [ "$current_team" != 'not set' ] && [ "$current_team" != "$team" ]; then
+      echo "Team ID обновления не совпадает с установленной копией"
+      return 1
+    fi
     return 0
   fi
-  details=$(/usr/bin/codesign -dv --verbose=4 "$candidate" 2>&1) || return 1
-  printf '%s\\n' "$details" | /usr/bin/grep -Fq 'Authority=Developer ID Application:' || return 1
-  team=$(printf '%s\\n' "$details" | /usr/bin/sed -n 's/^TeamIdentifier=//p')
-  [ -n "$team" ] && [ "$team" != 'not set' ] || return 1
-  /usr/bin/codesign --verify --deep --strict "$candidate" >/dev/null 2>&1 || return 1
-  current_details=$(/usr/bin/codesign -dv --verbose=4 "$APP" 2>&1 || true)
-  current_team=$(printf '%s\\n' "$current_details" | /usr/bin/sed -n 's/^TeamIdentifier=//p')
-  if [ -n "$current_team" ] && [ "$current_team" != 'not set' ] && [ "$current_team" != "$team" ]; then
-    echo "Team ID обновления не совпадает с установленной копией"
-    return 1
+  if printf '%s\\n' "$details" | /usr/bin/grep -Fq 'Signature=adhoc'; then
+    /usr/bin/codesign --verify --deep --strict "$candidate" >/dev/null 2>&1
+    return $?
   fi
-  return 0
+  if printf '%s\\n' "$details" | /usr/bin/grep -Fq 'code object is not signed at all'; then
+    return 0
+  fi
+  echo "не удалось определить подпись приложения"
+  return 1
 }`;
 }
 

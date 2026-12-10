@@ -123,10 +123,11 @@ test('swap-скрипт ждёт выхода, умеет root-запуск и �
   assert.match(script, /PID=123/);
 });
 
-test('macOS updater preserves Developer ID signatures and rolls back invalid updates', () => {
+test('macOS updater accepts signed-manifest payloads without Apple Developer ID and preserves valid signatures', () => {
   const regular = mac.swapScript({ pid: 123, appDir: '/Applications/Sozvon.app', newApp: '/tmp/new/Sozvon.app', log: '/tmp/swap.log', archive: '/tmp/stage/update.zip' });
   const privileged = mac.privilegedSwapScript({ pid: 123, appDir: '/Applications/Sozvon.app', archive: '/tmp/stage/update.zip', size: 1024, sha512: 'hash', version: '3.8.7' });
   for (const script of [regular, privileged]) {
+    assert.match(script, /code object is not signed at all/);
     assert.match(script, /Authority=Developer ID Application:/);
     assert.match(script, /TeamIdentifier=/);
     assert.match(script, /codesign --verify --deep --strict/);
@@ -139,20 +140,18 @@ test('macOS updater preserves Developer ID signatures and rolls back invalid upd
   }
 });
 
-test('macOS updater test mode accepts only a valid ad-hoc signature and remains packaged-off', () => {
+test('macOS updater accepts an unsigned bundle only after signed-manifest hash validation', () => {
   const script = mac.swapScript({ pid: 123, appDir: '/Applications/Sozvon.app', newApp: '/tmp/new/Sozvon.app', log: '/tmp/swap.log' });
-  assert.match(script, /\[ "\$\{SOZVON_UPDATE_TEST:-\}" = '1' \]/);
+  assert.match(script, /code object is not signed at all/);
   assert.match(script, /codesign --verify --deep --strict "\$candidate"/);
   assert.match(script, /Authority=Developer ID Application:/);
   assert.match(script, /Team ID обновления не совпадает с установленной копией/);
 });
 
-test('macOS updater E2E signs and verifies only its extracted test fixture', () => {
+test('macOS updater E2E uses the same unsigned bundle format as production', () => {
   const runner = fs.readFileSync(path.join(__dirname, '../scripts/e2e-mac-update.js'), 'utf8');
-  assert.match(runner, /codesign', \['--force', '--deep', '--sign', '-', newApp\]/);
-  assert.match(runner, /codesign', \['--verify', '--deep', '--strict', newApp\]/);
-  assert.match(runner, /test fixture ad-hoc signing failed/);
-  assert.match(runner, /test fixture signature verification failed/);
+  assert.doesNotMatch(runner, /codesign', \['--force', '--deep', '--sign', '-', newApp\]/);
+  assert.match(runner, /намеренно остаётся неподписанным/);
 });
 
 test('macOS updater E2E selects its previous release from the signed production feed', () => {

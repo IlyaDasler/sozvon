@@ -116,13 +116,14 @@ function runDriver(driver, args, env) {
     .map((n) => path.join(previousDir, n))
     .find((p) => p.endsWith('.app'));
   assert.ok(oldApp, 'в предыдущем релизе нет .app');
+  console.log('проверяем unsigned production archive');
   assert.equal(
     plistVersion(oldApp),
     previousVersion,
     `старая версия ${plistVersion(oldApp)}, ждали ${previousVersion}`
   );
 
-  // Локальный фид отдаёт собранный текущий архив. prepare проверяет sha512.
+  // Локальный фид отдаёт собранный текущий архив. prepare проверяет подпись манифеста и SHA-512; релизный .app намеренно остаётся неподписанным.
   const server = http.createServer((req, res) => {
     const rel = decodeURIComponent((req.url || '').replace(/^\/updates\/mac\/?/, ''));
     const file = rel === 'latest-mac.yml' ? manifestPath : path.join(dist, path.basename(rel));
@@ -151,10 +152,6 @@ function runDriver(driver, args, env) {
         `(async () => {\n` +
         `  const version = process.argv[2];\n` +
         `  const newApp = await mac.prepare({ version, base: process.argv[3] });\n` +
-        `  const signed = spawnSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', newApp], { encoding: 'utf8' });\n` +
-        `  if (signed.status !== 0) throw new Error('test fixture ad-hoc signing failed: ' + (signed.stderr || signed.stdout));\n` +
-        `  const verified = spawnSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', newApp], { encoding: 'utf8' });\n` +
-        `  if (verified.status !== 0) throw new Error('test fixture signature verification failed: ' + (verified.stderr || verified.stdout));\n` +
         `  const plist = fs.readFileSync(path.join(newApp, 'Contents', 'Info.plist'), 'utf8');\n` +
         `  const actual = /<key>CFBundleShortVersionString<\\/key>\\s*<string>([^<]+)<\\/string>/.exec(plist)?.[1] || '';\n` +
         `  if (actual !== version) throw new Error('prepared version mismatch: ' + actual);\n` +
