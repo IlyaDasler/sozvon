@@ -353,6 +353,23 @@ jobs:
           VPS_USER: root
         run: |
           bash deploy/vps/publish-update-feeds.sh "${GITHUB_REF_NAME#v}" "${{ runner.temp }}/updates/win" "${{ runner.temp }}/updates/mac"
+      - name: Проверка опубликованных фидов через HTTPS
+        working-directory: client
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          node - <<'NODE'
+          const { fetchSignedManifest, signedManifestUpdateInfo } = require('./update-signature');
+          const expected = process.env.RELEASE_TAG.replace(/^v/, '');
+          (async () => {
+            for (const [platform, manifest] of [['win', 'latest.yml'], ['mac', 'latest-mac.yml']]) {
+              const text = await fetchSignedManifest(`https://135-106-226-12.sslip.io/updates/${platform}`, manifest);
+              const info = signedManifestUpdateInfo(text);
+              if (info.version !== expected) throw new Error(`${platform} feed points to ${info.version}, expected ${expected}`);
+              console.log(`✔ ${platform} feed signature and version ${info.version}`);
+            }
+          })().catch((error) => { console.error(error); process.exitCode = 1; });
+          NODE
 
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag
