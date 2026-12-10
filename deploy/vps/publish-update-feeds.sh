@@ -53,7 +53,11 @@ def check(directory, manifest):
             raise SystemExit(f"missing asset metadata/file: {name}")
         if os.path.getsize(path) != item["size"]:
             raise SystemExit(f"size mismatch: {name}")
-        digest = base64.b64encode(hashlib.sha512(open(path, "rb").read()).digest()).decode()
+        digest_hash = hashlib.sha512()
+        with open(path, "rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest_hash.update(chunk)
+        digest = base64.b64encode(digest_hash.digest()).decode()
         if digest != item["sha512"]:
             raise SystemExit(f"SHA-512 mismatch: {name}")
 for directory, manifest in ((win_dir, "latest.yml"), (mac_dir, "latest-mac.yml")):
@@ -128,6 +132,9 @@ check(win_dir, "latest.yml", f"Sozvon-Setup-{version}", (".exe",))
 check(mac_dir, "latest-mac.yml", f"Sozvon-{version}-", (".zip", ".dmg"))
 PY
 
+actual_public_key="$(openssl pkey -in "$key" -pubout -outform DER | base64 -w0)"
+[[ "$actual_public_key" == "$SOZVON_EXPECTED_UPDATE_PUBLIC_KEY" ]] || { echo "VPS update key does not match the client trust key" >&2; exit 1; }
+
 # The existing feeds reference 3.9.1 (Windows) and 3.9.0 (macOS).
 # Keep those working rollback payloads and the documented 3.5.3 download;
 # prune only explicitly obsolete versions to make room for the incoming assets.
@@ -141,9 +148,6 @@ done
 for file in "$stage/mac/"*; do
   [[ "$(basename "$file")" == latest-mac.yml ]] || install -m 0644 "$file" "$mac/"
 done
-
-actual_public_key="$(openssl pkey -in "$key" -pubout -outform DER | base64 -w0)"
-[[ "$actual_public_key" == "$SOZVON_EXPECTED_UPDATE_PUBLIC_KEY" ]] || { echo "VPS update key does not match the client trust key" >&2; exit 1; }
 
 sign_manifest() {
   manifest="$1"
