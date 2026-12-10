@@ -79,6 +79,14 @@ function redirectTarget(location, current) {
   }
 }
 
+/** Read the packaged app version directly from its Info.plist before accepting an update. */
+function bundleVersion(app) {
+  const plist = fs.readFileSync(path.join(app, 'Contents', 'Info.plist'), 'utf8');
+  const match = /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/.exec(plist);
+  if (!match) throw new Error('В загруженном приложении не найдена версия');
+  return match[1];
+}
+
 /** Путь к .app, из которого запущено приложение: …/Sozvon.app/Contents/MacOS/Sozvon */
 function bundlePath(exe = process.execPath) {
   let dir = path.dirname(exe);
@@ -512,6 +520,10 @@ async function prepare({ version, onProgress, onStage = () => {}, base: clientBa
 
     const app = fs.readdirSync(unpacked).map((n) => path.join(unpacked, n)).find((p) => p.endsWith('.app'));
     if (!app) throw new Error('В архиве нет приложения');
+    const packagedVersion = bundleVersion(app);
+    if (packagedVersion !== version) {
+      throw new Error(`В архиве версия ${packagedVersion}, ожидалась ${version}; установка отменена`);
+    }
     preparedUpdates.set(app, { dir, zip, size: manifest.size, sha512: manifest.sha512, version });
     return app;
   } catch (err) {
@@ -522,7 +534,7 @@ async function prepare({ version, onProgress, onStage = () => {}, base: clientBa
 
 /** Поставить скачанное и перезапуститься. Каждый шаг скрипт пишет в swap.log:
  *  по нему видно, где именно встало обновление */
-function apply({ newApp, app, onQuit }) {
+function apply({ newApp, app, onQuit, onError = () => {} }) {
   const prepared = preparedUpdates.get(newApp);
   if (!prepared) return { ok: false, reason: 'Не найдены проверенные данные обновления' };
   const dir = path.dirname(app);
@@ -552,7 +564,7 @@ function apply({ newApp, app, onQuit }) {
           preparedUpdates.delete(newApp);
           onQuit?.();
         },
-        onError: () => onError?.('Не удалось подтвердить права администратора. Приложение осталось открытым; обновление можно повторить.'),
+        onError: () => onError('Не удалось подтвердить права администратора. Приложение осталось открытым; обновление можно повторить.'),
       });
     } catch {
       return { ok: false, reason: 'Не удалось запросить права администратора' };
@@ -563,11 +575,24 @@ function apply({ newApp, app, onQuit }) {
     fs.writeFileSync(log, `обновление запущено ${new Date().toISOString()}\n`);
     fs.writeFileSync(script, swapScript({ pid: process.pid, appDir: app, newApp, log, archive: prepared.zip }), { mode: 0o700 });
     const child = spawn('/bin/sh', [script], { detached: true, stdio: 'ignore' });
-    child.unref();
+    let settled = false;
+    child.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      onError(`Не удалось запустить установку обновления: ${err.message}. Приложение осталось открытым.`);
+    });
+    child.once('spawn', () => {
+      if (settled) return;
+      settled = true;
+      child.unref();
+      preparedUpdates.delete(newApp);
+      onQuit?.();
+    });
+    return { ok: true, log, needsAdmin, pendingLaunch: true };
   }
   preparedUpdates.delete(newApp);
   onQuit?.();
   return { ok: true, log, needsAdmin };
 }
 
-module.exports = { bundlePath, assetName, manifestEntry, feedBase, isLocalTestFeed, swapScript, privilegedSwapScript, launchPrivilegedSwap, prepare, apply, swapLog, downloadVerified, createWorkDir, hashFileSha512Base64, MAC_UPDATE_INVARIANT };
+module.exports = { bundleVersion, bundlePath, assetName, manifestEntry, feedBase, isLocalTestFeed, swapScript, privilegedSwapScript, launchPrivilegedSwap, prepare, apply, swapLog, downloadVerified, createWorkDir, hashFileSha512Base64, MAC_UPDATE_INVARIANT };
