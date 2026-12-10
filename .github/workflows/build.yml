@@ -250,36 +250,5 @@ jobs:
             client/dist/SHA256SUMS-win.txt
           if-no-files-found: error
 
-  publish-release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [go-tests, e2e, mac-builder, windows-installer]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: sozvon-go-linux
-          path: dist/go
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: Sozvon-Setup
-          path: dist/windows
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: Sozvon-mac
-          path: dist/mac
-      - uses: softprops/action-gh-release@26e8ad27a09a225049a7075d7ec1caa2df6ff332 # v2.6.0
-        with:
-          name: Sozvon 3.9.1
-          body_path: docs/release-3.9.1.md
-          overwrite_files: true
-          fail_on_unmatched_files: true
-          files: |
-            dist/go/*
-            dist/windows/*
-            dist/mac/*
 
-
-
+# Production releases are handled only by release.yml after its main-branch gate and feed deployment.
