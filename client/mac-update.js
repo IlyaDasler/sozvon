@@ -228,6 +228,16 @@ ${testGuard}
     return $?
   fi
   if printf '%s\\n' "$details" | /usr/bin/grep -Fq 'code object is not signed at all'; then
+    # Keep unsigned releases usable on Apple Silicon: the official archive is
+    # already authenticated by the signed feed and SHA-512 before this step.
+    /usr/bin/codesign --force --deep --sign - "$candidate" >/dev/null 2>&1 || {
+      echo "не удалось создать ad-hoc подпись приложения"
+      return 1
+    }
+    /usr/bin/codesign --verify --deep --strict "$candidate" >/dev/null 2>&1 || {
+      echo "ad-hoc подпись приложения не прошла проверку"
+      return 1
+    }
     return 0
   fi
   echo "неподдерживаемая или нераспознанная подпись приложения"
@@ -245,6 +255,14 @@ PID=${pid}
 APP=${q(appDir)}
 NEW=${q(newApp)}
 OLD="$APP.old"
+recover_on_error() {
+  status=$?
+  if [ "$status" -ne 0 ] && [ -d "$APP" ]; then
+    echo "обновление не завершилось; запускаем прежнее приложение"
+    open "$APP" 2>/dev/null || true
+  fi
+}
+trap recover_on_error EXIT
 ${macReleaseSignatureFunction(process.env.SOZVON_UPDATE_TEST === '1')}
 echo "=== $(date '+%Y-%m-%d %H:%M:%S') старт: pid=$PID"
 if ! verify_release_signature "$NEW"; then
@@ -309,9 +327,9 @@ LOG=${q(log)}
 exec >> "$LOG" 2>&1
 STAGE=$(/usr/bin/mktemp -d /private/tmp/sozvon-update.XXXXXX)
 /bin/chmod 700 "$STAGE"
-trap 'status=$?; echo "обновлятор завершён с кодом $status"; /bin/rm -rf "$STAGE"' EXIT
 PID=${Number(pid)}
 APP=${q(appDir)}
+trap 'status=$?; echo "обновлятор завершён с кодом $status"; /bin/rm -rf "$STAGE"; if [ "$status" -ne 0 ] && [ -d "$APP" ]; then echo "запускаем прежнее приложение"; /usr/bin/open "$APP" 2>/dev/null || true; fi' EXIT
 ARCHIVE=${q(archive)}
 EXPECTED_SIZE=${q(size)}
 EXPECTED_SHA512=${q(sha512)}
