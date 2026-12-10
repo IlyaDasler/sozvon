@@ -19,9 +19,41 @@ permissions:
   contents: read
 
 jobs:
+  release-source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Проверка источника релиза
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag="${RELEASE_TAG#refs/tags/}"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Некорректный тег релиза: $tag" >&2
+            exit 1
+          fi
+          git fetch --no-tags origin "refs/tags/$tag:refs/tags/$tag" --depth=1
+          release_sha="$(git rev-parse "$tag^{commit}")"
+          if ! git merge-base --is-ancestor "$release_sha" origin/main; then
+            echo "Релиз $tag отменён: тег не указывает на коммит из main" >&2
+            exit 1
+          fi
+          version="$(git show "$tag:client/package.json" | node -e 'let s=""; process.stdin.on("data", d => s += d).on("end", () => process.stdout.write(JSON.parse(s).version))')"
+          if [[ "$tag" != "v$version" ]]; then
+            echo "Релиз $tag отменён: версия package.json равна $version" >&2
+            exit 1
+          fi
+          echo "✔ $tag ($release_sha) проверен: коммит входит в main, версия совпадает"
+
   # Go — единственный сервер. Тесты включают сторожа контракта:
   # маршруты и имена событий WebSocket сверяются с фикстурами server-go/contract/*.json
   go-tests:
+    needs: release-source
     permissions:
       contents: write
     runs-on: ubuntu-latest
