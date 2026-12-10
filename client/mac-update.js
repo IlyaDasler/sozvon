@@ -196,7 +196,7 @@ function macReleaseSignatureFunction() {
   // ZIP-файл и SHA-512 уже сверены с подписанным Ed25519-манифестом до распаковки.
   // В релизе без Apple Developer ID допускаем валидный ad-hoc bundle и
   // полностью unsigned bundle; неизвестные authority остаются запрещены.
-  return \`verify_release_signature() {
+  return `verify_release_signature() {
   candidate="$1"
   details=$(/usr/bin/codesign -dv --verbose=4 "$candidate" 2>&1 || true)
   if printf '%s\\n' "$details" | /usr/bin/grep -Fq 'Authority=Developer ID Application:'; then
@@ -220,7 +220,7 @@ function macReleaseSignatureFunction() {
   fi
   echo "неподдерживаемая или нераспознанная подпись приложения"
   return 1
-}\`;
+}`;
 }
 
 /** Скрипт подмены: ждёт выхода приложения (не дольше 30 секунд), ставит новую копию,
