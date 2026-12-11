@@ -81,7 +81,10 @@ function runDriver(driver, args, env) {
   const previousManifestText = await fetchSignedManifest(productionFeed, 'latest-mac.yml');
   const previousManifest = signedManifestUpdateInfo(previousManifestText);
   const previousVersion = previousManifest.version;
-  assert.notEqual(previousVersion, version, 'production feed уже указывает на тестируемую версию');
+  if (previousVersion === version) {
+    console.log(`SKIP: production feed already points to ${version}; no newer macOS build to test`);
+    return;
+  }
   const previousName = mac.assetName(previousVersion, arch);
   const previousAsset = previousManifest.files.find((file) => file.url === previousName);
   assert.ok(
