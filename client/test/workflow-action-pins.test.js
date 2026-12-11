@@ -64,7 +64,7 @@ test('production release publishes only after verified platform builds and updat
   assert.match(publisher, /name=Sozvon \$version/);
   assert.match(publisher, /body_path: \$\{\{ steps\.release\.outputs\.body_path \}\}/);
   assert.ok(fs.existsSync(path.resolve(__dirname, `../../docs/release-${version}.md`)));
-  assert.match(publisher, /draft: false/);
+  assert.match(publisher, /draft: true/);
   assert.match(release, /draft: true/);
   assert.match(release, /publish-update-feeds:[\s\S]*?publish-update-feeds/);
   assert.doesNotMatch(build, /^  publish-release:/m, 'the legacy workflow must not bypass feed deployment');
