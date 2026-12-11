@@ -612,6 +612,18 @@ function showSplashStatus(status, target = splash) {
 }
 
 async function startWithSplash() {
+  if (TRANSLOCATED) {
+    showSplashStatus({ state: 'starting' });
+    rendererRecovery.loadIfFailed(mainRendererLoadFailed);
+    await revealWindowWithWatchdog(win, splash, {
+      timeoutMs: WINDOW_LOAD_TIMEOUT_MS,
+      onLoadFailure: () => {
+        mainRendererLoadFailed = true;
+        rendererRecovery.loadIfFailed(mainRendererLoadFailed);
+      },
+    });
+    return;
+  }
   let startupVerifiedPayload = null;
   const result = await runStartup(autoUpdater, {
     onStatus: showSplashStatus,
