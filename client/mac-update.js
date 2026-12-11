@@ -595,9 +595,15 @@ function apply({ newApp, app, onQuit, onError = () => {} }) {
           preparedUpdates.delete(newApp);
           onQuit?.();
         },
-        onError: () => onError('Не удалось подтвердить права администратора. Приложение осталось открытым; обновление можно повторить.'),
+        onError: () => {
+          preparedUpdates.delete(newApp);
+          try { fs.rmSync(prepared.dir, { recursive: true, force: true }); } catch {}
+          onError('Не удалось подтвердить права администратора. Приложение осталось открытым; обновление можно повторить.');
+        },
       });
     } catch {
+      preparedUpdates.delete(newApp);
+      try { fs.rmSync(prepared.dir, { recursive: true, force: true }); } catch {}
       return { ok: false, reason: 'Не удалось запросить права администратора' };
     }
     return { ok: true, needsAdmin: true, pendingAuthorization: true };
@@ -610,6 +616,8 @@ function apply({ newApp, app, onQuit, onError = () => {} }) {
     child.once('error', (err) => {
       if (settled) return;
       settled = true;
+      preparedUpdates.delete(newApp);
+      try { fs.rmSync(prepared.dir, { recursive: true, force: true }); } catch {}
       onError(`Не удалось запустить установку обновления: ${err.message}. Приложение осталось открытым.`);
     });
     child.once('spawn', () => {
