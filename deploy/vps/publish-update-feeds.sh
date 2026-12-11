@@ -89,7 +89,7 @@ ssh "${ssh_opts[@]}" "$user@$host" "VERSION='$version' PAYLOAD_BYTES='$payload_b
 set -euo pipefail
 version="$VERSION"
 root=/opt/sozvon-web/updates
-find /tmp -maxdepth 1 -type d -name "sozvon-update-${version}-*" -mmin +30 -exec rm -rf -- {} +
+find /tmp -maxdepth 1 -type d -name "sozvon-update-*" -mmin +30 -exec rm -rf -- {} +
 # Match only explicitly retired assets; keep active feed files and rollback packages.
 rm -f "$root/mac"/Sozvon-3.6.2-* "$root/mac"/Sozvon-3.8.6-* "$root/mac"/Sozvon-3.8.7-*
 rm -f "$root/win"/Sozvon-Setup-3.5.0.exe.blockmap "$root/win"/Sozvon-Setup-3.5.1.exe.blockmap "$root/win"/Sozvon-Setup-3.5.2.exe.blockmap
