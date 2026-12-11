@@ -381,7 +381,7 @@ jobs:
           fi
       - uses: softprops/action-gh-release@26e8ad27a09a225049a7075d7ec1caa2df6ff332
         with:
-          draft: false
+          draft: true
           tag_name: ${{ inputs.release_tag || github.ref_name }}
           name: ${{ steps.release.outputs.name }}
           body_path: ${{ steps.release.outputs.body_path }}
