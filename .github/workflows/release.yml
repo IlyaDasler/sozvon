@@ -231,6 +231,15 @@ jobs:
             client/dist/*.zip
             client/dist/SHA256SUMS-mac.txt
             client/dist/latest-mac.yml
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag
+        with:
+          name: Sozvon-mac-update-feed
+          path: |
+            client/dist/*.zip
+            client/dist/latest-mac.yml
+          if-no-files-found: error
+          retention-days: 1
       # Signed update manifests are published to the production feed after validation.
 
   windows-installer:
@@ -307,6 +316,16 @@ jobs:
             client/dist/*.exe.blockmap
             client/dist/latest.yml
             client/dist/SHA256SUMS-win.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag
+        with:
+          name: Sozvon-win-update-feed
+          path: |
+            client/dist/*.exe
+            client/dist/*.exe.blockmap
+            client/dist/latest.yml
+          if-no-files-found: error
+          retention-days: 1
 
   publish-update-feeds:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag
@@ -319,16 +338,14 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.ref_name == 'main' && inputs.release_tag && 'main' || inputs.release_tag || github.ref }}
-      - name: Скачать проверенные файлы из черновика релиза
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
-        run: |
-          mkdir -p "${{ runner.temp }}/updates/win" "${{ runner.temp }}/updates/mac"
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "${{ runner.temp }}/updates/win" \
-            --pattern 'Sozvon-Setup-*.exe' --pattern '*.exe.blockmap' --pattern 'latest.yml'
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "${{ runner.temp }}/updates/mac" \
-            --pattern '*.zip' --pattern 'latest-mac.yml'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: Sozvon-win-update-feed
+          path: ${{ runner.temp }}/updates/win
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: Sozvon-mac-update-feed
+          path: ${{ runner.temp }}/updates/mac
       - name: Сверка ключа подписи манифестов
         working-directory: client
         run: |
