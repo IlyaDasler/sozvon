@@ -67,6 +67,12 @@ test('production release publishes only after verified platform builds and updat
   assert.match(publisher, /draft: true/);
   assert.match(release, /draft: true/);
   assert.match(release, /publish-update-feeds:[\s\S]*?publish-update-feeds/);
+  const feedPublisher = release.split(/\n {2}publish-update-feeds:/).pop().split(/\n {2}publish-release:/, 1)[0];
+  assert.match(feedPublisher, /permissions:\s*\r?\n\s{6}actions: read\s*\r?\n\s{6}contents: read/);
+  assert.match(feedPublisher, /actions\/download-artifact@[a-f0-9]{40}/);
+  assert.doesNotMatch(feedPublisher, /gh release download/, 'feed publisher must not need write access to download draft assets');
+  assert.match(release, /name: Sozvon-win-update-feed/);
+  assert.match(release, /name: Sozvon-mac-update-feed/);
   assert.doesNotMatch(build, /^  publish-release:/m, 'the legacy workflow must not bypass feed deployment');
 });
 
