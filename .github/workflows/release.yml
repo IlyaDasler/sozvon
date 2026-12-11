@@ -236,6 +236,7 @@ jobs:
         with:
           name: Sozvon-mac-update-feed
           path: |
+            client/dist/*.dmg
             client/dist/*.zip
             client/dist/latest-mac.yml
           if-no-files-found: error
