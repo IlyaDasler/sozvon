@@ -90,6 +90,7 @@ set -euo pipefail
 version="$VERSION"
 root=/opt/sozvon-web/updates
 find /tmp -maxdepth 1 -type d -name "sozvon-update-*" -mmin +30 -exec rm -rf -- {} +
+find "$(dirname /opt/sozvon-web/updates)" -maxdepth 1 -type d -name ".sozvon-update-*" -mmin +30 -exec rm -rf -- {} +
 # Match only explicitly retired assets; keep active feed files and rollback packages.
 rm -f "$root/mac"/Sozvon-3.6.2-* "$root/mac"/Sozvon-3.8.6-* "$root/mac"/Sozvon-3.8.7-*
 rm -f "$root/win"/Sozvon-Setup-3.5.0.exe.blockmap "$root/win"/Sozvon-Setup-3.5.1.exe.blockmap "$root/win"/Sozvon-Setup-3.5.2.exe.blockmap
@@ -114,7 +115,7 @@ for line in text.splitlines():
     if in_files and line and not line[0].isspace():
         break
     if in_files:
-        match = re.match(r"\\s+-\\s+url:\\s*['\\\"]?([^'\\\"\\s]+)", line)
+        match = re.match(r"\s+-\s+url:\s*['\"]?([^'\"\s]+)", line)
         if match and os.path.basename(match.group(1)) == match.group(1):
             print(match.group(1))
 PY
@@ -123,8 +124,8 @@ PY
   for file in "$directory"/Sozvon-Setup-*.exe "$directory"/Sozvon-Setup-*.exe.blockmap "$directory"/Sozvon-*.dmg "$directory"/Sozvon-*.zip; do
     [[ -f "$file" ]] || continue
     name="$(basename "$file")"
-    [[ "$name" == Sozvon-Setup-3.5.3.exe || "$name" == Sozvon-Setup-3.5.3.exe.blockmap ]] && continue
-    if ! printf '%s\\n' "${active_assets[@]}" | grep -Fxq -- "$name"; then
+    [[ "$name" == Sozvon-Setup-3.5.3.exe || "$name" == Sozvon-Setup-3.5.3.exe.blockmap || "$name" == Sozvon-3.5.3-* ]] && continue
+    if ! printf '%s\n' "${active_assets[@]}" | grep -Fxq -- "$name"; then
       rm -f -- "$file"
       echo "Pruned obsolete update package: $name"
     fi
@@ -133,11 +134,10 @@ PY
 }
 prune_unreferenced_packages "$root/win" latest.yml
 prune_unreferenced_packages "$root/mac" latest-mac.yml
+stage_base="$(dirname "$root")"
+[[ "$(stat -c %d "$stage_base")" == "$(stat -c %d "$root")" ]] || { echo "Staging and update files must share a filesystem" >&2; exit 1; }
 required=$((PAYLOAD_BYTES + 67108864))
-if [[ "$(stat -c %d /tmp)" == "$(stat -c %d "$root")" ]]; then
-  required=$((required + PAYLOAD_BYTES))
-fi
-for path in /tmp "$root"; do
+for path in "$root"; do
   available_kb="$(df -Pk "$path" | awk 'NR==2 {print $4}')"
   available_bytes=$((available_kb * 1024))
   if (( available_bytes < required )); then
@@ -147,7 +147,7 @@ for path in /tmp "$root"; do
 done
 df -h /tmp "$root"
 PREFLIGHT
-remote_stage="/tmp/sozvon-update-$version-${GITHUB_RUN_ID:-$}-${GITHUB_RUN_ATTEMPT:-1}"
+remote_stage="$(dirname /opt/sozvon-web/updates)/.sozvon-update-$version-${GITHUB_RUN_ID:-manual}-${GITHUB_RUN_ATTEMPT:-1}"
 ssh "${ssh_opts[@]}" "$user@$host" "mkdir -m 700 '$remote_stage' && mkdir '$remote_stage/win' '$remote_stage/mac'"
 scp "${ssh_opts[@]}" "$win_dir/"* "$user@$host:$remote_stage/win/"
 scp "${ssh_opts[@]}" "$mac_dir/"* "$user@$host:$remote_stage/mac/"
@@ -217,10 +217,10 @@ rm -f "$win"/Sozvon-Setup-3.5.0.exe.blockmap "$win"/Sozvon-Setup-3.5.1.exe.block
 rm -f "$win"/Sozvon-Setup-3.6.2.exe "$win"/Sozvon-Setup-3.6.2.exe.blockmap "$win"/Sozvon-Setup-3.8.7.exe "$win"/Sozvon-Setup-3.8.7.exe.blockmap
 
 for file in "$stage/win/"*; do
-  [[ "$(basename "$file")" == latest.yml ]] || install -m 0644 "$file" "$win/"
+  [[ "$(basename "$file")" == latest.yml ]] || { chmod 0644 "$file"; mv -f -- "$file" "$win/"; }
 done
 for file in "$stage/mac/"*; do
-  [[ "$(basename "$file")" == latest-mac.yml ]] || install -m 0644 "$file" "$mac/"
+  [[ "$(basename "$file")" == latest-mac.yml ]] || { chmod 0644 "$file"; mv -f -- "$file" "$mac/"; }
 done
 
 sign_manifest() {
