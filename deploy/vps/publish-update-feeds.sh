@@ -94,6 +94,45 @@ find /tmp -maxdepth 1 -type d -name "sozvon-update-*" -mmin +30 -exec rm -rf -- 
 rm -f "$root/mac"/Sozvon-3.6.2-* "$root/mac"/Sozvon-3.8.6-* "$root/mac"/Sozvon-3.8.7-*
 rm -f "$root/win"/Sozvon-Setup-3.5.0.exe.blockmap "$root/win"/Sozvon-Setup-3.5.1.exe.blockmap "$root/win"/Sozvon-Setup-3.5.2.exe.blockmap
 rm -f "$root/win"/Sozvon-Setup-3.6.2.exe "$root/win"/Sozvon-Setup-3.6.2.exe.blockmap "$root/win"/Sozvon-Setup-3.8.7.exe "$root/win"/Sozvon-Setup-3.8.7.exe.blockmap
+# Keep packages required by the active signed feeds and the documented 3.5.3 download.
+# Prune only obsolete versioned app packages before staging the new version.
+prune_unreferenced_packages() {
+  local directory="$1" manifest="$2" name
+  local -a active_assets=()
+  mapfile -t active_assets < <(python3 - "$directory/$manifest" <<'PY'
+import os, re, sys
+path = sys.argv[1]
+try:
+    text = open(path, encoding="utf-8").read()
+except FileNotFoundError:
+    raise SystemExit(0)
+in_files = False
+for line in text.splitlines():
+    if line == "files:":
+        in_files = True
+        continue
+    if in_files and line and not line[0].isspace():
+        break
+    if in_files:
+        match = re.match(r"\\s+-\\s+url:\\s*['\\\"]?([^'\\\"\\s]+)", line)
+        if match and os.path.basename(match.group(1)) == match.group(1):
+            print(match.group(1))
+PY
+)
+  shopt -s nullglob
+  for file in "$directory"/Sozvon-Setup-*.exe "$directory"/Sozvon-Setup-*.exe.blockmap "$directory"/Sozvon-*.dmg "$directory"/Sozvon-*.zip; do
+    [[ -f "$file" ]] || continue
+    name="$(basename "$file")"
+    [[ "$name" == Sozvon-Setup-3.5.3.exe || "$name" == Sozvon-Setup-3.5.3.exe.blockmap ]] && continue
+    if ! printf '%s\\n' "${active_assets[@]}" | grep -Fxq -- "$name"; then
+      rm -f -- "$file"
+      echo "Pruned obsolete update package: $name"
+    fi
+  done
+  shopt -u nullglob
+}
+prune_unreferenced_packages "$root/win" latest.yml
+prune_unreferenced_packages "$root/mac" latest-mac.yml
 required=$((PAYLOAD_BYTES + 67108864))
 if [[ "$(stat -c %d /tmp)" == "$(stat -c %d "$root")" ]]; then
   required=$((required + PAYLOAD_BYTES))
