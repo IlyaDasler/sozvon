@@ -249,13 +249,14 @@ ${testGuard}
  *  запускает её и пишет каждый шаг в журнал — иначе «зависание» не отличить от ожидания */
 function swapScript({ pid, appDir, newApp, log, archive, workDir }) {
   const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+  const workDirArg = workDir ? q(workDir) : "''";
   return `#!/bin/sh
 exec >> ${q(log)} 2>&1
 PID=${pid}
 APP=${q(appDir)}
 NEW=${q(newApp)}
 OLD="$APP.old"
-WORK=${q(workDir)}
+WORK=${workDirArg}
 recover_on_error() {
   status=$?
   if [ "$status" -ne 0 ] && [ -d "$APP" ]; then
@@ -322,6 +323,7 @@ echo "готово"
  *  проверяется и распаковывается уже в каталоге, созданном root с правами 0700. */
 function privilegedSwapScript({ pid, appDir, archive, size, sha512, version, workDir, log = path.join(os.homedir(), 'Library', 'Logs', 'Sozvon', 'mac-update.log') }) {
   const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+  const workDirArg = workDir ? q(workDir) : "''";
   return `#!/bin/sh
 set -eu
 LOG=${q(log)}
@@ -331,7 +333,7 @@ STAGE=$(/usr/bin/mktemp -d /private/tmp/sozvon-update.XXXXXX)
 /bin/chmod 700 "$STAGE"
 PID=${Number(pid)}
 APP=${q(appDir)}
-SOURCE_DIR=${q(workDir)}
+SOURCE_DIR=${workDirArg}
 trap 'status=$?; echo "обновлятор завершён с кодом $status"; /bin/rm -rf "$STAGE" "$SOURCE_DIR"; if [ "$status" -ne 0 ] && [ -d "$APP" ]; then echo "запускаем прежнее приложение"; /usr/bin/open "$APP" 2>/dev/null || true; fi' EXIT
 ARCHIVE=${q(archive)}
 EXPECTED_SIZE=${q(size)}
