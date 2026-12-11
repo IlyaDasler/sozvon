@@ -149,7 +149,12 @@ test('macOS updater accepts signed-manifest payloads without Apple Developer ID 
     assert.match(script, /Team ID обновления не совпадает/);
     assert.match(script, /не удалось проверить подпись новой копии — возвращаем старую/);
     assert.match(script, /mv "\$OLD" "\$APP"/);
-    assert.doesNotMatch(script, /codesign --force --deep --sign -/);
+    const developerIdGate = script.indexOf("Authority=Developer ID Application:");
+    const adhocGate = script.indexOf("Signature=adhoc");
+    const unsignedGate = script.indexOf("code object is not signed at all");
+    const fallbackSigning = script.indexOf('codesign --force --deep --sign - "$candidate"');
+    assert.ok(developerIdGate >= 0 && adhocGate > developerIdGate && unsignedGate > adhocGate && fallbackSigning > unsignedGate);
+    assert.ok(script.indexOf('return 0', developerIdGate) < unsignedGate, 'Developer ID bundles must pass through unchanged before the unsigned fallback');
     assert.doesNotMatch(script, /xattr -dr com\.apple\.quarantine/);
     assert.ok(script.indexOf('verify_release_signature "$NEW"') < script.indexOf('mv "$NEW" "$APP"'));
   }
