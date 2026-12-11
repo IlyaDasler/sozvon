@@ -303,10 +303,28 @@ test('заставка переживает гонку уничтожения We
   assert.equal(splashCloses, 1);
 });
 
-test('на macOS обновление при запуске не ставим: Squirrel без подписи зависает', () => {
-  // Заставка «Устанавливаем…» на macOS не должна уходить в quitAndInstall
-  assert.equal(canAutoInstall('darwin', 'install'), false);
+test('на macOS при запуске ставим подготовленный ZIP через свой установщик', async () => {
+  const u = fakeUpdater({ check: (u) => u.emit('update-available', { version: '3.4.1' }) });
+  const shown = [];
+  let preparedVersion = null;
+  const result = await runStartup(u, {
+    onStatus: (status) => shown.push(status),
+    timeoutMs: 1000,
+    downloadTimeoutMs: 1000,
+    platform: 'darwin',
+    verifyCandidate: async (info) => assert.equal(info.version, '3.4.1'),
+    downloadMacUpdate: async (info, onProgress) => {
+      preparedVersion = info.version;
+      onProgress(60);
+      return '/tmp/Sozvon.app';
+    },
+  });
+  assert.equal(result, 'install');
+  assert.equal(preparedVersion, '3.4.1');
+  assert.equal(canAutoInstall('darwin', result), true);
   assert.equal(canAutoInstall('win32', 'install'), true);
+  assert.equal(u.downloads, 0, 'macOS must not invoke the Squirrel updater');
+  assert.deepEqual(shown.map((status) => status.state), ['checking', 'downloading', 'downloading', 'installing']);
   // Если ставить нечего — приложение просто открывается на любой платформе
   assert.equal(canAutoInstall('win32', 'start'), false);
   assert.equal(canAutoInstall('darwin', 'start'), false);
