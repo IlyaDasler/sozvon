@@ -1,4 +1,4 @@
-﻿name: Сборка
+name: Сборка
 
 env:
   # GitHub release-assets периодически отдаёт 504; зеркало Electron стабильнее
@@ -75,7 +75,7 @@ jobs:
         with:
           go-version-file: server-go/go.mod
           cache-dependency-path: server-go/go.sum
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - run: npm ci
@@ -150,7 +150,7 @@ jobs:
       - name: Проверка версии релиза
         working-directory: client
         run: node scripts/verify-release-version.js
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - run: npm ci
@@ -206,7 +206,7 @@ jobs:
       - name: Проверка версии релиза
         working-directory: client
         run: node scripts/verify-release-version.js
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - run: npm ci
