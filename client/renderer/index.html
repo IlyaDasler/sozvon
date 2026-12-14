@@ -191,16 +191,22 @@
             <button type="button" class="btn" id="phone-cancel">Отмена</button>
           </div>
           <p class="hint-text phone-link-text" id="phone-link-text"></p>
+          <div class="phone-qr hidden" id="phone-confirm-qr"></div>
           <p class="muted small" id="phone-confirm-status">Ожидаем подтверждение…</p>
         </div>
         <div id="phone-reset" class="phone-confirm hidden">
-          <p class="hint-text" id="phone-reset-text">Подтвердите номер в Telegram, затем задайте новый пароль.</p>
+          <label class="field hidden" id="phone-reset-code-field">
+            <span>Код из Telegram</span>
+            <input id="phone-reset-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 цифр">
+          </label>
+          <p class="hint-text" id="phone-reset-text">Если вы уже подтверждали номер в боте, проверьте сообщения в Telegram на любом устройстве. Иначе откройте бота и поделитесь своим номером.</p>
           <div class="row phone-open-actions">
             <button type="button" class="btn primary" id="phone-reset-open">Открыть Telegram</button>
             <button type="button" class="btn" id="phone-reset-copy">Скопировать ссылку</button>
             <button type="button" class="btn" id="phone-reset-cancel">Отмена</button>
           </div>
           <p class="hint-text phone-link-text" id="phone-reset-link"></p>
+          <div class="phone-qr hidden" id="phone-reset-qr"></div>
           <p class="muted small" id="phone-reset-status">Ожидаем подтверждение…</p>
         </div>
         <label class="field hidden" id="invite-field">
@@ -712,6 +718,7 @@
                     <button type="button" class="btn" id="link-phone-cancel">Отмена</button>
                   </div>
                   <p class="hint-text phone-link-text" id="link-phone-link"></p>
+                  <div class="phone-qr hidden" id="link-phone-qr"></div>
                   <p class="muted small" id="link-phone-status"></p>
                 </div>
                 <p class="hint-text" id="link-phone-hint"></p>

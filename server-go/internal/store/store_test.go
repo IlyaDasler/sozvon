@@ -711,7 +711,10 @@ func TestPhonePasswordResetRollsBackOnSessionRevocationFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().Unix()
-	signup := PhoneSignup{ID: "phone-reset-rollback-request", UserID: user.ID, Purpose: "reset", PollHash: "poll-hash", CreatedAt: now, ExpiresAt: now + 600}
+	if err := st.SetUserPhone(user.ID, "phone-hmac", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	signup := PhoneSignup{ID: "phone-reset-rollback-request", UserID: user.ID, PhoneHMAC: "phone-hmac", Purpose: "reset", PollHash: "poll-hash", CreatedAt: now, ExpiresAt: now + 600}
 	if err := st.CreatePhoneSignup(signup); err != nil {
 		t.Fatal(err)
 	}
@@ -725,7 +728,7 @@ func TestPhonePasswordResetRollsBackOnSessionRevocationFailure(t *testing.T) {
 		BEGIN SELECT RAISE(FAIL, 'simulated session revocation failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.CompletePhonePasswordReset(user.ID, signup.ID, "poll-hash", "new-hash", now); err == nil {
+	if err := st.CompletePhonePasswordReset(user.ID, signup.ID, "poll-hash", "new-hash", "", "", 0, now); err == nil {
 		t.Fatal("expected session revocation failure")
 	}
 	current, err := st.UserByID(user.ID)

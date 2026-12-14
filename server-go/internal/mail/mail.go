@@ -3,10 +3,14 @@ package mail
 import (
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
+	"mime"
+	"net"
+	netmail "net/mail"
 	"net/smtp"
 	"os"
 	"strings"
@@ -33,9 +37,10 @@ type Options struct {
 }
 
 type Mailer struct {
-	opts  Options
-	mu    sync.Mutex
-	codes map[string]entry
+	opts    Options
+	mu      sync.Mutex
+	codes   map[string]entry
+	sending map[string]bool
 }
 
 type entry struct {
@@ -52,7 +57,7 @@ func New(opts Options) *Mailer {
 	if opts.From == "" {
 		opts.From = opts.User
 	}
-	return &Mailer{opts: opts, codes: map[string]entry{}}
+	return &Mailer{opts: opts, codes: map[string]entry{}, sending: map[string]bool{}}
 }
 
 func (m *Mailer) Enabled() bool {
@@ -61,17 +66,32 @@ func (m *Mailer) Enabled() bool {
 
 var ErrResend = errors.New("код уже отправлен")
 
+type SMTPError struct {
+	Stage string
+	Err   error
+}
+
+func (e *SMTPError) Error() string { return "SMTP " + e.Stage + ": " + e.Err.Error() }
+func (e *SMTPError) Unwrap() error { return e.Err }
+
 func (m *Mailer) Send(purpose, email string) error {
 	if !m.Enabled() {
 		return errors.New("почта не настроена")
 	}
 	key := purpose + ":" + email
 	m.mu.Lock()
-	if prev, ok := m.codes[key]; ok && time.Since(prev.sentAt) < resendIn {
+	prev, sent := m.codes[key]
+	if m.sending[key] || (sent && time.Since(prev.sentAt) < resendIn) {
 		m.mu.Unlock()
 		return ErrResend
 	}
+	m.sending[key] = true
 	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.sending, key)
+		m.mu.Unlock()
+	}()
 
 	value, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
 	if err != nil {
@@ -112,48 +132,92 @@ func (m *Mailer) Send(purpose, email string) error {
 }
 
 func (m *Mailer) sendSMTP(to, subject, body string) error {
-	address := m.opts.Host + ":" + m.opts.Port
-	auth := smtp.PlainAuth("", m.opts.User, m.opts.Pass, m.opts.Host)
-	message := []byte("From: Созвон <" + m.opts.From + ">\r\n" +
-		"To: " + to + "\r\n" +
-		"Subject: " + subject + "\r\n" +
+	from, recipient, message, err := smtpMessage(m.opts.From, to, subject, body)
+	if err != nil {
+		return err
+	}
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(m.opts.Host, m.opts.Port), 8*time.Second)
+	if err != nil {
+		return &SMTPError{Stage: "connect", Err: err}
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
+		return err
+	}
+	tlsConfig := &tls.Config{ServerName: m.opts.Host, MinVersion: tls.VersionTLS12}
+	if m.opts.Port == "465" {
+		conn = tls.Client(conn, tlsConfig)
+	}
+	client, err := smtp.NewClient(conn, m.opts.Host)
+	if err != nil {
+		return &SMTPError{Stage: "greeting", Err: err}
+	}
+	defer client.Close()
+	if m.opts.Port != "465" {
+		if err := client.StartTLS(tlsConfig); err != nil {
+			return &SMTPError{Stage: "STARTTLS", Err: err}
+		}
+	}
+	if err := client.Auth(smtp.PlainAuth("", m.opts.User, m.opts.Pass, m.opts.Host)); err != nil {
+		return &SMTPError{Stage: "AUTH", Err: err}
+	}
+	if err := client.Mail(from); err != nil {
+		return &SMTPError{Stage: "MAIL FROM", Err: err}
+	}
+	if err := client.Rcpt(recipient); err != nil {
+		return &SMTPError{Stage: "RCPT TO", Err: err}
+	}
+	writer, err := client.Data()
+	if err != nil {
+		return &SMTPError{Stage: "DATA", Err: err}
+	}
+	if _, err := writer.Write(message); err != nil {
+		return &SMTPError{Stage: "body write", Err: err}
+	}
+	// A successful DATA response means the message was accepted, even if QUIT fails.
+	if err := writer.Close(); err != nil {
+		return &SMTPError{Stage: "message acceptance", Err: err}
+	}
+	_ = client.Quit()
+	return nil
+}
+
+func smtpMessage(sender, to, subject, body string) (string, string, []byte, error) {
+	from, err := netmail.ParseAddress(sender)
+	if err != nil {
+		return "", "", nil, errors.New("invalid SMTP sender")
+	}
+	toAddr, err := netmail.ParseAddress(to)
+	if err != nil || toAddr.Address != to {
+		return "", "", nil, errors.New("invalid SMTP recipient")
+	}
+	from.Name = "Созвон"
+	domain := from.Address[strings.LastIndexByte(from.Address, '@')+1:]
+	var messageID [16]byte
+	if _, err := rand.Read(messageID[:]); err != nil {
+		return "", "", nil, err
+	}
+	message := []byte("From: " + from.String() + "\r\n" +
+		"To: " + toAddr.String() + "\r\n" +
+		"Date: " + time.Now().Format(time.RFC1123Z) + "\r\n" +
+		fmt.Sprintf("Message-ID: <%x@%s>\r\n", messageID, domain) +
+		"Subject: " + mime.BEncoding.Encode("UTF-8", subject) + "\r\n" +
 		"MIME-Version: 1.0\r\n" +
 		"Content-Type: text/plain; charset=UTF-8\r\n" +
-		"\r\n" + body)
-	if m.opts.Port == "465" {
-		// SMTPS: сначала шифрованный канал, потом уже SMTP
-		conn, err := tls.Dial("tcp", address, &tls.Config{ServerName: m.opts.Host})
-		if err != nil {
-			return err
-		}
-		defer conn.Close()
-		client, err := smtp.NewClient(conn, m.opts.Host)
-		if err != nil {
-			return err
-		}
-		defer client.Close()
-		if err := client.Auth(auth); err != nil {
-			return err
-		}
-		if err := client.Mail(m.opts.From); err != nil {
-			return err
-		}
-		if err := client.Rcpt(to); err != nil {
-			return err
-		}
-		writer, err := client.Data()
-		if err != nil {
-			return err
-		}
-		if _, err := writer.Write(message); err != nil {
-			return err
-		}
-		if err := writer.Close(); err != nil {
-			return err
-		}
-		return client.Quit()
+		"Content-Transfer-Encoding: base64\r\n\r\n" + wrapBase64(body))
+	return from.Address, toAddr.Address, message, nil
+}
+
+func wrapBase64(body string) string {
+	data := base64.StdEncoding.EncodeToString([]byte(body))
+	var out strings.Builder
+	for len(data) > 76 {
+		out.WriteString(data[:76])
+		out.WriteString("\r\n")
+		data = data[76:]
 	}
-	return smtp.SendMail(address, auth, m.opts.From, []string{to}, message)
+	out.WriteString(data)
+	return out.String()
 }
 
 // Check — ok / wrong / expired; верный код одноразовый.

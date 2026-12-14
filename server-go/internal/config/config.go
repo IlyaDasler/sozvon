@@ -170,8 +170,3 @@ func envOr(name, fallback string) string {
 	}
 	return fallback
 }
-
-// EmailCodes — тот же признак, что и mailEnabled в Node: настроен SMTP.
-func (c Config) EmailCodes() bool {
-	return c.SMTPHost != "" && c.SMTPUser != ""
-}

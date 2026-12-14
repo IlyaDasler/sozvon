@@ -279,11 +279,13 @@ function updateUser(id, patch) {
 // 'reset' — новый пароль по коду из письма. true / false — то же, что 'register' / 'login'
 function setAuthMode(mode) {
   if (typeof mode === 'boolean') mode = mode ? 'register' : 'login';
+  if (state.authMode === 'reset' && mode !== 'reset') resetPhoneReset();
   state.authMode = mode;
   state.registerMode = mode === 'register';
   state.pendingSignup = null;
   $('auth-code').value = '';
   $('auth-totp').value = '';
+  $('auth-totp').placeholder = mode === 'reset' ? '6 цифр' : '6 цифр или резервный код';
   $('totp-field').classList.add('hidden');
   $('code-hint').textContent = '';
   $('auth-error').textContent = '';
@@ -300,7 +302,7 @@ function renderAuthFields() {
   $('username-field').classList.toggle('hidden', mode !== 'login');
   $('email-field').classList.toggle('hidden', mode === 'login');
   $('display-field').classList.toggle('hidden', !register);
-  $('code-field').classList.toggle('hidden', !reset && !register);
+  $('code-field').classList.toggle('hidden', (!reset && !register) || looksLikePhone($('auth-email').value));
   $('password-field').classList.remove('hidden');
   $('invite-field').classList.toggle('hidden', !register || !state.inviteRequired);
   $('forgot-row').classList.toggle('hidden', mode !== 'login');
@@ -335,7 +337,9 @@ async function sendEmailCode() {
   }
   if (looksLikePhone(email)) {
     $('code-field').classList.add('hidden');
-    $('auth-error').textContent = 'Для телефона код из письма не нужен — нажмите «Создать аккаунт»';
+    $('auth-error').textContent = state.authMode === 'reset'
+      ? 'Введите новый пароль, затем нажмите «Сменить пароль».'
+      : 'Нажмите «Создать аккаунт», чтобы подтвердить номер в Telegram.';
     return false;
   }
   const button = $('auth-send-code');
@@ -351,7 +355,9 @@ async function sendEmailCode() {
     button.disabled = false;
     return false;
   }
-  $('code-hint').textContent = `Код отправлен на ${email}. Если письма нет, проверьте папку «Спам».`;
+  $('code-hint').textContent = state.authMode === 'reset'
+    ? 'Код придёт на подтверждённую почту аккаунта. Проверьте папку «Спам» или попробуйте восстановление по привязанному телефону.'
+    : `Код отправлен на ${email}. Если письма нет, проверьте папку «Спам».`;
   $('auth-code').focus();
   let left = 60;
   clearInterval(codeTimer);
@@ -371,6 +377,7 @@ $('auth-forgot').onclick = (e) => {
   const login = $('auth-username').value.trim();
   setAuthMode('reset');
   if (login) $('auth-email').value = login;
+  renderAuthFields();
   $('auth-email').focus();
 };
 
@@ -602,11 +609,12 @@ $('auth-toggle').onclick = (e) => {
 
   // ---------- Телефон внутри общего окна входа/регистрации ----------
 
-  const looksLikePhone = (value) => {
+  function looksLikePhone(value) {
     const text = String(value || '').trim();
+    if (!/^\+?[\d\s().-]+$/.test(text)) return false;
     const digits = text.replace(/\D/g, '');
-    return digits.length >= 10 && digits.length <= 15 && (text.startsWith('+') || digits.length >= 10);
-  };
+    return digits.length >= (text.startsWith('+') ? 8 : 10) && digits.length <= 15;
+  }
 
   let phoneSignup = null;
   let phoneTimer = null;
@@ -618,6 +626,7 @@ $('auth-toggle').onclick = (e) => {
     phoneSignup = null;
     phonePanel().classList.add('hidden');
     document.getElementById('phone-link-text').textContent = '';
+    showTelegramQR('phone-confirm-qr', '');
     document.getElementById('phone-confirm-status').textContent = 'Ожидаем подтверждение…';
     $('phone-cancel').disabled = false;
     $('auth-submit').disabled = false;
@@ -628,6 +637,20 @@ $('auth-toggle').onclick = (e) => {
     }
   };
 
+  function showTelegramQR(id, link) {
+    const container = $(id);
+    container.replaceChildren();
+    container.classList.toggle('hidden', !link || typeof qrcode !== 'function');
+    if (container.classList.contains('hidden')) return;
+    const qr = qrcode(0, 'M');
+    qr.addData(link);
+    qr.make();
+    const image = document.createElement('img');
+    image.alt = 'QR-код для открытия бота';
+    image.src = qr.createDataURL(3, 12);
+    container.append('Отсканируйте камерой телефона', image);
+  }
+
   const openTelegram = async () => {
     if (!phoneSignup) return;
     const status = document.getElementById('phone-confirm-status');
@@ -637,7 +660,7 @@ $('auth-toggle').onclick = (e) => {
       return;
     }
     if (!window.desktop?.openTelegram) {
-      if (status) status.textContent = 'Кнопка Telegram недоступна. Скопируйте ссылку ниже.';
+      window.open(https, '_blank', 'noopener');
       return;
     }
     try {
@@ -699,6 +722,7 @@ $('auth-toggle').onclick = (e) => {
       document.getElementById('phone-confirm-text').textContent =
         `Откройте Telegram @${result.botUsername} и нажмите «Отправить номер». Регистрация завершится сама.`;
       document.getElementById('phone-link-text').textContent = deepLink;
+      showTelegramQR('phone-confirm-qr', deepLink);
       document.getElementById('phone-confirm-status').textContent = 'Ожидаем подтверждение…';
       phonePanel().classList.remove('hidden');
       $('code-field').classList.add('hidden');
@@ -707,7 +731,6 @@ $('auth-toggle').onclick = (e) => {
         if (field) field.disabled = true;
       }
       button.classList.add('hidden');
-      await openTelegram();
       phoneTimer = setTimeout(pollPhone, 1500);
     } catch (err) {
       button.disabled = false;
@@ -762,21 +785,26 @@ $('auth-toggle').onclick = (e) => {
   };
   $('auth-email').addEventListener('input', syncPhoneCodeVisibility);
   syncPhoneCodeVisibility();
-;
 
 
   // ---------- Сброс пароля по телефону через Telegram ----------
 
   let phoneResetSignup = null;
   let phoneResetTimer = null;
+  let phoneResetStart = null;
 
   const resetPhoneReset = () => {
     if (phoneResetTimer) clearTimeout(phoneResetTimer);
     phoneResetTimer = null;
     phoneResetSignup = null;
+    phoneResetStart = null;
     $('phone-reset').classList.add('hidden');
     $('phone-reset-link').textContent = '';
+    $('phone-reset-code').value = '';
+    $('phone-reset-code-field').classList.add('hidden');
+    showTelegramQR('phone-reset-qr', '');
     $('phone-reset-status').textContent = 'Ожидаем подтверждение…';
+    $('auth-email').disabled = false;
     $('auth-submit').disabled = false;
     $('auth-submit').classList.remove('hidden');
   };
@@ -789,56 +817,103 @@ $('auth-toggle').onclick = (e) => {
     try { window.open(link, '_blank', 'noopener'); } catch {}
   };
 
-  const pollPhoneReset = async () => {
-    if (!phoneResetSignup) return;
+  const finishPhoneReset = async (signup, code = '') => {
+    if (phoneResetSignup !== signup || signup.submitting) return;
+    signup.submitting = true;
+    $('auth-submit').disabled = true;
+    $('auth-error').textContent = '';
     try {
-      const result = await Api.post('/password/phone/status', { id: phoneResetSignup.id, secret: phoneResetSignup.secret });
+      await Api.post('/password/phone/reset', {
+        id: signup.id,
+        secret: signup.secret,
+        password: $('auth-password').value,
+        code,
+        totpCode: $('auth-totp').value.trim(),
+      });
+      if (phoneResetSignup !== signup) return;
+      setAuthMode('login');
+      $('auth-username').value = signup.phone;
+      $('auth-password').value = '';
+      toast('Пароль изменён — войдите с новым паролем');
+    } catch (err) {
+      if (phoneResetSignup !== signup) return;
+      $('auth-error').textContent = err.message;
+      if (err.data?.needTotp) {
+        $('totp-field').classList.remove('hidden');
+        $('auth-totp').focus();
+      }
+    } finally {
+      if (phoneResetSignup === signup) {
+        signup.submitting = false;
+        $('auth-submit').disabled = false;
+      }
+    }
+  };
+
+  const pollPhoneReset = async () => {
+    const signup = phoneResetSignup;
+    if (!signup) return;
+    try {
+      const result = await Api.post('/password/phone/status', { id: signup.id, secret: signup.secret });
+      if (phoneResetSignup !== signup) return;
       if (result.status === 'ready') {
-        const password = phoneResetSignup.password;
-        const signup = phoneResetSignup;
-        await Api.post('/password/phone/reset', { id: signup.id, secret: signup.secret, password });
-        resetPhoneReset();
-        setAuthMode('login');
-        $('auth-username').value = signup.phone;
-        $('auth-error').textContent = '';
-        toast('Пароль изменён — войдите с новым паролем');
+        signup.verified = true;
+        $('phone-reset-code-field').classList.add('hidden');
+        $('phone-reset-status').textContent = 'Номер подтверждён. Нажмите «Сменить пароль».';
         return;
       }
       if (result.status === 'expired') {
-        $('phone-reset-status').textContent = 'Срок подтверждения истёк. Начните заново.';
+        resetPhoneReset();
+        $('auth-error').textContent = 'Срок подтверждения истёк. Начните заново.';
         return;
       }
       phoneResetTimer = setTimeout(pollPhoneReset, 2000);
     } catch (err) {
-      $('auth-error').textContent = err.message;
-      resetPhoneReset();
+      if (phoneResetSignup !== signup) return;
+      if (Number(signup.expiresAt) * 1000 <= Date.now()) {
+        resetPhoneReset();
+        $('auth-error').textContent = 'Срок подтверждения истёк. Начните заново.';
+        return;
+      }
+      phoneResetTimer = setTimeout(pollPhoneReset, 4000);
     }
   };
 
-  async function startPhoneReset(phone, password) {
+  async function startPhoneReset(base, phone) {
+    const request = {};
+    phoneResetStart = request;
     const button = $('auth-submit');
     button.disabled = true;
     $('auth-error').textContent = '';
+    Api.base = base;
     Api.token = '';
     try {
-      const result = await Api.post('/password/phone/start', { phone });
+      const result = await Api.post('/password/phone/start', { phone, telegramCode: true });
+      if (phoneResetStart !== request || state.authMode !== 'reset') return;
       const deepLink = window.SozvonTelegramLinks?.validateTelegramBotLink(result?.deepLink, result?.botUsername) || '';
       if (!result?.id || !result?.secret || !deepLink || !Number.isFinite(Number(result.expiresAt))) {
         button.disabled = false;
-        $('auth-error').textContent = 'Если номер зарегистрирован, бот придёт в Telegram. Проверьте номер.';
+        $('auth-error').textContent = 'Не удалось начать восстановление по номеру. Проверьте номер или выберите почту.';
         return;
       }
-      phoneResetSignup = { ...result, deepLink, phone, password };
+      phoneResetSignup = { ...result, deepLink, phone };
+      $('auth-email').disabled = true;
       $('phone-reset-link').textContent = deepLink;
+      showTelegramQR('phone-reset-qr', deepLink);
+      $('phone-reset-code-field').classList.toggle('hidden', result.telegramCode !== true);
       $('phone-reset-status').textContent = 'Ожидаем подтверждение…';
       $('phone-reset').classList.remove('hidden');
       $('code-field').classList.add('hidden');
-      button.classList.add('hidden');
-      await openPhoneReset();
+      button.disabled = false;
       phoneResetTimer = setTimeout(pollPhoneReset, 1500);
     } catch (err) {
-      button.disabled = false;
+      if (phoneResetStart !== request) return;
       $('auth-error').textContent = err.message;
+    } finally {
+      if (phoneResetStart === request) {
+        phoneResetStart = null;
+        button.disabled = false;
+      }
     }
   }
 
@@ -852,6 +927,8 @@ $('auth-toggle').onclick = (e) => {
   $('phone-reset-cancel').onclick = async () => {
     const current = phoneResetSignup;
     resetPhoneReset();
+    $('auth-totp').value = '';
+    $('totp-field').classList.add('hidden');
     if (current) {
       try { await Api.post('/phone/signup/cancel', { id: current.id, secret: current.secret }); } catch {}
     }
@@ -871,7 +948,7 @@ $('auth-form').onsubmit = async (e) => {
   if (!state.pendingSignup) {
     if (mode === 'login' && (!username || !password)) return ($('auth-error').textContent = 'Введите почту, логин или телефон и пароль');
     if (mode !== 'login' && (!email || !password || (mode === 'register' && !$('auth-display').value.trim())))
-      return ($('auth-error').textContent = mode === 'reset' ? 'Введите почту и новый пароль' : 'Введите почту или телефон, имя и пароль');
+      return ($('auth-error').textContent = mode === 'reset' ? 'Введите почту или телефон и новый пароль' : 'Введите почту или телефон, имя и пароль');
     // Сразу, а не после письма с кодом: иначе человек узнает о слабом пароле в самом конце
     if (mode !== 'login' && password.length < 8) return ($('auth-error').textContent = 'Пароль должен быть не короче 8 символов');
     // Телефон подтверждается в Telegram — и при регистрации, и при сбросе.
@@ -879,7 +956,13 @@ $('auth-form').onsubmit = async (e) => {
       return startPhoneRegistration(base, email, $('auth-display').value.trim(), password, inviteCode);
     }
     if (mode === 'reset' && looksLikePhone(email)) {
-      return startPhoneReset(email, password);
+      if (!phoneResetSignup) return startPhoneReset(base, email);
+      const telegramCode = $('phone-reset-code').value.trim();
+      if (!phoneResetSignup.verified && !/^\d{6}$/.test(telegramCode)) {
+        $('auth-error').textContent = 'Введите код из Telegram или подтвердите номер в боте.';
+        return;
+      }
+      return finishPhoneReset(phoneResetSignup, telegramCode);
     }
     // Кода ещё нет — сначала отправляем его на почту
     if (!code && mode !== 'login') return sendEmailCode();
@@ -899,7 +982,11 @@ $('auth-form').onsubmit = async (e) => {
       const result = await Api.post('/password/reset', { email, code, password, totpCode: $('auth-totp').value.trim() });
       toast('Пароль изменён');
       // С двухфакторным входом письма мало: дальше обычный вход с кодом
-      if (result.needLogin) setAuthMode('login');
+      if (result.needLogin) {
+        setAuthMode('login');
+        $('auth-username').value = email;
+        $('auth-password').value = '';
+      }
       else await finishLogin(base, result, password);
       return;
     }
@@ -2661,6 +2748,7 @@ function resetPhoneLink() {
   $('link-phone-pending').classList.add('hidden');
   $('link-phone-hint').textContent = '';
   $('link-phone-link').textContent = '';
+  showTelegramQR('link-phone-qr', '');
   $('link-phone').disabled = false;
   $('link-phone-start').disabled = false;
   $('link-phone-start').classList.remove('hidden');
@@ -2754,11 +2842,11 @@ $('link-phone-start').onclick = async () => {
     }
     phoneLink = { ...result, deepLink, password, needsPassword };
     $('link-phone-link').textContent = deepLink;
+    showTelegramQR('link-phone-qr', deepLink);
     $('link-phone-pending').classList.remove('hidden');
     $('link-phone-start').classList.add('hidden');
     $('link-phone').disabled = true;
     $('link-phone-status').textContent = 'Ожидаем подтверждение в Telegram…';
-    await openPhoneLink();
     phoneLinkTimer = setTimeout(pollPhoneLink, 1500);
   } catch (err) {
     $('link-phone-start').disabled = false;

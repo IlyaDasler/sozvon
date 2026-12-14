@@ -743,7 +743,7 @@ func (a *server) health(w http.ResponseWriter, _ *http.Request) {
 		"ok":             true,
 		"app":            "sozvon",
 		"inviteRequired": a.cfg.InviteCode != "",
-		"emailCodes":     a.cfg.EmailCodes(),
+		"emailCodes":     a.mail != nil && a.mail.Enabled(),
 		"phoneAuth":      a.getTelegramBotUsername() != "",
 		"latestVersion":  a.cfg.LatestClientVersion,
 		"minClient":      a.cfg.MinClientVersion,

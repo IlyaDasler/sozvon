@@ -2,13 +2,16 @@ package main
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
+	"net/textproto"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"sozvon/server/internal/auth"
+	"sozvon/server/internal/mail"
 	"sozvon/server/internal/store"
 )
 
@@ -34,11 +37,21 @@ func (a *server) sendEmailCode(w http.ResponseWriter, purpose, email string) boo
 		return false
 	}
 	if err := a.mail.Send(purpose, email); err != nil {
-		if err.Error() == "код уже отправлен" {
+		if errors.Is(err, mail.ErrResend) {
 			fail(http.StatusTooManyRequests, "Код уже отправлен. Повторно — через минуту").write(w)
 			return false
 		}
-		fail(http.StatusBadGateway, "Не удалось отправить письмо. Проверьте адрес почты").write(w)
+		fields := []any{"purpose", purpose}
+		var smtpErr *mail.SMTPError
+		if errors.As(err, &smtpErr) {
+			fields = append(fields, "smtp_stage", smtpErr.Stage)
+		}
+		var reply *textproto.Error
+		if errors.As(err, &reply) {
+			fields = append(fields, "smtp_status", reply.Code)
+		}
+		slog.Warn("Не удалось отправить код по почте", fields...)
+		fail(http.StatusBadGateway, "Почтовый сервер не принял письмо с кодом. Попробуйте позже").write(w)
 		return false
 	}
 	return true
@@ -205,8 +218,17 @@ func (a *server) passwordCode(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Проверьте адрес почты").write(w)
 		return
 	}
-	// Есть ли такой профиль — не сообщаем; письмо уходит только владельцу почты
-	if user, err := a.store.UserByEmail(email); err == nil && user != nil {
+	if err := a.requireMail(); err != nil {
+		fail(http.StatusServiceUnavailable, err.Error()).write(w)
+		return
+	}
+	user, err := a.store.UserByEmail(email)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		fail(http.StatusInternalServerError, "Не удалось запустить сброс пароля. Попробуйте позже").write(w)
+		return
+	}
+	// Есть ли такой профиль — не сообщаем; письмо уходит только на подтверждённый адрес.
+	if user != nil && user.DeletedAt == 0 {
 		if !a.sendEmailCode(w, "reset", email) {
 			return
 		}
@@ -239,7 +261,7 @@ func (a *server) passwordReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, err := a.store.UserByEmail(email)
-	if err != nil || user == nil {
+	if err != nil || user == nil || user.DeletedAt != 0 {
 		fail(http.StatusBadRequest, "Неверный код из письма").write(w)
 		return
 	}

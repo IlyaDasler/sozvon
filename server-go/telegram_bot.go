@@ -197,18 +197,18 @@ func (a *server) handleTelegramUpdate(update telegramUpdate) {
 		a.handleTelegramContact(msg, chatID)
 		return
 	}
-	if !strings.HasPrefix(msg.Text, "/start") {
+	parts := strings.Fields(msg.Text)
+	if len(parts) == 0 || parts[0] != "/start" {
 		return
 	}
-	parts := strings.Fields(msg.Text)
 	if len(parts) < 2 {
-		_ = a.telegramSend(chatID, "Начните регистрацию на сайте Созвона — бот подтвердит номер.", false)
+		_ = a.telegramSend(chatID, "Откройте ссылку из Созвона, чтобы подтвердить номер.", false)
 		return
 	}
 	token := strings.TrimSpace(parts[1])
 	signup, err := a.store.PhoneSignupByTokenHash(tokenHash(token))
 	if err != nil || signup.ExpiresAt <= time.Now().Unix() || signup.UsedAt != 0 {
-		_ = a.telegramSend(chatID, "Ссылка устарела. Начните регистрацию на сайте заново.", false)
+		_ = a.telegramSend(chatID, "Ссылка устарела. Начните заново в Созвоне.", false)
 		return
 	}
 	if signup.VerifiedAt != 0 {
@@ -216,7 +216,7 @@ func (a *server) handleTelegramUpdate(update telegramUpdate) {
 		return
 	}
 	if err := a.store.BindPhoneSignupChat(signup.ID, chatID); err != nil {
-		_ = a.telegramSend(chatID, "Не удалось открыть регистрацию. Попробуйте ещё раз.", false)
+		_ = a.telegramSend(chatID, "Не удалось открыть подтверждение номера. Попробуйте ещё раз.", false)
 		return
 	}
 	_ = a.telegramSend(chatID, "Нажмите «Отправить номер», чтобы подтвердить телефон для Созвона. Номер увидит только сервер для проверки и сохранит его хеш.", true)
@@ -254,5 +254,5 @@ func (a *server) handleTelegramContact(msg *telegramMessage, chatID int64) {
 		_ = a.telegramSend(chatID, "Не удалось подтвердить номер. Попробуйте ещё раз.", true)
 		return
 	}
-	_ = a.telegramSend(chatID, "Готово! Вернитесь в приложение Созвон — регистрация завершится автоматически.", false)
+	_ = a.telegramSend(chatID, "Номер подтверждён. Вернитесь в Созвон на устройстве, где начали.", false)
 }

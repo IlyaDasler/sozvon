@@ -212,7 +212,7 @@ func purgeUserTx(tx *sql.Tx, userID, by int64, reason string) error {
 		}
 	}
 	_, err = tx.Exec(`UPDATE users SET
-		password_hash = '!', email = NULL, phone_hmac = NULL, public_key = NULL,
+		password_hash = '!', email = NULL, phone_hmac = NULL, telegram_recovery_chat_id = NULL, public_key = NULL,
 		totp_secret = NULL, totp_pending = NULL, totp_recovery = NULL, totp_last_step = 0,
 		bio = '', avatar = NULL, banner = NULL, game = '', status = 'offline',
 		banned_at = ?, banned_by = ?, ban_reason = ?, suspended_at = NULL, suspended_by = NULL,
@@ -258,7 +258,7 @@ func userRoomIDs(tx *sql.Tx, userID int64) ([]int64, error) {
 func (s *Store) RestoreBannedUser(userID int64, passwordHash string) error {
 	res, err := s.db.Exec(`UPDATE users SET banned_at = NULL, banned_by = NULL, ban_reason = '',
 		restored_at = unixepoch() * 1000, password_hash = ?, deleted_at = NULL,
-		public_key = NULL, email = NULL, phone_hmac = NULL,
+		public_key = NULL, email = NULL, phone_hmac = NULL, telegram_recovery_chat_id = NULL,
 		totp_secret = NULL, totp_pending = NULL, totp_recovery = NULL, totp_last_step = 0,
 		avatar = NULL, banner = NULL, bio = '', game = '', status = 'offline'
 		WHERE id = ? AND banned_at IS NOT NULL`, passwordHash, userID)
@@ -281,7 +281,7 @@ func (s *Store) RestoreBannedUserAndClearBlacklist(userID, restoredBy int64, pas
 	defer tx.Rollback()
 	res, err := tx.Exec(`UPDATE users SET banned_at = NULL, banned_by = NULL, ban_reason = '',
 		restored_at = unixepoch() * 1000, password_hash = ?, deleted_at = NULL,
-		public_key = NULL, email = NULL, phone_hmac = NULL,
+		public_key = NULL, email = NULL, phone_hmac = NULL, telegram_recovery_chat_id = NULL,
 		totp_secret = NULL, totp_pending = NULL, totp_recovery = NULL, totp_last_step = 0,
 		avatar = NULL, banner = NULL, bio = '', game = '', status = 'offline'
 		WHERE id = ? AND banned_at IS NOT NULL`, passwordHash, userID)

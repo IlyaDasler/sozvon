@@ -205,7 +205,7 @@ func (a *server) phoneSignupStatus(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	if signup.UserID != 0 {
+	if signup.Purpose != "signup" || signup.UserID != 0 {
 		// Это привязка к существующему аккаунту, а не новая регистрация.
 		fail(http.StatusNotFound, "Заявка не найдена").write(w)
 		return
@@ -344,7 +344,7 @@ func (a *server) phoneLinkStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	signup, err := a.store.PhoneSignupByID(body.ID)
-	if err != nil || signup.UserID != user.ID || subtle.ConstantTimeCompare([]byte(signup.PollHash), []byte(tokenHash(body.Secret))) != 1 {
+	if err != nil || signup.Purpose != "link" || signup.UserID != user.ID || subtle.ConstantTimeCompare([]byte(signup.PollHash), []byte(tokenHash(body.Secret))) != 1 {
 		fail(http.StatusNotFound, "Заявка не найдена").write(w)
 		return
 	}
@@ -356,7 +356,7 @@ func (a *server) phoneLinkStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "pending"})
 		return
 	}
-	if err := a.store.SetUserPhone(user.ID, signup.PhoneHMAC, signup.PasswordHash); err != nil {
+	if err := a.store.SetUserPhone(user.ID, signup.PhoneHMAC, signup.PasswordHash, signup.ChatID); err != nil {
 		fail(http.StatusConflict, "Не удалось привязать номер").write(w)
 		return
 	}

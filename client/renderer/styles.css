@@ -2980,6 +2980,8 @@ html.is-win .titlebar { padding-right: 146px; }
 .phone-open-actions .btn { flex: 1 1 calc(50% - 4px); min-width: 0; white-space: normal; line-height: 1.25; padding-inline: 10px; }
 #phone-open-telegram { flex-basis: 100%; }
 .phone-link-text { word-break: break-all; user-select: all; margin: 4px 0 8px; }
+.phone-qr { margin: 8px 0; }
+.phone-qr img { display: block; width: 144px; height: 144px; margin-top: 6px; border-radius: 6px; }
 
 /* Значок-подсказка о регистрации по телефону. */
 .auth-phone-tip {
