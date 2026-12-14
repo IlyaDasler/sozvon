@@ -261,8 +261,10 @@ async function run(mailFile, serverUrl) {
   await waitFor(win, `state.authMode === 'reset' && document.getElementById('auth-email').value === 'anna@mail.ru'`, 'экран смены пароля');
   await set('auth-password', 'newpass1');
   await click(win, '#auth-submit', 'Сменить пароль');
-  await waitFor(win, `document.getElementById('code-hint').textContent.includes('Код отправлен')`, 'письмо для смены пароля');
-  await set('auth-code', lastCode('reset'));
+  await waitFor(win, `document.getElementById('code-hint').textContent.includes('подтверждённую почту')`, 'ответ на запрос сброса пароля');
+  const resetCode = lastCode('reset');
+  if (!/^\d{6}$/.test(resetCode || '')) throw new Error('В тестовой почте нет кода сброса пароля');
+  await set('auth-code', resetCode);
   await click(win, '#auth-submit', 'Сменить пароль');
   await waitFor(win, `state.me?.email === 'anna@mail.ru'`, 'вход после смены пароля');
   await win.webContents.executeJavaScript(`document.getElementById('logout-btn').click(); true`);
