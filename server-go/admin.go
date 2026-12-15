@@ -450,8 +450,8 @@ func (a *server) adminSuspend(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Не удалось проверить роль пользователя").write(w)
 		return
 	}
-	if targetRole != nil && !adminInfo(r).Role.IsSuper() {
-		fail(http.StatusForbidden, "Заморозить администратора может только super admin").write(w)
+	if targetRole != nil && (targetRole.IsSuper() || !adminInfo(r).Role.IsSuper()) {
+		fail(http.StatusForbidden, "Нет права замораживать этого администратора").write(w)
 		return
 	}
 	if err := a.store.SetUserSuspended(userID, adminInfo(r).User.ID, 0, body.Reason); err != nil {
@@ -870,6 +870,15 @@ func (a *server) adminApprove(w http.ResponseWriter, r *http.Request) {
 		target, err := a.store.UserByID(approval.TargetID)
 		if err != nil {
 			fail(http.StatusNotFound, "Пользователь не найден").write(w)
+			return
+		}
+		role, err := a.store.ActiveAdminRole(target.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			fail(http.StatusInternalServerError, "Не удалось проверить роль пользователя").write(w)
+			return
+		}
+		if role != nil {
+			fail(http.StatusConflict, "Роль пользователя изменилась. Проверьте заявку заново").write(w)
 			return
 		}
 		if err := a.executeBan(target, approval.RequestedBy, approval.Reason, id, info.User.ID); err != nil {

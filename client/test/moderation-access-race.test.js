@@ -13,17 +13,21 @@ function deferred() {
 
 function loadModeration(request, { token = 'test-session' } = {}) {
   const classes = new Map();
+  const nodes = new Map();
   const timers = [];
   const notices = [];
   const document = {
     getElementById(id) {
+      if (nodes.has(id)) return nodes.get(id);
       if (!classes.has(id)) classes.set(id, new Set());
       const classList = classes.get(id);
-      return { classList: {
+      const node = { value: '', querySelectorAll: () => [], classList: {
         add: (name) => classList.add(name),
         remove: (name) => classList.delete(name),
         toggle: (name, force) => force ? classList.add(name) : classList.delete(name),
       } };
+      nodes.set(id, node);
+      return node;
     },
     querySelector: () => null,
     querySelectorAll: () => [],
@@ -38,7 +42,7 @@ function loadModeration(request, { token = 'test-session' } = {}) {
     toast: (...args) => notices.push(args),
     setTimeout: (callback, delay) => timers.push({ callback, delay }),
   });
-  return { refresh: window.refreshModerationAccess, openAdmin: window.openAdminTab, classes, timers, notices };
+  return { refresh: window.refreshModerationAccess, openAdmin: window.openAdminTab, classes, timers, notices, nodes };
 }
 
 test('a late pre-auth moderation response cannot hide access granted by the current session', async () => {
@@ -57,6 +61,35 @@ test('a late pre-auth moderation response cannot hide access granted by the curr
   assert.equal(await staleRequest, true);
   assert.equal(harness.classes.get('settings-admin-tab').has('hidden'), false);
   assert.equal(harness.timers.length, 0);
+});
+
+test('moderation rows render controls according to the active role', async () => {
+  for (const [me, writable] of [
+    [{ isSuper: true, user: { id: 1 } }, true],
+    [{ permissions: 1 | 2 | 8 | 16, user: { id: 1 } }, true],
+    [{ permissions: 1 | 8, user: { id: 1 } }, false],
+  ]) {
+    const harness = loadModeration(async (_method, path) => {
+      if (path === '/moderation/me') return me;
+      if (path.startsWith('/moderation/users?')) return { users: [
+        { ID: 1, Username: 'self' },
+        { ID: 2, Username: 'member' },
+      ] };
+      if (path.startsWith('/moderation/channels?')) return { channels: [
+        { ID: 1, Kind: 'hub', Name: 'test' },
+        { ID: 2, Kind: 'room', Name: 'test', BlockedAt: 1 },
+      ] };
+      throw new Error(`unexpected request: ${path}`);
+    });
+    await harness.openAdmin('users');
+    let markup = harness.nodes.get('mod-users-list').innerHTML;
+    assert.equal(markup.includes('data-mod-action="ban" data-id="2"'), writable);
+    assert.equal(markup.includes('data-mod-action="ban" data-id="1"'), false);
+    await harness.openAdmin('channels');
+    markup = harness.nodes.get('mod-channels-list').innerHTML;
+    assert.equal(markup.includes('data-mod-action="block-channel"'), writable);
+    assert.equal(markup.includes('data-mod-action="unblock-channel"'), writable);
+  }
 });
 
 test('super-admin TOTP enforcement is explained instead of silently hiding moderation', async () => {

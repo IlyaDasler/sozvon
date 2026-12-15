@@ -43,6 +43,30 @@ func newVoiceManager() *voiceManager {
 	return &voiceManager{rooms: map[int64]*voiceRoom{}}
 }
 
+func (v *voiceManager) closeForModeration(roomID int64) string {
+	v.mu.Lock()
+	room := v.rooms[roomID]
+	if room == nil {
+		v.mu.Unlock()
+		return ""
+	}
+	var connections []*realtime.Conn
+	for _, participant := range room.parts {
+		if participant.timer != nil {
+			participant.timer.Stop()
+		}
+		if participant.conn != nil {
+			connections = append(connections, participant.conn)
+		}
+	}
+	delete(v.rooms, roomID)
+	v.mu.Unlock()
+	for _, conn := range connections {
+		conn.Send(map[string]any{"type": "room:left", "roomId": roomID, "reason": "moderated"})
+	}
+	return room.media
+}
+
 func (v *voiceManager) room(roomID int64) *voiceRoom {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -361,6 +385,11 @@ func (a *server) roomJoin(conn *realtime.Conn, user *store.User, message map[str
 	}
 	deafened, _ := message["deafened"].(bool)
 	peers := a.voice.join(roomID, user.ID, conn, media, muted, deafened)
+	if available, err := a.store.ChannelAvailable("room", roomID); err != nil || !available {
+		a.voice.leave(roomID, user.ID)
+		fail("not-member")
+		return
+	}
 
 	var grant map[string]any
 	if media == "sfu" {

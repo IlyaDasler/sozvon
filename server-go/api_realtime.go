@@ -280,6 +280,9 @@ func (a *server) handleRead(user *store.User, message map[string]any) {
 		return
 	}
 	lastID, _ := number(message["lastId"])
+	if member, err := a.store.IsRoomMember(roomID, user.ID); err != nil || !member {
+		return
+	}
 	if err := a.store.MarkRoomRead(user.ID, roomID, lastID); err != nil {
 		return
 	}

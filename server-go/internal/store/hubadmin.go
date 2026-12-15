@@ -12,7 +12,7 @@ var ErrHubBanned = errors.New("user is banned from hub")
 
 func (s *Store) HubIsManager(hubID, userID int64) (bool, error) {
 	var owner int64
-	if err := s.db.QueryRow(`SELECT owner_id FROM hubs WHERE id = ?`, hubID).Scan(&owner); err != nil {
+	if err := s.db.QueryRow(`SELECT owner_id FROM hubs WHERE id = ? AND moderation_blocked_at = 0`, hubID).Scan(&owner); err != nil {
 		return false, err
 	}
 	if owner == userID {
@@ -159,7 +159,8 @@ func (s *Store) AcceptHubInvite(hubID, userID int64) error {
 	}
 	defer tx.Rollback()
 	var exists int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM hub_invites WHERE hub_id = ? AND user_id = ?`, hubID, userID).Scan(&exists); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM hub_invites i JOIN hubs h ON h.id = i.hub_id
+		WHERE i.hub_id = ? AND i.user_id = ? AND h.moderation_blocked_at = 0`, hubID, userID).Scan(&exists); err != nil {
 		return err
 	}
 	if exists == 0 {
@@ -439,7 +440,7 @@ func (s *Store) RoomPerms(roomID, userID int64) (int64, error) {
 		FROM rooms r
 		LEFT JOIN hub_members hm ON hm.hub_id = r.hub_id AND hm.user_id = ?
 		LEFT JOIN hub_roles hr ON hr.id = hm.role_id
-		WHERE r.id = ?`, userID, roomID).Scan(&ownerID, &perms)
+		WHERE r.id = ? AND `+roomAvailable, userID, roomID).Scan(&ownerID, &perms)
 	if err != nil {
 		return 0, err
 	}

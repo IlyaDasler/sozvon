@@ -44,7 +44,7 @@
       state.me = me;
       el('settings-admin-tab').classList.remove('hidden');
       updateTabVisibility();
-      document.querySelectorAll('[data-super-only]').forEach((card) => card.classList.toggle('hidden', !isSuper()));
+      document.querySelectorAll('[data-super-only]').forEach((card) => card.classList.toggle('hidden', !isSuper(state.me)));
       return true;
     } catch (error) {
       if (requestId !== moderationAccessRequest) return Boolean(state.me);
@@ -64,12 +64,17 @@
     }
   }
 
-  function actionButtons(id, banned, suspended) {
-    if (!can(permissions.usersBan)) return '';
+  function actionButtons(user) {
+    if (!can(state.me, permissions.usersBan)) return 'Только просмотр';
+    const self = Number(state.me?.user?.id);
+    if (user.ID === self || user.Role === 'super_admin' ||
+        (!isSuper(state.me) && user.Role) || (user.DeletedAt && !user.BannedAt)) return '—';
+    const { ID: id, BannedAt: banned, SuspendedAt: suspended } = user;
     const buttons = [];
-    if (banned) return `<button class="btn small" data-mod-action="unban" data-id="${esc(id)}">Разбанить</button>`;
-    if (suspended) buttons.push(`<button class="btn small" data-mod-action="unsuspend" data-id="${esc(id)}">Разморозить</button>`);
-    else buttons.push(`<button class="btn small" data-mod-action="suspend" data-id="${esc(id)}">Заморозить</button>`);
+    if (banned) return isSuper(state.me) || user.BannedBy === self
+      ? `<button class="btn small" data-mod-action="unban" data-id="${esc(id)}">Разбанить</button>` : '—';
+    if (!suspended) buttons.push(`<button class="btn small" data-mod-action="suspend" data-id="${esc(id)}">Заморозить</button>`);
+    else if (isSuper(state.me) || user.SuspendedBy === self) buttons.push(`<button class="btn small" data-mod-action="unsuspend" data-id="${esc(id)}">Разморозить</button>`);
     buttons.push(`<button class="btn small danger" data-mod-action="ban" data-id="${esc(id)}">Забанить</button>`);
     return buttons.join('');
   }
@@ -92,15 +97,15 @@
       const q = encodeURIComponent(el('mod-users-q').value.trim());
       const status = encodeURIComponent(el('mod-users-status').value);
       const data = await api(`/users?q=${q}&status=${status}&limit=100`);
-      el('mod-users-list').innerHTML = table(data.users, ['ID', 'Логин', 'Почта', 'Имя', 'Статус', 'Последний вход', 'Роль', 'Действия'], (user) => `
+      el('mod-users-list').innerHTML = table(data.users, ['Действия', 'ID', 'Логин', 'Почта', 'Имя', 'Статус', 'Последний вход', 'Роль'], (user) => `
+        <td><div class="mod-actions">${actionButtons(user)}</div></td>
         <td><code>${esc(user.ID)}</code></td>
         <td><code>@${esc(user.Username)}</code></td>
         <td title="${esc(user.Email)}">${user.Email ? esc(user.Email) : '—'}</td>
         <td><b>${esc(user.DisplayName)}</b></td>
         <td>${user.BannedAt ? '<span class="mod-pill danger">забанен</span>' : user.SuspendedAt ? '<span class="mod-pill warn">заморожен</span>' : user.DeletedAt ? '<span class="mod-pill">удалён</span>' : '<span class="mod-pill ok">активен</span>'}</td>
         <td>${fmt(user.LastLoginAt)}</td>
-        <td>${user.Role ? `<span class="mod-pill">${esc(user.Role)}</span>` : '—'}</td>
-        <td><div class="mod-actions">${actionButtons(user.ID, Boolean(user.BannedAt), Boolean(user.SuspendedAt))}</div></td>`);
+        <td>${user.Role ? `<span class="mod-pill">${esc(user.Role)}</span>` : '—'}</td>`);
     };
     el('mod-users-refresh').onclick = () => load().catch((error) => fail(error.message));
     el('mod-users-status').onchange = () => load().catch((error) => fail(error.message));
@@ -115,19 +120,23 @@
         <select id="mod-channels-kind"><option value="">Все типы</option><option value="hub">Хабы</option><option value="room">Комнаты</option></select>
         <button class="btn" id="mod-channels-refresh">Обновить</button>
       </div>
-      <p class="mod-note">Все каналы, включая hidden. Приватность меняется здесь; содержимое сообщений не отображается.</p>
+      <p class="mod-note">Блокировка закрывает доступ участникам и сохраняет историю. Блокировка канала действует на все его комнаты.</p>
       <div id="mod-channels-list"></div>`;
     const load = async () => {
       const q = encodeURIComponent(el('mod-channels-q').value.trim());
       const kind = encodeURIComponent(el('mod-channels-kind').value);
       const data = await api(`/channels?q=${q}&kind=${kind}&limit=100`);
-      el('mod-channels-list').innerHTML = table(data.channels, ['Канал', 'Тип', 'Владелец', 'Участники', 'Приватность', 'Действия'], (channel) => `
+      const canEdit = can(state.me, permissions.channelsEdit);
+      el('mod-channels-list').innerHTML = table(data.channels, ['Действия', 'Канал', 'Тип', 'Статус', 'Владелец', 'Участники', 'Приватность'], (channel) => `
+        <td><div class="mod-actions">${canEdit ? `
+          <button class="btn small ${channel.BlockedAt ? '' : 'danger'}" data-mod-action="${channel.BlockedAt ? 'unblock-channel' : 'block-channel'}" data-kind="${esc(channel.Kind)}" data-id="${esc(channel.ID)}">${channel.BlockedAt ? 'Разблокировать' : 'Заблокировать'}</button>
+          <button class="btn small danger" data-mod-action="delete-channel" data-kind="${esc(channel.Kind)}" data-id="${esc(channel.ID)}">Удалить</button>` : 'Только просмотр'}</div></td>
         <td><b>${esc(channel.Name)}</b><div class="muted small">#${esc(channel.ID)}</div></td>
         <td>${channel.Kind === 'hub' ? 'хаб' : 'комната'}</td>
+        <td>${channel.BlockedAt ? '<span class="mod-pill danger">Заблокирован</span>' : channel.HubBlockedAt ? '<span class="mod-pill warn">Канал заблокирован</span>' : '<span class="mod-pill ok">Доступен</span>'}</td>
         <td>${esc(channel.OwnerName)} <span class="muted small">#${esc(channel.OwnerID)}</span></td>
         <td>${esc(channel.Members)}</td>
-        <td>${can(permissions.channelsEdit) ? `<select data-mod-privacy="${esc(channel.Kind)}:${esc(channel.ID)}"><option value="public" ${channel.Privacy === 'public' ? 'selected' : ''}>public</option><option value="hidden" ${channel.Privacy === 'hidden' ? 'selected' : ''}>hidden</option></select>` : esc(channel.Privacy)}</td>
-        <td>${can(permissions.channelsEdit) ? `<button class="btn small danger" data-mod-action="delete-channel" data-kind="${esc(channel.Kind)}" data-id="${esc(channel.ID)}">Удалить</button>` : ''}</td>`);
+        <td>${canEdit ? `<select data-mod-privacy="${esc(channel.Kind)}:${esc(channel.ID)}"><option value="public" ${channel.Privacy === 'public' ? 'selected' : ''}>public</option><option value="hidden" ${channel.Privacy === 'hidden' ? 'selected' : ''}>hidden</option></select>` : esc(channel.Privacy)}</td>`);
       for (const select of el('mod-channels-list').querySelectorAll('[data-mod-privacy]')) {
         select.onchange = async () => {
           const [kindValue, id] = select.dataset.modPrivacy.split(':');
@@ -244,23 +253,36 @@
   };
 
   async function runAction(action, dataset) {
-    const needsReason = ['suspend', 'ban', 'delete-channel', 'reject', 'report-resolve', 'appeal-resolve'].includes(action);
-    const reason = needsReason ? await askText(action === 'report-resolve' ? 'Ответ автору жалобы' : 'Причина', '', { hint: action === 'report-resolve' ? 'Этот текст получит человек, который отправил жалобу' : 'Коротко и по делу', maxlength: 2000 }) : '';
+    const needsReason = ['suspend', 'ban', 'block-channel', 'unblock-channel', 'delete-channel', 'reject', 'report-resolve', 'appeal-resolve'].includes(action);
+    const descriptions = {
+      ban: 'Бан закрывает доступ к аккаунту и удаляет данные. Для временного ограничения выберите «Заморозить».',
+      'block-channel': 'Участники потеряют доступ. История и состав участников сохранятся.',
+      'unblock-channel': 'Участники снова получат доступ, если родительский канал открыт.',
+      'delete-channel': 'Канал и его история будут удалены безвозвратно.',
+      'report-resolve': 'Этот текст получит человек, который отправил жалобу.',
+    };
+    const reason = needsReason ? (await askText(action === 'report-resolve' ? 'Ответ автору жалобы' : 'Причина', '', { hint: descriptions[action] || 'Укажите причину действия.', maxlength: 2000 }))?.trim() : '';
     if (needsReason && !reason) return;
     try {
+      let confirmation = 'Готово';
       if (action === 'suspend') await api(`/users/${dataset.id}/suspend`, { method: 'POST', body: { reason } });
       if (action === 'unsuspend') await api(`/users/${dataset.id}/suspend`, { method: 'DELETE' });
       if (action === 'ban') {
         const result = await api(`/users/${dataset.id}/ban`, { method: 'POST', body: { reason } });
-        toast(result.pending ? `Заявка #${result.approvalId}: нужно подтверждение super admin` : 'Пользователь забанен');
+        confirmation = result.pending ? `Заявка #${result.approvalId} ждёт подтверждения суперадминистратора` : 'Пользователь забанен';
       }
       if (action === 'unban') {
         const result = await api(`/users/${dataset.id}/unban`, { method: 'POST' });
-        toast(`Аккаунт восстановлен. Временный пароль: ${result.temporaryPassword}`, 12000);
+        confirmation = `Аккаунт восстановлен. Временный пароль: ${result.temporaryPassword}`;
+      }
+      if (action === 'block-channel' || action === 'unblock-channel') {
+        const blocked = action === 'block-channel';
+        await api(`/channels/${dataset.kind}/${dataset.id}/block`, { method: 'PUT', body: { blocked, reason } });
+        confirmation = blocked ? 'Доступ закрыт. История сохранена' : 'Блокировка снята';
       }
       if (action === 'delete-channel') {
         const result = await api(`/channels/${dataset.kind}/${dataset.id}`, { method: 'DELETE', body: { reason } });
-        toast(result.pending ? `Заявка #${result.approvalId} создана` : 'Канал удалён безвозвратно');
+        confirmation = result.pending ? `Заявка #${result.approvalId} ждёт подтверждения суперадминистратора` : 'Канал удалён безвозвратно';
       }
       if (action === 'approve') await api(`/approvals/${dataset.id}/approve`, { method: 'POST' });
       if (action === 'reject') await api(`/approvals/${dataset.id}/reject`, { method: 'POST', body: { resolution: reason || 'rejected' } });
@@ -268,7 +290,7 @@
       if (action === 'appeal-resolve') await api(`/appeals/${dataset.id}/resolve`, { method: 'POST', body: { status: dataset.status, resolution: reason || '' } });
       if (action === 'revoke-role') await api(`/roles/${dataset.id}`, { method: 'DELETE' });
       await openTab(state.tab);
-      toast('Готово');
+      toast(confirmation, action === 'unban' ? 12000 : undefined);
     } catch (error) { fail(error.message); }
   }
 

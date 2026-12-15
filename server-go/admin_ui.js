@@ -6,6 +6,9 @@
   const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   const fmt = (ms) => (ms ? new Date(Number(ms)).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }) : '—');
   const isSuper = () => state.me?.role?.Role === 'super_admin';
+  const can = (permission) => isSuper() || (Number(state.me?.role?.Permissions) & permission) !== 0;
+  const usersBan = 1 << 1;
+  const channelsEdit = 1 << 4;
 
   async function api(path, options = {}) {
     const opts = { credentials: 'same-origin', ...options, headers: { ...(options.headers || {}) } };
@@ -104,15 +107,19 @@
         { title: 'Роль', value: (u) => u.Role ? `<span class="pill">${esc(u.Role)}</span>` : '—' },
         { title: 'Сессии', value: (u) => u.Sessions },
       ], (u) => {
+        if (!can(usersBan)) return 'Только просмотр';
+        const self = Number(state.me?.user?.id);
+        if (u.ID === self || u.Role === 'super_admin' ||
+            (!isSuper() && u.Role) || (u.DeletedAt && !u.BannedAt)) return '—';
         const buttons = [];
         if (!u.BannedAt) {
-          if (u.SuspendedAt) buttons.push(`<button class="small" data-action="unsuspend" data-id="${u.ID}">Разморозить</button>`);
-          else buttons.push(`<button class="small" data-action="suspend" data-id="${u.ID}">Заморозить</button>`);
+          if (!u.SuspendedAt) buttons.push(`<button class="small" data-action="suspend" data-id="${u.ID}">Заморозить</button>`);
+          else if (isSuper() || u.SuspendedBy === self) buttons.push(`<button class="small" data-action="unsuspend" data-id="${u.ID}">Разморозить</button>`);
           buttons.push(`<button class="small danger" data-action="ban" data-id="${u.ID}">Забанить</button>`);
-        } else {
+        } else if (isSuper() || u.BannedBy === self) {
           buttons.push(`<button class="small" data-action="unban" data-id="${u.ID}">Разбанить</button>`);
         }
-        return buttons.join('');
+        return buttons.join('') || '—';
       });
     } catch (error) { banner(error.message, true); }
   }
@@ -126,9 +133,12 @@
         { title: 'Канал', value: (c) => `<div>${esc(c.Name)}</div><div class="muted"><code>${c.ID}</code></div>` },
         { title: 'Владелец', value: (c) => `${esc(c.OwnerName)} <span class="muted">#${c.OwnerID}</span>` },
         { title: 'Участники', value: (c) => c.Members },
-        { title: 'Приватность', value: (c) => `<select data-privacy="${c.Kind}:${c.ID}"><option value="public" ${c.Privacy === 'public' ? 'selected' : ''}>public</option><option value="hidden" ${c.Privacy === 'hidden' ? 'selected' : ''}>hidden</option></select>` },
+        { title: 'Статус', value: (c) => c.BlockedAt ? 'Заблокирован' : c.HubBlockedAt ? 'Канал заблокирован' : 'Доступен' },
+        { title: 'Приватность', value: (c) => can(channelsEdit) ? `<select data-privacy="${c.Kind}:${c.ID}"><option value="public" ${c.Privacy === 'public' ? 'selected' : ''}>public</option><option value="hidden" ${c.Privacy === 'hidden' ? 'selected' : ''}>hidden</option></select>` : esc(c.Privacy) },
         { title: 'Создан', value: (c) => fmt(c.CreatedAt) },
-      ], (c) => `<button class="small danger" data-action="delete-channel" data-kind="${c.Kind}" data-id="${c.ID}">Удалить</button>`);
+      ], (c) => can(channelsEdit) ? `
+        <button class="small ${c.BlockedAt ? '' : 'danger'}" data-action="${c.BlockedAt ? 'unblock-channel' : 'block-channel'}" data-kind="${c.Kind}" data-id="${c.ID}">${c.BlockedAt ? 'Разблокировать' : 'Заблокировать'}</button>
+        <button class="small danger" data-action="delete-channel" data-kind="${c.Kind}" data-id="${c.ID}">Удалить</button>` : 'Только просмотр');
       document.querySelectorAll('[data-privacy]').forEach((select) => {
         select.addEventListener('change', async () => {
           const [kind, id] = select.dataset.privacy.split(':');
@@ -222,23 +232,38 @@
   }
 
   async function act(action, dataset) {
-    const reason = ['suspend', 'ban', 'delete-channel', 'reject', 'report-resolve', 'appeal-resolve'].includes(action)
-      ? prompt(action === 'report-resolve' ? 'Ответ автору жалобы:' : 'Причина действия:') : null;
-    if (['suspend', 'ban', 'delete-channel', 'report-resolve'].includes(action) && (!reason || reason.trim().length < 3)) return;
+    const prompts = {
+      suspend: 'Причина заморозки',
+      ban: 'Бан удалит данные аккаунта. Укажите причину',
+      'block-channel': 'Участники потеряют доступ, история сохранится. Укажите причину',
+      'unblock-channel': 'Укажите причину снятия блокировки',
+      'delete-channel': 'История будет удалена безвозвратно. Укажите причину',
+      reject: 'Причина отклонения',
+      'report-resolve': 'Ответ автору жалобы',
+      'appeal-resolve': 'Ответ автору апелляции',
+    };
+    const reason = prompts[action] ? prompt(prompts[action])?.trim() : '';
+    if (prompts[action] && !reason) return;
     try {
+      let confirmation = 'Готово';
       if (action === 'suspend') await api(`/api/admin/users/${dataset.id}/suspend`, { method: 'POST', body: JSON.stringify({ reason }) });
       if (action === 'unsuspend') await api(`/api/admin/users/${dataset.id}/suspend`, { method: 'DELETE' });
       if (action === 'ban') {
         const result = await api(`/api/admin/users/${dataset.id}/ban`, { method: 'POST', body: JSON.stringify({ reason }) });
-        banner(result.pending ? `Заявка #${result.approvalId} создана. Нужно подтверждение super admin.` : 'Пользователь забанен.');
+        confirmation = result.pending ? `Заявка #${result.approvalId} ждёт подтверждения суперадминистратора` : 'Пользователь забанен';
       }
       if (action === 'unban') {
         const result = await api(`/api/admin/users/${dataset.id}/unban`, { method: 'POST' });
-        banner(`Аккаунт восстановлен. Временный пароль: ${result.temporaryPassword} (показать один раз)`);
+        confirmation = `Аккаунт восстановлен. Временный пароль: ${result.temporaryPassword}`;
+      }
+      if (action === 'block-channel' || action === 'unblock-channel') {
+        const blocked = action === 'block-channel';
+        await api(`/api/admin/channels/${dataset.kind}/${dataset.id}/block`, { method: 'PUT', body: JSON.stringify({ blocked, reason }) });
+        confirmation = blocked ? 'Доступ закрыт. История сохранена' : 'Блокировка снята';
       }
       if (action === 'delete-channel') {
         const result = await api(`/api/admin/channels/${dataset.kind}/${dataset.id}`, { method: 'DELETE', body: JSON.stringify({ reason }) });
-        banner(result.pending ? `Заявка #${result.approvalId} создана.` : 'Канал удалён безвозвратно.');
+        confirmation = result.pending ? `Заявка #${result.approvalId} ждёт подтверждения суперадминистратора` : 'Канал удалён безвозвратно';
       }
       if (action === 'approve') await api(`/api/admin/approvals/${dataset.id}/approve`, { method: 'POST' });
       if (action === 'reject') await api(`/api/admin/approvals/${dataset.id}/reject`, { method: 'POST', body: JSON.stringify({ resolution: reason || 'rejected' }) });
@@ -246,6 +271,7 @@
       if (action === 'appeal-resolve') await api(`/api/admin/appeals/${dataset.id}/resolve`, { method: 'POST', body: JSON.stringify({ status: dataset.status, resolution: reason || '' }) });
       if (action === 'revoke-role') await api(`/api/admin/roles/${dataset.id}`, { method: 'DELETE' });
       await openTab(state.tab);
+      banner(confirmation);
     } catch (error) { banner(error.message, true); }
   }
 

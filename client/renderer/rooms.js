@@ -783,7 +783,9 @@ function handleRoomEvent(msg) {
       forgetRoom(msg.roomId);
       // hub — ушли из канала целиком: об этом скажет hub:removed
       if (!room || msg.reason === 'left' || msg.reason === 'hub') return;
-      if (msg.reason === 'banned' || msg.reason === 'kicked') {
+      if (msg.reason === 'moderated') {
+        toast(`Комната «${room.name}» заблокирована модерацией`);
+      } else if (msg.reason === 'banned' || msg.reason === 'kicked') {
         const text = msg.reason === 'banned' ? `Вас забанили в комнате «${room.name}»` : `Вас убрали из комнаты «${room.name}»`;
         toast(text);
         notify('Комната', text, { kind: 'room-removed' });

@@ -1,7 +1,7 @@
 {
   "name": "sozvon",
   "productName": "Sozvon",
-  "version": "3.9.4",
+  "version": "3.9.5",
   "description": "Созвон — голосовые звонки и чат с друзьями",
   "author": "IlyaDasler",
   "license": "MIT",
@@ -10,9 +10,9 @@
     "start": "electron .",
     "icon": "electron scripts/make-icon.js",
     "native": "cd native/capture && npm ci --ignore-scripts && node ../../scripts/patch-node-gyp-tar8.js && npx node-gyp rebuild",
-    "dist": "node scripts/check-build-path.js && electron-builder --win --x64 --publish never && node scripts/check-package.js",
-    "dist:mac": "node scripts/check-build-path.js && electron-builder --mac --publish never && node scripts/check-package-mac.js",
-    "dist:mac:release": "node scripts/check-build-path.js && electron-builder --mac --publish never --config electron-builder.mac-release.cjs && node scripts/check-package-mac.js",
+    "dist": "node scripts/check-build-path.js && node scripts/prepare-release-notes.js && electron-builder --win --x64 --publish never && node scripts/check-package.js",
+    "dist:mac": "node scripts/check-build-path.js && node scripts/prepare-release-notes.js && electron-builder --mac --publish never && node scripts/check-package-mac.js",
+    "dist:mac:release": "node scripts/check-build-path.js && node scripts/prepare-release-notes.js && electron-builder --mac --publish never --config electron-builder.mac-release.cjs && node scripts/check-package-mac.js",
     "test": "node --test test/*.test.js",
     "lint": "biome check e2e-safety-policy.js identity-open-rate-limit.js oauth-callback-policy.js renderer/update-bar.mjs scripts/check-build-path.js scripts/check-package.js scripts/e2e-result-file.js scripts/e2e-window.js scripts/run-e2e.js scripts/e2e-mac-update.js scripts/e2e-oauth-window.js scripts/validate-key-witness.js test/check-build-path.test.js test/e2e-result-file.test.js test/e2e-safety-policy.test.js test/identity-open-rate-limit.test.js test/oauth-callback-policy.test.js test/update-bar.test.js test/key-witness.test.js test/webcontents-send.test.js && biome lint atomic-file.js chromium-flags.js clipboard-image.js device-key.js display-media-policy.js download-verifier.js external-open.js identity-open-rate-limit.js identity-vault.js identity-worker.js install-repair.js ipc-policy.js link-preview.js mac-update.js main-log.js main.js navigation-policy.js oauth-callback-policy.js oauth-loopback.js oauth-navigation-policy.js permissions.js pip-bridge-policy.js preload-pip.js preload.js profile-path.js ptt.js ratchet-mutation.js runtime-security-policy.js safe-storage.js screen-native.js screen-size.js startup.js telegram-open.js update-schedule.js update-signature.js update-state.js vault.js webcontents-send.js window-state.js",
     "format": "biome format --write e2e-safety-policy.js renderer/update-bar.mjs scripts/run-e2e.js scripts/e2e-mac-update.js scripts/e2e-oauth-window.js test/e2e-safety-policy.test.js test/update-bar.test.js"

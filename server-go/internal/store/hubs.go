@@ -231,7 +231,7 @@ func (s *Store) HubByID(id int64) (*HubRow, error) {
 	var hub HubRow
 	var icon sql.NullString
 	err := s.db.QueryRow(
-		`SELECT id, name, owner_id, icon_color, icon, created_at, default_perms, reactions_visible, privacy FROM hubs WHERE id = ?`, id,
+		`SELECT id, name, owner_id, icon_color, icon, created_at, default_perms, reactions_visible, privacy FROM hubs WHERE id = ? AND moderation_blocked_at = 0`, id,
 	).Scan(&hub.ID, &hub.Name, &hub.OwnerID, &hub.IconColor, &icon, &hub.CreatedAt, &hub.DefaultPerms, &hub.ReactionsVisible, &hub.Privacy)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -249,7 +249,7 @@ func (s *Store) HubByID(id int64) (*HubRow, error) {
 func (s *Store) HubsOf(userID int64) ([]*HubRow, error) {
 	rows, err := s.db.Query(`
 		SELECT h.id FROM hubs h JOIN hub_members m ON m.hub_id = h.id
-		WHERE m.user_id = ? ORDER BY h.created_at, h.id`, userID)
+		WHERE m.user_id = ? AND h.moderation_blocked_at = 0 ORDER BY h.created_at, h.id`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -423,7 +423,7 @@ func (s *Store) RoomsOf(userID int64) ([]*RoomRow, error) {
 	rows, err := s.db.Query(`
 		SELECT r.id FROM rooms r
 		JOIN hub_members m ON m.hub_id = r.hub_id
-		WHERE m.user_id = ?
+		WHERE m.user_id = ? AND `+roomAvailable+`
 		  AND (r.private = 0 OR EXISTS (
 			SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = m.user_id
 		  ))
@@ -462,7 +462,7 @@ func (s *Store) RoomByID(id int64) (*RoomRow, error) {
 	var background sql.NullString
 	err := s.db.QueryRow(`
 		SELECT id, name, kind, hub_id, group_id, private, COALESCE(position, 0), owner_id, created_at, default_perms, background, privacy
-		FROM rooms WHERE id = ?`, id,
+		FROM rooms r WHERE id = ? AND `+roomAvailable, id,
 	).Scan(&room.ID, &room.Name, &room.Kind, &hubID, &groupID, &room.Private, &room.Position, &room.OwnerID, &room.CreatedAt, &room.DefaultPerms, &background, &room.Privacy)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -554,7 +554,8 @@ func (s *Store) UpdateRoomName(id int64, name string) error {
 
 func (s *Store) IsHubMember(hubID, userID int64) (bool, error) {
 	var exists int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM hub_members WHERE hub_id = ? AND user_id = ?`, hubID, userID).Scan(&exists)
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM hub_members m JOIN hubs h ON h.id = m.hub_id
+		WHERE m.hub_id = ? AND m.user_id = ? AND h.moderation_blocked_at = 0`, hubID, userID).Scan(&exists)
 	return exists > 0, err
 }
 
@@ -618,7 +619,7 @@ func (s *Store) HubInvitesOf(userID int64) ([]HubInvite, error) {
 		SELECT i.hub_id, h.name, h.icon_color, i.created_at, i.by_id,
 		       (SELECT COUNT(*) FROM hub_members m WHERE m.hub_id = i.hub_id)
 		FROM hub_invites i JOIN hubs h ON h.id = i.hub_id
-		WHERE i.user_id = ? ORDER BY i.created_at DESC`, userID)
+		WHERE i.user_id = ? AND h.moderation_blocked_at = 0 ORDER BY i.created_at DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -652,7 +653,7 @@ func (s *Store) HubInvitesOf(userID int64) ([]HubInvite, error) {
 
 // RoomMemberIDs — кто получает события комнаты.
 func (s *Store) RoomMemberIDs(roomID int64) ([]int64, error) {
-	rows, err := s.db.Query(`SELECT user_id FROM room_members WHERE room_id = ?`, roomID)
+	rows, err := s.db.Query(`SELECT m.user_id FROM room_members m JOIN rooms r ON r.id = m.room_id WHERE m.room_id = ? AND `+roomAvailable, roomID)
 	if err != nil {
 		return nil, err
 	}
@@ -675,7 +676,7 @@ func (s *Store) RoomMemberIDs(roomID int64) ([]int64, error) {
 
 // RoomsOfHub — все комнаты канала (для рассылки room:updated при вступлении).
 func (s *Store) RoomsOfHub(hubID int64) ([]*RoomRow, error) {
-	rows, err := s.db.Query(`SELECT id FROM rooms WHERE hub_id = ? ORDER BY position, id`, hubID)
+	rows, err := s.db.Query(`SELECT id FROM rooms r WHERE hub_id = ? AND `+roomAvailable+` ORDER BY position, id`, hubID)
 	if err != nil {
 		return nil, err
 	}

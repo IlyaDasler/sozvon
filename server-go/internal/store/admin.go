@@ -119,6 +119,8 @@ type AdminChannel struct {
 	Members      int
 	CreatedAt    int64
 	LastActivity int64
+	BlockedAt    int64
+	HubBlockedAt int64
 }
 
 type AdminApproval struct {
@@ -507,7 +509,7 @@ func (s *Store) AdminChannels(query, kind string, limit, offset int) ([]AdminCha
 		defer rows.Close()
 		for rows.Next() {
 			var item AdminChannel
-			if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.OwnerID, &item.OwnerName, &item.Privacy, &item.Members, &item.CreatedAt, &item.LastActivity); err != nil {
+			if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.OwnerID, &item.OwnerName, &item.Privacy, &item.Members, &item.CreatedAt, &item.LastActivity, &item.BlockedAt, &item.HubBlockedAt); err != nil {
 				return err
 			}
 			list = append(list, item)
@@ -525,7 +527,8 @@ func (s *Store) AdminChannels(query, kind string, limit, offset int) ([]AdminCha
 		args = append(args, limit, offset)
 		if err := add(`SELECT h.id, 'hub', h.name, h.owner_id, COALESCE(u.display_name, ''), h.privacy,
 			(SELECT COUNT(*) FROM hub_members hm WHERE hm.hub_id = h.id), h.created_at,
-			COALESCE((SELECT MAX(m.created_at) FROM room_messages m JOIN rooms r ON r.id = m.room_id WHERE r.hub_id = h.id), h.created_at)
+			COALESCE((SELECT MAX(m.created_at) FROM room_messages m JOIN rooms r ON r.id = m.room_id WHERE r.hub_id = h.id), h.created_at),
+			h.moderation_blocked_at, 0
 			FROM hubs h LEFT JOIN users u ON u.id = h.owner_id`+where+` ORDER BY h.id DESC LIMIT ? OFFSET ?`, args...); err != nil {
 			return nil, 0, err
 		}
@@ -545,8 +548,9 @@ func (s *Store) AdminChannels(query, kind string, limit, offset int) ([]AdminCha
 		args = append(args, limit, offset)
 		if err := add(`SELECT r.id, 'room', r.name, r.owner_id, COALESCE(u.display_name, ''), r.privacy,
 			(SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id), r.created_at,
-			COALESCE((SELECT MAX(m.created_at) FROM room_messages m WHERE m.room_id = r.id), r.created_at)
-			FROM rooms r LEFT JOIN users u ON u.id = r.owner_id`+where+` ORDER BY r.id DESC LIMIT ? OFFSET ?`, args...); err != nil {
+			COALESCE((SELECT MAX(m.created_at) FROM room_messages m WHERE m.room_id = r.id), r.created_at),
+			r.moderation_blocked_at, COALESCE(h.moderation_blocked_at, 0)
+			FROM rooms r LEFT JOIN users u ON u.id = r.owner_id LEFT JOIN hubs h ON h.id = r.hub_id`+where+` ORDER BY r.id DESC LIMIT ? OFFSET ?`, args...); err != nil {
 			return nil, 0, err
 		}
 		var count int

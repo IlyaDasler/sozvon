@@ -262,7 +262,8 @@ func (s *Store) RoomLastActivity(roomID int64) int64 {
 
 func (s *Store) IsRoomMember(roomID, userID int64) (bool, error) {
 	var exists int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM room_members WHERE room_id = ? AND user_id = ?`, roomID, userID).Scan(&exists)
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM room_members m JOIN rooms r ON r.id = m.room_id
+		WHERE m.room_id = ? AND m.user_id = ? AND `+roomAvailable, roomID, userID).Scan(&exists)
 	if err != nil {
 		return false, err
 	}
@@ -295,7 +296,7 @@ func (s *Store) UnreadRooms(userID int64) ([]map[string]any, error) {
 		FROM rooms r
 		JOIN room_messages m ON m.room_id = r.id AND m.from_id <> ?
 		LEFT JOIN read_state rs ON rs.user_id = ? AND rs.conv = 'room:' || r.id
-		WHERE r.id IN (SELECT room_id FROM room_members WHERE user_id = ?)
+		WHERE r.id IN (SELECT room_id FROM room_members WHERE user_id = ?) AND `+roomAvailable+`
 		AND m.id > COALESCE(rs.last_id, ?)
 		GROUP BY r.id
 		ORDER BY last_id DESC`, baseline, userID, userID, userID, baseline)

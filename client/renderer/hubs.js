@@ -1723,7 +1723,8 @@ function handleHubEvent(msg) {
       forgetHub(msg.hubId);
       if (!hub || msg.reason === 'left') return;
       const text =
-        msg.reason === 'banned' ? `Вас забанили в канале «${hub.name}»`
+        msg.reason === 'moderated' ? `Канал «${hub.name}» заблокирован модерацией`
+        : msg.reason === 'banned' ? `Вас забанили в канале «${hub.name}»`
         : msg.reason === 'kicked' ? `Вас выгнали из канала «${hub.name}»`
         : hub.ownerId !== state.me.id ? `Канал «${hub.name}» распустили`
         : '';

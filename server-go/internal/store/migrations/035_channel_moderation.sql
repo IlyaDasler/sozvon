@@ -1,0 +1,2 @@
+ALTER TABLE hubs ADD COLUMN moderation_blocked_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE rooms ADD COLUMN moderation_blocked_at INTEGER NOT NULL DEFAULT 0;
