@@ -36,25 +36,21 @@ runTest(async () => {
   await api('POST', `/hubs/${hub.id}/invites`, { userIds: [b.user.id] }, a.token);
   await api('POST', `/hub-invites/${hub.id}/accept`, null, b.token);
   const text = (await api('GET', '/rooms', null, a.token)).find((r) => r.hubId === hub.id && r.kind === 'text');
-  await api('POST', `/messages/${a.user.id}`, { text: 'привет от Бори' }, b.token);
-  await api('POST', `/messages/${b.user.id}`, { text: 'моё сообщение' }, a.token);
-
-  process.env.E2E_SHOW = '1';
   const winA = await openClient('ma', a);
-  delete process.env.E2E_SHOW;
-  // Боря в сети — иначе позвонить ему нельзя, и пункта «Позвонить» не будет
-  await openClient('mb', b);
-  winA.focus();
+  const winB = await openClient('mb', b);
+  await js(winB, `selectContact(${a.user.id}).then(() => true)`);
+  await js(winB, "dmComposer.area.value = 'привет от Бори'; dmComposer.submit().then(() => true)");
   await waitFor(winA, `isAvailable(state.contacts.get(${b.user.id}))`, 'Боря в сети');
   await js(winA, `selectContact(${b.user.id})`);
-  await waitFor(winA, `document.querySelectorAll('#messages .msg').length === 2`, 'переписка');
+  await waitFor(winA, "document.getElementById('messages').textContent.includes('привет от Бори')", 'входящее');
+  await js(winA, "dmComposer.area.value = 'моё сообщение'; dmComposer.submit().then(() => true)");
+  await waitFor(winA, "document.getElementById('messages').textContent.includes('моё сообщение')", 'исходящее');
 
   // Человек: аватарка друга в переписке
   await rightClick(winA, `document.querySelector('#messages .msg .avatar[data-profile="${b.user.id}"]')`);
   await expectItems(winA, ['Профиль', 'Написать', 'Позвонить', 'Скопировать логин', 'Удалить из друзей', 'Заблокировать'], 'меню друга', ['Добавить в друзья']);
   await screenshot(winA, 'menu-user');
   await choose(winA, 'Скопировать логин');
-  await waitFor(winA, `true`, '');
   await sleep(200);
   if (clipboard !== `@${b.user.username}`) throw new Error(`Скопировалось не то: ${clipboard}`);
   console.log('✔ меню друга: профиль, написать, позвонить, логин копируется, удалить, заблокировать');

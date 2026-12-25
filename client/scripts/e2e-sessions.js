@@ -65,7 +65,26 @@ runTest(async () => {
 
     const retained = await other.command(`Api.post('/login', { username: ${JSON.stringify(a.user.username)}, password: 'новый-пароль-1' }).then(s => s.token)`);
     const old = await js(win, 'Api.token');
-    await js(win, "document.getElementById('logout-btn').onclick()");
+    await js(win, `(() => {
+      const save = store.setSecret;
+      store.setSecret = async function (...args) {
+        await new Promise(resolve => { window.finishLogout = resolve; });
+        store.setSecret = save;
+        return save.apply(this, args);
+      };
+      for (const id of ['messages', 'room-messages', 'tf-secret', 'tf-recovery', 'admin-content']) $(id).textContent = 'private';
+      $('set-new-pass').value = 'private';
+      $('auth-password').nextElementSibling.click();
+      if ($('auth-password').type !== 'text') throw new Error('Показ пароля не включился');
+      window.logoutDone = $('logout-btn').onclick();
+    })()`);
+    await waitFor(win, '!!window.finishLogout', 'запись в хранилище');
+    const cleared = await js(win, `!state.me && !Api.token && !$('set-new-pass').value &&
+      $('auth-password').type === 'password' &&
+      $('main').classList.contains('hidden') && !$('auth').classList.contains('hidden') &&
+      ['messages', 'room-messages', 'tf-secret', 'tf-recovery', 'admin-content'].every(id => !$(id).textContent)`);
+    await js(win, 'finishLogout(); window.logoutDone');
+    if (!cleared) throw new Error('В ожидании хранилища остались данные прошлого профиля');
     if (await js(win, "Boolean(Api.token || state.me)")) throw new Error('Профиль остался активным');
     if (await js(win, "store.getSecret('session', null)")) throw new Error('Сеанс остался на диске');
     const status = async (token, deviceKey) => (await fetch(SERVER + '/api/me', {

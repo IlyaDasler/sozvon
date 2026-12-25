@@ -57,7 +57,7 @@ function askText(title, value = '', { hint = '', maxlength = 120, type = 'text',
     const finish = (result) => {
       wrap.remove();
       document.removeEventListener('keydown', onKey);
-      resolve(result === null ? null : String(result).trim());
+      resolve(result === null || type === 'password' ? result : result.trim());
     };
     const onKey = (e) => {
       if (e.key === 'Escape') finish(null);

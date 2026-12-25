@@ -453,8 +453,8 @@ function showRecovery(user, password = '') {
     const secs = String(Math.floor((left % 60000) / 1000)).padStart(2, '0');
     $('recovery-timer').textContent = `${days} д ${hours}:${mins}:${secs}`;
   };
-  tick();
   recoveryTimer = setInterval(tick, 1000);
+  tick();
   showScreen('recovery');
 }
 
@@ -465,8 +465,9 @@ $('recovery-btn').onclick = async () => {
   try {
     const result = await Api.post('/account/restore', {});
     stopRecoveryTimer();
-    await finishLogin(Api.base, { token: Api.token, user: result.user }, recoveryPassword);
+    const password = recoveryPassword;
     recoveryPassword = '';
+    await finishLogin(Api.base, { token: Api.token, user: result.user }, password);
   } catch (err) {
     $('recovery-error').textContent = err.message;
     button.disabled = false;
@@ -954,6 +955,11 @@ $('auth-toggle').onclick = (e) => {
     }
   };
 
+function newPasswordError(value) {
+  const count = Array.from(value).length;
+  return count < 8 || count > 128 ? 'Пароль должен быть от 8 до 128 символов' : '';
+}
+
 $('auth-form').onsubmit = async (e) => {
   e.preventDefault();
   const base = isWeb ? location.origin : normalizeServer($('server-url').value);
@@ -970,7 +976,8 @@ $('auth-form').onsubmit = async (e) => {
     if (mode !== 'login' && (!email || !password || (mode === 'register' && !$('auth-display').value.trim())))
       return ($('auth-error').textContent = mode === 'reset' ? 'Введите почту или телефон и новый пароль' : 'Введите почту или телефон, имя и пароль');
     // Сразу, а не после письма с кодом: иначе человек узнает о слабом пароле в самом конце
-    if (mode !== 'login' && password.length < 8) return ($('auth-error').textContent = 'Пароль должен быть не короче 8 символов');
+    const passwordError = mode !== 'login' && newPasswordError(password);
+    if (passwordError) return ($('auth-error').textContent = passwordError);
     // Телефон подтверждается в Telegram — и при регистрации, и при сбросе.
     if (mode === 'register' && looksLikePhone(email)) {
       return startPhoneRegistration(base, email, $('auth-display').value.trim(), password, inviteCode);
@@ -1096,6 +1103,38 @@ async function refreshContacts() {
   }
 }
 
+function clearSessionViews() {
+  stopRecoveryTimer();
+  recoveryPassword = '';
+  closeSettings();
+  hideVisiblePasswords(document);
+  closeDialog(false);
+  for (const button of document.querySelectorAll('.ask-text-card [data-cancel]')) button.click();
+  closePopovers();
+  closeScreenPicker();
+  closeImageViewer();
+  if (cropOpen()) closeCrop(null);
+  for (const id of ['room-create', 'room-manage', 'room-invite', 'room-kick', 'call-add-modal',
+    'event-create', 'event-view', 'nick-modal', 'delete-account-modal', 'toast', ...HUB_MODALS]) {
+    $(id).classList.add('hidden');
+  }
+  resetPhoneLink();
+  lastRoomOf.clear();
+  window.refreshModerationAccess?.();
+  for (const id of ['messages', 'room-messages', 'chat-pinned', 'room-pinned', 'thread-list',
+    'profile-card', 'popup-menu', 'notif-list', 'device-list', 'identity-list', 'members-list',
+    'contact-list', 'room-list', 'rail-list', 'friends-list', 'me-avatar', 'me-name', 'me-username',
+    'empty-username', 'peer-avatar', 'peer-name', 'peer-status', 'hs-body', 'rs-body', 'image-viewer-name',
+    'incoming-avatar', 'incoming-name', 'room-title', 'room-sub', 'toast', 'admin-content', 'admin-error',
+    'tf-secret', 'tf-qr', 'tf-recovery']) $(id).replaceChildren();
+  delete $('me-info').dataset.profile;
+  $('image-viewer-img').attachment = null;
+  $('image-viewer-open').removeAttribute('href');
+  for (const id of ['auth-password', 'auth-email', 'auth-display', 'auth-invite', 'auth-username', 'link-email', 'link-code', 'link-phone', 'link-new-password',
+    'link-phone-password', 'tf-code', 'tf-password', 'tf-off-code', 'delete-password',
+    'set-cur-pass', 'set-new-pass', 'set-display', 'set-bio', 'friend-search', 'friend-add-input']) $(id).value = '';
+}
+
 async function logout(message) {
   window.closeThread?.();
   hideReactionWho();
@@ -1111,15 +1150,6 @@ async function logout(message) {
   // Invalidate the E2EE session before the asynchronous vault write. Queued
   // account-key backfills must stop as soon as logout begins, not after disk IO.
   resetE2EE();
-  let sessionClearError = null;
-  try {
-    await store.setSecret('session', null);
-  } catch (err) {
-    // Still erase the in-memory profile and show sign-in if the OS vault is
-    // unavailable. The next boot will reject and clear any persisted stale
-    // bearer; leaving the account UI open would be less safe.
-    sessionClearError = err;
-  }
   Object.assign(state, {
     me: null,
     selectedId: null,
@@ -1140,14 +1170,16 @@ async function logout(message) {
     requests: { incoming: [], outgoing: [] },
     blocked: [],
   });
-  for (const id of ['room-create', 'room-manage', 'room-invite', 'room-kick', 'screen-picker', ...HUB_MODALS]) $(id).classList.add('hidden');
-  closeSettings();
-  setAuthMode(false);
+  const cleared = store.setSecret('session', null).then(() => true, () => false);
   showScreen('auth');
-  if (message) $('auth-error').textContent = message;
-  if (sessionClearError) {
-    $('auth-error').textContent = `${$('auth-error').textContent}${$('auth-error').textContent ? ' ' : ''}Сохранённую сессию не удалось удалить из защищённого хранилища; перезапустите приложение и войдите снова.`;
+  clearSessionViews();
+  setAuthMode(false);
+  if (!(await cleared)) {
+    if (!Api.token) $('auth-error').textContent = 'Не удалось удалить сохранённый сеанс. Перезапустите приложение и войдите снова.';
+    return;
   }
+  if (Api.token) return;
+  if (message) $('auth-error').textContent = message;
 }
 
 // ---------- Друзья ----------
@@ -2562,23 +2594,11 @@ let pickedColor = null;
 let pickedBanner = null;
 let pickedName = null;
 
-async function fillDeviceSelect(select, kind, selected) {
-  let devices = await navigator.mediaDevices.enumerateDevices();
-  // Без разрешения названия устройств пустые. Для камеры тоже просим доступ:
-  // иначе в списке нет нормальных имён, а «Проверить камеру» молча падает.
-  if (devices.some((d) => d.kind === kind && !d.label)) {
-    try {
-      const s = await navigator.mediaDevices.getUserMedia(
-        kind === 'videoinput' ? { video: true } : { audio: true }
-      );
-      s.getTracks().forEach((t) => t.stop());
-      devices = await navigator.mediaDevices.enumerateDevices();
-    } catch {}
-  }
+function fillDeviceSelect(select, devices, kind, selected) {
   select.replaceChildren(new Option('По умолчанию', ''));
   let n = 0;
   for (const d of devices) {
-    if (d.kind !== kind || d.deviceId === 'default' || d.deviceId === 'communications') continue;
+    if (d.kind !== kind || !d.deviceId || d.deviceId === 'default' || d.deviceId === 'communications') continue;
     n++;
     select.append(new Option(d.label || (kind === 'videoinput' ? `Камера ${n}` : 'Устройство'), d.deviceId));
   }
@@ -2790,9 +2810,11 @@ const openPhoneLink = async () => {
 };
 
 async function pollPhoneLink() {
-  if (!phoneLink) return;
+  const pending = phoneLink;
+  if (!pending) return;
   try {
-    const result = await Api.post('/me/phone/status', { id: phoneLink.id, secret: phoneLink.secret });
+    const result = await Api.post('/me/phone/status', { id: pending.id, secret: pending.secret });
+    if (pending !== phoneLink) return;
     if (result.status === 'ready') {
       const needsPassword = phoneLink.needsPassword;
       const password = phoneLink.password;
@@ -2811,7 +2833,7 @@ async function pollPhoneLink() {
     }
     phoneLinkTimer = setTimeout(pollPhoneLink, 2000);
   } catch (err) {
-    $('link-phone-status').textContent = err.message;
+    if (pending === phoneLink) $('link-phone-status').textContent = err.message;
   }
 }
 
@@ -2858,7 +2880,8 @@ $('link-phone-start').onclick = async () => {
   const password = $('link-phone-password').value;
   const needsPassword = !state.me?.hasPassword;
   if (!phone) return ($('link-phone-hint').textContent = 'Введите номер');
-  if (needsPassword && !password) return ($('link-phone-hint').textContent = 'Придумайте пароль для аккаунта');
+  const passwordError = needsPassword && newPasswordError(password);
+  if (passwordError) return ($('link-phone-hint').textContent = passwordError);
   $('link-phone-start').disabled = true;
   $('link-phone-hint').textContent = '';
   try {
@@ -3015,7 +3038,7 @@ async function emailChangeCredentials() {
   if (state.me?.hasPassword) {
     credentials.currentPassword = await askText('Подтвердите текущий пароль', '', {
       hint: 'Пароль нужен для защиты почты и восстановления доступа.',
-      type: 'password', autocomplete: 'current-password', maxlength: 128
+      type: 'password', autocomplete: 'current-password', maxlength: 256
     });
     if (credentials.currentPassword === null || !credentials.currentPassword) return null;
   }
@@ -3036,7 +3059,8 @@ $('link-confirm').onclick = async () => {
   const newPassword = $('link-new-password').value;
   const needsPassword = !state.me.hasPassword;
   if (!email || !code) return ($('settings-error').textContent = 'Введите почту и код из письма');
-  if (!state.me.hasPassword && !newPassword) return ($('settings-error').textContent = 'Придумайте пароль для аккаунта');
+  const passwordError = needsPassword && newPasswordError(newPassword);
+  if (passwordError) return ($('settings-error').textContent = passwordError);
   const credentials = await emailChangeCredentials();
   if (!credentials) return;
   $('link-confirm').disabled = true;
@@ -3183,6 +3207,7 @@ const SETTINGS_TABS = {
 };
 
 function showSettingsTab(tab, { loadAdmin = true } = {}) {
+  if (!state.me) return;
   const current = SETTINGS_TABS[tab] ? tab : 'profile';
   $('set-title').textContent = SETTINGS_TABS[current];
   for (const b of document.querySelectorAll('#set-nav [data-tab]')) b.classList.toggle('active', b.dataset.tab === current);
@@ -3194,6 +3219,7 @@ function showSettingsTab(tab, { loadAdmin = true } = {}) {
   document.getElementById('settings')?.classList.toggle('look-preview', current === 'look');
   document.getElementById('settings')?.classList.toggle('admin-mode', current === 'admin');
   $('settings').querySelector('.set-body').scrollTop = 0;
+  if (settingsOpen()) syncSettingsMedia();
   if (current === 'privacy') {
     showPrivacyPage(window.privacyPage || 'data');
     renderPrivacySettings();
@@ -3209,6 +3235,9 @@ for (const b of document.querySelectorAll('#set-nav [data-tab]')) b.onclick = ()
 
 /** tab — раздел, который открыть (по кнопке настроек приходит событие щелчка — тогда «Профиль») */
 async function openSettings(tab, options) {
+  if (!state.me) return;
+  if (settingsOpen()) closeSettings();
+  soundSelection = { ...state.settings };
   showSettingsTab(typeof tab === 'string' ? tab : 'profile', options);
   // Компоненты стекла перерисовываем после того, как вкладка показана
   setTimeout(() => {
@@ -3239,26 +3268,53 @@ async function openSettings(tab, options) {
   $('set-speaker').closest('.field').classList.toggle('hidden', !HTMLMediaElement.prototype.setSinkId);
   $('settings').classList.remove('hidden');
   window.sozvonGlassTabs?.refresh('set-nav');
-  try {
-    await fillDeviceSelect($('set-mic'), 'audioinput', state.settings.micId);
-    await fillDeviceSelect($('set-speaker'), 'audiooutput', state.settings.speakerId);
-    await fillDeviceSelect($('set-cam'), 'videoinput', state.settings.camId);
-  } catch (err) {
-    console.warn(err);
-  }
-  startMicMeter();
+  await syncSettingsMedia();
 }
 
 function closeSettings() {
   $('settings').classList.add('hidden');
+  hideVisiblePasswords($('settings'));
+  $('set-cur-pass').value = '';
+  $('set-new-pass').value = '';
   hideBannerPeek();
-  stopMicMeter();
-  stopCamPreview();
+  stopSettingsMedia();
 }
 
 // ---------- Проверка микрофона, динамиков и камеры ----------
 
 const settingsOpen = () => !$('settings').classList.contains('hidden');
+const soundOpen = () => settingsOpen() && !!document.querySelector('#settings .set-pane[data-pane="sound"]:not(.hidden)');
+let soundSelection = {};
+let mediaTabRequest = 0;
+let devicesRequest = 0;
+
+async function refreshSoundDevices() {
+  const request = ++devicesRequest;
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    if (request !== devicesRequest || !soundOpen()) return;
+    fillDeviceSelect($('set-mic'), devices, 'audioinput', soundSelection.micId);
+    fillDeviceSelect($('set-speaker'), devices, 'audiooutput', soundSelection.speakerId);
+    fillDeviceSelect($('set-cam'), devices, 'videoinput', soundSelection.camId);
+  } catch (err) {
+    if (request === devicesRequest) console.warn(err);
+  }
+}
+
+function stopSettingsMedia() {
+  mediaTabRequest++;
+  devicesRequest++;
+  stopMicMeter();
+  closeCameraPicker();
+}
+
+async function syncSettingsMedia() {
+  if (!soundOpen()) return stopSettingsMedia();
+  const request = ++mediaTabRequest;
+  await refreshSoundDevices();
+  if (request === mediaTabRequest && !micTest && soundOpen()) await startMicMeter();
+}
+
 const formAudioSettings = () => ({ micId: $('set-mic').value, noiseLevel: Number($('set-ns-level').value) });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -3267,26 +3323,34 @@ let micTestRequest = 0;
 
 // Полоска двигается, когда говоришь: сразу видно, что микрофон выбран правильный
 async function startMicMeter() {
-  const request = ++micTestRequest;
+  if (!soundOpen()) return;
   const listening = Boolean(micMonitor);
   stopMicMeter();
+  const request = micTestRequest;
+  let stream;
   $('mic-test-hint').textContent = '';
   try {
-    const stream = await navigator.mediaDevices.getUserMedia(micConstraints(formAudioSettings()));
-    if (request !== micTestRequest || !settingsOpen()) return stream.getTracks().forEach((t) => t.stop());
+    stream = await navigator.mediaDevices.getUserMedia(micConstraints(formAudioSettings()));
+    if (request !== micTestRequest || !soundOpen()) return stream.getTracks().forEach((t) => t.stop());
     const fill = $('mic-meter');
     const meter = new LevelMeter(stream, null, (level) => {
       fill.style.width = `${Math.round(level * 100)}%`;
       fill.classList.toggle('loud', level > 0.9);
     });
     micTest = { stream, meter };
+    void refreshSoundDevices();
     if (listening) startMicMonitor();
   } catch (err) {
+    if (stream && micTest?.stream !== stream) stream.getTracks().forEach((t) => t.stop());
     if (request === micTestRequest) $('mic-test-hint').textContent = mediaErrorText(err);
   }
 }
 
 function stopMicMeter() {
+  micTestRequest++;
+  micTest?.cancelPlayback?.();
+  $('mic-test-btn').textContent = 'Проверить микрофон';
+  $('mic-test-btn').disabled = false;
   stopMicMonitor();
   micTest?.meter.stop();
   micTest?.stream.getTracks().forEach((t) => t.stop());
@@ -3328,8 +3392,11 @@ async function toggleMicMonitor() {
 async function recordMicTest() {
   if (!micTest) await startMicMeter();
   if (!micTest) return;
+  const test = micTest;
   const btn = $('mic-test-btn');
+  if (btn.disabled) return;
   btn.disabled = true;
+  let url;
   stopMicMonitor(); // иначе запись наложится на живой звук
   try {
     const recorder = new MediaRecorder(micTest.stream);
@@ -3340,35 +3407,49 @@ async function recordMicTest() {
     for (let i = 5; i > 0; i--) {
       btn.textContent = `Говорите… ${i}`;
       await sleep(1000);
+      if (micTest !== test) return;
     }
     recorder.stop();
     await stopped;
+    if (micTest !== test) return;
     btn.textContent = 'Слушаем запись…';
-    const url = URL.createObjectURL(new Blob(chunks, { type: recorder.mimeType }));
+    url = URL.createObjectURL(new Blob(chunks, { type: recorder.mimeType }));
     const audio = new Audio(url);
     if ($('set-speaker').value && audio.setSinkId) await audio.setSinkId($('set-speaker').value).catch(() => {});
-    const ended = new Promise((r) => (audio.onended = audio.onerror = r));
+    if (micTest !== test) return;
+    const ended = new Promise((resolve) => {
+      audio.onended = audio.onerror = resolve;
+      test.cancelPlayback = () => { audio.pause(); resolve(); };
+    });
     await audio.play();
     await ended;
-    URL.revokeObjectURL(url);
   } catch (err) {
-    $('mic-test-hint').textContent = 'Не получилось записать: ' + err.message;
+    if (micTest === test) $('mic-test-hint').textContent = 'Не получилось записать: ' + err.message;
   } finally {
-    btn.textContent = 'Проверить микрофон';
-    btn.disabled = false;
+    if (url) URL.revokeObjectURL(url);
+    test.cancelPlayback = null;
+    if (micTest === test) {
+      btn.textContent = 'Проверить микрофон';
+      btn.disabled = false;
+    }
   }
 }
 
+let camPreviewRequest = 0;
 let camPreview = null;
 
 async function startCameraPreview(deviceId = '') {
-  if (camPreview) {
-    camPreview.getTracks().forEach((t) => t.stop());
-    camPreview = null;
-  }
+  if (!soundOpen() || !$('camera-picker').open) return;
+  stopCamPreview();
+  const request = camPreviewRequest;
   $('camera-error').textContent = '';
   try {
-    camPreview = await navigator.mediaDevices.getUserMedia(cameraConstraints({ camId: deviceId }));
+    const stream = await navigator.mediaDevices.getUserMedia(cameraConstraints({ camId: deviceId }));
+    if (request !== camPreviewRequest || !soundOpen() || !$('camera-picker').open) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    camPreview = stream;
     for (const id of ['cam-preview', 'camera-preview']) {
       const el = $(id);
       if (!el) continue;
@@ -3376,14 +3457,18 @@ async function startCameraPreview(deviceId = '') {
       el.classList.remove('hidden');
     }
     $('cam-test-btn').textContent = 'Закрыть камеру';
+    await refreshSoundDevices();
+    if (request === camPreviewRequest) renderCameraList();
   } catch (err) {
-    camPreview = null;
+    if (request !== camPreviewRequest) return;
+    stopCamPreview();
     $('camera-error').textContent = mediaErrorText(err, 'камера');
     $('camera-hint').textContent = 'Камера недоступна. Проверьте, что она не занята другим приложением и разрешение выдано.';
   }
 }
 
 function stopCamPreview() {
+  camPreviewRequest++;
   camPreview?.getTracks().forEach((t) => t.stop());
   camPreview = null;
   for (const id of ['cam-preview', 'camera-preview']) {
@@ -3393,7 +3478,7 @@ function stopCamPreview() {
   $('cam-test-btn').textContent = 'Проверить камеру';
 }
 
-async function renderCameraList() {
+function renderCameraList() {
   const select = $('set-cam');
   const list = $('camera-list');
   if (!select || !list) return;
@@ -3409,9 +3494,9 @@ async function renderCameraList() {
     label.textContent = option.textContent;
     button.append(dot, label);
     button.onclick = async () => {
-      select.value = option.value;
+      soundSelection.camId = select.value = option.value;
       updateCamLabel();
-      await renderCameraList();
+      renderCameraList();
       await startCameraPreview(option.value);
     };
     list.append(button);
@@ -3422,13 +3507,13 @@ async function renderCameraList() {
 }
 
 async function openCameraPicker() {
+  if (!soundOpen()) return;
   const dialog = $('camera-picker');
   dialog.classList.remove('hidden');
   if (typeof dialog.showModal === 'function' && !dialog.open) {
     try { dialog.showModal(); } catch { /* уже открыт */ }
   }
-  await fillDeviceSelect($('set-cam'), 'videoinput', $('set-cam').value).catch(() => {});
-  await renderCameraList();
+  renderCameraList();
   await startCameraPreview($('set-cam').value);
 }
 
@@ -3439,11 +3524,10 @@ function closeCameraPicker() {
   stopCamPreview();
 }
 
-async function toggleCamPreview() {
-  await openCameraPicker();
-}
-
-$('set-mic').onchange = startMicMeter;
+$('set-mic').onchange = () => {
+  soundSelection.micId = $('set-mic').value;
+  startMicMeter();
+};
 // Шумоподавление переключается сразу — и в разговоре тоже
 $('set-ns-level').oninput = () => {
   if ($('set-ns-value')) $('set-ns-value').textContent = NOISE_LEVELS.find((l) => l.value === Number($('set-ns-level').value))?.name || '';
@@ -3452,7 +3536,10 @@ $('set-ns-level').onchange = () => {
   setNoiseLevel(Number($('set-ns-level').value));
   startMicMeter();
 };
-$('set-speaker').onchange = () => micMonitor && startMicMonitor();
+$('set-speaker').onchange = () => {
+  soundSelection.speakerId = $('set-speaker').value;
+  if (micMonitor) startMicMonitor();
+};
 $('mic-monitor-btn').onclick = toggleMicMonitor;
 $('mic-test-btn').onclick = recordMicTest;
 $('speaker-test-btn').onclick = () => tone.blip('test', $('set-speaker').value, 0.15);
@@ -3460,10 +3547,12 @@ $('cam-test-btn').onclick = openCameraPicker;
 $('cam-picker-btn').onclick = openCameraPicker;
 $('camera-close').onclick = closeCameraPicker;
 $('camera-picker').addEventListener('close', () => {
+  if ($('camera-picker').open) return;
   $('camera-picker').classList.add('hidden');
   stopCamPreview();
 });
 $('set-cam').onchange = () => {
+  soundSelection.camId = $('set-cam').value;
   updateCamLabel();
   if (!$('camera-picker').classList.contains('hidden')) startCameraPreview($('set-cam').value);
 };
@@ -3531,6 +3620,8 @@ $('settings-form').onsubmit = async (e) => {
   if ($('set-new-pass').value) {
     body.currentPassword = $('set-cur-pass').value;
     body.newPassword = $('set-new-pass').value;
+    const passwordError = newPasswordError(body.newPassword);
+    if (passwordError) return ($('settings-error').textContent = passwordError);
   }
 
   try {
@@ -3579,9 +3670,9 @@ $('settings-form').onsubmit = async (e) => {
 
   const prev = state.settings;
   state.settings = {
-    micId: $('set-mic').value,
-    speakerId: $('set-speaker').value,
-    camId: $('set-cam').value,
+    micId: soundSelection.micId,
+    speakerId: soundSelection.speakerId,
+    camId: soundSelection.camId,
     noiseLevel: Number($('set-ns-level').value),
     ptt: document.querySelector('input[name="mic-mode"]:checked')?.value === 'ptt' && Boolean(pickedPtt),
     pttBinding: pickedPtt,
@@ -4192,6 +4283,14 @@ $('banner-remove-btn').onclick = async () => {
   }
 };
 
+const passwordControls = new WeakMap();
+
+function hideVisiblePasswords(root) {
+  for (const input of root.querySelectorAll('input.password-visible[data-password-eye]')) {
+    passwordControls.get(input)?.(false);
+  }
+}
+
 // Кнопка «показать пароль» для всех полей с паролем.
 function enhancePasswordFields() {
   const eye = '<svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
@@ -4208,17 +4307,16 @@ function enhancePasswordFields() {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'password-eye';
-    button.setAttribute('aria-label', 'Показать пароль');
-    button.title = 'Показать пароль';
-    button.innerHTML = eyeOff;
-    button.onclick = () => {
-      const show = input.type === 'password';
+    const showPassword = (show) => {
       input.type = show ? 'text' : 'password';
       input.classList.toggle('password-visible', show);
       button.innerHTML = show ? eye : eyeOff;
       button.setAttribute('aria-label', show ? 'Скрыть пароль' : 'Показать пароль');
       button.title = show ? 'Скрыть пароль' : 'Показать пароль';
     };
+    passwordControls.set(input, showPassword);
+    showPassword(false);
+    button.onclick = () => showPassword(input.type === 'password');
     wrap.append(button);
   });
 }

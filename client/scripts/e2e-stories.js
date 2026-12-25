@@ -1,10 +1,14 @@
 // Обзор всего приложения глазами людей: каждая история идёт через интерфейс и не останавливает остальные.
-// В конце — список всего, что не работает. Запуск (сервер должен работать): npx electron scripts/e2e-stories.js
+// Запуск на временном сервере: node scripts/e2e-room-backfill-runner.js e2e-stories
 // E2E_ONLY=слово — только истории с этим словом в названии
 const { ACCEPT_DIALOGS, SERVER, api, befriend, register, js, waitFor, sleep, openClient, closeClient, tilePlaying, runTest } = require('./e2e-lib');
 
 const crypto = require('node:crypto');
-const { clipboard } = require('electron');
+const { openSecondDevice } = require('./second-device');
+const { ipcMain } = require('electron');
+let copiedText = '';
+ipcMain.removeHandler('clipboard:write');
+ipcMain.handle('clipboard:write', (_event, value) => { copiedText = value; });
 
 const PASSWORD = 'test-pass-1';
 const submit = "document.getElementById('auth-form').requestSubmit(); true";
@@ -100,7 +104,7 @@ runTest(async () => {
     await sent('опасно');
     await sleep(200);
     expect(!(await js(winB, 'Boolean(window.hacked)')), 'HTML из сообщения выполнился');
-    expect(await js(winB, `!${row('messages', 'опасно')}.querySelector('img:not(.avatar img)') || true`), 'картинка из разметки');
+    expect(await js(winB, `!${row('messages', 'опасно')}.querySelector('.msg-body img, .msg-body script')`), 'картинка из разметки');
   });
 
   await story('несколько строк через Shift+Enter', async () => {
@@ -126,7 +130,7 @@ runTest(async () => {
     await waitFor(winA, `Boolean([...document.querySelectorAll('.emoji-grid button')].find((x) => x.textContent === '😀'))`, 'окно смайликов', 3000);
     await js(winA, `[...document.querySelectorAll('.emoji-grid button')].find((x) => x.textContent === '😀').click(); true`);
     expect((await js(winA, `document.getElementById('message-input').value`)).includes('😀'), 'смайлик не вставился');
-    expect((await js(winA, `draftTexts()['dm:${b.user.id}'] || ''`)).includes('😀'), 'смайлик не попал в черновик');
+    expect((await js(winA, `draftSession.texts['dm:${b.user.id}'] || ''`)).includes('😀'), 'смайлик не попал в черновик');
     await js(winA, `(() => { const i = document.getElementById('message-input'); i.value = ''; i.dispatchEvent(new Event('input')); document.body.click(); return true; })()`);
   });
 
@@ -189,7 +193,7 @@ runTest(async () => {
     await waitFor(winB, `[...document.querySelectorAll('#messages .msg-forward')].length === 2`, 'повторная пересылка у Бори');
     expect(await js(winB, `[...document.querySelectorAll('#messages .msg-forward')].every((x) => x.textContent.includes('Аня'))`), 'автор сменился при повторной пересылке');
     // Правка пересланного не убирает метку
-    await js(winB, `saveEdit(state.history.get(${c.user.id}).at(-1).fromId === state.me.id ? state.history.get(${c.user.id}).findLast((m) => m.fromId === state.me.id) : state.history.get(${c.user.id}).findLast((m) => m.fromId === state.me.id), { kind: 'dm', peerId: ${c.user.id} }, 'перешли это, правка').then(() => true)`);
+    await js(winB, `saveEdit(state.history.get(${c.user.id}).findLast((m) => m.fromId === state.me.id), { kind: 'dm', peerId: ${c.user.id} }, 'перешли это, правка').then(() => true)`);
     await waitFor(winB, `(${row('messages', 'перешли это, правка')})?.querySelector('.msg-forward')?.textContent.includes('Аня')`, 'метка после правки');
     await js(winB, `selectContact(${a.user.id}).then(() => true)`);
   });
@@ -242,7 +246,7 @@ runTest(async () => {
     expect(!labels.includes('Удалить сообщение'), 'можно удалить чужое в личном чате');
     await js(winA, menuItem('Скопировать текст'));
     await sleep(200);
-    const copied = await clipboard.readText();
+    const copied = copiedText;
     expect(copied.includes('на оригинал'), `в буфере: ${copied}`);
   });
 
@@ -336,12 +340,16 @@ runTest(async () => {
   await story('уведомления: колокольчик ведёт в чат, «очистить» работает', async () => {
     await js(winA, `selectContact(null); saveNotifs([]); renderNotifBadge(); true`);
     await js(winB, `selectContact(${a.user.id}).then(() => true)`);
-    await js(winB, say('message-input', 'в колокольчик'));
+    await js(winB, say('message-input', 'отдельное личное'));
+    await waitFor(winA, "loadNotifs().some(n => n.kind === 'message') || state.unread.size > 0", 'бейдж личного сообщения', 5000);
+    expect(await js(winA, hidden('notif-badge')), 'личное сообщение задвоилось в колокольчике');
+    await js(winB, `Promise.resolve(selectRoom(${room.id})).then(() => true)`);
+    await js(winB, say('room-message-input', '@' + a.user.username + ' в колокольчик'));
     await waitFor(winA, `document.getElementById('notif-badge').textContent === '1'`, 'счётчик');
     await js(winA, click('#notif-btn'));
     await waitFor(winA, `Boolean(document.querySelector('.notif-item'))`, 'панель');
     await js(winA, click('.notif-item'));
-    await waitFor(winA, `state.selectedId === ${b.user.id} && ${hidden('notif-panel')}`, 'переход в чат');
+    await waitFor(winA, `state.selectedRoomId === ${room.id} && ${hidden('notif-panel')}`, 'переход в чат');
     await js(winA, click('#notif-btn'));
     await js(winA, click('#notif-clear'));
     await waitFor(winA, `!document.querySelector('.notif-item')`, 'очистка');
@@ -620,7 +628,7 @@ runTest(async () => {
     await waitFor(winC, '!state.call', 'звонок завершён');
   });
 
-  await story('звонок: камера, демонстрация экрана, третий участник', async () => {
+  await story('звонок: камера, третий участник', async () => {
     await js(winA, `selectContact(${b.user.id}).then(() => startCall())`);
     await waitFor(winB, `!${hidden('incoming')}`, 'входящий');
     await js(winB, click('#accept-btn'));
@@ -661,13 +669,13 @@ runTest(async () => {
 
   await story('настройки: неверный текущий пароль — ошибка, верный меняет', async () => {
     await js(winC, `selectContact(null); openSettings(); showSettingsTab('account'); true`);
-    await js(winC, `(() => { document.getElementById('set-cur-pass').value = 'неверный-пароль'; document.getElementById('set-new-pass').value = 'новый-пароль-1'; document.getElementById('settings-form').requestSubmit(); return true; })()`);
+    await js(winC, `(() => { document.getElementById('set-cur-pass').value = 'неверный-пароль'; document.getElementById('set-new-pass').value = '  новый-пароль-1  '; document.getElementById('settings-form').requestSubmit(); return true; })()`);
     await waitFor(winC, `${text('settings-error')}.includes('неверно')`, 'ошибка про пароль');
     await js(winC, `(() => { document.getElementById('set-cur-pass').value = 'test-pass-1'; document.getElementById('settings-form').requestSubmit(); return true; })()`);
     await sleep(800);
     await waitFor(winC, hidden('settings'), 'настройки закрылись');
-    const relogin = await api('POST', '/login', { username: c.user.username, password: 'новый-пароль-1' }).then(() => 'ок', (e) => e.message);
-    expect(relogin === 'ок', `новый пароль не подошёл: ${relogin}`);
+    const relogin = await openSecondDevice(c.user.username, '  новый-пароль-1  ');
+    await relogin.close();
   });
 
   await story('настройки уведомлений и звука переживают перезапуск', async () => {
@@ -709,14 +717,18 @@ runTest(async () => {
 
   await story('ключ на новом устройстве восстанавливается по паролю', async () => {
     if (!(await js(winB, `backupKeyWithPassword('${PASSWORD}')`))) throw new Error('не удалось сохранить резервную копию ключа');
-    const second = await openClient('stb2', null, undefined, { waitReady: false, serverUrl: SERVER });
-    await waitFor(second, `!${hidden('auth')}`, 'вход на новом устройстве', 5000);
-    await js(second, `document.getElementById('auth-username').value = ${JSON.stringify(b.user.username)}; document.getElementById('auth-password').value = '${PASSWORD}'; document.getElementById('auth-form').requestSubmit(); true`);
-    await waitFor(second, `e2eeReady() && !${hidden('main')}`, 'ключ восстановлен по паролю', 15000);
-    if (!(await js(second, `${hidden('e2ee-setup')}`))) throw new Error('показано окно ручного переноса ключа');
-    await js(second, `selectContact(${a.user.id}).then(() => true)`);
-    await waitFor(second, `document.getElementById('messages').textContent.includes('перешли это')`, 'старая переписка читается', 5000);
-    await closeClient(second);
+    const second = await openSecondDevice(b.user.username, PASSWORD);
+    try {
+      expect(await second.command(hidden('e2ee-setup')), 'показано окно ручного переноса ключа');
+      await second.command(`selectContact(${a.user.id}).then(() => true)`);
+      for (let i = 0; i < 30; i++) {
+        if (await second.command("document.getElementById('messages').textContent.includes('перешли это')")) return;
+        await sleep(200);
+      }
+      throw new Error('старая переписка не открылась');
+    } finally {
+      await second.close();
+    }
   });
 
   // ---------- Всё остальное ----------
@@ -756,8 +768,8 @@ runTest(async () => {
   });
 
   await story('меню комнаты и контакта: отметить прочитанным, написать', async () => {
-    await js(winB, 'selectContact(null); true');
-    await js(winC, 'openHub(' + r.id + '); selectRoom(' + r.text + '); true');
+    await js(winB, 'selectContact(null).then(() => true)');
+    await js(winC, 'openHub(' + r.id + '); Promise.resolve(selectRoom(' + r.text + ')).then(() => true)');
     await js(winC, say('room-message-input', 'для меню'));
     await waitFor(winB, 'state.roomUnread.get(' + r.text + ') === 1', 'непрочитанное');
     await js(winB, 'state.view = ' + r.id + '; renderRooms(); renderHubChrome(); true');
@@ -768,7 +780,7 @@ runTest(async () => {
     await js(winB, openMenu(`document.querySelector('#room-list [data-room="${r.text}"]')`));
     await js(winB, menuItem('Скопировать название'));
     await sleep(200);
-    const copied = await clipboard.readText();
+    const copied = copiedText;
     expect(copied === (await js(winB, `roomById(${r.text}).name`)), `в буфере: ${copied}`);
   });
 
@@ -792,23 +804,6 @@ runTest(async () => {
     await waitFor(winB, `!document.querySelector('[data-invite="${other.id}"]') && !hubById(${other.id})`, 'приглашение убрано');
   });
 
-  await story('демонстрация экрана: окно выбора, режим, зритель видит, стоп', async () => {
-    for (const w of [winA, winB]) await js(w, 'openHub(' + r.id + '); openRoom(' + r.voice + '); true');
-    for (const w of [winA, winB]) await waitFor(w, inVoice + ' && state.room.session.peers.size === 1', 'оба в голосе', 20000);
-    await js(winA, `store.set('screenTab', 'screen'); toggleScreen(); true`);
-    await waitFor(winA, `document.querySelectorAll('#screen-sources .source.selected').length === 1 && !document.getElementById('screen-start').disabled`, 'окно выбора экрана', 8000);
-    await js(winA, `document.querySelector('input[name="screen-mode"][value="720p90"]').click(); document.getElementById('screen-start').click(); true`);
-    await waitFor(winA, 'Boolean(activeSession().local.tracks.screen)', 'показ начался', 8000);
-    await waitFor(winB, `Boolean(document.querySelector('.tile[data-key="u${a.user.id}:screen"] .tile-watch'))`, 'приглашение смотреть', 10000);
-    await js(winB, `document.querySelector('.tile[data-key="u${a.user.id}:screen"] .tile-watch').click(); true`);
-    await waitFor(winB, tilePlaying(winB, `u${a.user.id}:screen`), 'зритель видит экран', 15000);
-    await js(winA, `toggleScreen(); true`);
-    await waitFor(winA, `!document.getElementById('screen-picker').classList.contains('hidden')`, 'окно управления показом', 3000);
-    await js(winA, click('#screen-stop'));
-    await waitFor(winB, `!document.querySelector('.tile[data-key="u${a.user.id}:screen"]')`, 'показ закончен', 8000);
-    for (const w of [winA, winB]) await js(w, 'leaveRoomVoice(); true');
-  });
-
   await story('звонок: «Добавить в звонок» из меню контакта', async () => {
     await js(winA, 'selectContact(' + b.user.id + ').then(() => startCall())');
     await waitFor(winB, `!${hidden('incoming')}`, 'входящий');
@@ -828,14 +823,11 @@ runTest(async () => {
     const fs = require('fs');
     const mail = 'res' + Date.now() % 100000 + '@example.com';
     const lastCode = () => fs.readFileSync(process.env.MAIL_TEST_FILE, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.to === mail).at(-1)?.code;
-    await api('POST', '/register/code', { email: mail });
+    await api('POST', '/register/code', { email: mail, inviteCode: process.env.E2E_INVITE });
     for (let i = 0; i < 30 && !lastCode(); i++) await sleep(100);
-    await api('POST', '/register', { email: mail, password: 'старый-пароль', code: lastCode(), displayName: 'Сброс' });
-    const w = await openClient('stres', await register('stres', 'служебный'));
-    await js(w, 'logout(); true');
-    await js(w, fill('server-url', require('./e2e-lib').SERVER));
-    await js(w, `document.getElementById('server-url').onchange(); true`);
-    await sleep(400);
+    await api('POST', '/register', { email: mail, inviteCode: process.env.E2E_INVITE, password: 'старый-пароль', code: lastCode(), displayName: 'Сброс' });
+    const w = await openClient('stres', null, undefined, { waitReady: false, serverUrl: SERVER });
+    await waitFor(w, "!document.getElementById('auth-form').closest('.hidden')", 'форма входа');
     await js(w, click('#auth-forgot'));
     await js(w, fill('auth-email', mail));
     await js(w, fill('auth-password', 'новый-пароль-2'));
@@ -863,6 +855,8 @@ runTest(async () => {
     for (let i = 0; i < 40 && !code(); i++) await sleep(100);
     await js(winC, fill('link-code', code()));
     await js(winC, click('#link-confirm'));
+    await waitFor(winC, "Boolean(document.querySelector('.ask-text-input'))", 'подтверждение пароля');
+    await js(winC, "document.querySelector('.ask-text-input').value = '  новый-пароль-1  '; document.querySelector('.ask-text-card [data-ok]').click(); true");
     await waitFor(winC, `state.me.email === ${JSON.stringify(mail)}`, 'почта привязана');
     await js(winC, 'closeSettings(); true');
   });
@@ -886,11 +880,12 @@ runTest(async () => {
     await js(win, fill('tf-code', totp(secret)));
     await js(win, click('#tf-confirm'));
     await waitFor(win, `!${hidden('tf-codes-step')}`, 'резервные коды показаны');
+    expect(await js(win, "!$('tf-password').value && !$('tf-secret').textContent && !$('tf-qr').childElementCount"), 'после подтверждения остался секрет');
     const codes = (await js(win, text('tf-recovery'))).split('\n');
     expect(codes.length === 10, `резервных кодов: ${codes.length}`);
     await js(win, click('#tf-copy'));
     await sleep(200);
-    expect((await clipboard.readText()).includes(codes[0]), 'коды не скопировались');
+    expect(copiedText.includes(codes[0]), 'коды не скопировались');
     await js(win, click('#tf-done'));
     await waitFor(win, `!${hidden('tf-stop')}`, 'кнопка отключения');
     await js(win, 'closeSettings(); logout(); true');
@@ -967,31 +962,11 @@ runTest(async () => {
     await js(winB, `setTheme('${start}'); true`);
   });
 
-  await story('цвет баннера: подсказка-карточка не остаётся на экране', async () => {
-    winB.show(); // В скрытом окне браузер не доставляет движение мыши
-    const mouse = (type, x, y) => winB.webContents.sendInputEvent(type === 'mouseMove' ? { type, x, y } : { type, x, y, button: 'left', clickCount: 1 });
-    const hover = async () => {
-      await js(winB, "openSettings('profile'); showSettingsTab('profile'); true");
-      await sleep(200);
-      const at = await js(winB, `(() => { const r = document.querySelectorAll('#banner-picker .color')[3].getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
-      mouse('mouseMove', at.x, at.y);
-      await waitFor(winB, `!${hidden('banner-peek')}`, 'подсказка открылась', 2000);
-      return at;
-    };
-    // Выбрали цвет и увели мышь
-    const at = await hover();
-    mouse('mouseDown', at.x, at.y);
-    mouse('mouseUp', at.x, at.y);
-    mouse('mouseMove', 20, 400);
-    await sleep(200);
-    expect(await js(winB, hidden('banner-peek')), 'после выбора цвета подсказка осталась');
-    // Закрыли настройки, не уводя мышь
-    await hover();
-    await js(winB, `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true`);
-    await sleep(100);
-    expect(await js(winB, hidden('banner-peek')), 'подсказка пережила закрытие настроек');
-    mouse('mouseMove', 20, 400);
-  });
+  if (process.env.E2E_ALLOW_UNSAFE_DESKTOP_TESTS === '1') {
+    await require('./interactive-stories')({ story, winA, winB, r, a, inVoice, click, hidden, expect });
+  } else {
+    console.log('Пропущены интерактивные сценарии показа экрана и наведения мыши.');
+  }
 
   await story('рация: выбор клавиши сохраняется', async () => {
     await js(winB, "openSettings(); showSettingsTab('sound'); true");
@@ -1002,10 +977,10 @@ runTest(async () => {
 
   await story('выход из аккаунта: следующий человек не видит чужого', async () => {
     await js(winA, 'logout(); true');
-    await waitFor(winA, `!${hidden('auth-form')} || !document.getElementById('auth-form').closest('.hidden')`, 'экран входа');
+    await waitFor(winA, `!document.getElementById('auth-form').closest('.hidden')`, 'экран входа');
     const left = await js(winA, `JSON.stringify({ contacts: state.contacts.size, history: state.history.size, rooms: state.rooms.size, name: document.getElementById('me-name')?.textContent, msgs: document.getElementById('messages').textContent.length, draft: document.getElementById('message-input').value })`);
     const parsed = JSON.parse(left);
-    expect(!parsed.contacts && !parsed.history && !parsed.rooms && !parsed.draft, `осталось после выхода: ${left}`);
+    expect(!parsed.contacts && !parsed.history && !parsed.rooms && !parsed.name && !parsed.msgs && !parsed.draft, `осталось после выхода: ${left}`);
   });
 
   if (fails.length) {

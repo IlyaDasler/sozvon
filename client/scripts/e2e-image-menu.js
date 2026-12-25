@@ -3,8 +3,16 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { clipboard } = require('electron');
+const { ipcMain } = require('electron');
 const { api, befriend, register, js, waitFor, sleep, openClient, runTest } = require('./e2e-lib');
+
+// Inspect the exact PNG passed by the renderer without touching the user's clipboard.
+let image;
+ipcMain.removeHandler('clipboard:image');
+ipcMain.handle('clipboard:image', (_event, data) => {
+  if (!data.startsWith('data:image/png;base64,')) throw new Error('Ожидался PNG');
+  image = Buffer.from(data.split(',')[1], 'base64');
+});
 
 const png = (composer) => `(async () => { const c = document.createElement('canvas'); c.width = 64; c.height = 48; const g = c.getContext('2d'); g.fillStyle = '#e5484d'; g.fillRect(0, 0, 64, 48); const blob = await new Promise((r) => c.toBlob(r, 'image/png')); ${composer}.addFiles([new File([blob], 'кот.png', { type: 'image/png' })]); return true; })()`;
 const menuLabels = `[...document.querySelectorAll('.popup-item')].map((b) => b.textContent)`;
@@ -37,11 +45,11 @@ runTest(async () => {
     await waitFor(winB, `Boolean(document.querySelector(${JSON.stringify(selector)})?.naturalWidth)`, `картинка: ${where}`);
     const labels = await js(winB, openMenu(selector));
     if (labels.some((l) => /ссылк/i.test(l))) throw new Error(`${where}: остался пункт со ссылкой: ${labels}`);
-    clipboard.clear();
+    image = null;
     await js(winB, clickItem('Скопировать картинку'));
-    for (let i = 0; i < 30 && !(await clipboard.has('image/png')); i++) await sleep(100);
-    const [item] = await clipboard.read();
-    const copied = Buffer.from(await (await item.getType('image/png')).arrayBuffer());
+    for (let i = 0; i < 30 && !image; i++) await sleep(100);
+    if (!image) throw new Error(where + ': картинка не передана в буфер');
+    const copied = image;
     // Размер — в заголовке PNG
     const size = `${copied.readUInt32BE(16)}×${copied.readUInt32BE(20)}`;
     if (size !== '64×48') throw new Error(`${where}: в буфере картинка ${size}`);
