@@ -13,6 +13,7 @@ const asar = require('@electron/asar');
 const { fetchSignedManifest, signedManifestUpdateInfo } = require('../update-signature');
 
 if (process.platform !== 'darwin') {
+  if (process.env.EXPECTED_MAC_ARCH) throw new Error('Проверку обновления необходимо выполнить на macOS');
   console.log('SKIP: macOS-only e2e');
   process.exit(0);
 }
@@ -20,7 +21,13 @@ if (process.platform !== 'darwin') {
 const client = path.resolve(__dirname, '..');
 const dist = path.join(client, 'dist');
 const version = require('../package.json').version;
-const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+const arch = process.arch;
+assert.ok(['arm64', 'x64'].includes(arch), `Неизвестная архитектура macOS: ${arch}`);
+if (process.env.EXPECTED_MAC_ARCH) {
+  assert.equal(arch, process.env.EXPECTED_MAC_ARCH);
+  assert.equal(process.env.RUNNER_ARCH?.toLowerCase(), arch);
+}
+console.log(`macOS updater architecture: ${arch}`);
 const zipName = mac.assetName(version, arch);
 const zipPath = path.join(dist, zipName);
 const manifestPath = path.join(dist, 'latest-mac.yml');

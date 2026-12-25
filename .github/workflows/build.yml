@@ -145,7 +145,15 @@ jobs:
   # macOS собирается только на macOS-раннере: electron-builder не умеет делать .dmg с Windows.
   # Сборка без сертификата Apple: updater macOS проверяет подписанный production feed
   mac-builder:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          - runner: macos-26-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
     needs: go-tests
     # On main, validate the client even if the unrelated Ubuntu server runner cannot start.
     # Release tags remain gated on successful server tests.
@@ -179,6 +187,8 @@ jobs:
       # Падает — релиз и артефакты не уходят.
       - name: E2E автообновления macOS
         run: node scripts/e2e-mac-update.js
+        env:
+          EXPECTED_MAC_ARCH: ${{ matrix.arch }}
       # Контрольные суммы: если загрузка оборвалась, macOS скажет «образ повреждён» —
       # по этой сумме человек проверит файл до установки
       - name: Контрольные суммы
@@ -187,7 +197,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
-          name: Sozvon-mac
+          name: Sozvon-mac-${{ matrix.arch }}
           path: |
             client/dist/*.dmg
             client/dist/*.zip

@@ -147,6 +147,26 @@ test('Apple signing secrets are not required by the unsigned macOS release build
   );
 });
 
+test('Intel and Apple Silicon both exercise the updater before feed publication', () => {
+  const build = workflow('workflows/build.yml').jobs['mac-builder'];
+  assert.deepEqual(build.strategy.matrix.include.map(row => row.arch).sort(), ['arm64', 'x64']);
+  const updater = job => job.steps.find(step => step.run === 'node scripts/e2e-mac-update.js');
+  assert.equal(updater(build).env.EXPECTED_MAC_ARCH, '${{ matrix.arch }}');
+  const jobs = workflow('workflows/release.yml').jobs;
+  const builder = jobs['mac-builder'];
+  const intel = jobs['mac-intel-update'];
+  assert.equal(updater(builder).env.EXPECTED_MAC_ARCH, 'arm64');
+  assert.equal(updater(intel).env.EXPECTED_MAC_ARCH, 'x64');
+  assert.match(intel['runs-on'], /-intel$/);
+  assert.ok(intel.needs.includes('mac-builder'));
+  const upload = builder.steps.find(s => s.uses?.startsWith('actions/upload-artifact@'));
+  const download = intel.steps.find(s => s.uses?.startsWith('actions/download-artifact@'));
+  assert.equal(download.with.name, upload.with.name);
+  assert.equal(download.with.path, 'client/dist');
+  assert.equal(download.with['digest-mismatch'], 'error');
+  assert.ok(jobs['publish-update-feeds'].needs.includes('mac-intel-update'));
+});
+
 test('optional hardened Apple signing configuration remains available', () => {
   const config = require(path.resolve(__dirname, '../electron-builder.mac-release.cjs'));
 

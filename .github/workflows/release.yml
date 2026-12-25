@@ -224,6 +224,8 @@ jobs:
       # Падает — релиз и артефакты не уходят.
       - name: E2E автообновления macOS
         run: node scripts/e2e-mac-update.js
+        env:
+          EXPECTED_MAC_ARCH: arm64
       # Контрольные суммы: если загрузка оборвалась, macOS скажет «образ повреждён» —
       # по этой сумме человек проверит файл до установки
       - name: Контрольные суммы
@@ -253,6 +255,36 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       # Signed update manifests are published to the production feed after validation.
+
+  # Test the exact Intel package that will be sent to the update feed.
+  mac-intel-update:
+    needs: [release-source, mac-builder]
+    runs-on: macos-26-intel
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.release-source.outputs.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Sozvon-mac-update-feed
+          path: client/dist
+          digest-mismatch: error
+      - run: node scripts/check-package-mac.js
+      - run: node scripts/e2e-mac-update.js
+        env:
+          EXPECTED_MAC_ARCH: x64
 
   windows-installer:
     permissions:
@@ -349,7 +381,7 @@ jobs:
       group: desktop-production-feeds
       cancel-in-progress: false
     if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag
-    needs: [release-source, mac-builder, windows-installer]
+    needs: [release-source, mac-builder, mac-intel-update, windows-installer]
     runs-on: ubuntu-latest
     permissions:
       actions: read
