@@ -8,6 +8,7 @@ import (
 	"time"
 )
 
+var ErrCredentialsChanged = errors.New("account credentials changed")
 var ErrIdentityTaken = errors.New("identity already belongs to another user")
 var ErrTotpStepAlreadyUsed = errors.New("totp step already used")
 
@@ -500,7 +501,8 @@ func (s *Store) ResetPasswordAndRevokeSessionsWithTotpStep(userID int64, hash st
 
 // ChangePasswordAndRevokeOtherSessions keeps the authenticated device alive,
 // while making the password change and revoking every other session atomic.
-func (s *Store) ChangePasswordAndRevokeOtherSessions(userID int64, currentSessionID, hash string) error {
+func (s *Store) ChangePasswordAndRevokeOtherSessions(user *User, currentSessionID, hash string, backup *KeyBackup) error {
+	userID := user.ID
 	if userID <= 0 || strings.TrimSpace(currentSessionID) == "" {
 		return fmt.Errorf("current session is required")
 	}
@@ -509,9 +511,25 @@ func (s *Store) ChangePasswordAndRevokeOtherSessions(userID int64, currentSessio
 		return err
 	}
 	defer tx.Rollback()
-	var previous string
-	if err := tx.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&previous); err != nil {
+	var previous, publicKey, totp string
+	err = tx.QueryRow(`SELECT password_hash, coalesce(public_key,''), coalesce(totp_secret,'') FROM users
+    WHERE id = ? AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = users.id)`, userID, currentSessionID).Scan(&previous, &publicKey, &totp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
 		return err
+	}
+	if previous != user.PasswordHash || publicKey != user.PublicKey || totp != user.TotpSecret {
+		return ErrCredentialsChanged
+	}
+	if backup != nil {
+		if publicKey == "" {
+			return ErrPublicKeyChanged
+		}
+		if err := putKeyBackup(tx, userID, *backup); err != nil {
+			return err
+		}
 	}
 	if previous != "" {
 		if _, err := tx.Exec(`INSERT INTO password_history (user_id, password_hash, changed_at) VALUES (?, ?, ?)`, userID, previous, time.Now().Unix()); err != nil {

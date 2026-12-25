@@ -82,8 +82,7 @@ function runDriver(driver, args, env) {
   const previousManifest = signedManifestUpdateInfo(previousManifestText);
   const previousVersion = previousManifest.version;
   if (previousVersion === version) {
-    console.log(`SKIP: production feed already points to ${version}; no newer macOS build to test`);
-    return;
+    console.log(`Повторно проверяем подмену приложения для версии ${version}`);
   }
   const previousName = mac.assetName(previousVersion, arch);
   const previousAsset = previousManifest.files.find((file) => file.url === previousName);
@@ -149,8 +148,6 @@ function runDriver(driver, args, env) {
     fs.writeFileSync(
       driver,
       `const fs = require('node:fs');\n` +
-        `const path = require('node:path');\n` +
-        `const { spawnSync } = require('node:child_process');\n` +
         `const mac = require(${JSON.stringify(path.join(client, 'mac-update.js'))});\n` +
         `(async () => {\n` +
         `  const version = process.argv[2];\n` +
@@ -158,7 +155,7 @@ function runDriver(driver, args, env) {
         `  const plist = fs.readFileSync(path.join(newApp, 'Contents', 'Info.plist'), 'utf8');\n` +
         `  const actual = /<key>CFBundleShortVersionString<\\/key>\\s*<string>([^<]+)<\\/string>/.exec(plist)?.[1] || '';\n` +
         `  if (actual !== version) throw new Error('prepared version mismatch: ' + actual);\n` +
-        `  const result = mac.apply({ newApp, app: process.argv[4], onQuit: () => { fs.writeSync(1, 'SWAP_LOG=' + mac.swapLog(path.dirname(path.dirname(newApp))) + '\\nAPPLY_ACCEPTED\\n'); process.exit(0); } });\n` +
+        `  const result = mac.apply({ newApp, app: process.argv[4], onQuit: () => { fs.writeSync(1, 'SWAP_LOG=' + result.log + '\\nAPPLY_ACCEPTED\\n'); process.exit(0); } });\n` +
         `  if (!result.ok) throw new Error(result.reason || 'apply rejected');\n` +
         `})().catch((err) => { console.error(err); process.exit(1); });\n`
     );
@@ -172,12 +169,15 @@ function runDriver(driver, args, env) {
     assert.match(applied.stdout, /APPLY_ACCEPTED/, 'дочерний процесс не подтвердил запуск подмены');
     const swapLogPath = /^SWAP_LOG=(.+)$/m.exec(applied.stdout)?.[1]?.trim();
 
+    assert.ok(swapLogPath, 'нет пути к журналу установки');
     let installed = '';
+    let launched = false;
     for (let i = 0; i < 60; i++) {
       try {
         installed = plistVersion(oldApp);
       } catch {}
-      if (installed === version) break;
+      launched = fs.existsSync(swapLogPath) && fs.readFileSync(swapLogPath, 'utf8').includes('новая версия запущена');
+      if (installed === version && launched) break;
       await new Promise((r) => setTimeout(r, 500));
     }
     if (installed !== version) {
@@ -193,6 +193,7 @@ function runDriver(driver, args, env) {
         `после swap версия ${installed || 'нет'}, ждали ${version}. Журнал: ${swapLog || 'пуст'}`
       );
     }
+    assert.ok(launched, 'новая версия не запущена');
     console.log(`✔ macOS updater e2e: ${previousVersion} → ${version}, swap и проверка версии`);
   } finally {
     server.close();

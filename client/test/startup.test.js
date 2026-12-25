@@ -360,3 +360,16 @@ test('на macOS запуск не качает Squirrel-обновление и
   assert.equal(u.downloads, 0);
   assert.deepEqual(shown.map((s) => s.state), ['checking', 'starting']);
 });
+
+test('macOS ignores stale Squirrel events until the verified bundle is ready', async () => {
+  const u = fakeUpdater({ check: (updater) => updater.emit('update-available', { version: '4.0.0' }) });
+  const result = await runStartup(u, {
+    onStatus() {},
+    platform: 'darwin',
+    downloadMacUpdate: async () => {
+      u.emit('update-downloaded', { version: '4.0.0' });
+      throw new Error('incomplete archive');
+    },
+  });
+  assert.equal(result, 'start');
+});

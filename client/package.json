@@ -1,7 +1,7 @@
 {
   "name": "sozvon",
   "productName": "Sozvon",
-  "version": "3.9.5",
+  "version": "4.0.0",
   "description": "Созвон — голосовые звонки и чат с друзьями",
   "author": "IlyaDasler",
   "license": "MIT",
@@ -119,6 +119,7 @@
     "uiohook-napi": "^1.5.5"
   },
   "overrides": {
+    "semver@7": "7.8.6",
     "minimatch": "11.0.10",
     "glob@7": {
       "minimatch": "3.1.5"

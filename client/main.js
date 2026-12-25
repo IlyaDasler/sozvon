@@ -456,12 +456,11 @@ function checkForUpdates() {
   autoUpdater.checkForUpdates().catch(() => {}); // ошибка придёт через событие 'error'
 }
 
-// На macOS автообновление ставится только подписанному приложению (Squirrel.Mac сверяет подпись).
-// Сертификата Apple нет, поэтому обновление делает наш модуль: качает zip с GitHub, подменяет
-// бандл и перезапускает приложение. Цена — macOS заново спросит разрешения после обновления
+// Для macOS используем архив из подписанной ленты и собственную замену .app.
 const macUpdate = require('./mac-update');
 const manualUpdate = () => process.platform === 'darwin';
 let macUpdateApp = null;
+let macDownload = null;
 
 // Описание релиза с GitHub приходит строкой HTML или списком по версиям
 function releaseNotes(info) {
@@ -503,6 +502,7 @@ function setupUpdater({ checkNow = true } = {}) {
       setUpdateStatus({ state: 'error', message: err.message, checkedAt: Date.now() });
       return;
     }
+    if (manualUpdate() && (macDownload || macUpdateApp)) return;
     setUpdateStatus({
       state: 'available',
       version: info.version,
@@ -549,13 +549,6 @@ function setupUpdater({ checkNow = true } = {}) {
   autoUpdater.on('error', (err) => {
     const message = String(err?.message || '');
     const action = updaterErrorAction(message, updateRetried);
-    if (action.state === 'latest') {
-      updateRetried = action.retried;
-      updateFeedVerified = false;
-      updateDownloadVerified = null;
-      setUpdateStatus({ state: 'latest', version: null, checkedAt: Date.now() });
-      return;
-    }
     // Leave downloading before scheduling the retry; checkForUpdates blocks while a download is active.
     updateRetried = action.retried;
     updateDownloadVerified = null;
@@ -636,16 +629,7 @@ async function startWithSplash() {
     },
     verifyCandidate: verifyUpdateCandidate,
     downloadMacUpdate: process.platform === 'darwin' ? async (info, onProgress) => {
-      const version = String(info?.version || '');
-      updateStatus = { ...updateStatus, state: 'checking', version };
-      await verifyUpdateFeed();
-      macUpdateApp = await macUpdate.prepare({
-        version,
-        onProgress,
-        onStage: () => showSplashStatus({ state: 'downloading', version, percent: 100 }),
-      });
-      setUpdateStatus({ state: 'ready', version });
-      return macUpdateApp;
+      return prepareMacUpdate(String(info?.version || ''), '', onProgress);
     } : undefined,
   });
   // Страховка: что бы ни случилось с обновлением, приложение обязано открыться
@@ -654,6 +638,7 @@ async function startWithSplash() {
   if (canAutoInstall(process.platform, result)) {
     await new Promise((resolve) => setTimeout(resolve, 600));
     if (process.platform === 'darwin') {
+      setUpdateStatus({ state: 'installing' });
       const bundle = macUpdate.bundlePath();
       const installed = macUpdateApp && bundle ? macUpdate.apply({
         newApp: macUpdateApp,
@@ -666,11 +651,14 @@ async function startWithSplash() {
           app.quit();
         },
         onError: (message) => {
+          macUpdateApp = null;
           setUpdateStatus({ state: 'error', message, checkedAt: Date.now() });
           revealWindowWithWatchdog(win, splash, { timeoutMs: WINDOW_LOAD_TIMEOUT_MS });
         },
       }) : { ok: false, reason: 'Проверенный архив обновления не подготовлен' };
       if (installed.ok) return;
+      macUpdate.discard(macUpdateApp);
+      macUpdateApp = null;
       setUpdateStatus({ state: 'error', message: `${installed.reason}. Запускаем текущую версию.`, checkedAt: Date.now() });
     } else if (canInstallStartupPayload(process.platform, result, startupVerifiedPayload, updateStatus.version, fileSha512Base64)) {
       quitting = true;
@@ -702,9 +690,10 @@ mainIpc.handle('update:verify-key-history', (_event, entryHash, signature) => ve
 mainIpc.handle('update:public-key', () => PUBLIC_KEY);
 mainIpc.on('update:check', checkForUpdates);
 mainIpc.on('update:download', (_event, clientBase) => {
-  // macOS: качаем архив с GitHub сами, потому что системный автоапдейтер без подписи не работает
+  // Встроенную установку Squirrel на macOS не используем.
   if (manualUpdate()) {
-    downloadMacUpdate(clientBase);
+    if (!['available', 'error'].includes(updateStatus.state) || !updateStatus.version) return;
+    prepareMacUpdate(updateStatus.version, clientBase).catch(() => {});
     return;
   }
   if (updateStatus.state !== 'available' && updateStatus.state !== 'error') return;
@@ -716,29 +705,44 @@ mainIpc.on('update:download', (_event, clientBase) => {
   autoUpdater.downloadUpdate().catch(() => {}); // ошибка придёт через событие 'error'
 });
 
-// Обновление для macOS: скачать zip и распаковать рядом во временной папке
-async function downloadMacUpdate(clientBase = '') {
-  if (updateStatus.state === 'downloading') return;
-  try {
-    await verifyUpdateFeed();
-  } catch (err) {
-    setUpdateStatus({ state: 'error', message: err.message, checkedAt: Date.now() });
-    return;
-  }
-  setUpdateStatus({ state: 'downloading', percent: 0 });
-  try {
-    macUpdateApp = await macUpdate.prepare({
-      version: updateStatus.version,
-      base: clientBase,
-      onProgress: (percent) => setUpdateStatus({ state: 'downloading', percent }),
-      onStage: () => setUpdateStatus({ state: 'unpacking', percent: 100 }),
-    });
-    setUpdateStatus({ state: 'ready', version: updateStatus.version });
-  } catch (err) {
-    macUpdateApp = null;
-    setUpdateStatus({ state: 'error', message: `${err.message}. Можно скачать новую версию со страницы релиза` });
-  }
+// Один и тот же архив может запросить и заставка, и открывшееся по таймауту окно.
+async function prepareMacUpdate(version, clientBase, reportProgress) {
+  if (macDownload?.version === version) return macDownload.task;
+  const job = { version };
+  macDownload = job;
+  macUpdate.discard(macUpdateApp);
+  macUpdateApp = null;
+  setUpdateStatus({ state: 'downloading', version, percent: 0, message: '' });
+  job.task = macUpdate.prepare({
+    version,
+    base: clientBase,
+    onProgress: (percent) => {
+      if (macDownload !== job || percent === updateStatus.percent) return;
+      reportProgress?.(percent);
+      setUpdateStatus({ state: 'downloading', percent });
+    },
+    onStage: () => {
+      if (macDownload !== job) return;
+      reportProgress?.(100);
+      setUpdateStatus({ state: 'unpacking', percent: 100 });
+    },
+  }).then((bundle) => {
+    if (macDownload !== job || version !== updateStatus.version) {
+      macUpdate.discard(bundle);
+      throw new Error('Вышла другая версия. Повторите проверку обновлений.');
+    }
+    macUpdateApp = bundle;
+    setUpdateStatus({ state: 'ready', version });
+    return bundle;
+  }).catch((err) => {
+    if (macDownload === job) setUpdateStatus({ state: 'error', message: err.message, checkedAt: Date.now() });
+    throw err;
+  }).finally(() => {
+    if (macDownload === job) macDownload = null;
+  });
+  return job.task;
 }
+
 // true, true — установить молча, без окна установщика, и сразу запустить новую версию.
 // Что идёт обновление, человек видит в самом приложении («Устанавливаем обновление…») перед его закрытием.
 // Окно приложения закрываем заранее: установщик не должен застать Созвон ещё запущенным
@@ -764,10 +768,17 @@ mainIpc.on('update:install', () => {
               win?.destroy();
               app.quit();
             },
-            onError: (message) => setUpdateStatus({ state: 'error', message, checkedAt: Date.now() }),
+            onError: (message) => {
+              macUpdateApp = null;
+              setUpdateStatus({ state: 'error', message, checkedAt: Date.now() });
+            },
           })
         : { ok: false, reason: 'Обновление не скачано' };
-    if (!result.ok) setUpdateStatus({ state: 'error', message: `${result.reason}. Скачайте новую версию со страницы релиза` });
+    if (!result.ok) {
+      macUpdate.discard(macUpdateApp);
+      macUpdateApp = null;
+      setUpdateStatus({ state: 'error', message: result.reason, checkedAt: Date.now() });
+    }
     return;
   }
   quitting = true;

@@ -3508,15 +3508,40 @@ $('settings-form').onsubmit = async (e) => {
 
   try {
     if (Object.keys(body).length) {
-      const { token, ...me } = await Api.patch('/me', body);
+      const current = currentIdentitySession();
+      if (body.newPassword) {
+        await initialE2eeSetup;
+        if (!current()) return;
+        if (state.me.publicKey) {
+          if (!e2eeReady() || state.me.publicKey !== e2ee.identity?.publicKey) {
+            openKeyUnlock();
+            return;
+          }
+          body.publicKey = state.me.publicKey;
+          body.keyBackup = await window.desktop.identity.wrapBackup(identityContext(), body.newPassword, state.me.id);
+          if (!current()) return;
+        }
+        if (state.me.twoFactor) {
+          body.totpCode = await askText('Код двухфакторной аутентификации', '', {
+            hint: 'Введите код из приложения-аутентификатора или резервный код.',
+            autocomplete: 'one-time-code', maxlength: 12
+          });
+          if (!current() || !body.totpCode) return;
+        }
+      }
+      // Отдельный маршрут не позволит старому серверу молча проигнорировать новую копию.
+      const { token, ...me } = await Api.patch(body.newPassword ? '/me/password' : '/me', body);
+      if (!current()) return;
       await rememberToken(token);
       state.me = me;
       renderMe();
       renderMessages();
       renderVoice();
       if (body.newPassword) {
-        const rewrapped = await backupKeyWithPassword(body.newPassword);
-        toast(rewrapped ? 'Пароль сохранён' : 'Пароль сохранён, но ключ шифрования не сохранён на сервере');
+        $('set-cur-pass').value = '';
+        $('set-new-pass').value = '';
+        if (!body.keyBackup) await setupE2EE(body.newPassword);
+        toast('Пароль сохранён');
       }
     }
   } catch (err) {
@@ -3689,7 +3714,7 @@ window.addEventListener('resize', () => requestAnimationFrame(placeUpdateBar));
 
 function renderUpdate() {
   const s = updateStatus;
-  const busy = s.state === 'downloading' || (s.state === 'ready' && updateRequested);
+  const busy = ['downloading', 'unpacking', 'installing'].includes(s.state) || (s.state === 'ready' && updateRequested);
 
   // Окно обновления: во время загрузки вместо кнопок — прогресс
   $('update-progress').classList.toggle('hidden', !busy);
@@ -3725,7 +3750,7 @@ function renderUpdate() {
   $('update-status').title = s.state === 'error' ? s.message || '' : '';
   $('update-check-btn').textContent =
     s.state === 'ready' ? 'Перезапустить и обновить' : s.state === 'available' ? 'Обновить…' : 'Проверить обновления';
-  $('update-check-btn').disabled = s.state === 'checking' || s.state === 'downloading';
+  $('update-check-btn').disabled = s.state === 'checking' || busy;
   requestAnimationFrame(placeUpdateBar);
 }
 
@@ -3741,15 +3766,15 @@ function installUpdate() {
   setTimeout(() => {
     if (updateStatus.state !== 'ready') return;
     $('updating').classList.add('hidden');
-    toast('Не удалось установить обновление автоматически. Скачайте новую версию со страницы релиза.');
+    updateRequested = false;
+    toast('Не удалось установить обновление. Повторите попытку в настройках.');
   }, 25000);
 }
 
 async function startUpdate() {
   if (activeSession() && !(await ask('После загрузки приложение перезапустится, и звонок завершится.', { title: 'Сейчас идёт звонок', ok: 'Обновить' })))
     return;
-  // macOS без сертификата Apple: приложение качает архив с GitHub и подменяет себя само,
-  // поэтому здесь тот же путь, что и в Windows
+  // На обеих платформах установка запускается после проверки загруженного файла.
   updateRequested = true;
   $('update-error').textContent = '';
   if (updateStatus.state === 'ready') return installUpdate();
@@ -3772,7 +3797,6 @@ function onUpdateStatus(s) {
     $('updating').classList.add('hidden');
     if (updateRequested) {
       updateRequested = false;
-      $('update-error').textContent = 'Не удалось установить обновление. Скачайте новую версию со страницы релиза.';
       openUpdateModal('error');
     }
   }
@@ -3803,7 +3827,7 @@ if (window.desktop?.update) {
   const checkUpdatesManually = () => {
     if (updateStatus.state === 'ready') return startUpdate();
     if (updateStatus.state === 'available') return openUpdateModal();
-    if (updateStatus.state === 'checking' || updateStatus.state === 'downloading') return;
+    if (['checking', 'downloading', 'unpacking', 'installing'].includes(updateStatus.state)) return;
     manualCheck = true;
     window.desktop.update.check();
     renderUpdate();

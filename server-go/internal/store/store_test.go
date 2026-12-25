@@ -766,10 +766,10 @@ func TestChangePasswordKeepsCurrentAndAtomicallyRevokesOtherSessions(t *testing.
 			t.Fatal(err)
 		}
 	}
-	if err := st.ChangePasswordAndRevokeOtherSessions(user.ID, "", "new-hash"); err == nil {
+	if err := st.ChangePasswordAndRevokeOtherSessions(user, "", "new-hash", nil); err == nil {
 		t.Fatal("empty current session must fail closed")
 	}
-	if err := st.ChangePasswordAndRevokeOtherSessions(user.ID, "current-session", "new-hash"); err != nil {
+	if err := st.ChangePasswordAndRevokeOtherSessions(user, "current-session", "new-hash", nil); err != nil {
 		t.Fatal(err)
 	}
 	updated, err := st.UserByID(user.ID)
@@ -783,6 +783,60 @@ func TestChangePasswordKeepsCurrentAndAtomicallyRevokesOtherSessions(t *testing.
 	unrelated, err := st.SessionsOf(otherUser.ID)
 	if err != nil || len(unrelated) != 1 || unrelated[0].ID != "unrelated-session" {
 		t.Fatalf("unrelated account changed: sessions=%+v err=%v", unrelated, err)
+	}
+}
+
+func TestPasswordChangePreservesBackupAndSessionsOnFailure(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("backup-transaction", "before", "Backup", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sid := range []string{"current", "other"} {
+		if err := st.CreateSession(sid, user.ID, "device"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	user.PublicKey = "published"
+	if err := st.SetPublicKey(user.ID, user.PublicKey); err != nil {
+		t.Fatal(err)
+	}
+	old := KeyBackup{Salt: "salt", IV: "iv", CT: "before", Iterations: 100000}
+	if err := st.PutKeyBackup(user.ID, old); err != nil {
+		t.Fatal(err)
+	}
+	next := old
+	next.CT = "after"
+	if _, err := st.db.Exec(`CREATE TRIGGER fail_rotation BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'test'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ChangePasswordAndRevokeOtherSessions(user, "current", "after", &next); err == nil {
+		t.Fatal("expected transaction rollback")
+	}
+	backup, err := st.KeyBackup(user.ID)
+	if err != nil || backup.CT != "before" {
+		t.Fatal("lost original backup")
+	}
+	fresh, err := st.UserByID(user.ID)
+	if err != nil || fresh.PasswordHash != "before" {
+		t.Fatal("password committed separately")
+	}
+	sessions, err := st.SessionsOf(user.ID)
+	if err != nil || len(sessions) != 2 {
+		t.Fatal("sessions revoked despite failed change")
+	}
+	if _, err := st.db.Exec("DROP TRIGGER fail_rotation"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ChangePasswordAndRevokeOtherSessions(user, "current", "after", &next); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ChangePasswordAndRevokeOtherSessions(user, "current", "stale", &old); err != ErrCredentialsChanged {
+		t.Fatalf("stale request: %v", err)
+	}
+	backup, err = st.KeyBackup(user.ID)
+	if err != nil || backup.CT != "after" {
+		t.Fatal("lost updated backup")
 	}
 }
 

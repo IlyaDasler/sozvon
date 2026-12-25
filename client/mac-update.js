@@ -1,8 +1,7 @@
 // Обновление macOS: подписанный production feed → проверенный zip → подмена .app → перезапуск.
 //
-// Почему так: системный автоапдейтер (Squirrel.Mac) ставит только подписанное приложение,
-// а сертификата Apple у нас нет. Поэтому качаем архив сами, снимаем с него карантин
-// и заменяем бандл, пока приложение закрыто. Ограничения этого способа:
+// Squirrel.Mac требует Developer ID. Здесь источник архива подтверждает
+// подпись манифеста, целостность проверяется до распаковки. Ограничения:
 //   • после обновления macOS заново спросит разрешения (микрофон, камера, экран, универсальный
 //     доступ) — они привязаны к подписи, а она у каждого билда своя;
 //   • папка с приложением должна быть доступна на запись (обычно да: её создал сам человек).
@@ -49,7 +48,7 @@ function feedBase(base) {
   const clean = String(base || '').replace(/\/+$/, '');
   // Только для E2E на macOS: локальный фид, никакого влияния на прод.
   if (isLocalTestFeed(clean)) {
-    return clean + '/updates/mac';
+    return `${clean}/updates/mac`;
   }
   // Обновления клиента всегда берём из подписанного официального фида,
   // независимо от того, к какому серверу чатов подключён пользователь.
@@ -200,16 +199,12 @@ function download(url, dest, onProgress = () => {}, expectedSize = 0) {
   });
 }
 
-function macReleaseSignatureFunction(testMode = process.env.SOZVON_UPDATE_TEST === '1') {
-  const testGuard = testMode
-    ? ['  /usr/bin/codesign --verify --deep --strict "$candidate" >/dev/null 2>&1 || return 1', '  return 0'].join('\n')
-    : '';
+function macReleaseSignatureFunction() {
   // ZIP-файл и SHA-512 уже сверены с подписанным Ed25519-манифестом до распаковки.
   // В релизе без Apple Developer ID допускаем валидный ad-hoc bundle и
   // полностью unsigned bundle; неизвестные authority остаются запрещены.
   return `verify_release_signature() {
   candidate="$1"
-${testGuard}
   details=$(/usr/bin/codesign -dv --verbose=4 "$candidate" 2>&1 || true)
   if printf '%s\\n' "$details" | /usr/bin/grep -Fq 'Authority=Developer ID Application:'; then
     /usr/bin/codesign --verify --deep --strict "$candidate" >/dev/null 2>&1 || return 1
@@ -245,156 +240,123 @@ ${testGuard}
 }`;
 }
 
-/** Скрипт подмены: ждёт выхода приложения (не дольше 30 секунд), ставит новую копию,
- *  запускает её и пишет каждый шаг в журнал — иначе «зависание» не отличить от ожидания */
-function swapScript({ pid, appDir, newApp, log, archive, workDir }) {
-  const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
-  const workDirArg = workDir ? q(workDir) : "''";
-  return `#!/bin/sh
-exec >> ${q(log)} 2>&1
-PID=${pid}
-APP=${q(appDir)}
-NEW=${q(newApp)}
-OLD="$APP.old"
-WORK=${workDirArg}
-recover_on_error() {
-  status=$?
-  if [ "$status" -ne 0 ] && [ -d "$APP" ]; then
-    echo "обновление не завершилось; запускаем прежнее приложение"
-    open "$APP" 2>/dev/null || true
+// В обоих режимах сохраняем установленный бандл на том же томе до успешного open.
+function swapSteps() {
+  return `BACKUP=""
+OLD=""
+launch_app() {
+  if [ "$(/usr/bin/id -u)" = 0 ]; then
+    /bin/launchctl asuser "$CONSOLE_UID" /usr/bin/sudo -u "#$CONSOLE_UID" /usr/bin/open "$APP"
+  else
+    /usr/bin/open "$APP"
   fi
-  /bin/rm -rf "$WORK"
 }
-trap recover_on_error EXIT
-${macReleaseSignatureFunction(process.env.SOZVON_UPDATE_TEST === '1')}
-echo "=== $(date '+%Y-%m-%d %H:%M:%S') старт: pid=$PID"
-if ! verify_release_signature "$NEW"; then
-  echo "подпись Developer ID новой версии недействительна — оставляем старую"
+finish_swap() {
+  status=$?
+  trap - EXIT
+  set +e
+  if [ "$status" -ne 0 ]; then
+    if [ -n "$OLD" ] && [ -d "$OLD" ]; then
+      if [ -e "$APP" ]; then
+        /bin/mv "$APP" "$BACKUP/failed.app" || { echo "старая копия сохранена: $OLD"; cleanup_stage; exit 1; }
+      fi
+      /bin/mv "$OLD" "$APP" || { echo "старая копия сохранена: $OLD"; cleanup_stage; exit 1; }
+      /bin/rm -rf "$BACKUP/failed.app"
+    fi
+    if [ -d "$APP" ]; then launch_app || true; fi
+  elif [ -n "$OLD" ]; then
+    /bin/rm -rf "$OLD"
+  fi
+  if [ -n "$BACKUP" ]; then /bin/rmdir "$BACKUP" 2>/dev/null || true; fi
+  cleanup_stage
+  exit "$status"
+}
+trap finish_swap EXIT
+${macReleaseSignatureFunction()}
+`;
+}
+
+function installSteps() {
+  return `if ! verify_release_signature "$NEW"; then
+  echo "не удалось проверить скачанное приложение"
   exit 1
 fi
 i=0
-while kill -0 "$PID" 2>/dev/null; do
+while /bin/kill -0 "$PID" 2>/dev/null; do
   i=$((i+1))
-  if [ "$i" -gt 100 ]; then
-    echo "приложение не закрылось за 30 секунд — оставляем старую версию"
-    open "$APP" 2>/dev/null
-    exit 1
-  fi
-  sleep 0.3
+  [ "$i" -le 100 ] || { echo "приложение не закрылось за 30 секунд"; exit 1; }
+  /bin/sleep 0.3
 done
-echo "приложение закрылось"
-rm -rf "$OLD"
-if [ -d "$APP" ]; then
-  mv "$APP" "$OLD" || { echo "не удалось отодвинуть старую копию"; open "$OLD" 2>/dev/null; exit 1; }
-fi
-if ! mv "$NEW" "$APP"; then
-  echo "не удалось поставить новую копию — возвращаем старую"
-  [ -d "$OLD" ] && mv "$OLD" "$APP"
-  open "$APP" 2>/dev/null
-  exit 1
-fi
-echo "новая версия на месте"
-# Сохраняем Developer ID подпись из релизного архива и сверяем её после перемещения.
+[ -d "$APP" ] && [ ! -L "$APP" ] || exit 1
+BACKUP=$(/usr/bin/mktemp -d "$(/usr/bin/dirname "$APP")/.sozvon-restore.XXXXXX")
+OLD="$BACKUP/previous.app"
+/bin/mv "$APP" "$OLD" || exit 1
+/bin/mv "$NEW" "$APP" || exit 1
 if ! verify_release_signature "$APP"; then
   echo "не удалось проверить подпись новой копии — возвращаем старую"
-  rm -rf "$APP"
-  if [ -d "$OLD" ]; then
-    mv "$OLD" "$APP" || { echo "не удалось восстановить старую копию"; open "$OLD" 2>/dev/null; exit 1; }
-  fi
-  open "$APP" 2>/dev/null || true
   exit 1
 fi
-echo "подпись обновлена и проверена"
-if [ "$(id -u)" = "0" ]; then
-  CONSOLE_UID=$(stat -f %u /dev/console 2>/dev/null)
-  launchctl asuser "$CONSOLE_UID" open "$APP" 2>/dev/null || open "$APP"
-else
-  open "$APP"
-fi
-echo "приложение запущено"
-sleep 2
-rm -rf "$OLD"
-${archive ? `rm -f ${q(archive)}` : ':'}
-echo "готово"
+launch_app || { echo "не удалось запустить новую версию"; exit 1; }
+echo "новая версия запущена"
 `;
+}
+
+function swapScript({ pid, appDir, newApp, log, archive, workDir }) {
+  const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+  return `#!/bin/sh
+set -eu
+exec >> ${q(log)} 2>&1
+PID=${Number(pid)}
+APP=${q(appDir)}
+NEW=${q(newApp)}
+WORK=${q(workDir || '')}
+CONSOLE_UID=$(/usr/bin/stat -f %u /dev/console 2>/dev/null || true)
+cleanup_stage() {
+  ${archive ? `/bin/rm -f ${q(archive)}` : ':'}
+  if [ -n "$WORK" ]; then /bin/rm -rf "$WORK"; fi
+}
+${swapSteps()}
+${installSteps()}`;
 }
 
 /** Для установки в защищённую папку: скрипт передаётся в памяти, а архив повторно
  *  проверяется и распаковывается уже в каталоге, созданном root с правами 0700. */
-function privilegedSwapScript({ pid, appDir, archive, size, sha512, version, workDir, log = path.join(os.homedir(), 'Library', 'Logs', 'Sozvon', 'mac-update.log') }) {
+function privilegedSwapScript({ pid, appDir, archive, size, sha512, version, workDir }) {
   const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
   const workDirArg = workDir ? q(workDir) : "''";
   return `#!/bin/sh
 set -eu
-LOG=${q(log)}
-(/bin/mkdir -p "$(/usr/bin/dirname "$LOG")" && : >> "$LOG") || exit 1
-exec >> "$LOG" 2>&1
+CONSOLE_UID=$(/usr/bin/stat -f %u /dev/console)
+[ "$CONSOLE_UID" -gt 0 ] || exit 1
 STAGE=$(/usr/bin/mktemp -d /private/tmp/sozvon-update.XXXXXX)
 /bin/chmod 700 "$STAGE"
 PID=${Number(pid)}
 APP=${q(appDir)}
 SOURCE_DIR=${workDirArg}
-trap 'status=$?; echo "обновлятор завершён с кодом $status"; /bin/rm -rf "$STAGE" "$SOURCE_DIR"; if [ "$status" -ne 0 ] && [ -d "$APP" ]; then echo "запускаем прежнее приложение"; /usr/bin/open "$APP" 2>/dev/null || true; fi' EXIT
+cleanup_stage() {
+  /bin/rm -rf "$STAGE"
+  if [ -n "$SOURCE_DIR" ]; then /usr/bin/sudo -u "#$CONSOLE_UID" /bin/rm -rf "$SOURCE_DIR"; fi
+}
+${swapSteps()}
 ARCHIVE=${q(archive)}
 EXPECTED_SIZE=${q(size)}
 EXPECTED_SHA512=${q(sha512)}
 EXPECTED_VERSION=${q(version)}
-${macReleaseSignatureFunction(process.env.SOZVON_UPDATE_TEST === '1')}
 echo "=== обновление запущено; pid=$PID"
 /bin/cp "$ARCHIVE" "$STAGE/archive.zip"
-/bin/rm -f "$ARCHIVE"
+[ -f "$STAGE/archive.zip" ] || exit 1
 ACTUAL_SIZE=$(/usr/bin/stat -f %z "$STAGE/archive.zip")
 ACTUAL_SHA512=$(/usr/bin/openssl dgst -sha512 -binary "$STAGE/archive.zip" | /usr/bin/base64 | /usr/bin/tr -d '\\n')
 [ "$ACTUAL_SIZE" = "$EXPECTED_SIZE" ] || { echo "размер архива не совпадает"; exit 1; }
 [ "$ACTUAL_SHA512" = "$EXPECTED_SHA512" ] || { echo "контрольная сумма архива не совпадает"; exit 1; }
 /bin/mkdir "$STAGE/unpacked"
 /usr/bin/ditto -x -k "$STAGE/archive.zip" "$STAGE/unpacked"
-NEW=$(/usr/bin/find "$STAGE/unpacked" -maxdepth 4 -type d -name '*.app' -print -quit)
-[ -n "$NEW" ] || { echo "в архиве нет приложения"; exit 1; }
+set -- "$STAGE/unpacked/"*.app
+[ "$#" -eq 1 ] && [ -d "$1" ] && [ ! -L "$1" ] || { echo "ожидалось одно приложение в архиве"; exit 1; }
+NEW="$1"
 ACTUAL_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$NEW/Contents/Info.plist")
 [ "$ACTUAL_VERSION" = "$EXPECTED_VERSION" ] || { echo "версия приложения не совпадает"; exit 1; }
-if ! verify_release_signature "$NEW"; then
-  echo "подпись Developer ID новой версии недействительна — оставляем старую"
-  exit 1
-fi
-echo "архив проверен и распакован в защищённый каталог"
-i=0
-while /bin/kill -0 "$PID" 2>/dev/null; do
-  i=$((i+1))
-  if [ "$i" -gt 100 ]; then
-    echo "приложение не закрылось за 30 секунд — оставляем старую версию"
-    /usr/bin/open "$APP" 2>/dev/null || true
-    exit 1
-  fi
-  /bin/sleep 0.3
-done
-OLD="$APP.old"
-/bin/rm -rf "$OLD"
-if [ -d "$APP" ]; then
-  /bin/mv "$APP" "$OLD" || { echo "не удалось отодвинуть старую копию"; /usr/bin/open "$OLD" 2>/dev/null || true; exit 1; }
-fi
-if ! /bin/mv "$NEW" "$APP"; then
-  echo "не удалось поставить новую копию — возвращаем старую"
-  [ -d "$OLD" ] && /bin/mv "$OLD" "$APP"
-  /usr/bin/open "$APP" 2>/dev/null || true
-  exit 1
-fi
-if ! verify_release_signature "$APP"; then
-  echo "не удалось проверить подпись новой копии — возвращаем старую"
-  /bin/rm -rf "$APP"
-  if [ -d "$OLD" ]; then
-    /bin/mv "$OLD" "$APP" || { echo "не удалось восстановить старую копию"; /usr/bin/open "$OLD" 2>/dev/null || true; exit 1; }
-  fi
-  /usr/bin/open "$APP" 2>/dev/null || true
-  exit 1
-fi
-CONSOLE_UID=$(/usr/bin/stat -f %u /dev/console 2>/dev/null || true)
-/bin/launchctl asuser "$CONSOLE_UID" /usr/bin/open "$APP" 2>/dev/null || /usr/bin/open "$APP"
-echo "новая версия запущена"
-/bin/sleep 2
-/bin/rm -rf "$OLD"
-echo "готово"
-`;
+${installSteps()}`;
 }
 
 /** Run the elevated updater detached so its wait-for-app-exit loop does not block
@@ -438,7 +400,7 @@ function createWorkDir() {
 
 /** Скачиваем файл и проверяем, что он совпал с latest-mac.yml: без этого можно исполнить
  *  подменённый архив. Проверка по sha512 — как у electron-updater на Windows */
-async function downloadVerified(url, dest, manifest, onProgress) {
+async function downloadVerified(url, dest, manifest, onProgress = () => {}) {
   if (!Number.isSafeInteger(manifest?.size) || manifest.size < 1_048_576 || manifest.size > MAX_UPDATE_BYTES) {
     throw new Error('Некорректный размер архива в списке обновлений');
   }
@@ -506,7 +468,7 @@ function getText(url) {
 }
 
 /** Скачать и распаковать обновление; возвращает путь к новой .app */
-async function prepare({ version, onProgress, onStage = () => {}, base: clientBase = '' }) {
+async function prepare({ version, onProgress = () => {}, onStage = () => {}, base: clientBase = '' }) {
   const dir = createWorkDir();
   try {
     // Клиентские обновления идут с официального фида; только локальный E2E
@@ -543,8 +505,9 @@ async function prepare({ version, onProgress, onStage = () => {}, base: clientBa
       ditto.on('error', reject);
     });
 
-    const app = fs.readdirSync(unpacked).map((n) => path.join(unpacked, n)).find((p) => p.endsWith('.app'));
-    if (!app) throw new Error('В архиве нет приложения');
+    const bundles = fs.readdirSync(unpacked, { withFileTypes: true }).filter((entry) => entry.name.endsWith('.app'));
+    if (bundles.length !== 1 || !bundles[0].isDirectory()) throw new Error('В архиве должно быть одно приложение');
+    const app = path.join(unpacked, bundles[0].name);
     const packagedVersion = bundleVersion(app);
     if (packagedVersion !== version) {
       throw new Error(`В архиве версия ${packagedVersion}, ожидалась ${version}; установка отменена`);
@@ -566,6 +529,7 @@ function apply({ newApp, app, onQuit, onError = () => {} }) {
   let needsAdmin = false;
   try {
     fs.accessSync(dir, fs.constants.W_OK);
+    fs.accessSync(app, fs.constants.W_OK);
   } catch {
     needsAdmin = true;
   }
@@ -589,7 +553,6 @@ function apply({ newApp, app, onQuit, onError = () => {} }) {
       sha512: prepared.sha512,
       version: prepared.version,
       workDir: prepared.dir,
-      log,
     });
     try {
       launchPrivilegedSwap(script, {
@@ -611,8 +574,12 @@ function apply({ newApp, app, onQuit, onError = () => {} }) {
     return { ok: true, needsAdmin: true, pendingAuthorization: true };
   } else {
     const script = path.join(prepared.dir, 'swap.sh');
-    fs.writeFileSync(log, `обновление запущено ${new Date().toISOString()}\n`);
-    fs.writeFileSync(script, swapScript({ pid: process.pid, appDir: app, newApp, log, archive: prepared.zip, workDir: prepared.dir }), { mode: 0o700 });
+    try {
+      fs.writeFileSync(script, swapScript({ pid: process.pid, appDir: app, newApp, log, archive: prepared.zip, workDir: prepared.dir }), { mode: 0o700, flag: 'wx' });
+    } catch (error) {
+      discard(newApp);
+      return { ok: false, reason: `Не удалось подготовить установку: ${error.message}` };
+    }
     const child = spawn('/bin/sh', [script], { detached: true, stdio: 'ignore' });
     let settled = false;
     child.once('error', (err) => {
@@ -631,9 +598,13 @@ function apply({ newApp, app, onQuit, onError = () => {} }) {
     });
     return { ok: true, log, needsAdmin, pendingLaunch: true };
   }
-  preparedUpdates.delete(newApp);
-  onQuit?.();
-  return { ok: true, log, needsAdmin };
 }
 
-module.exports = { bundleVersion, bundlePath, assetName, manifestEntry, feedBase, isLocalTestFeed, swapScript, privilegedSwapScript, launchPrivilegedSwap, prepare, apply, swapLog, downloadVerified, createWorkDir, hashFileSha512Base64, MAC_UPDATE_INVARIANT };
+function discard(bundle) {
+  const prepared = preparedUpdates.get(bundle);
+  if (!prepared) return;
+  preparedUpdates.delete(bundle);
+  try { fs.rmSync(prepared.dir, { recursive: true, force: true }); } catch {}
+}
+
+module.exports = { discard, bundleVersion, bundlePath, assetName, manifestEntry, feedBase, isLocalTestFeed, swapScript, privilegedSwapScript, launchPrivilegedSwap, prepare, apply, swapLog, downloadVerified, createWorkDir, hashFileSha512Base64, MAC_UPDATE_INVARIANT };

@@ -18,11 +18,20 @@ const Api = {
     return key ? { 'X-Device-Key': key } : {};
   },
 
+  sessionGuard() {
+    const { base, token } = this;
+    return () => {
+      if (base !== this.base || token !== this.token) throw new Error('Сеанс изменился. Повторите действие.');
+    };
+  },
+
   async request(method, path, body, retry = method === 'GET') {
     this.base = window.SozvonServerUrl.normalizeServerUrl(this.base);
     // A device-key read/decrypt failure is a local storage error, not a
     // network outage. Never silently downgrade a bound desktop request.
+    const checkSession = this.sessionGuard();
     const deviceHeaders = await this.deviceHeaders();
+    checkSession();
     let res;
     try {
       res = await fetch(`${this.base}/api${path}`, {
@@ -42,11 +51,13 @@ const Api = {
       console.warn('Запрос не дошёл до сервера:', method, path, err.message);
       if (retry) {
         await new Promise((r) => setTimeout(r, 500));
+        checkSession();
         return this.request(method, path, body, false);
       }
       throw this.networkError();
     }
     const data = await res.json().catch(() => ({}));
+    checkSession();
     if (!res.ok) {
       if (res.status === 426 || data.updateRequired) this.onUpdateRequired?.(data);
       const err = new Error(data.error || `Ошибка сервера (${res.status})`);
@@ -75,7 +86,9 @@ const Api = {
   // Отправка файла как есть (например, картинки аватарки)
   async upload(method, path, blob) {
     this.base = window.SozvonServerUrl.normalizeServerUrl(this.base);
+    const checkSession = this.sessionGuard();
     const deviceHeaders = await this.deviceHeaders();
+    checkSession();
     let res;
     try {
       res = await fetch(`${this.base}/api${path}`, {
@@ -89,6 +102,7 @@ const Api = {
       throw this.networkError();
     }
     const data = await res.json().catch(() => ({}));
+    checkSession();
     if (!res.ok) {
       if (res.status === 426 || data.updateRequired) this.onUpdateRequired?.(data);
       throw new Error(data.error || `Ошибка сервера (${res.status})`);

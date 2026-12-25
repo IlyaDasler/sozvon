@@ -117,7 +117,7 @@ function runStartup(updater, { onStatus, timeoutMs = CHECK_TIMEOUT_MS, downloadT
             });
             if (!settled && generation === candidateGeneration) finish('install');
           } catch {
-            finish('start');
+            if (generation === candidateGeneration) finish('start');
           }
           return;
         }
@@ -131,6 +131,7 @@ function runStartup(updater, { onStatus, timeoutMs = CHECK_TIMEOUT_MS, downloadT
         timer = setTimeout(() => finish('start'), downloadTimeoutMs);
       },
       'update-downloaded': async (info) => {
+        if (platform === 'darwin') return;
         try {
           // The cached payload can outlive a newer update-available event. Never
           // install bytes for a version other than the one this startup chose.

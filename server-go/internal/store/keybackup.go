@@ -35,7 +35,13 @@ func (s *Store) KeyBackup(userID int64) (*KeyBackup, error) {
 }
 
 func (s *Store) PutKeyBackup(userID int64, b KeyBackup) error {
-	_, err := s.db.Exec(`
+	return putKeyBackup(s.db, userID, b)
+}
+
+func putKeyBackup(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, userID int64, b KeyBackup) error {
+	_, err := db.Exec(`
 		INSERT INTO key_backups (user_id, salt, iv, ct, iterations, legacy_salt, legacy_iv, legacy_ct, legacy_iterations, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, unixepoch())
 		ON CONFLICT(user_id) DO UPDATE SET

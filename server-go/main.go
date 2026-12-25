@@ -425,6 +425,7 @@ func (a *server) routes() http.Handler {
 			r.Get("/me", a.me)
 			r.Patch("/me/privacy", a.updatePrivacy)
 			r.Patch("/me", a.patchMe)
+			r.Patch("/me/password", a.patchMe)
 			r.Put("/me/status", a.setMyStatus)
 			r.Put("/me/key", a.setMyKey)
 			r.Post("/key-transfer", a.keyTransferPut)
@@ -1016,42 +1017,20 @@ func (a *server) me(w http.ResponseWriter, r *http.Request) {
 func (a *server) patchMe(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
 	var request struct {
-		DisplayName     *string `json:"displayName"`
-		AvatarColor     *string `json:"avatarColor"`
-		Bio             *string `json:"bio"`
-		BannerColor     *string `json:"bannerColor"`
-		NameColor       *string `json:"nameColor"`
-		NewPassword     string  `json:"newPassword"`
-		CurrentPassword string  `json:"currentPassword"`
+		DisplayName     *string        `json:"displayName"`
+		AvatarColor     *string        `json:"avatarColor"`
+		Bio             *string        `json:"bio"`
+		BannerColor     *string        `json:"bannerColor"`
+		NameColor       *string        `json:"nameColor"`
+		NewPassword     string         `json:"newPassword"`
+		KeyBackup       *keyBackupBody `json:"keyBackup"`
+		PublicKey       string         `json:"publicKey"`
+		TotpCode        string         `json:"totpCode"`
+		CurrentPassword string         `json:"currentPassword"`
 	}
-	if err := decode(r, &request); err != nil {
+	if err := decodeLimit(r, &request, 40<<10); err != nil {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
-	}
-	if request.NewPassword != "" {
-		if user.PasswordHash != "" && !auth.VerifyPassword(request.CurrentPassword, user.PasswordHash) {
-			fail(http.StatusBadRequest, "Текущий пароль указан неверно").write(w)
-			return
-		}
-		if !auth.ValidPassword(request.NewPassword) {
-			fail(http.StatusBadRequest, "Пароль должен быть от 8 до 128 символов").write(w)
-			return
-		}
-		hash, err := auth.HashPassword(request.NewPassword)
-		if err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-			return
-		}
-		current := ""
-		if session, ok := r.Context().Value(sessionKey).(*store.Session); ok && session != nil {
-			current = session.ID
-		}
-		if err := a.store.ChangePasswordAndRevokeOtherSessions(user.ID, current, hash); err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-			return
-		}
-		// Сессии уже отозваны в транзакции смены пароля; закрываем их живые сокеты.
-		a.hub.CloseOtherSessions(user.ID, current)
 	}
 	if request.DisplayName != nil {
 		name := strings.TrimSpace(*request.DisplayName)
@@ -1072,6 +1051,60 @@ func (a *server) patchMe(w http.ResponseWriter, r *http.Request) {
 	if request.NameColor != nil && *request.NameColor != "" && !isHexColor(*request.NameColor) {
 		fail(http.StatusBadRequest, "Неверный цвет имени").write(w)
 		return
+	}
+	atomicChange := strings.HasSuffix(r.URL.Path, "/me/password")
+	if atomicChange && request.NewPassword == "" {
+		fail(http.StatusBadRequest, "Введите новый пароль").write(w)
+		return
+	}
+	if request.NewPassword != "" {
+		if !a.userLimit(user.ID, "password-change", 10, time.Minute) {
+			fail(http.StatusTooManyRequests, "Слишком много попыток, подождите минуту").write(w)
+			return
+		}
+		if user.PasswordHash != "" && !auth.VerifyPassword(request.CurrentPassword, user.PasswordHash) {
+			fail(http.StatusBadRequest, "Текущий пароль указан неверно").write(w)
+			return
+		}
+		if !auth.ValidPassword(request.NewPassword) {
+			fail(http.StatusBadRequest, "Пароль должен быть от 8 до 128 символов").write(w)
+			return
+		}
+		var backup *store.KeyBackup
+		if atomicChange || request.KeyBackup != nil {
+			if request.PublicKey != user.PublicKey || (user.PublicKey != "") != (request.KeyBackup != nil) {
+				fail(http.StatusConflict, "Сначала восстановите ключ переписки на этом устройстве").write(w)
+				return
+			}
+			if request.KeyBackup != nil {
+				if !request.KeyBackup.valid(w) {
+					return
+				}
+				backup = request.KeyBackup.stored()
+			}
+		}
+		if !a.confirmKeyChange(w, user, request.TotpCode) {
+			return
+		}
+		hash, err := auth.HashPassword(request.NewPassword)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+			return
+		}
+		current := ""
+		if session, ok := r.Context().Value(sessionKey).(*store.Session); ok && session != nil {
+			current = session.ID
+		}
+		if err := a.store.ChangePasswordAndRevokeOtherSessions(user, current, hash, backup); err != nil {
+			if err == store.ErrCredentialsChanged || err == store.ErrNotFound {
+				fail(http.StatusConflict, "Данные аккаунта изменились. Войдите заново").write(w)
+				return
+			}
+			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+			return
+		}
+		// Сессии уже отозваны в транзакции смены пароля; закрываем их живые сокеты.
+		a.hub.CloseOtherSessions(user.ID, current)
 	}
 	if err := a.store.UpdateProfile(user.ID, request.DisplayName, request.AvatarColor, request.Bio, request.BannerColor, request.NameColor); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)

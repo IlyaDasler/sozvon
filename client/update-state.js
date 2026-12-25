@@ -1,7 +1,7 @@
 const { canInstallVerifiedPayload } = require('./download-verifier');
 
 function canCheckForUpdates(status) {
-  return status?.state !== 'checking' && status?.state !== 'downloading' && status?.state !== 'ready';
+  return !['checking', 'downloading', 'unpacking', 'ready', 'installing'].includes(status?.state);
 }
 
 function canInstallStartupPayload(platform, result, snapshot, currentVersion, hashFile) {
@@ -11,7 +11,7 @@ function canInstallStartupPayload(platform, result, snapshot, currentVersion, ha
 
 function updaterErrorAction(message, alreadyRetried) {
   if (/404|cannot find|not found/i.test(String(message || ''))) {
-    return { state: 'latest', retry: false, retried: false };
+    return { state: 'error', retry: false, retried: false };
   }
   return { state: 'error', retry: !alreadyRetried, retried: !alreadyRetried };
 }

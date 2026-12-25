@@ -17,14 +17,16 @@ test('second transient updater failure stops retrying and remains actionable', (
   assert.deepEqual(updaterErrorAction('network failed', true), { state: 'error', retry: false, retried: false });
 });
 
-test('missing release is latest and clears the retry state', () => {
-  assert.deepEqual(updaterErrorAction('Cannot find latest.yml (404)', true), { state: 'latest', retry: false, retried: false });
+test('a missing manifest never proves the installed version is current', () => {
+  assert.deepEqual(updaterErrorAction('Cannot find latest.yml (404)', true), { state: 'error', retry: false, retried: false });
 });
 
 test('checks remain blocked while checking, downloading, or ready to install', () => {
   assert.equal(canCheckForUpdates({ state: 'checking' }), false);
   assert.equal(canCheckForUpdates({ state: 'downloading' }), false);
   assert.equal(canCheckForUpdates({ state: 'ready' }), false);
+  assert.equal(canCheckForUpdates({ state: 'unpacking' }), false);
+  assert.equal(canCheckForUpdates({ state: 'installing' }), false);
   assert.equal(canCheckForUpdates({ state: 'error' }), true);
   assert.equal(canCheckForUpdates({ state: 'latest' }), true);
 });

@@ -1,17 +1,17 @@
 // Новый вход по паролю сам забирает ключ шифрования с сервера — без кода переноса.
 // Запуск: electron scripts/e2e-key-backup.js [http://127.0.0.1:3000]
-const { SERVER, js, sleep, waitFor, openClient, closeClient, runTest } = require('./e2e-lib');
+const { SERVER, js, waitFor, openClient, closeClient, runTest } = require('./e2e-lib');
 
-const login = async (name, username, opts) => {
+const login = async (name, username, opts, password = 'test-pass-1') => {
   const win = await openClient(name, null, undefined, { ...opts, waitReady: false });
   await waitFor(win, `document.querySelector('.screen:not(.hidden)')?.id === 'auth'`, `${name}: форма входа`);
   await js(win,
     `document.getElementById('auth-username').value=${JSON.stringify(username)};` +
-    `document.getElementById('auth-password').value='test-pass-1';` +
+    `document.getElementById('auth-password').value=${JSON.stringify(password)};` +
     `document.getElementById('auth-form').requestSubmit(); true`
   );
   await waitFor(win, `Boolean(e2ee.identity?.publicKey) && Boolean(state.me?.publicKey)`, `${name}: ключ`);
-  await sleep(700); // дать PUT резервной копии завершиться
+  await js(win, `initialE2eeSetup`);
   return win;
 };
 
@@ -39,6 +39,15 @@ runTest(async () => {
   const secondKey = await js(b, `e2ee.identity.publicKey`);
   if (secondKey !== firstKey) throw new Error('на новом устройстве другой ключ');
   console.log('✔ новый вход по паролю восстановил тот же ключ автоматически');
+  await js(b, `openSettings('account');
+    document.getElementById('set-cur-pass').value = 'test-pass-1';
+    document.getElementById('set-new-pass').value = 'second-password-2';
+    document.getElementById('settings-form').requestSubmit(); true`);
+  await waitFor(b, `document.getElementById('settings').classList.contains('hidden')`, 'смена пароля');
   await closeClient(a);
   await closeClient(b);
+  const c = await login('key-backup-c', username, { serverUrl: SERVER }, 'second-password-2');
+  if (await js(c, 'e2ee.identity.publicKey') !== firstKey) throw new Error('при смене пароля изменился ключ');
+  await closeClient(c);
+  console.log('✔ новый пароль восстанавливает прежний ключ в чистом профиле');
 });

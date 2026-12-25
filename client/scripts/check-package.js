@@ -43,7 +43,10 @@ if (!fs.existsSync(path.join(unpackedApp, 'resources', 'app-update.yml'))) {
 }
 const updateConfig = fs.readFileSync(path.join(unpackedApp, 'resources', 'app-update.yml'), 'utf8');
 const updateConfigLines = updateConfig.split('\n').map((line) => line.trim());
-if (!updateConfigLines.includes('provider: generic') || !updateConfigLines.includes('url: https://135-106-226-12.sslip.io/updates/win')) {
+if (
+  !updateConfigLines.includes('provider: generic') ||
+  !updateConfigLines.includes('url: https://135-106-226-12.sslip.io/updates/win')
+) {
   console.error('✖ В сборке неверно настроен Generic feed автообновления');
   process.exit(1);
 }

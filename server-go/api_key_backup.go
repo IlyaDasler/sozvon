@@ -116,41 +116,59 @@ func (a *server) keyBackupPut(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
 	}
-	if body.Password == "" || body.Salt == "" || body.IV == "" || body.CT == "" {
-		fail(http.StatusBadRequest, "Неверные данные резервной копии").write(w)
-		return
-	}
-	if len(body.Salt) > 256 || len(body.IV) > 256 || len(body.CT) > 16*1024 ||
-		len(body.LegacySalt) > 256 || len(body.LegacyIV) > 256 || len(body.LegacyCT) > 16*1024 {
-		fail(http.StatusBadRequest, "Резервная копия слишком большая").write(w)
-		return
-	}
-	if body.Iterations < 100_000 || body.Iterations > 2_000_000 ||
-		(body.LegacySalt != "" && (body.LegacyIterations < 100_000 || body.LegacyIterations > 2_000_000)) {
-		fail(http.StatusBadRequest, "Неверные параметры KDF").write(w)
+	if !body.valid(w) {
 		return
 	}
 	if !auth.VerifyPassword(body.Password, user.PasswordHash) {
 		fail(http.StatusUnauthorized, "Неверный пароль").write(w)
 		return
 	}
-	if user.TotpSecret != "" {
-		if strings.TrimSpace(body.TotpCode) == "" {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "Введите код двухфакторной аутентификации", "needTotp": true})
-			return
-		}
-		if !a.secondFactorOK(user, body.TotpCode) {
-			fail(http.StatusUnauthorized, "Неверный код двухфакторной аутентификации").write(w)
-			return
-		}
+	if !a.confirmKeyChange(w, user, body.TotpCode) {
+		return
 	}
-	if err := a.store.PutKeyBackup(user.ID, store.KeyBackup{
-		Salt: body.Salt, IV: body.IV, CT: body.CT, Iterations: body.Iterations,
-		LegacySalt: body.LegacySalt, LegacyIV: body.LegacyIV, LegacyCT: body.LegacyCT,
-		LegacyIterations: body.LegacyIterations,
-	}); err != nil {
+	if err := a.store.PutKeyBackup(user.ID, *body.stored()); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (body keyBackupBody) valid(w http.ResponseWriter) bool {
+	if body.Salt == "" || body.IV == "" || body.CT == "" {
+		fail(http.StatusBadRequest, "Неверные данные резервной копии").write(w)
+		return false
+	}
+	if len(body.Salt) > 256 || len(body.IV) > 256 || len(body.CT) > 16*1024 ||
+		len(body.LegacySalt) > 256 || len(body.LegacyIV) > 256 || len(body.LegacyCT) > 16*1024 {
+		fail(http.StatusBadRequest, "Резервная копия слишком большая").write(w)
+		return false
+	}
+	if body.Iterations < 100_000 || body.Iterations > 2_000_000 ||
+		(body.LegacySalt != "" && (body.LegacyIterations < 100_000 || body.LegacyIterations > 2_000_000)) {
+		fail(http.StatusBadRequest, "Неверные параметры KDF").write(w)
+		return false
+	}
+	return true
+}
+
+func (body keyBackupBody) stored() *store.KeyBackup {
+	return &store.KeyBackup{
+		Salt: body.Salt, IV: body.IV, CT: body.CT, Iterations: body.Iterations,
+		LegacySalt: body.LegacySalt, LegacyIV: body.LegacyIV, LegacyCT: body.LegacyCT,
+		LegacyIterations: body.LegacyIterations,
+	}
+}
+
+func (a *server) confirmKeyChange(w http.ResponseWriter, user *store.User, code string) bool {
+	if user.TotpSecret != "" {
+		if strings.TrimSpace(code) == "" {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "Введите код двухфакторной аутентификации", "needTotp": true})
+			return false
+		}
+		if !a.secondFactorOK(user, code) {
+			fail(http.StatusUnauthorized, "Неверный код двухфакторной аутентификации").write(w)
+			return false
+		}
+	}
+	return true
 }

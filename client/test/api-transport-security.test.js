@@ -117,3 +117,19 @@ test('real API redirects do not forward session or device credentials to another
     ]);
   }
 });
+
+test('requests and uploads stop if the account changes while reading the device key', async (t) => {
+  const { Api } = await import('../renderer/api.mjs');
+  const previous = globalThis.fetch;
+  t.after(() => { globalThis.fetch = previous; });
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; };
+  globalThis.window = {
+    SozvonServerUrl: serverUrlPolicy,
+    desktop: { device: { key: async () => { Api.token += '-new'; return 'fixture'; } } }
+  };
+  Api.base = 'https://one.example';
+  await assert.rejects(Api.patch('/me', {}), /Сеанс изменился/);
+  await assert.rejects(Api.upload('POST', '/file', new Blob(['example'])), /Сеанс изменился/);
+  assert.equal(calls, 0);
+});
