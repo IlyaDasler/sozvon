@@ -28,6 +28,54 @@ async function checkAutomaticRestore(device, expectedKey) {
   }
 }
 
+async function checkPhoneFlows() {
+  const account = await register('phone', 'Номер');
+  const win = await openClient('phone-confirmation', null, undefined, { serverUrl: SERVER, waitReady: false });
+  await waitFor(win, "document.querySelector('.screen:not(.hidden)')?.id === 'auth'", 'вход по телефону');
+  const result = await js(win, `(async () => {
+    const post = Api.post;
+    const signup = { phone: '8 (999) 000-00-01', id: 'pending', secret: 'test', password: 'test-pass-1' };
+    const credentials = { username: ${JSON.stringify(account.user.username)}, password: signup.password };
+    const cancelled = await post('/login', credentials);
+    let release;
+    try {
+      Api.post = (path, body) => {
+        if (path === '/phone/signup/status') return new Promise(resolve => { release = resolve; });
+        if (path === '/phone/signup/cancel') return Promise.resolve({ ok: true });
+        if (path === '/password/phone/reset') {
+          if (!body.signIn || body.password !== credentials.password || body.code !== '123456') throw Error('reset contract');
+          return post('/login', credentials);
+        }
+        return post(path, body);
+      };
+      setAuthMode('register');
+      phoneSignup = signup;
+      const response = pollPhone();
+      setAuthMode('login');
+      release({ status: 'ready', ...cancelled });
+      await response;
+      if (Api.token || state.me) return 'cancel activated the profile';
+      const previous = { ...Api, token: cancelled.token };
+      try {
+        await previous.request('GET', '/me');
+        return 'stale session still active';
+      } catch (error) {
+        if (error.status !== 401) throw error;
+      }
+      setAuthMode('reset');
+      phoneResetSignup = signup;
+      $('auth-password').value = credentials.password;
+      await finishPhoneReset(signup, '123456');
+      if (!Api.token || state.me?.id !== cancelled.user.id || $('auth-password').value) return 'reset did not sign in';
+      if (!(await initialE2eeSetup) || !e2eeReady()) return 'identity missing';
+      return 'ok';
+    } finally { Api.post = post; }
+  })()`);
+  if (result !== 'ok') throw new Error(result);
+  await closeClient(win);
+  console.log('✔ поздняя регистрация отменена, сессия закрыта, подтверждённый сброс открывает профиль');
+}
+
 runTest(async () => {
   const username = `keybackup_${Date.now().toString(36).slice(-6)}`;
   const known = await fetch(`${SERVER}/api/register`, {
@@ -38,6 +86,7 @@ runTest(async () => {
 
   const primary = await login('key-backup-a', username, { serverUrl: SERVER });
   const firstKey = await js(primary, `e2ee.identity.publicKey`);
+  await checkPhoneFlows();
   const token = await js(primary, `Api.token`);
   const base = await js(primary, `Api.base`);
   const backup = await fetch(`${base}/api/key-backup/read`, {

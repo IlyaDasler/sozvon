@@ -308,23 +308,23 @@ func (a *server) passwordReset(w http.ResponseWriter, r *http.Request) {
 	}
 	a.hub.CloseUserSessions(user.ID)
 	_ = a.store.AddSecurityEvent(user.ID, "password.reset", "", clientIP(r))
-	if user.TotpSecret != "" {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "needLogin": true})
-		return
+	a.finishPasswordReset(w, r, user, hash)
+}
+
+// Reset has already committed. A failed automatic sign-in must never send
+// the user back to an already consumed email or Telegram challenge.
+func (a *server) finishPasswordReset(w http.ResponseWriter, r *http.Request, user *store.User, hash string) {
+	w.Header().Set("Cache-Control", "no-store")
+	if user.TotpSecret == "" && user.BannedAt == 0 && user.SuspendedAt == 0 {
+		user.PasswordHash = hash
+		if self, err := a.self(user); err == nil {
+			if token, err := a.openSession(user, r); err == nil {
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "token": token, "user": self})
+				return
+			}
+		}
 	}
-	// Письмо не заменяет вход: сразу пускаем человека с новым паролем
-	user.PasswordHash = hash
-	token, err := a.openSession(user, r)
-	if err != nil {
-		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-		return
-	}
-	self, err := a.self(user)
-	if err != nil {
-		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": self})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "needLogin": true})
 }
 
 func (a *server) emailCode(w http.ResponseWriter, r *http.Request) {

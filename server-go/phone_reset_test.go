@@ -17,6 +17,11 @@ import (
 )
 
 func TestPasswordResetByTelegram(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { checkTelegramReset(t, false) })
+	t.Run("sign in", func(t *testing.T) { checkTelegramReset(t, true) })
+}
+
+func checkTelegramReset(t *testing.T, signIn bool) {
 	st, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +62,7 @@ func TestPasswordResetByTelegram(t *testing.T) {
 	if err := st.MarkPhoneSignupVerified(signup.ID, 99); err != nil {
 		t.Fatal(err)
 	}
-	body, _ := json.Marshal(map[string]any{"id": signup.ID, "secret": "reset-poll", "password": "new-pass-2"})
+	body, _ := json.Marshal(map[string]any{"id": signup.ID, "secret": "reset-poll", "password": "new-pass-2", "signIn": signIn})
 	rec := httptest.NewRecorder()
 	app.passwordPhoneReset(rec, httptest.NewRequest(http.MethodPost, "/api/password/phone/reset", bytes.NewReader(body)))
 	if rec.Code != http.StatusOK {
@@ -69,8 +74,24 @@ func TestPasswordResetByTelegram(t *testing.T) {
 	if _, err := st.PhoneSignupByID(signup.ID); !errors.Is(err, store.ErrPhoneSignupNotFound) {
 		t.Fatalf("reset request was not consumed: %v", err)
 	}
-	if sessions, err := st.SessionsOf(user.ID); err != nil || len(sessions) != 0 {
-		t.Fatalf("password reset left active sessions: %+v err=%v", sessions, err)
+	var result struct {
+		Token string
+		User  selfJSON
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	want := 0
+	if signIn {
+		want = 1
+		if result.User.ID != user.ID || result.Token == "" || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("missing reset session")
+		}
+	} else if result.Token != "" {
+		t.Fatal("legacy reset created a session")
+	}
+	if sessions, err := st.SessionsOf(user.ID); err != nil || len(sessions) != want || (signIn && sessions[0].ID == "phone-reset-session") {
+		t.Fatal("unexpected sessions after reset")
 	}
 	if _, err := st.AdminSessionByToken("phone-reset-admin-session"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("password reset left admin session: %v", err)
@@ -158,8 +179,9 @@ func TestPasswordResetWithTelegramCode(t *testing.T) {
 		t.Fatal("bot did not receive a code")
 	}
 	reset := func(secret, telegramCode, secondFactor string) *httptest.ResponseRecorder {
-		body, _ := json.Marshal(map[string]string{
-			"id": challenge.ID, "secret": secret, "code": telegramCode, "totpCode": secondFactor, "password": "new-password",
+		body, _ := json.Marshal(map[string]any{
+			"signIn": true,
+			"id":     challenge.ID, "secret": secret, "code": telegramCode, "totpCode": secondFactor, "password": "new-password",
 		})
 		rec := httptest.NewRecorder()
 		app.passwordPhoneReset(rec, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)))
@@ -175,7 +197,7 @@ func TestPasswordResetWithTelegramCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec := reset(challenge.Secret, code, secondFactor); rec.Code != http.StatusOK {
+	if rec := reset(challenge.Secret, code, secondFactor); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"needLogin":true`) || strings.Contains(rec.Body.String(), `"token"`) {
 		t.Fatalf("reset with both codes: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := reset(challenge.Secret, code, secondFactor); rec.Code != http.StatusNotFound {

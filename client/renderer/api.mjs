@@ -20,8 +20,8 @@ const Api = {
 
   // Local logout must finish even while the device key or network is slow.
   // Never pick up the token or endpoint of a later login.
-  async revokeCurrentSession() {
-    const session = { ...this };
+  async revokeCurrentSession({ base = this.base, token = this.token } = {}) {
+    const session = { ...this, base, token };
     if (!session.token) return;
     await session.request('DELETE', '/sessions/current', undefined, false, AbortSignal.timeout(8000));
   },

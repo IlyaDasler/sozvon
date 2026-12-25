@@ -306,6 +306,7 @@ function updateUser(id, patch) {
 function setAuthMode(mode) {
   if (typeof mode === 'boolean') mode = mode ? 'register' : 'login';
   if (state.authMode === 'reset' && mode !== 'reset') resetPhoneReset();
+  if (state.authMode === 'register' && mode !== 'register') cancelPhoneSignup();
   state.authMode = mode;
   state.registerMode = mode === 'register';
   state.pendingSignup = null;
@@ -639,9 +640,11 @@ $('auth-toggle').onclick = (e) => {
 
   let phoneSignup = null;
   let phoneTimer = null;
+  let signupRevision = 0;
 
   const phonePanel = () => document.getElementById('phone-confirm');
   const resetPhonePanel = () => {
+    signupRevision++;
     if (phoneTimer) clearTimeout(phoneTimer);
     phoneTimer = null;
     phoneSignup = null;
@@ -698,13 +701,18 @@ $('auth-toggle').onclick = (e) => {
   };
 
   const pollPhone = async () => {
-    if (!phoneSignup) return;
+    const signup = phoneSignup;
+    if (!signup) return;
+    const base = Api.base;
     try {
-      const result = await Api.post('/phone/signup/status', { id: phoneSignup.id, secret: phoneSignup.secret });
+      const result = await Api.post('/phone/signup/status', { id: signup.id, secret: signup.secret });
+      if (signup !== phoneSignup) {
+        if (result.token) await Api.revokeCurrentSession({ base, token: result.token });
+        return;
+      }
       if (result.status === 'ready') {
-        const password = phoneSignup.password;
         resetPhonePanel();
-        await finishLogin(Api.base, result, password);
+        await finishLogin(base, result, signup.password).catch(err => { $('auth-error').textContent = err.message; });
         return;
       }
       if (result.status === 'expired' || result.status === 'used') {
@@ -716,12 +724,18 @@ $('auth-toggle').onclick = (e) => {
       }
       phoneTimer = setTimeout(pollPhone, 2000);
     } catch (err) {
+      if (signup !== phoneSignup) return;
+      if ((err.network || err.status >= 500) && Number(signup.expiresAt) * 1000 > Date.now()) {
+        phoneTimer = setTimeout(pollPhone, 3000);
+        return;
+      }
       $('auth-error').textContent = err.message || 'Сервер не ответил';
       resetPhonePanel();
     }
   };
 
   async function startPhoneRegistration(base, phone, displayName, password, inviteCode) {
+    const revision = ++signupRevision;
     const button = $('auth-submit');
     button.disabled = true;
     $('auth-error').textContent = '';
@@ -735,6 +749,10 @@ $('auth-toggle').onclick = (e) => {
         password,
         inviteCode,
       });
+      if (signupRevision !== revision) {
+        if (result?.id && result?.secret) await Api.post('/phone/signup/cancel', { id: result.id, secret: result.secret });
+        return;
+      }
       const deepLink = window.SozvonTelegramLinks?.validateTelegramBotLink(result?.deepLink, result?.botUsername) || '';
       if (!result?.id || !result?.secret || !deepLink || !Number.isFinite(Number(result.expiresAt))) {
         throw new Error('Сервер вернул неполную или небезопасную ссылку Telegram. Начните регистрацию заново.');
@@ -754,6 +772,7 @@ $('auth-toggle').onclick = (e) => {
       button.classList.add('hidden');
       phoneTimer = setTimeout(pollPhone, 1500);
     } catch (err) {
+      if (revision !== signupRevision) return;
       button.disabled = false;
       $('auth-error').textContent = err.message || 'Не удалось начать регистрацию';
     }
@@ -790,11 +809,15 @@ $('auth-toggle').onclick = (e) => {
     if (event.key === 'Escape' && !phoneHelpPop.classList.contains('hidden')) setPhoneHelp(false);
   });
 
-  $('phone-cancel').onclick = async () => {
-    const current = phoneSignup;
+  $('phone-cancel').onclick = () => {
     $('auth-error').textContent = '';
-    resetPhonePanel();
+    cancelPhoneSignup();
     renderAuthFields();
+  };
+  async function cancelPhoneSignup() {
+    const current = phoneSignup;
+    resetPhonePanel();
+    $('auth-password').value = '';
     if (current) {
       try { await Api.post('/phone/signup/cancel', { id: current.id, secret: current.secret }); } catch {}
     }
@@ -841,19 +864,38 @@ $('auth-toggle').onclick = (e) => {
   const finishPhoneReset = async (signup, code = '') => {
     if (phoneResetSignup !== signup || signup.submitting) return;
     signup.submitting = true;
+    clearTimeout(phoneResetTimer);
     $('auth-submit').disabled = true;
     $('auth-error').textContent = '';
     try {
-      await Api.post('/password/phone/reset', {
+      const base = Api.base;
+      const password = $('auth-password').value;
+      const result = await Api.post('/password/phone/reset', {
+        signIn: true,
         id: signup.id,
         secret: signup.secret,
-        password: $('auth-password').value,
+        password,
         code,
         totpCode: $('auth-totp').value.trim(),
       });
-      if (phoneResetSignup !== signup) return;
+      if (phoneResetSignup !== signup) {
+        if (result.token) await Api.revokeCurrentSession({ base, token: result.token });
+        return;
+      }
       setAuthMode('login');
-      $('auth-username').value = signup.phone;
+      const digits = signup.phone.replace(/\D/g, '');
+      $('auth-username').value = '+' + (!signup.phone.startsWith('+') && /^8\d{10}$/.test(digits) ? '7' + digits.slice(1) : digits);
+      if (result.token && result.user) {
+        $('auth-submit').disabled = true;
+        try {
+          await finishLogin(base, result, password);
+        } catch (err) {
+          $('auth-error').textContent = 'Пароль изменён. ' + err.message;
+        } finally {
+          $('auth-submit').disabled = false;
+        }
+        return;
+      }
       $('auth-password').value = '';
       toast('Пароль изменён — войдите с новым паролем');
     } catch (err) {
@@ -866,17 +908,19 @@ $('auth-toggle').onclick = (e) => {
     } finally {
       if (phoneResetSignup === signup) {
         signup.submitting = false;
+        if (!signup.verified) phoneResetTimer = setTimeout(pollPhoneReset, 2000);
         $('auth-submit').disabled = false;
       }
     }
   };
 
   const pollPhoneReset = async () => {
+    clearTimeout(phoneResetTimer);
     const signup = phoneResetSignup;
-    if (!signup) return;
+    if (!signup || signup.submitting) return;
     try {
       const result = await Api.post('/password/phone/status', { id: signup.id, secret: signup.secret });
-      if (phoneResetSignup !== signup) return;
+      if (phoneResetSignup !== signup || signup.submitting) return;
       if (result.status === 'ready') {
         signup.verified = true;
         $('phone-reset-code-field').classList.add('hidden');
@@ -890,7 +934,7 @@ $('auth-toggle').onclick = (e) => {
       }
       phoneResetTimer = setTimeout(pollPhoneReset, 2000);
     } catch (err) {
-      if (phoneResetSignup !== signup) return;
+      if (phoneResetSignup !== signup || signup.submitting) return;
       if (Number(signup.expiresAt) * 1000 <= Date.now()) {
         resetPhoneReset();
         $('auth-error').textContent = 'Срок подтверждения истёк. Начните заново.';
@@ -910,7 +954,10 @@ $('auth-toggle').onclick = (e) => {
     Api.token = '';
     try {
       const result = await Api.post('/password/phone/start', { phone, telegramCode: true });
-      if (phoneResetStart !== request || state.authMode !== 'reset') return;
+      if (phoneResetStart !== request || state.authMode !== 'reset') {
+        if (result?.id && result?.secret) await Api.post('/phone/signup/cancel', { id: result.id, secret: result.secret });
+        return;
+      }
       const deepLink = window.SozvonTelegramLinks?.validateTelegramBotLink(result?.deepLink, result?.botUsername) || '';
       if (!result?.id || !result?.secret || !deepLink || !Number.isFinite(Number(result.expiresAt))) {
         button.disabled = false;

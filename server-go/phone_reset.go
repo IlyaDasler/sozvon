@@ -135,6 +135,7 @@ func (a *server) passwordPhoneReset(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 		Code     string `json:"code"`
 		TotpCode string `json:"totpCode"`
+		SignIn   bool   `json:"signIn"`
 	}
 	if err := decode(r, &body); err != nil || body.ID == "" || body.Secret == "" {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
@@ -210,5 +211,9 @@ func (a *server) passwordPhoneReset(w http.ResponseWriter, r *http.Request) {
 	}
 	a.hub.CloseUserSessions(user.ID)
 	_ = a.store.AddSecurityEvent(user.ID, "password.reset", "telegram", clientIP(r))
+	if body.SignIn {
+		a.finishPasswordReset(w, r, user, hash)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
