@@ -17,14 +17,21 @@ function createStore(vault, isWeb = false) {
     setItem: (key, value) => values.set(key, String(value)),
     removeItem: (key) => values.delete(key),
   };
+  const tab = new Map();
+  const sessionStorage = {
+    getItem: key => tab.get(key) ?? null,
+    setItem: (key, value) => tab.set(key, value),
+    removeItem: key => tab.delete(key),
+  };
   const context = {
-    window: { desktop: vault ? { vault } : undefined },
+    sessionStorage,
+    window: isWeb ? { SozvonBrowser: { vault } } : { desktop: vault ? { vault } : undefined },
     location: { protocol: isWeb ? 'https:' : 'file:' },
     localStorage
   };
   context.globalThis = context;
   vm.runInNewContext(`const isWeb = location.protocol.startsWith('http');\n${app.slice(start, end)}\nglobalThis.testStore = store;`, context);
-  return { store: context.testStore, values };
+  return { store: context.testStore, values, tab };
 }
 
 test('desktop does not save a new session in plaintext if vault encryption fails', async () => {
@@ -65,14 +72,24 @@ test('desktop refuses legacy plaintext when the preload vault is unavailable', a
   assert.deepEqual(JSON.parse(values.get('session')), legacy);
 });
 
-test('web storage continues to use its browser session value', async () => {
-  const { store, values } = createStore(null, true);
+test('browser migrates the persisted session, keeping temporary sign-ins in the current tab', async () => {
+  const { store, values, tab } = createStore({
+    seal: async text => Buffer.from(text).toString('base64'),
+    open: async blob => ({ ok: true, value: Buffer.from(blob, 'base64').toString() }),
+  }, true);
   const session = { base: 'https://server.test', token: 'web-session' };
   values.set('session', JSON.stringify(session));
-
-  assert.deepEqual(JSON.parse(JSON.stringify(await store.getSecret('session', null))), session);
-  await store.setSecret('session', { ...session, token: 'rotated' });
-  assert.deepEqual(JSON.parse(values.get('session')), { ...session, token: 'rotated' });
+  assert.equal((await store.getSecret('session', null)).token, session.token);
+  const sealed = values.get('session');
+  assert.ok(JSON.parse(sealed).vault);
+  assert.ok(!sealed.includes(session.token));
+  await store.setSecret('session', { ...session, remember: false, token: 'temporary' });
+  assert.equal((await store.getSecret('session', null)).token, 'temporary');
+  assert.equal(values.get('session'), sealed);
+  assert.ok(!tab.get('session').includes('temporary'));
+  await store.setSecret('session', null);
+  assert.equal(tab.has('session'), false);
+  assert.equal((await store.getSecret('session', null)).token, session.token);
 });
 
 test('desktop seals legacy per-server drafts only after a successful vault write', async () => {

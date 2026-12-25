@@ -37,41 +37,43 @@ const ICONS = {
 // Секретным считается и ключ шифрования нового вида: e2ee:<сервер>:identity:<id>
 const isSecret = (key) => key === 'session' || key.startsWith('drafts:') || (key.startsWith('e2ee:') && key.includes(':identity:'));
 
+const secretVault = () => isWeb ? window.SozvonBrowser?.vault : window.desktop?.vault;
+
 const store = {
   get(key, fallback) {
     try {
       const value = JSON.parse(localStorage.getItem(key));
-      // On desktop, secrets are read only through the async API. Never let a
+      // Secrets are read only through the async API. Never let a
       // synchronous call expose legacy plaintext or mistake ciphertext for data.
-      if (isSecret(key) && window.desktop?.vault) return fallback;
+      if (isSecret(key)) return fallback;
       return value ?? fallback;
     } catch {
       return fallback;
     }
   },
   async getSecret(key, fallback) {
-    const raw = localStorage.getItem(key);
+    const storage = isWeb && key === 'session' && sessionStorage.getItem(key) !== null ? sessionStorage : localStorage;
+    const raw = storage.getItem(key);
     if (raw === null) return fallback;
     let value;
     try { value = JSON.parse(raw); } catch { return fallback; }
-    if (!isSecret(key) || isWeb) return value ?? fallback;
-    if (!window.desktop?.vault) throw new Error('Защищённое хранилище недоступно. Перезапустите приложение и войдите снова.');
+    if (!isSecret(key) || value == null) return value ?? fallback;
+    const vault = secretVault();
+    if (!vault) throw new Error('Защищённое хранилище недоступно. Перезапустите приложение и войдите снова.');
     if (value?.vault) {
-      const opened = await window.desktop.vault.open(value.vault);
+      const opened = await vault.open(value.vault, key);
       if (!opened?.ok) throw new Error('Не удалось открыть защищённые данные. Исходная запись сохранена.');
-      if (opened.sealed) localStorage.setItem(key, JSON.stringify({ vault: opened.sealed }));
+      if (opened.sealed && storage.getItem(key) === raw) storage.setItem(key, JSON.stringify({ vault: opened.sealed }));
       return JSON.parse(opened.value) ?? fallback;
     }
-    if (value !== null && value !== undefined) {
-      const sealed = await window.desktop.vault.seal(JSON.stringify(value));
-      if (!sealed) throw new Error('Защищённое хранилище временно недоступно. Исходная запись сохранена.');
-      localStorage.setItem(key, JSON.stringify({ vault: sealed }));
-    }
-    return value ?? fallback;
+    const sealed = await vault.seal(JSON.stringify(value), key);
+    if (!sealed) throw new Error('Защищённое хранилище временно недоступно. Исходная запись сохранена.');
+    if (storage.getItem(key) === raw) storage.setItem(key, JSON.stringify({ vault: sealed }));
+    return value;
   },
   set(key, value) {
     try {
-      if (value === null || !isSecret(key) || isWeb) {
+      if (!isSecret(key)) {
         localStorage.setItem(key, JSON.stringify(value));
         return;
       }
@@ -80,14 +82,22 @@ const store = {
     } catch {}
   },
   async setSecret(key, value) {
-    if (value === null || !isSecret(key) || isWeb) {
+    const webSession = isWeb && key === 'session';
+    if (webSession && value === null && sessionStorage.getItem(key) !== null) {
+      sessionStorage.removeItem(key);
+      return;
+    }
+    if (value === null || !isSecret(key)) {
       localStorage.setItem(key, JSON.stringify(value));
       return;
     }
-    if (!window.desktop?.vault) throw new Error('Защищённое хранилище недоступно. Перезапустите приложение и войдите снова.');
-    const sealed = await window.desktop.vault.seal(JSON.stringify(value));
+    const vault = secretVault();
+    if (!vault) throw new Error('Защищённое хранилище недоступно. Перезапустите приложение и войдите снова.');
+    const sealed = await vault.seal(JSON.stringify(value), key);
     if (!sealed) throw new Error('Защищённое хранилище временно недоступно.');
-    localStorage.setItem(key, JSON.stringify({ vault: sealed }));
+    const storage = webSession && value.remember === false ? sessionStorage : localStorage;
+    storage.setItem(key, JSON.stringify({ vault: sealed }));
+    if (webSession && storage === localStorage) sessionStorage.removeItem(key);
   },
 };
 
@@ -3525,7 +3535,7 @@ $('settings-form').onsubmit = async (e) => {
             return;
           }
           body.publicKey = state.me.publicKey;
-          body.keyBackup = await window.desktop.identity.wrapBackup(identityContext(), body.newPassword, state.me.id);
+          body.keyBackup = await identityProvider().wrapBackup(identityContext(), body.newPassword, state.me.id);
           if (!current()) return;
         }
         if (state.me.twoFactor) {

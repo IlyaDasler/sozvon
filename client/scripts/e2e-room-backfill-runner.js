@@ -120,6 +120,7 @@ async function main() {
       PORT: String(port),
       LISTEN_ADDR: `127.0.0.1:${port}`,
       DATA_DIR: dataDir,
+      WEB_DIR: path.join(clientDir, 'renderer'),
       MAIL_TEST_FILE: path.join(tempDir, 'mail.jsonl'),
       INVITE_CODE: 'friends',
       E2E_INVITE: 'friends',

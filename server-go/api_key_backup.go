@@ -28,6 +28,10 @@ type keyBackupBody struct {
 }
 
 func keyBackupClientTooOld(r *http.Request) bool {
+	// Browser clients negotiate the backup format without impersonating Electron.
+	if r.Header.Get("X-Client-Version") == "" && r.URL.Query().Get("capability") == "web-key-backup-v1" {
+		return false
+	}
 	if strings.Contains(strings.ToLower(r.UserAgent()), "android") &&
 		strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("capability")), "key-backup-v1") {
 		return false

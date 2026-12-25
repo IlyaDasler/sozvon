@@ -1,0 +1,85 @@
+const assert = require('node:assert/strict');
+const { BrowserWindow } = require('electron');
+const { register, befriend, openClient, closeClient, js, waitFor, runTest, SERVER } = require('./e2e-lib');
+
+async function browser(partition) {
+  const win = new BrowserWindow({
+    show: false,
+    webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
+  });
+  win.webContents.on('console-message', (details) => {
+    if (details.level === 'error') console.error(details.message.slice(0, 170));
+  });
+  await win.loadURL(SERVER + '/');
+  assert.equal(await js(win, 'typeof window.desktop'), 'undefined');
+  // The disposable local server signs device bundles with a test-only key.
+  await js(win, `SozvonBrowser.publicKey = () => ${JSON.stringify(process.env.SOZVON_UPDATE_PUBLIC_KEY)}; true`);
+  return win;
+}
+
+async function login(win, username) {
+  await waitFor(win, 'Boolean(window.Api && Api.base)', 'web boot', 7000);
+  const ready = await js(win, `(async () => {
+    const password = 'test-pass-1';
+    const response = await Api.post('/login', { username: ${JSON.stringify(username)}, password });
+    await finishLogin(location.origin, response, password);
+    return initialE2eeSetup;
+  })()`);
+  if (!ready) throw new Error('Восстановление ключа: ' + await js(win, 'lastKeyBackupError'));
+}
+
+async function chat(win, id) {
+  await waitFor(win, `e2eeReady() && state.contacts.has(${id}) && Api.online`, 'профиль и контакты', 10000);
+  await js(win, `selectContact(${id}).then(() => true)`);
+}
+async function send(win, text) {
+  await js(win, `dmComposer.area.value = ${JSON.stringify(text)}; dmComposer.submit().then(() => true)`);
+  assert.equal(await js(win, 'dmComposer.area.value'), '');
+}
+async function received(win, id, text) {
+  try {
+    await waitFor(win, `state.history.get(${id})?.some(m => m.plain?.text === ${JSON.stringify(text)} && m.enc?.v === 3)`, text, 10000);
+  } catch (error) {
+    const status = await js(win, `({ web: isWeb, history: state.history.get(${id})?.map(m => [m.enc?.v, !!m.plain, m.locked]) })`);
+    throw new Error(error.message + ' ' + JSON.stringify(status));
+  }
+}
+
+runTest(async () => {
+  const a = await register('web1', 'Аня');
+  const b = await register('web2', 'Боря');
+  await befriend(a, b);
+  const alice = await openClient('web1', a);
+  const bob = await openClient('web2', b);
+  await chat(alice, b.user.id);
+  await chat(bob, a.user.id);
+  await send(alice, 'до открытия вкладки');
+  await received(bob, a.user.id, 'до открытия вкладки');
+  const web = await browser('web-only');
+  await login(web, b.user.username);
+  await chat(web, a.user.id);
+  await received(web, a.user.id, 'до открытия вкладки');
+  assert.equal(await js(web, 'e2ee.identity.publicKey'), await js(bob, 'e2ee.identity.publicKey'));
+  console.log('✔ новый браузер восстановил историю десктопа');
+  await send(web, 'ответ из браузера');
+  await received(alice, b.user.id, 'ответ из браузера');
+  const tab = await browser('web-only');
+  await chat(tab, a.user.id);
+  await received(tab, a.user.id, 'до открытия вкладки');
+  assert.equal(await js(tab, 'deviceHash()'), await js(web, 'deviceHash()'));
+  assert.equal(await js(tab, 'JSON.stringify(localStorage).includes("privateJwk")'), false);
+  await send(alice, 'доставка на открытые устройства');
+  await received(tab, a.user.id, 'доставка на открытые устройства');
+  await received(web, a.user.id, 'доставка на открытые устройства');
+  await received(bob, a.user.id, 'доставка на открытые устройства');
+  console.log('✔ десктоп и две вкладки читают один диалог');
+  assert.equal(await js(web, "Boolean(JSON.parse(localStorage.getItem('session')).vault)"), true);
+  const visitor = await browser('visitor');
+  await js(visitor, "document.getElementById('auth-remember').checked = false; true");
+  await login(visitor, a.user.username);
+  assert.equal(await js(visitor, "localStorage.getItem('session') === null && Boolean(JSON.parse(sessionStorage.getItem('session')).vault)"), true);
+  await closeClient(visitor);
+  const reopened = await browser('visitor');
+  assert.equal(await js(reopened, "store.getSecret('session', null)"), null);
+  console.log('✔ временный вход хранится только до закрытия вкладки');
+});

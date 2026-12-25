@@ -279,7 +279,10 @@ async function importState(saved) {
   };
 }
 
-module.exports = {
+const ratchet = {
   MAX_RATCHET_STATES, MAX_SKIPPED_KEYS, MAX_TOTAL_SKIPPED_KEYS,
   createState, createStaticState, handshake, rotate, encrypt, encryptWithKey, decrypt, decryptWithKey, decryptWithMessageKey, exportState, importState,
 };
+
+if (typeof module !== 'undefined') module.exports = ratchet;
+else globalThis.SozvonRatchet = ratchet;

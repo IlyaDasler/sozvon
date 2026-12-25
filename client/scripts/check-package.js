@@ -52,6 +52,7 @@ if (
 }
 // Нативные модули (рация) работают только распакованными рядом с app.asar
 const unpacked = path.join(unpackedApp, 'resources', 'app.asar.unpacked');
+require('./check-identity-worker')(unpacked);
 if (
   dependencies['uiohook-napi'] &&
   !fs.existsSync(path.join(unpacked, 'node_modules', 'uiohook-napi', 'prebuilds', 'win32-x64', 'uiohook-napi.node'))

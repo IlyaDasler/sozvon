@@ -14,7 +14,7 @@ const Api = {
   },
 
   async deviceHeaders() {
-    const key = await window.desktop?.device?.key?.();
+    const key = await (window.desktop?.device?.key?.() ?? window.SozvonBrowser?.deviceKey());
     return key ? { 'X-Device-Key': key } : {};
   },
 

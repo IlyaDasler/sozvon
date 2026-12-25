@@ -23,6 +23,9 @@ func TestKeyBackupClientCompatibilityUsesExplicitAndroidCapability(t *testing.T)
 		capability string
 		tooOld     bool
 	}{
+		{name: "web with backup support", capability: "web-key-backup-v1", tooOld: false},
+		{name: "unknown browser", tooOld: true},
+		{name: "old desktop with web flag", version: "3.5.0", capability: "web-key-backup-v1", tooOld: true},
 		{name: "current desktop", version: "3.8.6", tooOld: false},
 		{name: "old desktop", version: "3.5.0", tooOld: true},
 		{name: "Android without capability", version: "1.0.383", userAgent: "Mozilla/5.0 (Linux; Android 15; wv)", tooOld: true},

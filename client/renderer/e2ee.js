@@ -76,11 +76,13 @@ function readScoped(name, fallback) {
   return moved;
 }
 
+const identityProvider = () => window.desktop?.identity || window.SozvonBrowser?.identity;
+const keyBackupPath = (path) => window.SozvonBrowser ? path + '?capability=web-key-backup-v1' : path;
 const identityContext = () => ({ server: serverScope(), userId: Number(state.me?.id) || 0 });
 let cachedDeviceHash = '';
 async function deviceHash() {
   if (cachedDeviceHash) return cachedDeviceHash;
-  const key = String(await window.desktop?.device?.key?.() || '');
+  const key = String(await (window.desktop?.device?.key?.() ?? window.SozvonBrowser?.deviceKey()) || '');
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
   cachedDeviceHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
   return cachedDeviceHash;
@@ -92,12 +94,12 @@ function currentIdentitySession() {
   return () => epoch === e2ee.sessionEpoch && userId === Number(state.me?.id) && server === serverScope();
 }
 
-/** Main-процесс — единственное место, где живёт privateJwk. Renderer получает
+/** За операции с privateJwk отвечает отдельный worker. Renderer получает
  *  только publicKey; legacy-ключ из localStorage импортируется один раз и стирается. */
 async function readLocalIdentity() {
   const current = currentIdentitySession();
   const context = identityContext();
-  const loaded = await window.desktop?.identity?.load(context);
+  const loaded = await identityProvider()?.load(context);
   if (!current()) return null;
   if (loaded?.publicKey) return { publicKey: loaded.publicKey };
   const id = context.userId;
@@ -114,7 +116,7 @@ async function readLocalIdentity() {
       continue;
     }
     if (key === legacyKey('identity', id) && value.publicKey !== state.me?.publicKey) continue;
-    await window.desktop.identity.import(context, value);
+    await identityProvider().import(context, value);
     localStorage.removeItem(key);
     return { publicKey: value.publicKey };
   }
@@ -122,7 +124,7 @@ async function readLocalIdentity() {
   if (raw && current()) {
     const saved = JSON.parse(raw);
     if (saved?.server === serverScope() && Number(saved?.userId) === Number(id) && saved.identity?.privateJwk) {
-      await window.desktop.identity.import(context, saved.identity);
+      await identityProvider().import(context, saved.identity);
       return { publicKey: saved.identity.publicKey };
     }
   }
@@ -149,7 +151,7 @@ async function publishPrekey() {
   try {
     if (!state.me?.publicKey) return;
     const current = currentIdentitySession();
-    const prekey = await window.desktop?.identity?.ensurePrekey(identityContext());
+    const prekey = await identityProvider()?.ensurePrekey(identityContext());
     if (current() && prekey?.publicKey) {
       await Api.put('/me/prekey', { signedPrekeyPublic: prekey.publicKey });
     }
@@ -160,7 +162,7 @@ async function publishPrekey() {
 
 async function useIdentity(identity) {
   if (identity?.privateJwk) {
-    await window.desktop?.identity?.import(identityContext(), identity);
+    await identityProvider()?.import(identityContext(), identity);
   }
   e2ee.identity = { publicKey: identity.publicKey };
   e2ee.privateKey = true;
@@ -205,7 +207,7 @@ async function fetchKeyBackup(password) {
   lastKeyBackupError = '';
   keyBackupReadFailed = false;
   try {
-    return await Api.post('/key-backup/read', { password });
+    return await Api.post(keyBackupPath('/key-backup/read'), { password });
   } catch (err) {
     if (err.status === 404) return null;
     keyBackupReadFailed = true;
@@ -225,9 +227,9 @@ async function uploadKeyBackup(password, totpCode = '') {
   const publicKey = e2ee.identity?.publicKey;
   if (!publicKey || state.me.publicKey !== publicKey) return false;
   try {
-    const blob = await window.desktop.identity.wrapBackup(identityContext(), password, state.me.id);
+    const blob = await identityProvider().wrapBackup(identityContext(), password, state.me.id);
     if (!current() || state.me.publicKey !== publicKey) return false;
-    await Api.put('/key-backup', { password, totpCode, ...blob });
+    await Api.put(keyBackupPath('/key-backup'), { password, totpCode, ...blob });
     return true;
   } catch (err) {
     if (err.data?.needTotp && !totpCode && typeof askText === 'function') {
@@ -275,13 +277,13 @@ async function setupE2EE(password = '') {
       let fromBackup = null;
       if (backup?.ct) {
         try {
-          fromBackup = await window.desktop.identity.unwrapBackup(identityContext(), backup, password, state.me.id);
+          fromBackup = await identityProvider().unwrapBackup(identityContext(), backup, password, state.me.id);
         } catch {
           lastKeyBackupError = 'Резервная копия найдена, но не открылась. Если пароль менялся, введите прежний пароль.';
         }
       }
       if (!current()) {
-        if (fromBackup?.candidateToken) await window.desktop.identity.discardBackup(fromBackup.candidateToken).catch(() => {});
+        if (fromBackup?.candidateToken) await identityProvider().discardBackup(fromBackup.candidateToken).catch(() => {});
         return false;
       }
       const recovery = chooseIdentityRecovery({
@@ -292,14 +294,14 @@ async function setupE2EE(password = '') {
         backupReadFailed: readFailed,
       });
       if (recovery === 'backup') {
-        await window.desktop.identity.acceptBackup(identityContext(), fromBackup.candidateToken);
+        await identityProvider().acceptBackup(identityContext(), fromBackup.candidateToken);
         if (!current()) return false;
         await useIdentity(fromBackup);
         if (!current()) return false;
         if (!server) await publishIdentity(fromBackup, password);
         return true;
       }
-      if (fromBackup?.candidateToken) await window.desktop.identity.discardBackup(fromBackup.candidateToken).catch(() => {});
+      if (fromBackup?.candidateToken) await identityProvider().discardBackup(fromBackup.candidateToken).catch(() => {});
       if (!current()) return false;
       if (recovery === 'local') {
         await useIdentity(local);
@@ -317,7 +319,7 @@ async function setupE2EE(password = '') {
         return saved;
       }
       if (recovery === 'generate') {
-        const generated = await window.desktop.identity.generate(identityContext());
+        const generated = await identityProvider().generate(identityContext());
         if (!current()) return false;
         const identity = { publicKey: generated.publicKey };
         await useIdentity(identity);
@@ -364,7 +366,7 @@ async function setupE2EE(password = '') {
         openKeyUnlock();
         return false;
       }
-      const generated = await window.desktop.identity.generate(identityContext());
+      const generated = await identityProvider().generate(identityContext());
       if (!current()) return false;
       const identity = { publicKey: generated.publicKey };
       await useIdentity(identity);
@@ -411,7 +413,7 @@ const vaultBusy = (error) => error?.message?.includes('Слишком много
 async function openEnvelope(context, sealed) {
   const current = currentIdentitySession();
   try {
-    return await window.desktop.identity.open(context, sealed);
+    return await identityProvider().open(context, sealed);
   } catch (error) {
     if (vaultBusy(error) && current() && !e2ee.openRetry) {
       e2ee.openRetry = setTimeout(async () => {
@@ -601,12 +603,12 @@ async function encryptForUpload(file) {
 
 /** Тело запроса для отправки: конверт вместо текста; plain — то, что увидит отправитель сразу */
 async function encryptV2Outgoing(conv, peerId, plain) {
-  if (!window.desktop?.identity?.x3dhInitiator) return null;
+  if (!identityProvider()?.x3dhInitiator) return null;
   const checkSession = Api.sessionGuard();
   let list;
   try { list = await Api.get(`/users/${peerId}/prekeys`); } catch { return null; }
   if (!list?.identityPublic || !Array.isArray(list.devices) || !list.devices.length) return null;
-  const serverKey = await window.desktop?.update?.publicKey?.();
+  const serverKey = await (window.desktop?.update || window.SozvonBrowser)?.publicKey?.();
   if (!serverKey) return null;
   checkSession();
   const context = identityContext();
@@ -622,13 +624,13 @@ async function encryptV2Outgoing(conv, peerId, plain) {
       signature: device.signature,
       createdAt: device.createdAt,
     };
-    if (!(await window.desktop.identity.x3dhVerify(bundle, serverKey))) continue;
+    if (!(await identityProvider().x3dhVerify(bundle, serverKey))) continue;
     checkSession();
-    const init = await window.desktop.identity.x3dhInitiator(context, bundle);
+    const init = await identityProvider().x3dhInitiator(context, bundle);
     const stateKey = `${conv}|to:${device.deviceHash}`;
-    await window.desktop.identity.ratchetEnsureStatic(context, stateKey, init.root, role, bundle.identityPublic);
-    await window.desktop.identity.ratchetRotate(context, stateKey);
-    const { envelope: ratchet, messageKey } = await window.desktop.identity.ratchetEncryptWithKey(context, stateKey, plain, `${conv}|v3|${device.deviceHash}`);
+    await identityProvider().ratchetEnsureStatic(context, stateKey, init.root, role, bundle.identityPublic);
+    await identityProvider().ratchetRotate(context, stateKey);
+    const { envelope: ratchet, messageKey } = await identityProvider().ratchetEncryptWithKey(context, stateKey, plain, `${conv}|v3|${device.deviceHash}`);
     copies.push({
       deviceHash: device.deviceHash,
       fromDevice: myDevice,
@@ -798,11 +800,11 @@ function scheduleRoomHistoryBackfill() {
 }
 
 async function encryptV4Room(conv, room, plain) {
-  if (!window.desktop?.identity?.x3dhInitiator) return null;
+  if (!identityProvider()?.x3dhInitiator) return null;
   const checkSession = Api.sessionGuard();
   const members = room?.members?.map((m) => Number(m.id)).filter(Boolean) || [];
   if (!members.length) return null;
-  const serverKey = await window.desktop?.update?.publicKey?.();
+  const serverKey = await (window.desktop?.update || window.SozvonBrowser)?.publicKey?.();
   if (!serverKey) return null;
   const context = identityContext();
   const myDevice = await deviceHash();
@@ -826,9 +828,9 @@ async function encryptV4Room(conv, room, plain) {
     for (const device of list.devices) {
       if (!device?.deviceHash || !device?.signature || !device?.signedPrekeyPublic) return null;
       const bundle = { identityPublic: list.identityPublic, signedPrekeyPublic: device.signedPrekeyPublic, signature: device.signature, createdAt: device.createdAt };
-      if (!(await window.desktop.identity.x3dhVerify(bundle, serverKey))) return null;
+      if (!(await identityProvider().x3dhVerify(bundle, serverKey))) return null;
       checkSession();
-      const init = await window.desktop.identity.x3dhInitiator(context, bundle);
+      const init = await identityProvider().x3dhInitiator(context, bundle);
       const sealedKey = await wrapWithRoot(init.root, msgKey);
       copies.push({
         userId: memberId,
@@ -936,7 +938,7 @@ async function decryptV2(m, conv) {
   const myHash = await deviceHash();
   const copies = m.enc.copies || [];
   const copy = copies.find((c) => c.deviceHash === myHash);
-  const identity = window.desktop.identity;
+  const identity = identityProvider();
   if (copy && current()) {
     try {
       const root = await identity.x3dhResponder(context, copy.x3dh.identityPublic, copy.x3dh.ephemeralPublic);
@@ -1014,7 +1016,7 @@ async function decryptV4Room(m, conv, { awaitBackfill = false } = {}) {
   const account = (m.enc.accountCopies || []).find((c) => Number(c.userId) === context.userId && c.sealedKey);
   if (device && current()) {
     try {
-      const root = await window.desktop.identity.x3dhResponder(context, device.x3dh.identityPublic, device.x3dh.ephemeralPublic);
+      const root = await identityProvider().x3dhResponder(context, device.x3dh.identityPublic, device.x3dh.ephemeralPublic);
       const msgKey = await unwrapWithRoot(root.root, device.sealedKey);
       const payload = await decryptRoomPayload(m, conv, msgKey);
       if (!current()) throw new Error('Аккаунт изменился');
@@ -1052,7 +1054,7 @@ async function decryptCachedMessage(m, conv, current) {
   const suffix = `${m.id}:${m.editedAt || 0}`;
   const cacheKey = `${prefix}:${context.userId}:${conv}:${suffix}`;
   const legacyKey = `${prefix}:${suffix}`;
-  const identity = window.desktop.identity;
+  const identity = identityProvider();
   for (const key of [cacheKey, legacyKey]) {
     if (!current()) return;
     let cached;
@@ -1229,7 +1231,7 @@ async function sha256Hex(text) {
 async function verifyKeyHistory(userId, items) {
   const result = await validateKeyHistory(userId, items, {
     hashEntry: (prevHash, id, publicKey, at) => sha256Hex(`${prevHash}|${id}|${publicKey}|${at}`),
-    verifySignature: window.desktop?.update?.verifyKeyHistory,
+    verifySignature: (window.desktop?.update || window.SozvonBrowser)?.verifyKeyHistory,
   });
   if (!result.valid) {
     const detail = result.reason === 'invalid-signature' ? 'Подпись истории ключей неверна или отсутствует.' :
@@ -1326,6 +1328,7 @@ function retryFailedKeyShares() {
 /** Выход из аккаунта: ключи и расшифрованные файлы — из памяти */
 function resetE2EE() {
   e2ee.sessionEpoch++;
+  window.SozvonBrowser?.stop();
   if (e2ee.openRetry) clearTimeout(e2ee.openRetry);
   e2ee.openRetry = null;
   e2ee.identity = e2ee.privateKey = null;

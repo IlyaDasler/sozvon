@@ -40,6 +40,7 @@
       "native/capture/build/Release/*.node",
       "identity-worker.js",
       "node_modules/hash-wasm/**",
+      "renderer/identity-core.js",
       "renderer/x3dh.js",
       "renderer/ratchet-dh.js"
     ],

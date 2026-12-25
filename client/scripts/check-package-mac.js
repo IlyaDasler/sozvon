@@ -20,6 +20,7 @@ if (!apps.length) {
 
 for (const { dir, app } of apps) {
   const resources = path.join(app, 'Contents', 'Resources');
+  require('./check-identity-worker')(path.join(resources, 'app.asar.unpacked'));
   const archive = path.join(resources, 'app.asar');
   const packed = new Set(asar.listPackage(archive).map((f) => f.replace(/\\/g, '/').replace(/^\//, '')));
 
