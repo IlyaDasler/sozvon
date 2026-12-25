@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const path = require('node:path');
 const asar = require('@electron/asar');
 const { assetName, bundleVersion } = require('../mac-update');
@@ -12,13 +13,22 @@ const dist = path.join(root, 'dist');
 
 const version = require('../package.json').version;
 
-function checkApp(app, arch, dir) {
+async function checkApp(app, arch, dir) {
   if (!fs.lstatSync(app).isDirectory() || bundleVersion(app) !== version) {
     throw new Error(`${dir}: неверное приложение или версия в архиве`);
   }
   const resources = path.join(app, 'Contents', 'Resources');
   require('./check-identity-worker')(path.join(resources, 'app.asar.unpacked'));
   const archive = path.join(resources, 'app.asar');
+  await require('./check-electron-fuses')(app);
+  const plist = path.join(app, 'Contents', 'Info.plist');
+  const integrity = key => execFileSync('/usr/libexec/PlistBuddy', [
+    '-c', 'Print :ElectronAsarIntegrity:Resources/app.asar:' + key, plist,
+  ], { encoding: 'utf8' }).trim();
+  const digest = createHash('sha256').update(asar.getRawHeader(archive).headerString).digest('hex');
+  if (integrity('algorithm') !== 'SHA256' || integrity('hash') !== digest) {
+    throw new Error(`${dir}: Info.plist не соответствует app.asar`);
+  }
   const packed = new Set(asar.listPackage(archive).map((f) => f.replace(/\\/g, '/').replace(/^\//, '')));
 
   const required = new Set(['main.js', 'package.json']);
@@ -81,7 +91,7 @@ async function checkArchives() {
       execFileSync('/usr/bin/ditto', ['-x', '-k', path.join(dist, zip), dir]);
       const apps = fs.readdirSync(dir).filter(name => name.endsWith('.app'));
       if (apps.length !== 1 || apps[0] !== 'Sozvon.app') throw new Error(`${zip}: ожидалось одно приложение Sozvon.app`);
-      checkApp(path.join(dir, apps[0]), arch, zip);
+      await checkApp(path.join(dir, apps[0]), arch, zip);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

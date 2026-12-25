@@ -114,24 +114,7 @@ console.log('✔ latest.yml совпадает с установщиком по 
 
 // Keep critical Electron fuses as an enforced package invariant, not a one-time manual inspection.
 const executable = path.join(unpackedApp, 'Sozvon.exe');
-import('@electron/fuses')
-  .then(async ({ getCurrentFuseWire, FuseV1Options }) => {
-    const fuses = await getCurrentFuseWire(executable);
-    const expected = [
-      [FuseV1Options.RunAsNode, 48],
-      [FuseV1Options.EnableNodeOptionsEnvironmentVariable, 48],
-      [FuseV1Options.EnableNodeCliInspectArguments, 48],
-      [FuseV1Options.EnableEmbeddedAsarIntegrityValidation, 49],
-      [FuseV1Options.OnlyLoadAppFromAsar, 49]
-    ];
-    const incorrect = expected.filter(([index, value]) => fuses[index] !== value);
-    if (incorrect.length) {
-      console.error(`✖ Небезопасные Electron fuses: ${incorrect.map(([index]) => FuseV1Options[index]).join(', ')}`);
-      process.exitCode = 1;
-      return;
-    }
-    console.log('✔ Electron fuses: запуск Node/отладка отключены, ASAR integrity включена');
-  })
+require('./check-electron-fuses')(executable)
   .catch((error) => {
     console.error(`✖ Не удалось проверить Electron fuses: ${error.message}`);
     process.exitCode = 1;
