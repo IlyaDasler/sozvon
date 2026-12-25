@@ -108,3 +108,25 @@ test('desktop seals legacy per-server drafts only after a successful vault write
   assert.deepEqual(JSON.parse(values.get(key)), { vault: 'sealed' });
   assert.equal(store.get(key, null), null);
 });
+
+test('a delayed vault write cannot restore a session after logout or overwrite another tab', async () => {
+  for (const otherTab of [false, true]) {
+    const seal = Promise.withResolvers();
+    const { store, values } = createStore({ seal: () => seal.promise }, true);
+    const pending = store.setSecret('session', { token: 'old' });
+    if (otherTab) values.set('session', '{"vault":"new"}');
+    else await store.setSecret('session', null);
+    seal.resolve('stale');
+    await assert.rejects(pending, /Сеанс изменился/);
+    assert.equal(values.get('session'), otherTab ? '{"vault":"new"}' : 'null');
+  }
+});
+
+test('logout in an older browser tab preserves a newer saved login', async () => {
+  const { store, values } = createStore({ open: async () => ({ ok: true, value: '{"token":"first"}' }) }, true);
+  values.set('session', '{"vault":"first"}');
+  await store.getSecret('session', null, true);
+  values.set('session', '{"vault":"second"}');
+  await store.setSecret('session', null);
+  assert.equal(values.get('session'), '{"vault":"second"}');
+});

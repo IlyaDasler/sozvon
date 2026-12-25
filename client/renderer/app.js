@@ -39,6 +39,11 @@ const isSecret = (key) => key === 'session' || key.startsWith('drafts:') || (key
 
 const secretVault = () => isWeb ? window.SozvonBrowser?.vault : window.desktop?.vault;
 
+let sessionWrite = 0;
+let savedBrowserSession;
+function recordBrowserSession(storage, key) {
+  if (isWeb && key === 'session' && storage === localStorage) savedBrowserSession = storage.getItem(key);
+}
 const store = {
   get(key, fallback) {
     try {
@@ -51,7 +56,7 @@ const store = {
       return fallback;
     }
   },
-  async getSecret(key, fallback) {
+  async getSecret(key, fallback, resume = false) {
     const storage = isWeb && key === 'session' && sessionStorage.getItem(key) !== null ? sessionStorage : localStorage;
     const raw = storage.getItem(key);
     if (raw === null) return fallback;
@@ -63,12 +68,16 @@ const store = {
     if (value?.vault) {
       const opened = await vault.open(value.vault, key);
       if (!opened?.ok) throw new Error('Не удалось открыть защищённые данные. Исходная запись сохранена.');
+      if (resume && storage.getItem(key) !== raw) throw new Error('Вход изменился в другой вкладке. Повторите вход.');
       if (opened.sealed && storage.getItem(key) === raw) storage.setItem(key, JSON.stringify({ vault: opened.sealed }));
+      if (resume) recordBrowserSession(storage, key);
       return JSON.parse(opened.value) ?? fallback;
     }
     const sealed = await vault.seal(JSON.stringify(value), key);
     if (!sealed) throw new Error('Защищённое хранилище временно недоступно. Исходная запись сохранена.');
+    if (resume && storage.getItem(key) !== raw) throw new Error('Вход изменился в другой вкладке. Повторите вход.');
     if (storage.getItem(key) === raw) storage.setItem(key, JSON.stringify({ vault: sealed }));
+    if (resume) recordBrowserSession(storage, key);
     return value;
   },
   set(key, value) {
@@ -82,21 +91,28 @@ const store = {
     } catch {}
   },
   async setSecret(key, value) {
+    const revision = key === 'session' ? ++sessionWrite : 0;
     const webSession = isWeb && key === 'session';
     if (webSession && value === null && sessionStorage.getItem(key) !== null) {
       sessionStorage.removeItem(key);
       return;
     }
+    if (webSession && value === null && savedBrowserSession !== undefined && savedBrowserSession !== localStorage.getItem(key)) return;
     if (value === null || !isSecret(key)) {
       localStorage.setItem(key, JSON.stringify(value));
       return;
     }
     const vault = secretVault();
     if (!vault) throw new Error('Защищённое хранилище недоступно. Перезапустите приложение и войдите снова.');
-    const sealed = await vault.seal(JSON.stringify(value), key);
-    if (!sealed) throw new Error('Защищённое хранилище временно недоступно.');
     const storage = webSession && value.remember === false ? sessionStorage : localStorage;
+    const before = revision ? storage.getItem(key) : null;
+    const sealed = await vault.seal(JSON.stringify(value), key);
+    if (revision && (revision !== sessionWrite || storage.getItem(key) !== before)) {
+      throw new Error('Сеанс изменился. Повторите вход.');
+    }
+    if (!sealed) throw new Error('Защищённое хранилище временно недоступно.');
     storage.setItem(key, JSON.stringify({ vault: sealed }));
+    recordBrowserSession(storage, key);
     if (webSession && storage === localStorage) sessionStorage.removeItem(key);
   },
 };
@@ -601,13 +617,7 @@ $('server-change-btn').onclick = async () => {
     { title: 'Сменить сервер?', ok: 'Сменить' }
   );
   if (!ok) return;
-  // Clear the active identity before waiting for vault IO so background
-  // migrations and key work cannot continue against the old server session.
-  Api.token = '';
-  state.me = null;
-  resetE2EE();
-  await store.setSecret('session', null);
-  showScreen('auth');
+  await signOutDevice();
   $('server-field').classList.remove('hidden');
   $('server-url').focus();
 };
@@ -3550,6 +3560,7 @@ $('settings-form').onsubmit = async (e) => {
       const { token, ...me } = await Api.patch(body.newPassword ? '/me/password' : '/me', body);
       if (!current()) return;
       await rememberToken(token);
+      if (!current()) return;
       state.me = me;
       renderMe();
       renderMessages();
@@ -3870,7 +3881,22 @@ $('call-deafen').onclick = toggleDeafen;
 $('settings-btn').onclick = openSettings;
 $('settings-cancel').onclick = closeSettings;
 $('settings-close').onclick = closeSettings;
-$('logout-btn').onclick = () => logout();
+async function signOutDevice() {
+  const revoked = Api.revokeCurrentSession().then(() => true, err => err.status === 401);
+  await logout();
+  if (!(await revoked) && !Api.token && !state.me && !$('auth-error').textContent) {
+    $('auth-error').textContent = 'Вы вышли на этом устройстве. Сервер не подтвердил завершение сеанса. Проверьте список устройств в настройках аккаунта.';
+  }
+}
+$('logout-btn').onclick = signOutDevice;
+
+if (isWeb) window.addEventListener('storage', (event) => {
+  if (event.storageArea !== localStorage || (event.key !== null && event.key !== 'session')) return;
+  if (!Api.token || sessionStorage.getItem('session') !== null) return;
+  if (localStorage.getItem('session') !== savedBrowserSession) {
+    void logout('Вход изменился в другой вкладке. Войдите заново.');
+  }
+});
 
 window.desktop?.onHotkey((name) => (name === 'toggle-mute' ? toggleMute() : toggleDeafen()));
 
@@ -4027,7 +4053,7 @@ async function bootAfterConnection() {
 
   let session;
   try {
-    session = await store.getSecret('session', null);
+    session = await store.getSecret('session', null, true);
   } catch (err) {
     // Preserve ciphertext so a transient OS-keychain failure or copied profile
     // never destroys the saved account; explain why we returned to sign-in.

@@ -133,3 +133,23 @@ test('requests and uploads stop if the account changes while reading the device 
   await assert.rejects(Api.upload('POST', '/file', new Blob(['example'])), /Сеанс изменился/);
   assert.equal(calls, 0);
 });
+
+test('logout sends only the original session even if another profile becomes active', async () => {
+  const { Api } = await import('../renderer/api.mjs');
+  const device = Promise.withResolvers();
+  globalThis.window = { desktop: { device: { key: () => device.promise } }, SozvonServerUrl: serverUrlPolicy };
+  Api.base = 'https://first.example';
+  Api.token = 'first';
+  const calls = [];
+  globalThis.fetch = async (url, opts) => {
+    calls.push([url, opts.method, opts.headers.Authorization, opts.redirect]);
+    return { ok: true, json: async () => ({}) };
+  };
+  const logout = Api.revokeCurrentSession();
+  Api.base = 'https://second.example';
+  Api.token = 'second';
+  device.resolve('device');
+  await logout;
+  assert.deepEqual(calls, [['https://first.example/api/sessions/current', 'DELETE', 'Bearer first', 'error']]);
+  assert.equal(Api.token, 'second');
+});

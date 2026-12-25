@@ -137,6 +137,28 @@ runTest(async () => {
     await js(win, `document.getElementById('server-url').value=${JSON.stringify(SERVER)}; document.getElementById('auth-username').value=${JSON.stringify(a.user.username)}; document.getElementById('auth-password').value='новый-пароль-1'; document.getElementById('auth-form').requestSubmit(); true`);
     await waitFor(win, `Boolean(Api.token) && Number(state.me?.id) === ${a.user.id} && !document.getElementById('main').classList.contains('hidden')`, 'повторный вход после неудачной ротации');
     console.log('✔ повторный вход после неудачной ротации восстанавливает сессию');
+
+    const retained = await loginWithDevice(a.user.username, 'новый-пароль-1', DEVICE2_KEY);
+    const old = await js(win, 'Api.token');
+    await js(win, "document.getElementById('logout-btn').onclick()");
+    if (await js(win, "Boolean(Api.token || state.me)")) throw new Error('Профиль остался активным');
+    if (await js(win, "store.getSecret('session', null)")) throw new Error('Сеанс остался на диске');
+    const status = async (token, deviceKey) => (await fetch(SERVER + '/api/me', {
+      headers: { Authorization: 'Bearer ' + token, 'X-Device-Key': deviceKey, 'X-Client-Version': '3.7.0' },
+    })).status;
+    if (await status(old, 'e2e-device-key') !== 401) throw new Error('После выхода сервер принимает прежний сеанс');
+    if (await status(retained.token, DEVICE2_KEY) !== 200) throw new Error('Выход затронул другое устройство');
+    console.log('✔ выход на одном устройстве завершает серверную сессию только этого устройства');
+    await js(win, `document.getElementById('auth-username').value=${JSON.stringify(a.user.username)};
+      document.getElementById('auth-password').value='новый-пароль-1';
+      document.getElementById('auth-form').requestSubmit(); true`);
+    await waitFor(win, 'Boolean(Api.token && Api.online && state.me && socket && e2eeReady())', 'подключение перед сменой сервера');
+    const beforeSwitch = await js(win, 'Api.token');
+    await js(win, "openSettings('account'); document.getElementById('server-change-btn').onclick()");
+    if (!(await js(win, `!Api.token && !socket && !state.me && !state.contacts.size && !state.hubs.size && !e2eeReady()
+      && !document.getElementById('server-field').closest('.hidden')`))) throw new Error('Смена сервера не закрыла старый профиль');
+    if (await status(beforeSwitch, 'e2e-device-key') !== 401) throw new Error('Смена сервера сохранила активный сеанс');
+    console.log('✔ смена сервера закрывает соединение и показывает форму с адресом');
   } finally {
     other?.close();
     await sleep(500);

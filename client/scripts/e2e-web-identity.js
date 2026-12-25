@@ -102,4 +102,11 @@ runTest(async () => {
   const reopened = await browser('visitor');
   assert.equal(await js(reopened, "store.getSecret('session', null)"), null);
   console.log('✔ временный вход хранится только до закрытия вкладки');
+  await js(tab, "logout().then(() => true)");
+  await waitFor(web, '!Api.token && !state.me', 'выход в соседней вкладке', 5000);
+  await login(tab, a.user.username);
+  await chat(tab, b.user.id);
+  await js(web, "logout().then(() => true)");
+  assert.equal(await js(tab, "store.getSecret('session', null).then(s => s?.token === Api.token)"), true);
+  console.log('✔ выход из старой вкладки не сбрасывает новый профиль');
 });

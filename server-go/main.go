@@ -457,6 +457,7 @@ func (a *server) routes() http.Handler {
 			r.Delete("/me/banner", a.uploadBanner)
 			r.Post("/ws-ticket", a.wsTicket)
 			r.Get("/sessions", a.sessions)
+			r.Delete("/sessions/current", a.deleteCurrentSession)
 			r.Delete("/sessions/{id}", a.deleteSession)
 			r.Post("/sessions/revoke-others", a.revokeOtherSessions)
 
@@ -1168,6 +1169,16 @@ func (a *server) sessions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, body)
 }
 
+func (a *server) deleteCurrentSession(w http.ResponseWriter, r *http.Request) {
+	user := r.Context().Value(userKey).(*store.User)
+	session, ok := r.Context().Value(sessionKey).(*store.Session)
+	if !ok || session == nil || session.UserID != user.ID || session.ID == "" {
+		fail(http.StatusUnauthorized, "Войдите заново").write(w)
+		return
+	}
+	a.endSession(w, user.ID, session.ID)
+}
+
 func (a *server) deleteSession(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
 	id := chi.URLParam(r, "id")
@@ -1176,12 +1187,16 @@ func (a *server) deleteSession(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusNotFound, "Устройство не найдено").write(w)
 		return
 	}
+	a.endSession(w, user.ID, id)
+}
+
+func (a *server) endSession(w http.ResponseWriter, userID int64, id string) {
 	if err := a.store.DeleteSession(id); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
 	// Живое соединение устройства закрываем сразу
-	a.hub.CloseSession(user.ID, id)
+	a.hub.CloseSession(userID, id)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

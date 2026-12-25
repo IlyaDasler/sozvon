@@ -122,3 +122,39 @@ test('a synchronous WebSocket constructor failure schedules retry instead of esc
   assert.ok(socket.retryTimer);
   socket.close();
 });
+
+test('late messages and delayed unauthorized responses from a closed socket are ignored', async (t) => {
+  const { Api, ServerSocket } = await import('../renderer/api.mjs');
+  const previous = { WebSocket: global.WebSocket, post: Api.post, get: Api.get, base: Api.base };
+  t.after(() => {
+    global.WebSocket = previous.WebSocket;
+    Api.post = previous.post;
+    Api.get = previous.get;
+    Api.base = previous.base;
+  });
+  global.WebSocket = class {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    close() {}
+  };
+  const pending = Promise.withResolvers();
+  Api.base = 'https://example.test';
+  Api.post = async () => ({ ticket: 'ticket' });
+  Api.get = () => pending.promise;
+  const events = [];
+  const socket = new ServerSocket({
+    onMessage: () => events.push('message'),
+    onStatus: (status) => events.push(status),
+    onUnauthorized: () => events.push('logout')
+  });
+  await socket.connect();
+  const old = socket.ws;
+  const closing = old.onclose();
+  socket.close();
+  old.onopen();
+  old.onmessage({ data: '{}' });
+  pending.reject({ status: 401 });
+  await closing;
+  assert.deepEqual(events, [false]);
+  assert.equal(socket.retryTimer, null);
+});

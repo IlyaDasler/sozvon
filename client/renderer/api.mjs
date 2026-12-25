@@ -18,6 +18,14 @@ const Api = {
     return key ? { 'X-Device-Key': key } : {};
   },
 
+  // Local logout must finish even while the device key or network is slow.
+  // Never pick up the token or endpoint of a later login.
+  async revokeCurrentSession() {
+    const session = { ...this };
+    if (!session.token) return;
+    await session.request('DELETE', '/sessions/current', undefined, false, AbortSignal.timeout(8000));
+  },
+
   sessionGuard() {
     const { base, token } = this;
     return () => {
@@ -25,7 +33,7 @@ const Api = {
     };
   },
 
-  async request(method, path, body, retry = method === 'GET') {
+  async request(method, path, body, retry = method === 'GET', signal) {
     this.base = window.SozvonServerUrl.normalizeServerUrl(this.base);
     // A device-key read/decrypt failure is a local storage error, not a
     // network outage. Never silently downgrade a bound desktop request.
@@ -36,6 +44,7 @@ const Api = {
     try {
       res = await fetch(`${this.base}/api${path}`, {
         method,
+        signal,
         headers: {
           ...this.versionHeaders(),
           ...deviceHeaders,
@@ -166,10 +175,12 @@ class ServerSocket {
     this.connecting = false;
 
     ws.onopen = () => {
+      if (this.ws !== ws || this.closed) return;
       this.retry = 0;
       this.onStatus(true);
     };
     ws.onmessage = (e) => {
+      if (this.ws !== ws || this.closed) return;
       try {
         this.onMessage(JSON.parse(e.data));
       } catch (err) {
@@ -184,9 +195,10 @@ class ServerSocket {
       try {
         await Api.get('/me');
       } catch (err) {
+        if (this.ws !== ws || this.closed) return;
         if (err.status === 401) return this.onUnauthorized();
       }
-      this.retryLater();
+      if (this.ws === ws && !this.closed) this.retryLater();
     };
   }
 

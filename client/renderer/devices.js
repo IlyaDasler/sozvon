@@ -10,11 +10,18 @@ let revokeOthersAgeKnown = false;
 /** Сервер выдал новый токен (вместо токена версии до сессий) */
 async function rememberToken(token) {
   if (!token) return;
+  const checkSession = Api.sessionGuard();
   try {
-    const session = (await store.getSecret('session', {})) || {};
+    const session = await store.getSecret('session', null);
+    checkSession();
+    if (!session || session.token !== Api.token || session.base !== Api.base) {
+      throw new Error('Сохранённый сеанс изменился. Войдите заново.');
+    }
     await store.setSecret('session', { ...session, token });
+    checkSession();
     Api.token = token;
   } catch (err) {
+    checkSession();
     // The server may already have rotated/revoked the previous token. Do not
     // keep using an unpersisted replacement or the now-stale credential.
     await logout('Сервер обновил сессию, но не удалось сохранить её в защищённом хранилище. Войдите снова.');
