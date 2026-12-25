@@ -23,8 +23,10 @@ jobs:
       run:
         working-directory: server-go
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: server-go/go.mod
           cache-dependency-path: server-go/go.sum
@@ -52,7 +54,7 @@ jobs:
               -o dist-go/sozvon-mailtest-linux-$arch ./cmd/mailtest
           done
           (cd dist-go && sha256sum sozvon-go-linux-* sozvon-backup-linux-* sozvon-mailtest-linux-* > SHA256SUMS-go.txt)
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: sozvon-go-linux
@@ -70,14 +72,17 @@ jobs:
       run:
         working-directory: client
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: server-go/go.mod
           cache-dependency-path: server-go/go.sum
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          package-manager-cache: false
       - run: npm ci
       - name: Клиентские unit-тесты
         run: npm test
@@ -127,7 +132,7 @@ jobs:
             }
           }
           exit $code
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         continue-on-error: true
         with:
@@ -146,13 +151,16 @@ jobs:
       run:
         working-directory: client
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Проверка версии релиза
         working-directory: client
         run: node scripts/verify-release-version.js
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          package-manager-cache: false
       - run: npm ci
       # НЕРУШИМО: автообновление macOS проверяется до сборки. Красный тест = нет релиза.
       - name: Тест автообновления macOS
@@ -173,7 +181,7 @@ jobs:
       - name: Контрольные суммы
         working-directory: client/dist
         run: shasum -a 256 *.dmg *.zip > SHA256SUMS-mac.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: Sozvon-mac
@@ -192,7 +200,9 @@ jobs:
       run:
         working-directory: client
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Use SignPath if configured; otherwise publish the unsigned setup package.
       - id: signpath
         shell: pwsh
@@ -206,9 +216,10 @@ jobs:
       - name: Проверка версии релиза
         working-directory: client
         run: node scripts/verify-release-version.js
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          package-manager-cache: false
       - run: npm ci
       # Свой захват экрана (native/capture) — компилируется MSVC раннера
       - run: npm run native
@@ -216,7 +227,7 @@ jobs:
       # При наличии credentials подпись заменит установщик и обновит latest.yml.
       - id: unsigned
         if: startsWith(github.ref, 'refs/tags/v') && steps.signpath.outputs.available == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-installer
           path: client/dist/Sozvon-Setup-*.exe
@@ -242,7 +253,7 @@ jobs:
           Get-FileHash -Algorithm SHA256 *.exe | ForEach-Object {
             "{0}  {1}" -f $_.Hash.ToLower(), (Split-Path $_.Path -Leaf)
           } | Set-Content -Encoding utf8 SHA256SUMS-win.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: Sozvon-Setup
