@@ -71,6 +71,7 @@ function runDriver(driver, args, env) {
     await mac.downloadVerified(previousZipUrl, previousZip, previousAsset);
     await testUpgrade(root, previousZip, previousVersion, 'installed');
     await testUpgrade(root, previousZip, previousVersion, 'current');
+    await testUpgrade(root, previousZip, previousVersion, 'staged');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -115,6 +116,8 @@ async function testUpgrade(root, previousZip, previousVersion, source) {
       fs.writeFileSync(path.join(root, file), asar.extractFile(archive, file), { flag: 'wx' });
     }
     args.push(path.join(root, 'mac-update.js'));
+  } else if (source === 'staged') {
+    args.push('--test-staging', zipPath, manifestPath, path.join(previousDir, 'staged.log'));
   }
   // На loopback сверяется SHA-512 собранного архива. Релизный .app намеренно остаётся неподписанным.
   const server = http.createServer((req, res) => {

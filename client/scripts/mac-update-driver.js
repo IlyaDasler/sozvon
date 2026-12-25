@@ -17,9 +17,46 @@ async function applyUpdate(mac, [version, base, app]) {
   });
 }
 
+// Exercise the protected-folder preparation and handoff without asking for
+// privileges in CI. Everything runs as the runner inside the disposable app.
+async function exerciseStaging([version, , app, , zip, manifest, log]) {
+  const mac = require('../mac-update');
+  const fs = require('node:fs');
+  const { spawn } = require('node:child_process');
+  const assert = require('node:assert/strict');
+  assert.ok(process.getuid() > 0);
+  const file = mac.manifestEntry(fs.readFileSync(manifest, 'utf8'), mac.assetName(version), version);
+  const launch = (sha512) => new Promise((resolve, reject) => {
+    const script = mac.privilegedSwapScript({
+      pid: process.pid, appDir: app, archive: zip, size: file.size, sha512, version
+    });
+    const output = "'" + log.replaceAll("'", "'\\''") + "'";
+    const fixture = script.replace(') </dev/null >/dev/null 2>&1 &', ') </dev/null >' + output + ' 2>&1 &');
+    assert.notEqual(fixture, script);
+    mac.launchPrivilegedSwap(fixture, {
+      spawnProcess: (command, args, options) => {
+        const apple = args[1].replace(' with administrator privileges', '');
+        assert.doesNotMatch(apple, /administrator privileges/);
+        return spawn(command, ['-e', apple], options);
+      },
+      onAuthorized: () => resolve(true),
+      onDenied: () => reject(new Error('Unexpected authorization request')),
+      onError: () => resolve(false),
+    });
+  });
+  const oldVersion = mac.bundleVersion(app);
+  assert.equal(await launch('invalid'), false);
+  assert.equal(mac.bundleVersion(app), oldVersion);
+  assert.equal(fs.existsSync(log), false);
+  assert.equal(await launch(file.sha512), true);
+  assert.equal(mac.bundleVersion(app), oldVersion);
+  return log;
+}
+
 if (require.main === module) {
-  const updater = process.argv[5] || '../mac-update';
-  applyUpdate(require(updater), process.argv.slice(2)).then(
+  const args = process.argv.slice(2);
+  const run = args[3] === '--test-staging' ? exerciseStaging(args) : applyUpdate(require(args[3] || '../mac-update'), args);
+  run.then(
     (log) => console.log('SWAP_LOG=' + log + '\nAPPLY_ACCEPTED'),
     (error) => { console.error(error); process.exitCode = 1; }
   );

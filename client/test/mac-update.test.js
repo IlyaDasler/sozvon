@@ -182,15 +182,21 @@ test('macOS updater E2E selects its previous release from the signed production 
   assert.doesNotMatch(runner, /api\.github\.com\/repos\/IlyaDasler\/sozvon\/releases/);
 });
 
-test('отмена запроса прав macOS возвращает ошибку ровно один раз', () => {
+function authorizationChild() {
   const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  return child;
+}
+
+test('отмена запроса прав macOS возвращает ошибку ровно один раз', () => {
+  const child = authorizationChild();
   let command = '';
   let authorized = 0;
   let errors = 0;
   mac.launchPrivilegedSwap('signed updater payload', {
     spawnProcess: (executable, args, options) => {
       assert.equal(executable, '/usr/bin/osascript');
-      assert.deepEqual(options, { detached: true, stdio: 'ignore' });
+      assert.deepEqual(options, { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
       command = args[1];
       return child;
     },
@@ -198,10 +204,11 @@ test('отмена запроса прав macOS возвращает ошибк
     onError: () => errors++,
   });
   assert.match(command, /with administrator privileges/);
-  assert.match(command, /nohup \/bin\/sh\) >\/dev\/null 2>&1 &/);
+  assert.match(command, /outcome ends with "SOZVON_SWAP_READY"/);
   assert.equal(Buffer.from(/printf %s ([A-Za-z0-9+/=]+)/.exec(command)[1], 'base64').toString(), 'signed updater payload');
   assert.equal(authorized, 0);
-  child.emit('exit', 1);
+  child.stdout.emit('data', 'cancelled\n');
+  child.emit('close', 0);
   child.emit('error', Error('late event'));
   assert.equal(authorized, 0);
   assert.equal(errors, 1);
@@ -233,7 +240,7 @@ test('после отмены установка повторяется толь
         if (name === 'node:fs') return { ...files, constants: fs.constants };
         if (name === 'node:child_process') return { spawn(command, args) {
           assert.equal(command, '/usr/bin/osascript');
-          const child = new EventEmitter();
+          const child = authorizationChild();
           requests.push({ child, args });
           return child;
         } };
@@ -248,7 +255,8 @@ test('после отмены установка повторяется толь
     let cancelled = 0;
     const options = { app, newApp, onQuit() { exits++; }, onAuthorizationDenied() { cancelled++; } };
     assert.ok(updater.apply(options).pendingAuthorization);
-    requests[0].child.emit('exit', 1);
+    requests[0].child.stdout.emit('data', 'cancelled\n');
+    requests[0].child.emit('close', 0);
     assert.equal(exits, 0);
     assert.equal(cancelled, 1);
     assert.deepEqual(removed, []);
@@ -256,7 +264,8 @@ test('после отмены установка повторяется толь
     if (action === 'retry') {
       assert.ok(updater.apply(options).pendingAuthorization);
       assert.deepEqual(requests[1].args, requests[0].args);
-      requests[1].child.emit('exit', 0);
+      requests[1].child.stdout.emit('data', 'ready\n');
+      requests[1].child.emit('close', 0);
       assert.equal(exits, 1);
     } else if (action !== 'exit') {
       assert.equal(updater.apply(options).ok, false, action);
@@ -270,7 +279,7 @@ test('после отмены установка повторяется толь
 });
 
 test('приложение закрывается только после успешной авторизации и запуска фонового обновлятора', () => {
-  const child = new EventEmitter();
+  const child = authorizationChild();
   let authorized = 0;
   let errors = 0;
   mac.launchPrivilegedSwap('signed updater payload', {
@@ -279,21 +288,41 @@ test('приложение закрывается только после усп
     onError: () => errors++,
   });
   child.emit('exit', 0);
+  assert.equal(authorized, 0);
+  child.stdout.emit('data', 'rea');
+  child.stdout.emit('data', 'dy\n');
+  child.emit('close', 0);
   child.emit('error', new Error('late duplicate event'));
   assert.equal(authorized, 1);
   assert.equal(errors, 0);
 });
 
 test('ошибка запуска системного запроса обрабатывается ровно один раз', () => {
-  const child = new EventEmitter();
+  const child = authorizationChild();
   let errors = 0;
   mac.launchPrivilegedSwap('signed updater payload', {
     spawnProcess: () => child,
     onError: () => errors++,
   });
   child.emit('error', new Error('osascript unavailable'));
-  child.emit('exit', 1);
+  child.emit('close', 1);
   assert.equal(errors, 1);
+});
+
+test('macOS keeps the app open on missing acknowledgement or preparation error', () => {
+  for (const [response, code] of [['', 0], ['failed', 0], ['ready', 1], ['cancelled', 1], ['not ready', 0]]) {
+    const child = authorizationChild();
+    const events = [];
+    mac.launchPrivilegedSwap('test', {
+      spawnProcess: () => child,
+      onAuthorized: () => events.push('quit'),
+      onDenied: () => events.push('retry'),
+      onError: () => events.push('error'),
+    });
+    child.stdout.emit('data', response);
+    child.emit('close', code);
+    assert.deepEqual(events, ['error']);
+  }
 });
 
 test('macOS installers use a private rollback directory and reject ambiguous bundles', () => {

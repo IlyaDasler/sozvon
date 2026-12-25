@@ -316,12 +316,17 @@ ${macReleaseSignatureFunction()}
 `;
 }
 
-function installSteps() {
+function verifyPreparedApp() {
   return `if ! verify_release_signature "$NEW"; then
   echo "не удалось проверить скачанное приложение"
   exit 1
 fi
-i=0
+[ -d "$APP" ] && [ ! -L "$APP" ] || exit 1
+`;
+}
+
+function installSteps() {
+  return `i=0
 while /bin/kill -0 "$PID" 2>/dev/null; do
   i=$((i+1))
   [ "$i" -le 100 ] || { echo "приложение не закрылось за 30 секунд"; exit 1; }
@@ -358,6 +363,7 @@ cleanup_stage() {
   if [ -n "$WORK" ]; then /bin/rm -rf "$WORK"; fi
 }
 ${swapSteps()}
+${verifyPreparedApp()}
 ${installSteps()}`;
 }
 
@@ -371,7 +377,6 @@ set -eu
 CONSOLE_UID=$(/usr/bin/stat -f %u /dev/console)
 [ "$CONSOLE_UID" -gt 0 ] || exit 1
 STAGE=$(/usr/bin/mktemp -d /private/tmp/sozvon-update.XXXXXX)
-/bin/chmod 700 "$STAGE"
 PID=${Number(pid)}
 APP=${q(appDir)}
 SOURCE_DIR=${workDirArg}
@@ -380,6 +385,9 @@ cleanup_stage() {
   if [ -n "$SOURCE_DIR" ]; then /usr/bin/sudo -u "#$CONSOLE_UID" /bin/rm -rf "$SOURCE_DIR"; fi
 }
 ${swapSteps()}
+# The client is still open. Only remove the staging directory on preparation failure.
+trap cleanup_stage EXIT
+/bin/chmod 700 "$STAGE"
 ARCHIVE=${q(archive)}
 EXPECTED_SIZE=${q(size)}
 EXPECTED_SHA512=${q(sha512)}
@@ -398,27 +406,45 @@ set -- "$STAGE/unpacked/"*.app
 NEW="$1"
 ACTUAL_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$NEW/Contents/Info.plist")
 [ "$ACTUAL_VERSION" = "$EXPECTED_VERSION" ] || { echo "версия приложения не совпадает"; exit 1; }
-${installSteps()}`;
+${verifyPreparedApp()}
+# Detach only the part that must wait for the client to exit. Nothing in
+# the background process may hold AppleScript's pipes open.
+trap '' HUP
+(
+  trap finish_swap EXIT
+  ${installSteps()}
+) </dev/null >/dev/null 2>&1 &
+trap - EXIT
+echo SOZVON_SWAP_READY
+`;
 }
 
-/** Run the elevated updater detached so its wait-for-app-exit loop does not block
- * AppleScript's authorization result. A canceled admin prompt must keep Sozvon open. */
+/** Keep the client alive until the verified bundle is ready for replacement.
+ * A denied request is retryable, whereas a failed preparation needs a new download. */
 function launchPrivilegedSwap(script, { spawnProcess = spawn, onAuthorized = () => {}, onError = () => {}, onDenied = onError } = {}) {
   const encoded = Buffer.from(script, 'utf8').toString('base64');
-  const command = `/bin/sh -c '(printf %s ${encoded} | /usr/bin/base64 -D | /usr/bin/nohup /bin/sh) >/dev/null 2>&1 &'`;
-  const apple = `do shell script ${JSON.stringify(command)} with administrator privileges`;
-  const child = spawnProcess('/usr/bin/osascript', ['-e', apple], { detached: true, stdio: 'ignore' });
+  const command = `printf %s ${encoded} | /usr/bin/base64 -D | /bin/sh`;
+  const apple = `try
+  set outcome to do shell script ${JSON.stringify(command)} with administrator privileges
+  if outcome ends with "SOZVON_SWAP_READY" then return "ready"
+  return "failed"
+on error number -128
+  return "cancelled"
+end try`;
+  const child = spawnProcess('/usr/bin/osascript', ['-e', apple], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  let response = '';
+  child.stdout.on('data', chunk => { response += chunk; });
   let settled = false;
   child.once('error', () => {
     if (settled) return;
     settled = true;
     onError();
   });
-  child.once('exit', (code) => {
+  child.once('close', (code) => {
     if (settled) return;
     settled = true;
-    if (code === 0) onAuthorized();
-    else if (code === 1) onDenied();
+    if (code === 0 && response.trim() === 'ready') onAuthorized();
+    else if (code === 0 && response.trim() === 'cancelled') onDenied();
     else onError();
   });
   child.unref?.();
@@ -633,7 +659,7 @@ function apply({ newApp, app, onQuit, onError = () => {}, onAuthorizationDenied 
         onError: () => {
           preparedUpdates.delete(newApp);
           try { fs.rmSync(prepared.dir, { recursive: true, force: true }); } catch {}
-          onError('Не удалось подтвердить права администратора. Приложение осталось открытым; обновление можно повторить.');
+          onError('Не удалось подготовить обновление в защищённой папке. Приложение осталось открытым. Повторите загрузку.');
         },
       });
     } catch {
