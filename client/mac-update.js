@@ -137,6 +137,7 @@ function download(url, dest, onProgress = () => {}, expectedSize = 0) {
   const TOTAL_MS = 15 * 60_000;
   return new Promise((resolve, reject) => {
     let watchdog = null;
+    let request = null;
     let response = null;
     let out = null;
     let settled = false;
@@ -149,6 +150,8 @@ function download(url, dest, onProgress = () => {}, expectedSize = 0) {
       fn(arg);
     };
     const fail = (err) => {
+      if (settled) return;
+      request?.destroy();
       response?.destroy();
       out?.destroy();
       finish(reject, err);
@@ -163,8 +166,9 @@ function download(url, dest, onProgress = () => {}, expectedSize = 0) {
       if (expectedSize <= 0 || expectedSize > MAX_UPDATE_BYTES) return fail(new Error('Некорректный размер архива обновления'));
       arm();
       const client = target.startsWith('http:') ? http : https;
-      client
+      request = client
         .get(target, { headers: { 'User-Agent': 'Sozvon-Updater' } }, (res) => {
+          if (settled) return res.destroy();
           response = res;
           if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
             res.resume();
@@ -382,8 +386,14 @@ function launchPrivilegedSwap(script, { spawnProcess = spawn, onAuthorized = () 
   return child;
 }
 
-const workDir = () => path.join(os.tmpdir(), 'sozvon-update');
-const swapLog = (dir = workDir()) => path.join(dir, 'swap.log');
+const activeDownloads = new Set();
+
+function discardPendingDownloads() {
+  for (const dir of activeDownloads) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+  activeDownloads.clear();
+}
 
 /** Each update gets a unique, atomically-created private directory. A shared
  * predictable /tmp path can be pre-created or raced by another local process. */
@@ -470,6 +480,7 @@ function getText(url) {
 /** Скачать и распаковать обновление; возвращает путь к новой .app */
 async function prepare({ version, onProgress = () => {}, onStage = () => {}, base: clientBase = '' }) {
   const dir = createWorkDir();
+  activeDownloads.add(dir);
   try {
     // Клиентские обновления идут с официального фида; только локальный E2E
     // использует временный тестовый сервер и неподписанный тестовый манифест.
@@ -517,11 +528,12 @@ async function prepare({ version, onProgress = () => {}, onStage = () => {}, bas
   } catch (err) {
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
     throw err;
+  } finally {
+    activeDownloads.delete(dir);
   }
 }
 
-/** Поставить скачанное и перезапуститься. Каждый шаг скрипт пишет в swap.log:
- *  по нему видно, где именно встало обновление */
+/** Поставить скачанное и перезапуститься. Журнал обычной установки — mac-update.log. */
 function apply({ newApp, app, onQuit, onError = () => {} }) {
   const prepared = preparedUpdates.get(newApp);
   if (!prepared) return { ok: false, reason: 'Не найдены проверенные данные обновления' };
@@ -607,4 +619,4 @@ function discard(bundle) {
   try { fs.rmSync(prepared.dir, { recursive: true, force: true }); } catch {}
 }
 
-module.exports = { discard, bundleVersion, bundlePath, assetName, manifestEntry, feedBase, isLocalTestFeed, swapScript, privilegedSwapScript, launchPrivilegedSwap, prepare, apply, swapLog, downloadVerified, createWorkDir, hashFileSha512Base64, MAC_UPDATE_INVARIANT };
+module.exports = { discard, bundleVersion, bundlePath, assetName, manifestEntry, feedBase, isLocalTestFeed, swapScript, privilegedSwapScript, launchPrivilegedSwap, prepare, apply, discardPendingDownloads, downloadVerified, createWorkDir, hashFileSha512Base64, MAC_UPDATE_INVARIANT };

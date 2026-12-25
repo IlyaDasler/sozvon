@@ -1117,6 +1117,11 @@ app.on('session-end', () => {
   quitting = true;
 });
 app.on('will-quit', () => {
+  if (manualUpdate()) {
+    macUpdate.discardPendingDownloads();
+    // Once installation begins the detached process owns the verified archive.
+    if (updateStatus.state !== 'installing') macUpdate.discard(macUpdateApp);
+  }
   globalShortcut.unregisterAll();
   ptt?.stop();
   tray?.destroy();

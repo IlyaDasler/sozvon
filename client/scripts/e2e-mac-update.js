@@ -6,7 +6,6 @@ process.env.SOZVON_UPDATE_TEST = '1';
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
-const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
@@ -27,36 +26,6 @@ const zipPath = path.join(dist, zipName);
 const manifestPath = path.join(dist, 'latest-mac.yml');
 assert.ok(fs.existsSync(zipPath), `нет ${zipPath}: сначала npm run dist:mac`);
 assert.ok(fs.existsSync(manifestPath), `нет ${manifestPath}`);
-
-function downloadFile(url, dest, hops = 0) {
-  return new Promise((resolve, reject) => {
-    if (hops > 6) return reject(new Error('слишком много редиректов'));
-    https
-      .get(url, { headers: { 'User-Agent': 'Sozvon-E2E' } }, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          res.resume();
-          downloadFile(res.headers.location, dest, hops + 1).then(resolve, reject);
-          return;
-        }
-        if (res.statusCode !== 200) {
-          res.resume();
-          reject(new Error(`скачивание ${res.statusCode}`));
-          return;
-        }
-        const out = fs.createWriteStream(dest);
-        res.pipe(out);
-        out.on('finish', () => out.close(() => resolve(dest)));
-        out.on('error', reject);
-        res.on('error', reject);
-      })
-      .on('error', reject);
-  });
-}
-
-function plistVersion(app) {
-  const text = fs.readFileSync(path.join(app, 'Contents', 'Info.plist'), 'utf8');
-  return /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/.exec(text)?.[1] || '';
-}
 
 function runDriver(driver, args, env) {
   return new Promise((resolve, reject) => {
@@ -98,17 +67,7 @@ function runDriver(driver, args, env) {
   // GitHub release-assets из России и на macOS-раннере отдаёт 504.
   // Тест качает тот же предыдущий архив с нашего сервера обновлений.
   const previousZipUrl = `${productionFeed}/${previousName}`;
-  await downloadFile(previousZipUrl, previousZip);
-  assert.equal(
-    fs.statSync(previousZip).size,
-    previousAsset.size,
-    'размер предыдущего архива не совпадает с подписанным feed'
-  );
-  assert.equal(
-    await mac.hashFileSha512Base64(previousZip),
-    previousAsset.sha512,
-    'SHA-512 предыдущего архива не совпадает с подписанным feed'
-  );
+  await mac.downloadVerified(previousZipUrl, previousZip, previousAsset);
 
   const previousDir = path.join(root, 'previous');
   const unpack = spawnSync('ditto', ['-x', '-k', previousZip, previousDir], { encoding: 'utf8' });
@@ -120,12 +79,12 @@ function runDriver(driver, args, env) {
   assert.ok(oldApp, 'в предыдущем релизе нет .app');
   console.log('проверяем unsigned production archive');
   assert.equal(
-    plistVersion(oldApp),
+    mac.bundleVersion(oldApp),
     previousVersion,
-    `старая версия ${plistVersion(oldApp)}, ждали ${previousVersion}`
+    `старая версия ${mac.bundleVersion(oldApp)}, ждали ${previousVersion}`
   );
 
-  // Локальный фид отдаёт собранный текущий архив. prepare проверяет подпись манифеста и SHA-512; релизный .app намеренно остаётся неподписанным.
+  // На loopback сверяется SHA-512 собранного архива. Релизный .app намеренно остаётся неподписанным.
   const server = http.createServer((req, res) => {
     const rel = decodeURIComponent((req.url || '').replace(/^\/updates\/mac\/?/, ''));
     const file = rel === 'latest-mac.yml' ? manifestPath : path.join(dist, path.basename(rel));
@@ -144,21 +103,7 @@ function runDriver(driver, args, env) {
     // prepare и apply обязаны жить в одном процессе: проверенный payload
     // привязан к private preparedUpdates map этого процесса. Потом дочерний
     // updater завершается, чтобы отдельный swap-процесс смог заменить его .app.
-    const driver = path.join(root, 'driver.js');
-    fs.writeFileSync(
-      driver,
-      `const fs = require('node:fs');\n` +
-        `const mac = require(${JSON.stringify(path.join(client, 'mac-update.js'))});\n` +
-        `(async () => {\n` +
-        `  const version = process.argv[2];\n` +
-        `  const newApp = await mac.prepare({ version, base: process.argv[3] });\n` +
-        `  const plist = fs.readFileSync(path.join(newApp, 'Contents', 'Info.plist'), 'utf8');\n` +
-        `  const actual = /<key>CFBundleShortVersionString<\\/key>\\s*<string>([^<]+)<\\/string>/.exec(plist)?.[1] || '';\n` +
-        `  if (actual !== version) throw new Error('prepared version mismatch: ' + actual);\n` +
-        `  const result = mac.apply({ newApp, app: process.argv[4], onQuit: () => { fs.writeSync(1, 'SWAP_LOG=' + result.log + '\\nAPPLY_ACCEPTED\\n'); process.exit(0); } });\n` +
-        `  if (!result.ok) throw new Error(result.reason || 'apply rejected');\n` +
-        `})().catch((err) => { console.error(err); process.exit(1); });\n`
-    );
+    const driver = path.join(__dirname, 'mac-update-driver.js');
     // Keep the HTTP feed alive while the child downloads from it. spawnSync
     // blocks this event loop and starves the local server until updater timeout.
     const applied = await runDriver(driver, [version, base, oldApp], {
@@ -174,7 +119,7 @@ function runDriver(driver, args, env) {
     let launched = false;
     for (let i = 0; i < 60; i++) {
       try {
-        installed = plistVersion(oldApp);
+        installed = mac.bundleVersion(oldApp);
       } catch {}
       launched = fs.existsSync(swapLogPath) && fs.readFileSync(swapLogPath, 'utf8').includes('новая версия запущена');
       if (installed === version && launched) break;
@@ -194,6 +139,7 @@ function runDriver(driver, args, env) {
       );
     }
     assert.ok(launched, 'новая версия не запущена');
+    fs.rmSync(previousZip, { force: true });
     console.log(`✔ macOS updater e2e: ${previousVersion} → ${version}, swap и проверка версии`);
   } finally {
     server.close();

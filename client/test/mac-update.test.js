@@ -178,7 +178,7 @@ test('macOS updater E2E selects its previous release from the signed production 
   const runner = fs.readFileSync(path.join(__dirname, '../scripts/e2e-mac-update.js'), 'utf8');
   assert.match(runner, /fetchSignedManifest\(productionFeed, 'latest-mac\.yml'\)/);
   assert.match(runner, /signedManifestUpdateInfo\(previousManifestText\)/);
-  assert.match(runner, /hashFileSha512Base64\(previousZip\)/);
+  assert.match(runner, /mac\.downloadVerified\(previousZipUrl, previousZip, previousAsset\)/);
   assert.doesNotMatch(runner, /api\.github\.com\/repos\/IlyaDasler\/sozvon\/releases/);
 });
 
@@ -273,3 +273,25 @@ for (const failLaunch of [false, true]) {
     assert.ok(!fs.readdirSync(root).some((name) => name.startsWith('.sozvon-restore')));
   });
 }
+
+test('macOS E2E child verifies the prepared bundle and returns the actual log path', async () => {
+  const run = require('../scripts/mac-update-driver');
+  const updater = {
+    prepare: async ({ version, base }) => {
+      assert.equal(version, '4.0.0');
+      assert.equal(base, 'http://127.0.0.1:8080');
+      return '/tmp/new.app';
+    },
+    bundleVersion: () => '4.0.0',
+    apply: ({ app, newApp, onQuit }) => {
+      assert.equal(app, '/tmp/previous.app');
+      assert.equal(newApp, '/tmp/new.app');
+      setImmediate(onQuit);
+      return { ok: true, log: '/tmp/test.log' };
+    }
+  };
+  const args = ['4.0.0', 'http://127.0.0.1:8080', '/tmp/previous.app'];
+  assert.equal(await run(updater, args), '/tmp/test.log');
+  updater.bundleVersion = () => '3.9.5';
+  await assert.rejects(run(updater, args), /version mismatch/);
+});
