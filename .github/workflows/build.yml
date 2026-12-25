@@ -36,6 +36,8 @@ jobs:
         run: |
           bash -n ../deploy/vps/setup.sh ../deploy/vps/backup-offsite.sh ../deploy/vps/test-backup-offsite.sh ../deploy/vps/test-setup-contract.sh ../deploy/vps/publish-update-feeds.sh
           bash ../deploy/vps/test-setup-contract.sh
+          bash -n ../deploy/vps/publish-update-feeds.sh
+          python3 ../deploy/vps/test-update-feeds.py
       - name: Проверка шифрования offsite backup
         run: bash ../deploy/vps/test-backup-offsite.sh
       - run: go build -o /tmp/sozvon-server-go .

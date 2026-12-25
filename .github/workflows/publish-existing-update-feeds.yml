@@ -6,7 +6,6 @@ on:
       release_tag:
         description: Existing release tag whose updater files should be published
         required: true
-        default: v3.9.2
         type: string
 
 permissions:
@@ -14,28 +13,46 @@ permissions:
 
 jobs:
   publish-update-feeds:
+    if: github.ref == 'refs/heads/main'
+    concurrency:
+      group: desktop-production-feeds
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      # Existing 3.9 releases are drafts. GitHub only lists these for push-capable tokens.
+      contents: write
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          package-manager-cache: false
+      - name: Verify the original release belongs to main
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$GITHUB_SHA" == "$(git rev-parse --verify refs/remotes/origin/main)" ]]
+          source_sha="$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")"
+          git merge-base --is-ancestor "$source_sha" "$GITHUB_SHA"
+          version="$(git show "$source_sha:client/package.json" | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version")"
+          [[ "$RELEASE_TAG" == "v$version" ]]
       - name: Download updater payloads from the existing release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           mkdir -p "${{ runner.temp }}/updates/win" "${{ runner.temp }}/updates/mac"
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "${{ runner.temp }}/updates/win" \
             --pattern 'Sozvon-Setup-*.exe' --pattern '*.exe.blockmap' --pattern 'latest.yml'
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "${{ runner.temp }}/updates/mac" \
-            --pattern '*.zip' --pattern 'latest-mac.yml'
+            --pattern '*.zip' --pattern '*.dmg' --pattern 'latest-mac.yml'
       - name: Read the client update trust key
         working-directory: client
         run: |

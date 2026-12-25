@@ -40,6 +40,29 @@ test('both pipelines check in-place and restored history before release', () => 
   assert.match(check.run, /foreach .*'0', '1'[\s\S]+E2E_RESTORE_BACKUP[\s\S]+e2e-upgrade-history[\s\S]+exit \$LASTEXITCODE/);
 });
 
+test('feed repair requires main, an explicit tag and every macOS package', () => {
+  const repair = workflow('workflows/publish-existing-update-feeds.yml');
+  const job = repair.jobs['publish-update-feeds'];
+  const release = workflow('workflows/release.yml').jobs['publish-update-feeds'];
+  const input = repair.on.workflow_dispatch.inputs.release_tag;
+  assert.equal(input.required, true);
+  assert.equal(input.default, undefined);
+  assert.equal(job.if, "github.ref == 'refs/heads/main'");
+  assert.equal(job.concurrency.group, 'desktop-production-feeds');
+  assert.deepEqual(job.concurrency, release.concurrency);
+  assert.equal(job.concurrency['cancel-in-progress'], false);
+  const checkout = job.steps[0].with;
+  assert.equal(checkout.ref, '${{ github.sha }}');
+  assert.equal(checkout['persist-credentials'], false);
+  assert.equal(checkout['fetch-depth'], 0);
+  const guard = job.steps.findIndex(step => step.run?.includes('git merge-base --is-ancestor'));
+  const download = job.steps.findIndex(step => step.run?.includes('gh release download'));
+  assert.ok(guard > 0 && download > guard);
+  for (const name of ['*.dmg', '*.zip', 'latest-mac.yml', 'latest.yml', 'Sozvon-Setup-*.exe']) {
+    assert.ok(job.steps[download].run.includes(`--pattern '${name}'`), name);
+  }
+});
+
 test('every release job checks out the same verified commit and tests the final Windows installer', () => {
   const { jobs } = workflow('workflows/release.yml');
   assert.equal(jobs['release-source'].outputs.sha, '${{ steps.source.outputs.sha }}');
