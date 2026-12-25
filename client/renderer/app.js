@@ -486,7 +486,11 @@ $('recovery-btn').onclick = async () => {
   }
 };
 
-async function finishLogin(base, { token, user, created, keyBackup }, password = '') {
+async function finishLogin(base, result, password = '') {
+  const { token, user, created, keyBackup } = result || {};
+  if (typeof token !== 'string' || !token.trim() || !Number.isSafeInteger(user?.id) || user.id <= 0) {
+    throw new Error('Сервер не подтвердил вход. Повторите попытку.');
+  }
   // «Запомнить меня»: без галочки вход действует до закрытия приложения
   const remember = $('auth-remember')?.checked !== false;
   // Persist the credential before activating it. If the OS vault is

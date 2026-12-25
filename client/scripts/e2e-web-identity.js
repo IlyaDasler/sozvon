@@ -66,7 +66,26 @@ async function interruptedFirstLogin() {
     await login(first, account.user.username);
     assert.ok(await js(first, `setupWrites.length === 2 && setupWrites[0][0] === state.me.publicKey &&
       setupWrites[1][0] === state.me.publicKey && setupWrites[0][1] === setupWrites[1][1] && e2eeReady()`));
-    await login(other, account.user.username);
+    await waitFor(other, 'Boolean(window.Api && Api.base)', 'web boot');
+    await js(other, `(async () => {
+      const request = window.fetch;
+      const password = 'test-pass-1';
+      const username = ${JSON.stringify(account.user.username)};
+      const result = await Api.post('/login', { username, password });
+      window.readAttempts = 0;
+      window.fetch = async (url, opts) => {
+        if (String(url).includes('/api/key-backup/read') && ++readAttempts === 1) {
+          return new Response('{"ct":"partial');
+        }
+        return request(url, opts);
+      };
+      try {
+        await finishLogin(location.origin, result, password);
+        await initialE2eeSetup;
+      } finally { window.fetch = request; }
+    })()`);
+    assert.equal(await js(other, 'readAttempts'), 2);
+    assert.ok(await js(other, "e2eeReady() && $('e2ee-setup').classList.contains('hidden')"));
     assert.equal(await js(other, 'e2ee.identity.publicKey'), await js(first, 'e2ee.identity.publicKey'));
   } finally {
     await Promise.all([closeClient(first), closeClient(other)]);

@@ -33,6 +33,26 @@ const Api = {
     };
   },
 
+  async responseData(res, checkSession) {
+    let data;
+    try {
+      data = res.status === 204 ? {} : await res.json();
+    } catch {
+      checkSession();
+      if (res.ok) throw this.networkError();
+      data = {};
+    }
+    checkSession();
+    if (!res.ok) {
+      if (res.status === 426 || data?.updateRequired) this.onUpdateRequired?.(data);
+      const err = new Error(data?.error || `Ошибка сервера (${res.status})`);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  },
+
   async request(method, path, body, retry = method === 'GET', signal) {
     this.base = window.SozvonServerUrl.normalizeServerUrl(this.base);
     // A device-key read/decrypt failure is a local storage error, not a
@@ -65,16 +85,7 @@ const Api = {
       }
       throw this.networkError();
     }
-    const data = await res.json().catch(() => ({}));
-    checkSession();
-    if (!res.ok) {
-      if (res.status === 426 || data.updateRequired) this.onUpdateRequired?.(data);
-      const err = new Error(data.error || `Ошибка сервера (${res.status})`);
-      err.status = res.status;
-      err.data = data;
-      throw err;
-    }
-    return data;
+    return this.responseData(res, checkSession);
   },
 
   // Связь с сервером живая (точка зелёная) — не дошёл только этот запрос; иначе — сервер правда недоступен
@@ -110,13 +121,7 @@ const Api = {
       console.warn('Файл не дошёл до сервера:', method, path, err.message);
       throw this.networkError();
     }
-    const data = await res.json().catch(() => ({}));
-    checkSession();
-    if (!res.ok) {
-      if (res.status === 426 || data.updateRequired) this.onUpdateRequired?.(data);
-      throw new Error(data.error || `Ошибка сервера (${res.status})`);
-    }
-    return data;
+    return this.responseData(res, checkSession);
   },
 
   get: (path) => Api.request('GET', path),

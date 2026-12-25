@@ -104,6 +104,29 @@ runTest(async () => {
     if (await status(beforeSwitch, 'e2e-device-key') !== 401) throw new Error('Смена сервера сохранила активный сеанс');
     console.log('✔ смена сервера закрывает соединение и показывает форму с адресом');
 
+    await js(win, `(async () => {
+      const request = window.fetch;
+      const before = localStorage.getItem('session');
+      try {
+        for (const payload of ['{"token":', '{}', '{"user":{"id":1}}', '{"token":"fixture","user":{}}']) {
+          let writes = 0;
+          window.fetch = async (url, opts) => {
+            if (new URL(url).pathname === '/api/login') {
+              writes++;
+              return new Response(payload);
+            }
+            throw new Error('unexpected request');
+          };
+          $('auth-username').value = 'demo';
+          $('auth-password').value = 'test-pass-1';
+          await $('auth-form').onsubmit({ preventDefault() {} });
+          if (writes !== 1 || Api.token || state.me || !document.getElementById('auth-error').textContent ||
+              localStorage.getItem('session') !== before) throw Error('Неполный ответ входа изменил профиль');
+        }
+      } finally { window.fetch = request; }
+    })()`);
+    console.log('✔ неполный ответ входа не создаёт сеанс и не повторяет отправку пароля');
+
     const clearedAuth = await js(win, `(async () => {
       const current = Api.base;
       const alternate = current.replace('127.0.0.1', 'localhost');

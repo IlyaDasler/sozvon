@@ -153,3 +153,25 @@ test('logout sends only the original session even if another profile becomes act
   assert.deepEqual(calls, [['https://first.example/api/sessions/current', 'DELETE', 'Bearer first', 'error']]);
   assert.equal(Api.token, 'second');
 });
+
+test('truncated success responses fail without replaying writes, and non-JSON errors keep their status', async (t) => {
+  const { Api } = await import('../renderer/api.mjs');
+  const previous = globalThis.fetch;
+  t.after(() => { globalThis.fetch = previous; });
+  globalThis.window = { SozvonServerUrl: serverUrlPolicy };
+  Api.base = 'https://one.example';
+  Api.token = '';
+  let writes = 0;
+  globalThis.fetch = async () => {
+    writes++;
+    return new Response('{"token":');
+  };
+  await assert.rejects(Api.post('/login'), (err) => err.network === true);
+  await assert.rejects(Api.upload('POST', '/file', new Blob(['content'])), (err) => err.network === true);
+  assert.equal(writes, 2);
+
+  globalThis.fetch = async () => new Response('gateway unavailable', { status: 503 });
+  await assert.rejects(Api.get('/me'), (err) => err.status === 503);
+  globalThis.fetch = async () => new Response(null, { status: 204 });
+  assert.deepEqual(await Api.del('/sessions/current'), {});
+});
