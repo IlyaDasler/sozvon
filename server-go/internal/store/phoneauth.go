@@ -271,7 +271,7 @@ func (s *Store) CompletePhonePasswordReset(userID int64, id, pollHash, passwordH
 	} else if count != 1 {
 		return ErrPhoneSignupUsed
 	}
-	if err := updatePasswordAndRevokeSessionsTx(tx, userID, passwordHash, true); err != nil {
+	if err := resetPasswordTx(tx, userID, passwordHash); err != nil {
 		return err
 	}
 	return tx.Commit()

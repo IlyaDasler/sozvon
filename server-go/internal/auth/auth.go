@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"sozvon/server/internal/securefile"
 
@@ -199,7 +200,12 @@ func ValidUsername(value string) bool {
 	return true
 }
 
-func ValidPassword(value string) bool { return len(value) >= 8 && len(value) <= 128 }
+// ValidPassword applies only when setting a password. Existing hashes must
+// continue to verify even when the previous byte-based limit accepted fewer characters.
+func ValidPassword(value string) bool {
+	n := utf8.RuneCountInString(value)
+	return n >= 8 && n <= 128
+}
 
 func ValidDisplayName(value string) bool {
 	runes := []rune(value)

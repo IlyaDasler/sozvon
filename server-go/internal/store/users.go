@@ -460,19 +460,49 @@ func (s *Store) CreateUserWithEmail(username, passwordHash, displayName, avatarC
 	return s.UserByID(id)
 }
 
-func (s *Store) SetEmail(userID int64, email, shown string) error {
-	_, err := s.db.Exec(`UPDATE users SET email = ?, email_shown = ? WHERE id = ?`, nullIfEmpty(email), nullIfEmpty(shown), userID)
-	return err
-}
-
-func (s *Store) UpdatePassword(userID int64, hash string) error {
-	return s.updatePasswordAndRevokeSessions(userID, hash, false)
+// ChangeEmail commits the first password together with the verified address.
+// A concurrent change of address, credentials or session invalidates this request.
+func (s *Store) ChangeEmail(user *User, sessionID, email, firstPasswordHash string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := checkCurrentCredentials(tx, user, sessionID); err != nil {
+		return err
+	}
+	hash := user.PasswordHash
+	if firstPasswordHash != "" {
+		if hash != "" || email == "" {
+			return ErrCredentialsChanged
+		}
+		hash = firstPasswordHash
+	}
+	result, err := tx.Exec(`UPDATE users SET email = ?, email_shown = ?, password_hash = ?
+		WHERE id = ? AND coalesce(email, '') = ?`, nullIfEmpty(email), nullIfEmpty(email), hash, user.ID, user.Email)
+	if err != nil {
+		return err
+	}
+	if changed, err := result.RowsAffected(); err != nil {
+		return err
+	} else if changed != 1 {
+		return ErrCredentialsChanged
+	}
+	return tx.Commit()
 }
 
 // ResetPasswordAndRevokeSessions changes the password and invalidates all
 // existing sessions atomically, so a reset cannot succeed while old sessions survive.
 func (s *Store) ResetPasswordAndRevokeSessions(userID int64, hash string) error {
-	return s.updatePasswordAndRevokeSessions(userID, hash, true)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := resetPasswordTx(tx, userID, hash); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ResetPasswordAndRevokeSessionsWithTotpStep atomically consumes TOTP and revokes all sessions.
@@ -482,7 +512,7 @@ func (s *Store) ResetPasswordAndRevokeSessionsWithTotpStep(userID int64, hash st
 		return err
 	}
 	defer tx.Rollback()
-	if err := updatePasswordAndRevokeSessionsTx(tx, userID, hash, true); err != nil {
+	if err := resetPasswordTx(tx, userID, hash); err != nil {
 		return err
 	}
 	result, err := tx.Exec(`UPDATE users SET totp_last_step = ? WHERE id = ? AND totp_secret IS NOT NULL AND totp_last_step < ?`, step, userID, step)
@@ -565,19 +595,7 @@ func (s *Store) ChangePasswordAndRevokeOtherSessions(user *User, currentSessionI
 	return tx.Commit()
 }
 
-func (s *Store) updatePasswordAndRevokeSessions(userID int64, hash string, revoke bool) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := updatePasswordAndRevokeSessionsTx(tx, userID, hash, revoke); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func updatePasswordAndRevokeSessionsTx(tx *sql.Tx, userID int64, hash string, revoke bool) error {
+func resetPasswordTx(tx *sql.Tx, userID int64, hash string) error {
 	var previous string
 	if err := tx.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&previous); err != nil {
 		return err
@@ -599,20 +617,16 @@ func updatePasswordAndRevokeSessionsTx(tx *sql.Tx, userID int64, hash string, re
 	} else if changed != 1 {
 		return ErrNotFound
 	}
-	if revoke {
-		// Mail and phone resets cannot re-encrypt an existing backup.
-		// Keep it intact until a device with the matching identity signs in.
-		if err := markBackupForRewrap(tx, userID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DELETE FROM admin_sessions WHERE user_id = ?`, userID); err != nil {
-			return err
-		}
+	// Mail and phone resets cannot re-encrypt an existing backup.
+	// Keep it intact until a device with the matching identity signs in.
+	if err := markBackupForRewrap(tx, userID); err != nil {
+		return err
 	}
-	return nil
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`DELETE FROM admin_sessions WHERE user_id = ?`, userID)
+	return err
 }
 
 // AddIdentity — привязать аккаунт сервиса; у профиля один аккаунт на сервис.

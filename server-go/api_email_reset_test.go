@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"sozvon/server/internal/auth"
@@ -55,7 +56,11 @@ func TestPasswordResetWithVerifiedEmail(t *testing.T) {
 			if err := json.Unmarshal(message, &delivered); err != nil || delivered.To != email || delivered.Purpose != "reset" || len(delivered.Code) != 6 {
 				t.Fatalf("invalid reset email: %v", err)
 			}
-			fields := map[string]string{"email": email, "password": "new-password", "code": delivered.Code}
+			fields := map[string]string{"email": email, "password": "семьбук", "code": delivered.Code}
+			if rec := post(app.passwordReset, fields); rec.Code != http.StatusBadRequest {
+				t.Fatalf("short password: %d", rec.Code)
+			}
+			fields["password"] = " " + strings.Repeat("🦉", 126) + " "
 			if rec := post(app.passwordReset, fields); rec.Code != http.StatusOK {
 				t.Fatalf("reset: %d %s", rec.Code, rec.Body.String())
 			}

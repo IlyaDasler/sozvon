@@ -357,6 +357,10 @@ func (a *server) emailCode(w http.ResponseWriter, r *http.Request) {
 func (a *server) updateEmail(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
 	session, _ := r.Context().Value(sessionKey).(*store.Session)
+	if session == nil {
+		fail(http.StatusUnauthorized, "Войдите заново").write(w)
+		return
+	}
 	if r.Method == http.MethodDelete {
 		var body struct {
 			CurrentPassword string `json:"currentPassword"`
@@ -369,11 +373,7 @@ func (a *server) updateEmail(w http.ResponseWriter, r *http.Request) {
 		if !a.verifyEmailChangeAuth(w, r, user, session, body.CurrentPassword, body.TotpCode) {
 			return
 		}
-		if err := a.store.SetEmail(user.ID, "", ""); err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-			return
-		}
-		a.respondSelf(w, user.ID)
+		a.saveEmail(w, user, session.ID, "", "")
 		return
 	}
 	var body struct {
@@ -399,26 +399,32 @@ func (a *server) updateEmail(w http.ResponseWriter, r *http.Request) {
 	if !a.verifyEmailChangeAuth(w, r, user, session, body.CurrentPassword, body.TotpCode) {
 		return
 	}
+	if user.PasswordHash == "" && !auth.ValidPassword(body.NewPassword) {
+		fail(http.StatusBadRequest, "Придумайте пароль для аккаунта: от 8 до 128 символов").write(w)
+		return
+	}
 	if !a.verifyEmailCode(w, "register", email, body.Code) {
 		return
 	}
+	var hash string
 	if user.PasswordHash == "" {
-		if !auth.ValidPassword(body.NewPassword) {
-			fail(http.StatusBadRequest, "Придумайте пароль для аккаунта: от 8 до 128 символов").write(w)
-			return
-		}
-		hash, err := auth.HashPassword(body.NewPassword)
+		var err error
+		hash, err = auth.HashPassword(body.NewPassword)
 		if err != nil {
 			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 			return
 		}
-		if err := a.store.UpdatePassword(user.ID, hash); err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+	}
+	a.saveEmail(w, user, session.ID, email, hash)
+}
+
+func (a *server) saveEmail(w http.ResponseWriter, user *store.User, sessionID, email, hash string) {
+	if err := a.store.ChangeEmail(user, sessionID, email, hash); err != nil {
+		if errors.Is(err, store.ErrCredentialsChanged) || errors.Is(err, store.ErrNotFound) {
+			fail(http.StatusConflict, "Данные аккаунта изменились. Войдите заново").write(w)
 			return
 		}
-	}
-	if err := a.store.SetEmail(user.ID, email, email); err != nil {
-		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		fail(http.StatusInternalServerError, "Не удалось изменить почту").write(w)
 		return
 	}
 	a.respondSelf(w, user.ID)

@@ -168,3 +168,18 @@ func TestDeviceKeyHash(t *testing.T) {
 		t.Fatal("empty hash accepted")
 	}
 }
+
+func TestPasswordLengthCountsUnicodeCodePoints(t *testing.T) {
+	for _, unit := range []string{"a", "я", "🦉"} {
+		for _, size := range []int{7, 8, 128, 129} {
+			if ValidPassword(strings.Repeat(unit, size)) != (size == 8 || size == 128) {
+				t.Errorf("unexpected result for %q x %d", unit, size)
+			}
+		}
+	}
+	legacy := " кот "
+	hash, err := HashPassword(legacy)
+	if err != nil || !VerifyPassword(legacy, hash) || VerifyPassword(strings.TrimSpace(legacy), hash) {
+		t.Fatal("legacy password must still verify with its original spaces")
+	}
+}
