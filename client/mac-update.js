@@ -96,6 +96,21 @@ function bundlePath(exe = process.execPath) {
   return null;
 }
 
+// A read-only disk image and a protected /Applications folder need
+// different handling. Only the latter can be updated with authorization.
+function readOnlyInstall(exe, access = fs.accessSync) {
+  if (/(?:^|\/)AppTranslocation\//i.test(exe)) return true;
+  const bundle = bundlePath(exe);
+  if (!bundle) return false;
+  try {
+    access(path.dirname(bundle), fs.constants.W_OK);
+    access(bundle, fs.constants.W_OK);
+  } catch (error) {
+    return error.code === 'EROFS';
+  }
+  return false;
+}
+
 /** Имя ассета под нашу архитектуру: arm64 или x64 */
 function assetName(version, arch = process.arch) {
   if (!isSafeReleaseVersion(version)) throw new Error('Некорректная версия архива обновления');
@@ -619,4 +634,4 @@ function discard(bundle) {
   try { fs.rmSync(prepared.dir, { recursive: true, force: true }); } catch {}
 }
 
-module.exports = { discard, bundleVersion, bundlePath, assetName, manifestEntry, feedBase, isLocalTestFeed, swapScript, privilegedSwapScript, launchPrivilegedSwap, prepare, apply, discardPendingDownloads, downloadVerified, createWorkDir, hashFileSha512Base64, MAC_UPDATE_INVARIANT };
+module.exports = { discard, bundleVersion, bundlePath, readOnlyInstall, assetName, manifestEntry, feedBase, isLocalTestFeed, swapScript, privilegedSwapScript, launchPrivilegedSwap, prepare, apply, discardPendingDownloads, downloadVerified, createWorkDir, hashFileSha512Base64, MAC_UPDATE_INVARIANT };

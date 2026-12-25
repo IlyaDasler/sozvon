@@ -69,3 +69,8 @@ for (const { dir, app } of apps) {
 
   console.log(`✔ ${dir}: файлы на месте (${required.size}), рация для ${arch} распакована`);
 }
+
+require('./check-mac-feed')(dist, require('../package.json').version).then(
+  () => console.log('✔ latest-mac.yml соответствует архивам и образам для Intel и Apple Silicon'),
+  error => { console.error(error.message); process.exitCode = 1; }
+);

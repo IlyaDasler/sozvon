@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { canCheckForUpdates, canInstallStartupPayload, updaterErrorAction } = require('../update-state');
+const { shareCandidateCheck, canCheckForUpdates, canInstallStartupPayload, updaterErrorAction } = require('../update-state');
 const { snapshotDownload } = require('../download-verifier');
 
 test('failed download leaves downloading state so one scheduled retry can start', () => {
@@ -43,4 +43,20 @@ test('startup auto-install requires the same verified file and current version a
   assert.equal(canInstallStartupPayload('win32', 'install', snapshot, '3.9.1'), false);
   fs.writeFileSync(file, 'replacement installer');
   assert.equal(canInstallStartupPayload('win32', 'install', snapshot, '3.9.0'), false);
+});
+
+test('splash and settings share one signed check and a later check revalidates the feed', async () => {
+  let checks = 0;
+  const verify = shareCandidateCheck(async () => {
+    checks++;
+    if (checks === 1) throw new Error('offline');
+  });
+  const candidate = { version: '4.0.0' };
+  const first = verify(candidate);
+  assert.equal(verify(candidate), first);
+  await assert.rejects(first, /offline/);
+  assert.equal(checks, 1);
+  await verify(candidate);
+  await Promise.all([verify(candidate), verify({ version: '4.0.1' })]);
+  assert.equal(checks, 4);
 });

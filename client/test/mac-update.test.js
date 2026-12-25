@@ -295,3 +295,39 @@ test('macOS E2E child verifies the prepared bundle and returns the actual log pa
   updater.bundleVersion = () => '3.9.5';
   await assert.rejects(run(updater, args), /version mismatch/);
 });
+
+test('a read-only image is not mistaken for an install that can request admin access', () => {
+  const bundle = path.join('Applications', 'Sozvon.app', 'Contents', 'MacOS', 'Sozvon');
+  const fail = code => () => { throw Object.assign(new Error(code), { code }); };
+  assert.equal(mac.readOnlyInstall('/private/var/folders/abc/AppTranslocation/UUID/d/Sozvon.app/Contents/MacOS/Sozvon'), true);
+  assert.equal(mac.readOnlyInstall(bundle, fail('EROFS')), true);
+  assert.equal(mac.readOnlyInstall(bundle, fail('EACCES')), false);
+  assert.equal(mac.readOnlyInstall(bundle, fail('EPERM')), false);
+  assert.equal(mac.readOnlyInstall(path.join('Volumes', 'External', bundle), () => {}), false);
+});
+
+test('mac feed binds ZIP and DMG files for both architectures before sign-off', async (t) => {
+  const check = require('../scripts/check-mac-feed');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const files = ['x64.zip', 'arm64.zip', 'x64.dmg', 'arm64.dmg'].map(suffix => {
+    const url = 'Sozvon-4.0.0-' + suffix;
+    fs.writeFileSync(path.join(dir, url), suffix);
+    const digest = crypto.createHash('sha512').update(suffix).digest('base64');
+    return `  - url: ${url}\n    size: ${suffix.length}\n    sha512: ${digest}`;
+  });
+  const feed = path.join(dir, 'latest-mac.yml');
+  const firstHash = crypto.createHash('sha512').update('x64.zip').digest('base64');
+  const write = list => fs.writeFileSync(feed, 'version: 4.0.0\nfiles:\n' + list.join('\n') +
+    '\npath: Sozvon-4.0.0-x64.zip\nsha512: ' + firstHash + '\n');
+  write(files);
+  await check(dir, '4.0.0');
+  await assert.rejects(check(dir, '4.0.1'), /версии/);
+  write(files.slice(0, -1));
+  await assert.rejects(check(dir, '4.0.0'), /arm64.dmg/);
+  write([...files, files[0]]);
+  await assert.rejects(check(dir, '4.0.0'), /x64.zip/);
+  write(files);
+  fs.writeFileSync(path.join(dir, 'Sozvon-4.0.0-x64.zip'), 'xxx.zip');
+  await assert.rejects(check(dir, '4.0.0'), /SHA-512/);
+});

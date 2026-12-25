@@ -12,10 +12,11 @@ runTest(async () => {
   if (!fs.existsSync(archiveRoot)) throw new Error('The packaged app.asar does not exist');
 
   const { version } = JSON.parse(fs.readFileSync(path.join(archiveRoot, 'package.json'), 'utf8'));
-  if (version !== '3.9.0') throw new Error(`Expected packaged renderer 3.9.0, got ${version}`);
+  const expected = require('../package.json').version;
+  if (version !== expected) throw new Error(`Expected packaged renderer ${expected}, got ${version}`);
 
   const account = await register(`packaged${Date.now().toString(36)}`, 'Проверка пакета');
-  const win = await openClient('packaged-renderer', account, archiveRoot, { skipE2EE: true });
+  const win = await openClient('packaged-renderer', account, archiveRoot);
   await waitFor(win, `document.getElementById('conn-dot').classList.contains('ok')`, 'подключение packaged renderer');
 
   const state = JSON.parse(

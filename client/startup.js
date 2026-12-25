@@ -158,7 +158,13 @@ function runStartup(updater, { onStatus, timeoutMs = CHECK_TIMEOUT_MS, downloadT
     for (const [event, fn] of Object.entries(handlers)) updater.on(event, fn);
     onStatus({ state: 'checking' });
     timer = setTimeout(() => finish('start'), timeoutMs);
-    updater.checkForUpdates().catch(() => {});
+    // Some providers reject before emitting an error (for example during
+    // initialisation). Do not leave an otherwise usable app on the splash.
+    try {
+      Promise.resolve(updater.checkForUpdates()).catch(() => finish('start'));
+    } catch {
+      finish('start');
+    }
   });
 }
 

@@ -66,7 +66,7 @@ const { applyChromiumFlags } = require('./chromium-flags');
 const { UPDATE_EVERY_MS, checkDue } = require('./update-schedule');
 const { fetchSignedManifest, manifestHashForFile, updateInfoMatchesSignedManifest, fileSha512Base64, verifyKeyHistorySignature, PUBLIC_KEY } = require('./update-signature');
 const { createDownloadVerifier, snapshotDownload, deleteDownloadedPayloadIfUnchanged, canInstallVerifiedPayload, isCurrentDownloadVersion } = require('./download-verifier');
-const { canCheckForUpdates, canInstallStartupPayload, updaterErrorAction } = require('./update-state');
+const { shareCandidateCheck, canCheckForUpdates, canInstallStartupPayload, updaterErrorAction } = require('./update-state');
 const { canGrantDisplayCapture, canGrantDisplayAudio, shouldClearDisplayChoiceAfterNativeCapture } = require('./display-media-policy');
 const { isTrustedLocalNavigation } = require('./navigation-policy');
 const { canOpenPip, canSendPipFrame, canClosePip, isSafePipFrameData } = require('./pip-bridge-policy');
@@ -114,7 +114,8 @@ const WINDOW_MIN = { width: 820, height: 540 };
 const AUTH_SIZE = { width: 1020, height: 700 };
 // macOS: приложение запущено прямо из DMG — система держит его в случайной папке (App Translocation).
 // Обновление подменить такую копию не может, а после перезагрузки она исчезает
-const TRANSLOCATED = process.platform === 'darwin' && /AppTranslocation/i.test(process.execPath);
+const macUpdate = require('./mac-update');
+const READ_ONLY_INSTALL = process.platform === 'darwin' && macUpdate.readOnlyInstall(process.execPath);
 
 /** show: false — окно грузится за окошком загрузки и показывается, когда запуск закончен */
 function createWindow({ show = true } = {}) {
@@ -288,7 +289,7 @@ app.whenReady().then(() => {
     return fetchPreviewAsset(target, kind, request.headers.get('range'));
   });
   // Запустили из образа: просим перетащить в «Программы», иначе обновления не заработают
-  if (TRANSLOCATED) {
+  if (READ_ONLY_INSTALL) {
     dialog
       .showMessageBox({
         type: 'info',
@@ -421,13 +422,13 @@ async function verifyUpdateFeed() {
   return fetchSignedManifest(`${UPDATE_SERVER}/updates/${dir}`, name);
 }
 
-async function verifyUpdateCandidate(info) {
+const verifyUpdateCandidate = shareCandidateCheck(async (info) => {
   if (process.env.SOZVON_UPDATE_TEST === '1') return;
   const signedManifest = await verifyUpdateFeed();
   if (!updateInfoMatchesSignedManifest(info, signedManifest)) {
     throw new Error('Кандидат обновления не совпал с подписанным манифестом');
   }
-}
+});
 
 const verifyDownloadedUpdate = createDownloadVerifier(async (snapshot, info) => {
   if (process.env.SOZVON_UPDATE_TEST === '1') return;
@@ -446,7 +447,10 @@ function checkForUpdates() {
     return;
   }
   // Из образа обновление поставить нельзя — не предлагаем и не висим
-  if (TRANSLOCATED) return;
+  if (READ_ONLY_INSTALL) {
+    setUpdateStatus({ state: 'unsupported' });
+    return;
+  }
   // Пока качаем или уже скачали, повторно не проверяем
   if (!canCheckForUpdates(updateStatus)) return;
   lastUpdateCheck = Date.now();
@@ -457,7 +461,6 @@ function checkForUpdates() {
 }
 
 // Для macOS используем архив из подписанной ленты и собственную замену .app.
-const macUpdate = require('./mac-update');
 const manualUpdate = () => process.platform === 'darwin';
 let macUpdateApp = null;
 let macDownload = null;
@@ -478,6 +481,10 @@ function configureUpdateFeed() {
 }
 
 function setupUpdater({ checkNow = true } = {}) {
+  if (READ_ONLY_INSTALL) {
+    setUpdateStatus({ state: 'unsupported' });
+    return;
+  }
   configureUpdateFeed();
   // Сами не качаем: сначала спрашиваем пользователя в окне обновления
   autoUpdater.autoDownload = false;
@@ -605,7 +612,7 @@ function showSplashStatus(status, target = splash) {
 }
 
 async function startWithSplash() {
-  if (TRANSLOCATED) {
+  if (READ_ONLY_INSTALL) {
     showSplashStatus({ state: 'starting' });
     rendererRecovery.loadIfFailed(mainRendererLoadFailed);
     await revealWindowWithWatchdog(win, splash, {

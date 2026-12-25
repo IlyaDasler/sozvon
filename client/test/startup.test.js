@@ -373,3 +373,13 @@ test('macOS ignores stale Squirrel events until the verified bundle is ready', a
   });
   assert.equal(result, 'start');
 });
+
+test('startup continues when the provider fails before emitting an event', async () => {
+  for (const check of [() => { throw Error('provider'); }, async () => { throw Error('offline'); }]) {
+    const updater = new (require('node:events').EventEmitter)();
+    updater.checkForUpdates = check;
+    const result = await runStartup(updater, { onStatus() {}, timeoutMs: 2000 });
+    assert.equal(result, 'start');
+    assert.equal(updater.listenerCount('update-available'), 0);
+  }
+});
