@@ -2,23 +2,103 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { load } = require('js-yaml');
+const github = path.resolve(__dirname, '../../.github');
+const workflow = file => load(fs.readFileSync(path.join(github, file), 'utf8'));
 
 test('all third-party GitHub Actions are pinned to full commit SHAs', () => {
-  const workflowDir = path.resolve(__dirname, '../../.github/workflows');
+  const workflowDir = path.join(github, 'workflows');
   const workflows = fs.readdirSync(workflowDir).filter((name) => /\.ya?ml$/i.test(name));
   assert.ok(workflows.length > 0, 'expected workflow files');
+  workflows.push('../actions/upgrade-history/action.yml');
 
   for (const file of workflows) {
     const text = fs.readFileSync(path.join(workflowDir, file), 'utf8');
     for (const [index, line] of text.split(/\r?\n/).entries()) {
-      const match = /^\s*uses:\s*(\S+)(?:\s+#.*)?\s*$/.exec(line);
+      const match = /^\s*(?:-\s+)?uses:\s*(\S+)(?:\s+#.*)?\s*$/.exec(line);
       if (!match) continue;
+      if (match[1] === './.github/actions/upgrade-history') continue;
       assert.match(
         match[1],
         /^[\w.-]+\/[\w.-]+(?:\/[\w.-]+)*@[a-f0-9]{40}$/i,
         `${file}:${index + 1} uses a mutable or unsupported action ref`
       );
     }
+  }
+});
+
+test('both pipelines check in-place and restored history before release', () => {
+  for (const name of ['build', 'release']) {
+    const { jobs } = workflow(`workflows/${name}.yml`);
+    const step = jobs.e2e.steps.find(s => s.uses === './.github/actions/upgrade-history');
+    assert.ok(step);
+    assert.equal(step['continue-on-error'], undefined);
+  }
+  const [checkout, check] = workflow('actions/upgrade-history/action.yml').runs.steps;
+  assert.equal(checkout.with.ref, '6fb6cfe71a330c0e0f28ef19608b7d67f25e5081');
+  assert.equal(checkout.with['persist-credentials'], false);
+  assert.match(check.run, /foreach .*'0', '1'[\s\S]+E2E_RESTORE_BACKUP[\s\S]+e2e-upgrade-history[\s\S]+exit \$LASTEXITCODE/);
+});
+
+test('every release job checks out the same verified commit and tests the final Windows installer', () => {
+  const { jobs } = workflow('workflows/release.yml');
+  assert.equal(jobs['release-source'].outputs.sha, '${{ steps.source.outputs.sha }}');
+  for (const [name, job] of Object.entries(jobs)) {
+    if (name === 'release-source') continue;
+    assert.ok([].concat(job.needs).includes('release-source'), name);
+    assert.equal(job.steps[0].with.ref, '${{ needs.release-source.outputs.sha }}', name);
+  }
+  const { steps } = jobs['windows-installer'];
+  const sign = steps.findIndex(s => s.run?.includes('use-signed-installer.js'));
+  const check = steps.findIndex(s => s.run === 'node scripts/e2e-windows-update.js');
+  const upload = steps.findIndex(s => s.uses?.startsWith('softprops/'));
+  assert.ok(sign >= 0 && check > sign && upload > check);
+  assert.equal(steps[check].env.VERIFIED_RELEASE_SHA, '${{ needs.release-source.outputs.sha }}');
+});
+
+test('release source rejects stale tags, moved main, mismatched versions and dispatch outside main', t => {
+  const { spawnSync } = require('node:child_process');
+  const shell = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : '/bin/bash';
+  if (!fs.existsSync(shell)) return t.skip('Bash unavailable');
+  const job = workflow('workflows/release.yml').jobs['release-source'];
+  const script = job.steps.find(step => step.id === 'source').run;
+  const sha = 'a'.repeat(40);
+  const tag = 'v' + require('../package.json').version;
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'sozvon-ref-'));
+  const output = path.join(tmp, 'output');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const env = {
+    ...process.env, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main',
+    GITHUB_SHA: sha, GITHUB_OUTPUT: output, RELEASE_TAG: tag, TAG_SHA: sha, MAIN_SHA: sha,
+  };
+  // Exercise the actual shell guard without creating refs or running any publish step.
+  const fixture = `git() {
+    case "$3" in
+      refs/tags/*) echo "$TAG_SHA" ;;
+      refs/remotes/origin/main) echo "$MAIN_SHA" ;;
+      *) return 1 ;;
+    esac
+  }`;
+  function run(overrides) {
+    fs.writeFileSync(output, '');
+    return spawnSync(shell, ['-s'], {
+      input: fixture + '\n' + script, cwd: path.dirname(github),
+      env: { ...env, ...overrides }, encoding: 'utf8', timeout: 15000,
+    });
+  }
+  for (const event of [{}, { GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/tags/' + tag }]) {
+    const accepted = run(event);
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(fs.readFileSync(output, 'utf8').trim(), 'sha=' + sha);
+  }
+  for (const bad of [
+    { TAG_SHA: 'b'.repeat(40) }, { MAIN_SHA: 'b'.repeat(40) }, { GITHUB_SHA: 'b'.repeat(40) },
+    { RELEASE_TAG: 'v0.0.0' }, { RELEASE_TAG: 'oops' }, { GITHUB_REF: 'refs/heads/main-v2' },
+    { GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/tags/v0.0.0' },
+  ]) {
+    const rejected = run(bad);
+    assert.equal(rejected.status, 1, JSON.stringify(bad));
+    assert.equal(fs.readFileSync(output, 'utf8'), '');
   }
 });
 
@@ -60,7 +140,7 @@ test('production release publishes only after verified platform builds and updat
   const publisher = release.split(/\n {2}publish-release:/).pop();
 
   const version = require('../package.json').version;
-  assert.match(publisher, /needs: \[go-tests, e2e, mac-builder, windows-installer, publish-update-feeds\]/);
+  assert.match(publisher, /needs: \[release-source, go-tests, e2e, mac-builder, windows-installer, publish-update-feeds\]/);
   assert.match(publisher, /name=Sozvon \$version/);
   assert.match(publisher, /body_path: \$\{\{ steps\.release\.outputs\.body_path \}\}/);
   assert.ok(fs.existsSync(path.resolve(__dirname, `../../docs/release-${version}.md`)));

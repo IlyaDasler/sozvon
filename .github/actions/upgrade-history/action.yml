@@ -1,0 +1,20 @@
+name: Проверка истории после обновления с 3.9.5
+description: Два входа с чистого устройства после миграции на месте и восстановления из резервной копии
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: 6fb6cfe71a330c0e0f28ef19608b7d67f25e5081 # v3.9.5
+        path: .upgrade-395
+        persist-credentials: false
+    - name: Проверка ключа, сообщений и файла
+      shell: pwsh
+      working-directory: client
+      run: |
+        $env:E2E_OLD = Join-Path $env:GITHUB_WORKSPACE '.upgrade-395/client'
+        foreach ($restore in '0', '1') {
+          $env:E2E_RESTORE_BACKUP = $restore
+          node scripts/e2e-room-backfill-runner.js e2e-upgrade-history
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }

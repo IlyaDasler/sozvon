@@ -12,8 +12,13 @@ const { downloadVerified, hashFileSha512Base64 } = require('../mac-update');
 const pkg = require('../package.json');
 
 function isDisposableBuild(env) {
+  const main = env.GITHUB_REF === 'refs/heads/main';
+  const release = /^[a-f0-9]{40}$/.test(env.VERIFIED_RELEASE_SHA || '') &&
+    env.VERIFIED_RELEASE_SHA === env.GITHUB_SHA &&
+    ((env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_REF === 'refs/tags/v' + pkg.version) ||
+      (env.GITHUB_EVENT_NAME === 'workflow_dispatch' && main));
   return env.GITHUB_ACTIONS === 'true' && env.GITHUB_JOB === 'windows-installer' &&
-    env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_REF === 'refs/heads/main' &&
+    ((env.GITHUB_EVENT_NAME === 'push' && main) || release) &&
     env.GITHUB_REPOSITORY === 'IlyaDasler/sozvon' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
     env.RUNNER_OS === 'Windows' && env.RUNNER_ARCH === 'X64' && !!env.RUNNER_TEMP;
 }
@@ -103,11 +108,15 @@ async function exerciseUpdate() {
   console.log(`NSIS: ${manifest.version} → ${pkg.version}, relaunch PID ${pid}, verified ${path.basename(archive)} and personal files`);
 }
 
-if (require.main === module && process.platform === 'win32' && isDisposableBuild(process.env)) {
-  exerciseUpdate().catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
-  });
+if (require.main === module) {
+  if (process.platform === 'win32' && isDisposableBuild(process.env)) {
+    exerciseUpdate().catch((error) => {
+      console.error(error);
+      process.exitCode = 1;
+    });
+  } else if (Object.hasOwn(process.env, 'VERIFIED_RELEASE_SHA')) {
+    throw new Error('Release installer must be tested on a disposable Windows runner for the verified commit');
+  }
 }
 
 module.exports = { isDisposableBuild, installedVersion };

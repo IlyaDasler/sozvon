@@ -23,7 +23,7 @@ test('installer does not use a global taskkill fallback when safe file checks fa
   assert.match(installer, /Не удалось безопасно проверить файлы Созвона/);
 });
 
-test('real installer test is confined to the hosted Windows main build', () => {
+test('real installer runs only on hosted Windows for main or a verified release', () => {
   const env = {
     GITHUB_ACTIONS: 'true', GITHUB_JOB: 'windows-installer', GITHUB_EVENT_NAME: 'push',
     GITHUB_REF: 'refs/heads/main', GITHUB_REPOSITORY: 'IlyaDasler/sozvon',
@@ -33,6 +33,17 @@ test('real installer test is confined to the hosted Windows main build', () => {
   for (const key of Object.keys(env)) assert.equal(isDisposableBuild({ ...env, [key]: '' }), false, key);
   assert.equal(isDisposableBuild({ ...env, RUNNER_ENVIRONMENT: 'self-hosted' }), false);
   assert.equal(isDisposableBuild({ ...env, GITHUB_EVENT_NAME: 'pull_request' }), false);
+  const release = { ...env, GITHUB_SHA: 'a'.repeat(40), VERIFIED_RELEASE_SHA: 'a'.repeat(40),
+    GITHUB_REF: 'refs/tags/v' + require('../package.json').version };
+  assert.equal(isDisposableBuild(release), true);
+  assert.equal(isDisposableBuild({ ...release, VERIFIED_RELEASE_SHA: '' }), false);
+  assert.equal(isDisposableBuild({ ...release, GITHUB_SHA: 'b'.repeat(40) }), false);
+  assert.equal(isDisposableBuild({ ...release, GITHUB_REF: 'refs/tags/v0.0.0' }), false);
+  assert.equal(isDisposableBuild({ ...release, RUNNER_ENVIRONMENT: 'self-hosted' }), false);
+  const manual = { ...release, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main' };
+  assert.equal(isDisposableBuild(manual), true);
+  assert.equal(isDisposableBuild({ ...manual, GITHUB_REF: 'refs/heads/main-v2' }), false);
+  assert.equal(isDisposableBuild({ ...manual, VERIFIED_RELEASE_SHA: undefined }), false);
 });
 
 test('NSIS only removes literal package files, including the archive-only helper', (t) => {
