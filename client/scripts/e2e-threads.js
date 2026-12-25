@@ -146,15 +146,29 @@ runTest(async () => {
       return saved;
     };
     const area = document.getElementById('thread-input');
+    replyInThread(state.roomHistory.get(${room.id}).find(m => m.id === ${root}));
     area.value = 'Третий ответ из панели';
+    area.dispatchEvent(new Event('input', { bubbles: true }));
     document.getElementById('thread-form').requestSubmit();
     return true;
   })()`);
   await waitFor(win, 'Boolean(window.lostReply)', 'сохранение ответа треда');
+  await js(win, 'location.reload()').catch(() => {});
+  await waitFor(win, `e2eeReady() && state.rooms.has(${room.id}) && !isThreadOpen()`, 'перезапуск после обрыва в треде');
+  await js(win, `openHub(${hub.id}); openRoom(${room.id}); true`);
+  await waitFor(win, `state.roomHistory.get(${room.id})?.some(m => m.id === ${root} && m.plain)`, 'расшифровка корня');
+  const reopen = `openThread({ id: ${root} }, { roomId: ${room.id} }).then(() => true)`;
+  await js(win, reopen);
+  if (!await js(win, "document.getElementById('thread-input').value === 'Третий ответ из панели'")) {
+    throw Error('Потерян черновик ответа после перезапуска');
+  }
   await js(win, `document.getElementById('thread-form').requestSubmit(); true`);
   await waitFor(win, "document.getElementById('thread-input').value === ''", 'повтор ответа треда');
   const replies = await api('GET', threadPath, null, a.token);
   if (replies.length !== countBefore + 1) throw Error('Тред содержит повторный ответ');
+  await js(win, 'closeThread(); true');
+  await js(win, reopen);
+  if (await js(win, "document.getElementById('thread-input').value")) throw Error('Отправленный черновик вернулся');
   const after = await js(win, `JSON.stringify({ rows: document.querySelectorAll('#thread-list .msg').length })`);
   const rowsAfter = JSON.parse(after).rows;
   if (rowsAfter < 3) throw new Error(`Ответ из панели не добавился: строк ${rowsAfter}`);

@@ -15,9 +15,36 @@
   const headEl = () => document.getElementById('thread-title');
   const form = () => document.getElementById('thread-form');
   const input = () => document.getElementById('thread-input');
+  const draftKey = ({ roomId, rootId }) => `thread:${roomId}:${rootId}`;
+
+  function rememberReply() {
+    if (!thread || thread.locked || editing || !draftSession) return;
+    const key = draftKey(thread);
+    const text = input().value;
+    setDraftText(key, text);
+    const slot = 'quote:' + key;
+    const id = text ? threadReply?.id : undefined;
+    if (draftSession.texts[slot] === id) return;
+    if (id) draftSession.texts[slot] = id;
+    else delete draftSession.texts[slot];
+    delete draftSession.texts['send:' + key];
+    saveDrafts(draftSession);
+  }
+
+  function restoreReply() {
+    if (!thread || thread.locked || editing || !draftSession) return;
+    const key = draftKey(thread);
+    input().value = draftSession.texts[key] || '';
+    // Store only the ID. A deleted or unreadable quote must not reappear from disk.
+    const id = draftSession.texts['quote:' + key];
+    const quoted = id && rowCache.find(row => row.id === id && row.plain);
+    if (quoted) replyInThread(quoted);
+  }
 
   /** Правка сообщения в треде: текст уходит в поле ответа, кнопка меняется на «Сохранить» */
   function editThreadMessage(m, chat) {
+    if (!thread || thread.locked) return;
+    rememberReply();
     editing = { m, chat };
     const area = input();
     if (!area) return;
@@ -32,6 +59,7 @@
     if (!editing) return;
     editing = null;
     const area = input(); if (area) area.value = '';
+    restoreReply();
     const btn = document.getElementById('thread-send');
     if (btn) btn.title = '\u041e\u0442\u043f\u0440\u0430\u0432\u0438\u0442\u044c';
   }
@@ -68,6 +96,7 @@
     close.textContent = '×';
     close.onclick = () => {
       threadReply = null;
+      rememberReply();
       renderThreadReply();
     };
     bar.replaceChildren(name, text, close);
@@ -76,8 +105,9 @@
 
   /** Ответить в обсуждении: цитата попадёт в это же обсуждение */
   function replyInThread(m) {
-    if (!m) return;
+    if (!m || !thread || thread.locked) return;
     threadReply = { id: m.id, fromId: m.fromId, text: m.plain?.text || '' };
+    rememberReply();
     renderThreadReply();
     input()?.focus();
   }
@@ -146,6 +176,7 @@
     const prev = idx ? rowCache[idx - 1] : null;
     rowCache[idx] = m;
     const shown = messageRow(m, prev, rowCache, actions, null, false);
+    if (m.id === thread.rootId) shown.row.classList.add('thread-root');
     const old = box.querySelectorAll('.msg')[idx];
     if (old) old.replaceWith(shown.row);
     else box.append(shown.row);
@@ -162,10 +193,15 @@
     const updated = { ...rowCache[idx], ...message, plain: null };
     rowCache[idx] = updated;
     const render = () => {
-      if (thread === targetThread) updateThreadRow(updated);
+      if (thread !== targetThread || !rowCache.includes(updated)) return;
+      if (updated.id === thread.rootId && updated.enc && !updated.plain) {
+        lockThread();
+        return;
+      }
+      updateThreadRow(updated);
     };
     if (typeof decryptMessages === 'function' && typeof roomConvOf === 'function') {
-      return decryptMessages([updated], roomConvOf(targetThread.roomId)).then(render).catch(render);
+      return decryptMessages([updated], roomConvOf(targetThread.roomId)).then(render, render);
     }
     render();
     return Promise.resolve();
@@ -175,8 +211,12 @@
   function removeThreadRow(id) {
     if (!thread) return;
     if (id === thread.rootId) {
-      rowCache = [];
+      const key = draftKey(thread);
       closeThread();
+      if (draftSession) {
+        delete draftSession.texts['quote:' + key];
+        setDraftText(key, '');
+      }
       return;
     }
     const idx = rowCache.findIndex((m) => m.id === id);
@@ -184,6 +224,11 @@
     const old = listEl()?.querySelectorAll('.msg')[idx];
     rowCache.splice(idx, 1);
     old?.remove();
+    if (threadReply?.id === id) {
+      threadReply = null;
+      rememberReply();
+      renderThreadReply();
+    }
   }
 
   /** Поле ответа доступно только если сервер умеет треды */
@@ -197,10 +242,27 @@
     if (btn) btn.disabled = !on;
   }
 
+  function lockThread() {
+    rememberReply();
+    thread.locked = true;
+    thread.waitingForKey = true;
+    rowCache = [];
+    cancelThreadEdit();
+    if (input()) input().value = '';
+    threadReply = null;
+    renderThreadReply();
+    if (mentions) closeMentions();
+    const notice = document.createElement('div');
+    notice.className = 'thread-empty muted small';
+    notice.textContent = 'Обсуждение недоступно: на этом устройстве нет ключа исходного сообщения.';
+    listEl().replaceChildren(notice);
+    setComposerEnabled(false, 'Нет ключа исходного сообщения');
+  }
+
   async function openThread(message, chat) {
     const roomId = chat.roomId || message.roomId;
     const rootId = message.threadRoot || message.id;
-    if (thread && (thread.rootId !== rootId || thread.roomId !== roomId)) closeThread();
+    if (thread) closeThread();
     const activeThread = { rootId, roomId, locked: true };
     rowCache = [];
     setComposerEnabled(false, 'Загружаем обсуждение…');
@@ -233,15 +295,7 @@
       }
       if (thread !== activeThread) return;
       if (root.enc && !root.plain) {
-        const box = listEl();
-        const notice = document.createElement('div');
-        notice.className = 'thread-empty muted small';
-        notice.textContent = 'Обсуждение недоступно: на этом устройстве нет ключа исходного сообщения.';
-        box.replaceChildren(notice);
-        thread.unsupported = false;
-        thread.locked = true;
-        thread.waitingForKey = true;
-        setComposerEnabled(false, 'Нет ключа исходного сообщения');
+        lockThread();
         return;
       }
       // The thread endpoint can carry a newer key copy than the main-room page
@@ -264,6 +318,7 @@
       thread.unsupported = false;
       thread.locked = false;
       setComposerEnabled(true);
+      restoreReply();
       input()?.focus();
     } catch (err) {
       if (thread !== activeThread) return;
@@ -281,6 +336,7 @@
 
   function closeThread() {
     if (!thread) return;
+    rememberReply();
     thread = null;
     cancelThreadEdit();
     if (input()) input().value = '';
@@ -396,6 +452,7 @@
     const after = area.value.slice(area.selectionStart);
     const insert = `@${user.username} `;
     area.value = area.value.slice(0, at) + insert + after;
+    rememberReply();
     const caret = at + insert.length;
     area.setSelectionRange(caret, caret);
     closeMentions();
@@ -412,6 +469,7 @@
     if (!text) return;
     const edit = editing;
     const quoted = threadReply;
+    const current = currentIdentitySession();
     target.sending = true;
     try {
       if (edit) {
@@ -422,11 +480,13 @@
         if (typeof renderRoomMessages === 'function') renderRoomMessages();
         return;
       }
+      rememberReply();
+      const key = draftKey(target);
+      const sendId = await draftSendId(key, original, [], quoted);
+      if (!current() || target.locked) return;
       const { body, plain } = await encryptOutgoing(roomConvOf(roomId), { text, reply: quoted });
-      if (target.retry?.text !== text || target.retry.replyId !== quoted?.id) {
-        target.retry = { text, replyId: quoted?.id, id: crypto.randomUUID() };
-      }
-      body.sendId = target.retry.id;
+      if (!current() || target.locked) return;
+      body.sendId = sendId;
       body.threadRootId = rootId;
       // @all внутри треда: сервер разошлёт всем участникам канала, а не только треду
       if (/@all\b/i.test(text)) body.mentionAll = true;
@@ -437,17 +497,23 @@
         .map((u) => u.id);
       if (mentionIds.length) body.mentionIds = mentionIds;
       const saved = await postChatMessage(`/rooms/${roomId}/messages`, body);
-      target.retry = null;
-      if (thread !== target) return;
-      if (!editing && area.value === original) {
+      if (!current()) return;
+      const ownsDraft = draftSession?.texts['send:' + key]?.id === sendId;
+      if (ownsDraft) {
+        delete draftSession.texts['quote:' + key];
+        setDraftText(key, '');
+      }
+      if (!thread || thread.locked || draftKey(thread) !== key) return;
+      if (ownsDraft && !editing && area.value === original) {
         area.value = '';
         area.style.height = '';
       }
       const msg = { ...saved, plain, roomId };
       const history = state.roomHistory.get(roomId);
       // Ответ на сообщение внутри обсуждения: полоса цитаты больше не нужна
-      if (quoted && threadReply === quoted) {
+      if (quoted && (threadReply === quoted || (ownsDraft && threadReply?.id === quoted.id))) {
         threadReply = null;
+        rememberReply();
         renderThreadReply();
       }
       // В общую ленту не добавляем: ответ живёт только в треде.
@@ -489,20 +555,22 @@
     const current = currentIdentitySession();
     try {
       for (const file of files) {
-        if (!current()) return;
+        if (!current() || target.locked) return;
         const { done } = uploadEncrypted(file, () => {});
         const attachment = await done;
-        if (!current()) return;
+        if (!current() || target.locked) return;
         const { body, plain } = await encryptOutgoing(roomConvOf(roomId), { text: '', files: [attachment] });
+        if (!current() || target.locked) return;
         body.threadRootId = rootId;
-        const saved = await Api.post(`/rooms/${roomId}/messages`, body);
+        body.sendId = crypto.randomUUID();
+        const saved = await postChatMessage(`/rooms/${roomId}/messages`, body);
         // Тред мог закрыться или смениться, пока файл загружался
         if (thread !== target) continue;
         appendThreadRow({ ...saved, plain, roomId });
       }
-      if (typeof renderRoomMessages === 'function') renderRoomMessages();
+      if (current() && thread === target && typeof renderRoomMessages === 'function') renderRoomMessages();
     } catch (err) {
-      toast(err.message);
+      if (current()) toast(err.message);
     }
   }
 
@@ -536,6 +604,7 @@
       e.preventDefault();
       sendReply();
     });
+    input()?.addEventListener('input', rememberReply);
     input()?.addEventListener('input', updateMentions);
     input()?.addEventListener('click', updateMentions);
     input()?.addEventListener('blur', () => setTimeout(closeMentions, 140));

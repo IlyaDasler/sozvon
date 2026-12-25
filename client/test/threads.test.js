@@ -51,6 +51,9 @@ function harness({ decryptableIds, threadRows } = {}) {
     window,
     document,
     state,
+    draftSession: { texts: {} },
+    setDraftText(key, text) { context.draftSession.texts[key] = text; },
+    saveDrafts() {},
     Api: { async get(url) {
       const roomId = Number(url.match(/rooms\/(\d+)/)?.[1]);
       return (threadRows?.get(roomId) || rowsByRoom.get(roomId) || []).map((row) => ({ ...row }));
@@ -197,4 +200,50 @@ test('retrying a locked thread unlocks replies only when its root is readable', 
   await h.window.retryThreadKeys();
   assert.equal(h.input.disabled, false);
   assert.equal(h.rendered.at(-1).plain.text, 'decrypted-10');
+});
+
+test('a saved draft stays hidden until the original thread is readable again', async () => {
+  const decryptableIds = new Set([10, 20]);
+  const h = harness({ decryptableIds });
+  const open = () => h.window.openThread({ id: 10 }, { roomId: 2 });
+  await open();
+  h.input.value = 'draft for thread 10';
+  await h.window.openThread({ id: 20 }, { roomId: 3 });
+  assert.equal(h.input.value, '');
+  h.window.closeThread();
+  delete h.state.roomHistory.get(2)[0].plain;
+  decryptableIds.delete(10);
+  await open();
+  assert.equal(h.input.disabled, true);
+  assert.equal(h.input.value, '');
+  decryptableIds.add(10);
+  await h.window.retryThreadKeys();
+  assert.equal(h.input.value, 'draft for thread 10');
+});
+
+test('a late edit cannot replace the latest decrypted version of the same message', async () => {
+  const h = harness();
+  await h.window.openThread({ id: 10 }, { roomId: 2 });
+  const pending = h.window.threadMessageEdited({ id: 10, roomId: 2, editedAt: 12, enc: { v: 4, defer: true } });
+  await h.window.threadMessageEdited({ id: 10, roomId: 2, editedAt: 13, enc: { v: 4 } });
+  h.releaseDeferredDecrypt();
+  await pending;
+  assert.equal(h.rendered.at(-1).editedAt, 13);
+});
+
+test('an unreadable edit to the thread root hides replies and the draft', async () => {
+  const decryptableIds = new Set([10, 11]);
+  const threadRows = new Map([[2, [
+    { id: 10, roomId: 2, enc: { v: 4 } },
+    { id: 11, roomId: 2, enc: { v: 4 } },
+  ]]]);
+  const h = harness({ decryptableIds, threadRows });
+  await h.window.openThread({ id: 10 }, { roomId: 2 });
+  h.input.value = 'draft';
+  decryptableIds.delete(10);
+  await h.window.threadMessageEdited({ id: 10, roomId: 2, editedAt: 12, enc: { v: 4 } });
+  assert.equal(h.input.disabled, true);
+  assert.equal(h.input.value, '');
+  assert.equal(h.list.children.length, 1);
+  assert.match(h.list.children[0].textContent, /нет ключа/);
 });
