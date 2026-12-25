@@ -182,17 +182,16 @@ async function useIdentity(identity) {
   scheduleRoomHistoryBackfill();
 }
 
-async function publishIdentity(identity, password = '', totpCode = '') {
-  // Замена существующего ключа на сервере требует пароль: одной сессии мало.
+async function publishIdentity(identity, password = '', totpCode = '', keyBackup) {
   const current = currentIdentitySession();
-  const body = { publicKey: identity.publicKey };
+  const body = { publicKey: identity.publicKey, initialOnly: true, keyBackup };
   if (password) body.password = password;
   if (totpCode) body.totpCode = totpCode;
   try {
     const me = await Api.put('/me/key', body);
     if (!current()) return;
+    if (me.publicKey !== identity.publicKey) throw new Error('Ключ аккаунта изменился во время входа');
     state.me = me;
-    await publishPrekey();
   } catch (err) {
     if (err.data?.needTotp && !totpCode && typeof askText === 'function') {
       const code = await askText('Введите код из приложения-аутентификатора', '', {
@@ -200,7 +199,7 @@ async function publishIdentity(identity, password = '', totpCode = '') {
         maxlength: 6,
       });
       if (!code || !current()) throw err;
-      return publishIdentity(identity, password, code);
+      return publishIdentity(identity, password, code, keyBackup);
     }
     throw err;
   }
@@ -217,10 +216,19 @@ async function fetchKeyBackup(password, loginBackup) {
   if (typeof loginBackup?.ct === 'string' && loginBackup.ct && loginBackup.salt && loginBackup.iv && Number.isInteger(loginBackup.iterations)) {
     return loginBackup;
   }
+  const current = currentIdentitySession();
+  const read = () => Api.post(keyBackupPath('/key-backup/read'), { password });
   try {
-    return await Api.post(keyBackupPath('/key-backup/read'), { password });
+    const backup = await read().catch(async (err) => {
+      if (!current() || !(err.network || [502, 503, 504].includes(err.status))) throw err;
+      await new Promise(resolve => setTimeout(resolve, 500));
+      if (!current()) throw err;
+      return read();
+    });
+    if (!backup?.ct) throw new Error('В ответе нет данных резервной копии');
+    return backup;
   } catch (err) {
-    if (err.status === 404) return null;
+    if (!current() || err.status === 404) return null;
     keyBackupReadFailed = true;
     if (err.status === 401) lastKeyBackupError = 'Неверный пароль аккаунта.';
     else {
@@ -231,6 +239,32 @@ async function fetchKeyBackup(password, loginBackup) {
   }
 }
 
+// The first device publishes the identity and its encrypted backup together.
+// A simultaneous login must adopt that identity before sending any messages.
+async function initializeIdentity(identity, password) {
+  const current = currentIdentitySession();
+  const atomic = state.me.atomicKeySetup === true;
+  const backup = atomic ? await identityProvider().wrapBackup(identityContext(), password, state.me.id) : undefined;
+  if (!current()) return false;
+  if (atomic && (!backup?.ct || backup.publicKey !== identity.publicKey)) throw new Error('Локальный ключ изменился во время входа');
+  try {
+    await publishIdentity(identity, password, '', backup);
+  } catch (err) {
+    if (!current() || !atomic || (err.status !== 409 && !err.network)) throw err;
+    const me = await Api.get('/me');
+    if (!current() || !me.publicKey || me.id !== state.me.id) throw err;
+    state.me = me;
+    return setupE2EE(password);
+  }
+  if (!current()) return false;
+  await useIdentity(identity);
+  if (!current()) return false;
+  if (atomic) return true;
+  const saved = await uploadKeyBackup(password, '', identity.publicKey);
+  if (!saved && current()) notifyKeyBackupFailure();
+  return saved;
+}
+
 /** Сохранить ключ профиля на сервере, запечатав его паролем. Сервер не может его открыть. */
 async function uploadKeyBackup(password, totpCode = '', expectedPublicKey = '') {
   if (!password || !state.me?.hasPassword) return false;
@@ -239,8 +273,8 @@ async function uploadKeyBackup(password, totpCode = '', expectedPublicKey = '') 
   if (!publicKey || state.me.publicKey !== publicKey || (expectedPublicKey && expectedPublicKey !== publicKey)) return false;
   try {
     const blob = await identityProvider().wrapBackup(identityContext(), password, state.me.id);
-    if (!current() || state.me.publicKey !== publicKey) return false;
-    await Api.put(keyBackupPath('/key-backup'), { password, totpCode, ...blob, ...(expectedPublicKey && { expectedPublicKey }) });
+    if (!current() || state.me.publicKey !== publicKey || blob.publicKey !== publicKey) return false;
+    await Api.put(keyBackupPath('/key-backup'), { password, totpCode, ...blob, expectedPublicKey: publicKey });
     return true;
   } catch (err) {
     if (err.data?.needTotp && !totpCode && typeof askText === 'function') {
@@ -310,9 +344,9 @@ async function setupE2EE(password = '', loginBackup) {
       if (recovery === 'backup') {
         await identityProvider().acceptBackup(identityContext(), fromBackup.candidateToken);
         if (!current()) return false;
-        await useIdentity(fromBackup);
-        if (!current()) return false;
         if (!server) await publishIdentity(fromBackup, password);
+        if (!current()) return false;
+        await useIdentity(fromBackup);
         if (!current()) return false;
         // A previous password only unlocks the existing backup. Confirm today's
         // password in the existing save dialog before changing that backup.
@@ -322,31 +356,23 @@ async function setupE2EE(password = '', loginBackup) {
       if (fromBackup?.candidateToken) await identityProvider().discardBackup(fromBackup.candidateToken).catch(() => {});
       if (!current()) return false;
       if (recovery === 'local') {
+        if (!server) return await initializeIdentity(local, password);
         await useIdentity(local);
         if (!current()) return false;
         if (readFailed || (backup?.ct && !afterReset)) {
           notifyKeyBackupFailure();
           return false;
         }
-        if (!server) await publishIdentity(local, password);
-        if (!current()) return false;
         // Обновляем/создаём копию: при следующем входе новое устройство
         // подхватит ключ само.
-        const saved = await uploadKeyBackup(password, '', afterReset ? server : '');
+        const saved = await uploadKeyBackup(password, '', server);
         if (!saved) notifyKeyBackupFailure();
         return saved;
       }
       if (recovery === 'generate') {
         const generated = await identityProvider().generate(identityContext());
         if (!current()) return false;
-        const identity = { publicKey: generated.publicKey };
-        await useIdentity(identity);
-        if (!current()) return false;
-        await publishIdentity(identity, password);
-        if (!current()) return false;
-        const saved = await uploadKeyBackup(password);
-        if (!saved) notifyKeyBackupFailure();
-        return saved;
+        return await initializeIdentity({ publicKey: generated.publicKey }, password);
       }
       // Пароль аккаунта сам по себе не доказывает, что другой локальный ключ
       // относится к опубликованной идентичности. Preserve both key and backup.
@@ -402,6 +428,7 @@ async function setupE2EE(password = '', loginBackup) {
     }
     return e2eeReady();
   } catch (err) {
+    if (!current()) return false;
     toast(`Шифрование: ${err.message}`);
     return false;
   }

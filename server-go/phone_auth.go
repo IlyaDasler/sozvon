@@ -356,11 +356,15 @@ func (a *server) phoneLinkStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "pending"})
 		return
 	}
-	if err := a.store.SetUserPhone(user.ID, signup.PhoneHMAC, signup.PasswordHash, signup.ChatID); err != nil {
+	session, ok := r.Context().Value(sessionKey).(*store.Session)
+	if !ok || session == nil {
+		fail(http.StatusUnauthorized, "Войдите заново").write(w)
+		return
+	}
+	if err := a.store.CompletePhoneLink(user, session.ID, signup); err != nil {
 		fail(http.StatusConflict, "Не удалось привязать номер").write(w)
 		return
 	}
-	_ = a.store.DeletePhoneSignup(signup.ID, tokenHash(body.Secret))
 	fresh, err := a.store.UserByID(user.ID)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)

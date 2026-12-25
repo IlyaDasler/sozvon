@@ -2813,13 +2813,24 @@ function showBannerPeek(swatch) {
   peek.style.top = `${top}px`;
 }
 
+async function setupFirstPassword(password) {
+  const current = currentIdentitySession();
+  await initialE2eeSetup;
+  if (!current()) return false;
+  initialE2eeSetup = setupE2EE(password);
+  return initialE2eeSetup;
+}
+
 let phoneLink = null;
 let phoneLinkTimer = null;
+let phoneLinkRevision = 0;
 
 function resetPhoneLink() {
+  phoneLinkRevision++;
   if (phoneLinkTimer) clearTimeout(phoneLinkTimer);
   phoneLinkTimer = null;
   phoneLink = null;
+  $('link-phone-password').value = '';
   $('phone-link-form').classList.add('hidden');
   $('link-phone-pending').classList.add('hidden');
   $('link-phone-hint').textContent = '';
@@ -2841,15 +2852,16 @@ const openPhoneLink = async () => {
 async function pollPhoneLink() {
   const pending = phoneLink;
   if (!pending) return;
+  const current = currentIdentitySession();
   try {
     const result = await Api.post('/me/phone/status', { id: pending.id, secret: pending.secret });
-    if (pending !== phoneLink) return;
+    if (!current() || pending !== phoneLink) return;
     if (result.status === 'ready') {
-      const needsPassword = phoneLink.needsPassword;
-      const password = phoneLink.password;
+      if (result.user?.id !== state.me.id) throw new Error('Профиль изменился. Войдите заново.');
       state.me = result.user;
       resetPhoneLink();
-      const backupSaved = !needsPassword || await backupKeyWithPassword(password);
+      const backupSaved = !pending.needsPassword || await setupFirstPassword(pending.password);
+      if (!current()) return;
       renderIdentities();
       renderPasswordSection();
       if (backupSaved) toast('Телефон привязан');
@@ -2857,7 +2869,9 @@ async function pollPhoneLink() {
       return;
     }
     if (result.status === 'expired') {
-      $('link-phone-status').textContent = 'Срок истёк. Начните заново.';
+      resetPhoneLink();
+      $('phone-link-form').classList.remove('hidden');
+      $('link-phone-hint').textContent = 'Срок истёк. Начните заново.';
       return;
     }
     phoneLinkTimer = setTimeout(pollPhoneLink, 2000);
@@ -2911,15 +2925,21 @@ $('link-phone-start').onclick = async () => {
   if (!phone) return ($('link-phone-hint').textContent = 'Введите номер');
   const passwordError = needsPassword && newPasswordError(password);
   if (passwordError) return ($('link-phone-hint').textContent = passwordError);
+  const revision = ++phoneLinkRevision;
   $('link-phone-start').disabled = true;
   $('link-phone-hint').textContent = '';
   try {
     const result = await Api.post('/me/phone/start', { phone, newPassword: needsPassword ? password : '' });
+    if (revision !== phoneLinkRevision) {
+      if (result?.id && result?.secret) await Api.post('/phone/signup/cancel', { id: result.id, secret: result.secret });
+      return;
+    }
     const deepLink = window.SozvonTelegramLinks?.validateTelegramBotLink(result?.deepLink, result?.botUsername) || '';
     if (!result?.id || !result?.secret || !deepLink || !Number.isFinite(Number(result.expiresAt))) {
       throw new Error('Сервер вернул неполную или небезопасную ссылку Telegram. Начните привязку заново.');
     }
-    phoneLink = { ...result, deepLink, password, needsPassword };
+    phoneLink = { ...result, deepLink, password: needsPassword ? password : '', needsPassword };
+    $('link-phone-password').value = '';
     $('link-phone-link').textContent = deepLink;
     showTelegramQR('link-phone-qr', deepLink);
     $('link-phone-pending').classList.remove('hidden');
@@ -2928,6 +2948,7 @@ $('link-phone-start').onclick = async () => {
     $('link-phone-status').textContent = 'Ожидаем подтверждение в Telegram…';
     phoneLinkTimer = setTimeout(pollPhoneLink, 1500);
   } catch (err) {
+    if (revision !== phoneLinkRevision) return;
     $('link-phone-start').disabled = false;
     $('link-phone-hint').textContent = err.message;
   }
@@ -3083,6 +3104,7 @@ async function emailChangeCredentials() {
 }
 
 $('link-confirm').onclick = async () => {
+  const current = currentIdentitySession();
   const email = $('link-email').value.trim();
   const code = $('link-code').value.trim();
   const newPassword = $('link-new-password').value;
@@ -3091,24 +3113,14 @@ $('link-confirm').onclick = async () => {
   const passwordError = needsPassword && newPasswordError(newPassword);
   if (passwordError) return ($('settings-error').textContent = passwordError);
   const credentials = await emailChangeCredentials();
-  if (!credentials) return;
+  if (!credentials || !current()) return;
   $('link-confirm').disabled = true;
   $('settings-error').textContent = '';
   try {
     state.me = await Api.put('/me/email', { email, code, ...credentials, ...(state.me.hasPassword ? {} : { newPassword }) });
-    // OAuth-only accounts can reach this form before E2EE has a local identity:
-    // the initial setup asks them to create a password first. Once email linking
-    // establishes that password, initialize/recover the identity before sealing
-    // its backup. Otherwise wrapBackup fails with "Ключ не загружен".
-    let backupSaved = !needsPassword;
-    if (needsPassword) {
-      // Wait for the login-time setup before retrying with the newly-created
-      // password. The first pass may still be loading the local identity when
-      // email linking starts; checking only e2eeReady() can mistake that
-      // intermediate state for a fully initialized identity and skip backup.
-      await initialE2eeSetup;
-      backupSaved = await setupE2EE(newPassword);
-    }
+    $('link-new-password').value = '';
+    const backupSaved = !needsPassword || await setupFirstPassword(newPassword);
+    if (!current()) return;
     $('email-link').classList.add('hidden');
     renderIdentities();
     if (backupSaved) toast('Почта привязана');
@@ -3667,6 +3679,7 @@ $('settings-form').onsubmit = async (e) => {
           body.publicKey = state.me.publicKey;
           body.keyBackup = await identityProvider().wrapBackup(identityContext(), body.newPassword, state.me.id);
           if (!current()) return;
+          if (body.keyBackup.publicKey !== body.publicKey) throw new Error('Ключ аккаунта изменился. Войдите заново.');
         }
         if (state.me.twoFactor) {
           body.totpCode = await askText('Код двухфакторной аутентификации', '', {

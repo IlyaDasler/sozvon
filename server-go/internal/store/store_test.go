@@ -427,8 +427,11 @@ func TestSetPublicKeyWithHistoryIsAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := st.CreateSession("current", user.ID, "desktop"); err != nil {
+		t.Fatal(err)
+	}
 	key := "public-key-material-0123456789"
-	if _, changed, revoked, err := st.SetPublicKeyWithHistory(user.ID, "", key, "127.0.0.1", "current", signer); err != nil || !changed || len(revoked) != 0 {
+	if _, changed, revoked, err := st.SetPublicKeyWithHistory(user, key, "127.0.0.1", "current", signer, nil); err != nil || !changed || len(revoked) != 0 {
 		t.Fatalf("publish key: changed=%v err=%v", changed, err)
 	}
 	fresh, err := st.UserByID(user.ID)
@@ -443,7 +446,7 @@ func TestSetPublicKeyWithHistoryIsAtomic(t *testing.T) {
 	if err != nil || len(events) != 1 || events[0].Kind != "key.publish" {
 		t.Fatalf("security events=%+v err=%v", events, err)
 	}
-	for _, id := range []string{"current", "old-device"} {
+	for _, id := range []string{"old-device"} {
 		if err := st.CreateSession(id, user.ID, id); err != nil {
 			t.Fatal(err)
 		}
@@ -456,7 +459,7 @@ func TestSetPublicKeyWithHistoryIsAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	newKey := "replacement-public-key-material-987654"
-	_, changed, revoked, err := st.SetPublicKeyWithHistory(user.ID, key, newKey, "127.0.0.1", "current", signer)
+	_, changed, revoked, err := st.SetPublicKeyWithHistory(fresh, newKey, "127.0.0.1", "current", signer, nil)
 	if err != nil || !changed || len(revoked) != 1 || revoked[0] != "old-device" {
 		t.Fatalf("rotate key: changed=%v revoked=%v err=%v", changed, revoked, err)
 	}
@@ -477,11 +480,17 @@ func TestSetPublicKeyWithHistoryRollsBackOnAuditWriteFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := st.CreateSession("current", user.ID, "desktop"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := st.db.Exec(`DROP TABLE security_events`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := st.SetPublicKeyWithHistory(user.ID, "", "public-key-material-0123456789", "127.0.0.1", "current", signer); err == nil {
+	if _, _, _, err := st.SetPublicKeyWithHistory(user, "public-key-material-0123456789", "127.0.0.1", "current", signer, &KeyBackup{CT: "ciphertext"}); err == nil {
 		t.Fatal("key update succeeded without its security event")
+	}
+	if _, err := st.KeyBackup(user.ID); err != ErrNotFound {
+		t.Fatalf("backup survived rollback: %v", err)
 	}
 	fresh, err := st.UserByID(user.ID)
 	if err != nil || fresh.PublicKey != "" {
@@ -500,10 +509,13 @@ func TestSetPublicKeyWithHistoryRejectsStaleConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := st.SetPublicKeyWithHistory(user.ID, "", "original-public-key-0123456789", "127.0.0.1", "current", signer); err != nil {
+	if err := st.CreateSession("current", user.ID, "desktop"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := st.SetPublicKeyWithHistory(user.ID, "", "stale-request-key-0123456789", "127.0.0.1", "current", nil); err != ErrPublicKeyChanged {
+	if _, _, _, err := st.SetPublicKeyWithHistory(user, "original-public-key-0123456789", "127.0.0.1", "current", signer, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := st.SetPublicKeyWithHistory(user, "stale-request-key-0123456789", "127.0.0.1", "current", nil, nil); err != ErrPublicKeyChanged {
 		t.Fatalf("stale key confirmation err=%v, want ErrPublicKeyChanged", err)
 	}
 	fresh, err := st.UserByID(user.ID)
@@ -518,7 +530,10 @@ func TestSetPublicKeyWithHistoryRequiresSignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := st.SetPublicKeyWithHistory(user.ID, "", "public-key-material-0123456789", "127.0.0.1", "current", nil); err != ErrKeyHistorySignerUnavailable {
+	if err := st.CreateSession("current", user.ID, "desktop"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := st.SetPublicKeyWithHistory(user, "public-key-material-0123456789", "127.0.0.1", "current", nil, nil); err != ErrKeyHistorySignerUnavailable {
 		t.Fatalf("missing signer err=%v, want ErrKeyHistorySignerUnavailable", err)
 	}
 	fresh, err := st.UserByID(user.ID)

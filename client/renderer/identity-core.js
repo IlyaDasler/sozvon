@@ -153,6 +153,7 @@ async function wrapBackup(context, password, userId) {
   const legacyKey = await passwordKey(password, legacySalt, ITERATIONS);
   const legacyCT = await subtle.encrypt({ name: 'AES-GCM', iv: legacyIV, additionalData: AAD(userId) }, legacyKey, enc.encode(JSON.stringify(backupIdentity)));
   return {
+    publicKey: backupIdentity.publicKey,
     salt: `argon2id$m=${ARGON2.memorySize},t=${ARGON2.iterations},p=${ARGON2.parallelism}$${b64(salt)}`,
     iv: b64(iv), ct: b64(ct), iterations: 100_000,
     legacySalt: b64(legacySalt), legacyIv: b64(legacyIV), legacyCt: b64(legacyCT), legacyIterations: ITERATIONS,

@@ -83,6 +83,10 @@ func TestPhoneLinkDoesNotSetPasswordBeforeTelegramConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.WithValue(context.Background(), userKey, user)
+	if err := st.CreateSession("active", user.ID, "desktop"); err != nil {
+		t.Fatal(err)
+	}
+	ctx = context.WithValue(ctx, sessionKey, &store.Session{ID: "active", UserID: user.ID, CreatedAt: time.Now().UnixMilli()})
 	body, _ := json.Marshal(map[string]string{"phone": "+79991234567", "newPassword": "secure-pass-123"})
 	req := httptest.NewRequest(http.MethodPost, "/api/me/phone/start", bytes.NewReader(body)).WithContext(ctx)
 	rec := httptest.NewRecorder()
@@ -110,6 +114,13 @@ func TestPhoneLinkDoesNotSetPasswordBeforeTelegramConfirmation(t *testing.T) {
 	if err := st.MarkPhoneSignupVerified(pending.ID, 42); err != nil {
 		t.Fatal(err)
 	}
+	verified, err := st.PhoneSignupByID(pending.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CompletePhoneLink(user, "revoked", verified); err == nil {
+		t.Fatal("linked from a revoked session")
+	}
 	statusBody, _ := json.Marshal(pending)
 	statusReq := httptest.NewRequest(http.MethodPost, "/api/me/phone/status", bytes.NewReader(statusBody)).WithContext(ctx)
 	statusRec := httptest.NewRecorder()
@@ -123,6 +134,9 @@ func TestPhoneLinkDoesNotSetPasswordBeforeTelegramConfirmation(t *testing.T) {
 	}
 	if stored.PhoneHMAC != app.phoneDigest("+79991234567") || !auth.VerifyPassword("secure-pass-123", stored.PasswordHash) {
 		t.Fatal("verified phone link did not atomically apply phone and pending password")
+	}
+	if err := st.CompletePhoneLink(stored, "active", verified); err != store.ErrPhoneSignupNotFound {
+		t.Fatalf("replayed link: %v", err)
 	}
 }
 
@@ -151,5 +165,48 @@ func TestPhoneLinkStartRateLimitedPerAccount(t *testing.T) {
 		if i == 3 && rec.Code != http.StatusTooManyRequests {
 			t.Fatalf("fourth attempt should be rate limited, got %d %s", rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestCancelledPhoneLinkCannotCreatePassword(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	u, err := st.CreateUser("cancelphone", "", "User", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession("active", u.ID, "desktop"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	pending := store.PhoneSignup{ID: "link", UserID: u.ID, Username: u.Username, PollHash: "poll", Purpose: "link", PasswordHash: "new", PhoneHMAC: "phone", CreatedAt: now, ExpiresAt: now + 600}
+	if err := st.CreatePhoneSignup(pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BindPhoneSignupChat(pending.ID, 42); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkPhoneSignupVerified(pending.ID, 42); err != nil {
+		t.Fatal(err)
+	}
+	verified, err := st.PhoneSignupByID(pending.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeletePhoneSignup(pending.ID, pending.PollHash); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CompletePhoneLink(u, "active", verified); err != store.ErrPhoneSignupNotFound {
+		t.Fatalf("cancelled link: %v", err)
+	}
+	after, err := st.UserByID(u.ID)
+	if err != nil || after.PhoneHMAC != "" || after.PasswordHash != "" {
+		t.Fatal("cancelled request changed the account")
 	}
 }

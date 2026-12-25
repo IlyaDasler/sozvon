@@ -984,13 +984,26 @@ func (a *server) setMyKey(w http.ResponseWriter, r *http.Request) {
 	}
 	user = fresh
 	var request struct {
-		PublicKey string `json:"publicKey"`
-		Password  string `json:"password"`
-		TotpCode  string `json:"totpCode"`
+		PublicKey   string         `json:"publicKey"`
+		InitialOnly bool           `json:"initialOnly"`
+		KeyBackup   *keyBackupBody `json:"keyBackup"`
+		Password    string         `json:"password"`
+		TotpCode    string         `json:"totpCode"`
 	}
 	if err := decode(r, &request); err != nil || len(request.PublicKey) < 16 || len(request.PublicKey) > 4096 {
 		fail(http.StatusBadRequest, "Неверный ключ").write(w)
 		return
+	}
+	var backup *store.KeyBackup
+	if (request.InitialOnly || request.KeyBackup != nil) && user.PublicKey != "" {
+		fail(http.StatusConflict, "Ключ уже создан на другом устройстве").write(w)
+		return
+	}
+	if request.KeyBackup != nil {
+		if !request.KeyBackup.valid(w) {
+			return
+		}
+		backup = request.KeyBackup.stored()
 	}
 	// Публикация ключа — операция уровня аккаунта. Для аккаунта с паролем
 	// нужен пароль и при первой публикации: одной сессии недостаточно.
@@ -1032,9 +1045,9 @@ func (a *server) setMyKey(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusUnauthorized, "Не удалось проверить текущую сессию").write(w)
 		return
 	}
-	previousKey, keyWasChanged, revokedSessions, err := a.store.SetPublicKeyWithHistory(user.ID, user.PublicKey, request.PublicKey, clientIP(r), currentSession.ID, a.signKeyHistory)
+	previousKey, keyWasChanged, revokedSessions, err := a.store.SetPublicKeyWithHistory(user, request.PublicKey, clientIP(r), currentSession.ID, a.signKeyHistory, backup)
 	if err != nil {
-		if errors.Is(err, store.ErrPublicKeyChanged) {
+		if errors.Is(err, store.ErrPublicKeyChanged) || errors.Is(err, store.ErrCredentialsChanged) || errors.Is(err, store.ErrNotFound) {
 			fail(http.StatusConflict, "Ключ аккаунта уже изменился на другом устройстве. Обновите данные и подтвердите смену заново.").write(w)
 			return
 		}

@@ -21,7 +21,7 @@ async function login(win, username) {
   await waitFor(win, 'Boolean(window.Api && Api.base)', 'web boot', 7000);
   const ready = await js(win, `(async () => {
     const password = 'test-pass-1';
-    const response = await Api.post('/login', { username: ${JSON.stringify(username)}, password });
+    const response = await Api.post(keyBackupPath('/login'), { includeKeyBackup: true, username: ${JSON.stringify(username)}, password });
     await finishLogin(location.origin, response, password);
     return initialE2eeSetup;
   })()`);
@@ -45,18 +45,48 @@ async function received(win, id, text) {
   }
 }
 
+async function simultaneousFirstLogin() {
+  const newcomer = await register('twins', 'Два устройства');
+  const twins = await Promise.all([browser('twin1'), browser('twin2')]);
+  const pending = [];
+  const timeout = setTimeout(() => { for (const resume of pending.splice(0)) resume({ cancel: true }); }, 15000);
+  for (const win of twins) {
+    win.webContents.session.webRequest.onBeforeRequest({ urls: ['*://*/api/me/key*'] }, (details, callback) => {
+      if (details.method !== 'PUT') return callback({});
+      pending.push(callback);
+      if (pending.length === 2) {
+        clearTimeout(timeout);
+        for (const resume of pending) resume({});
+      }
+    });
+  }
+  try {
+    await Promise.all(twins.map(win => login(win, newcomer.user.username)));
+    const keys = await Promise.all(twins.map(win => js(win, 'e2eeReady() && state.me.publicKey === e2ee.identity.publicKey && state.me.publicKey')));
+    assert.equal(pending.length, 2);
+    assert.ok(keys[0] && keys[0] === keys[1]);
+  } finally {
+    clearTimeout(timeout);
+    for (const win of twins) win.webContents.session.webRequest.onBeforeRequest(null);
+    await Promise.all(twins.map(win => closeClient(win)));
+  }
+  console.log('✔ два одновременных первых входа используют один ключ без замены');
+}
+
 runTest(async () => {
   const a = await register('web1', 'Аня');
   const b = await register('web2', 'Боря');
   await befriend(a, b);
   const alice = await openClient('web1', a);
   const bob = await openClient('web2', b);
+  await simultaneousFirstLogin();
   await chat(alice, b.user.id);
   await chat(bob, a.user.id);
   await send(alice, 'до открытия вкладки');
   await received(bob, a.user.id, 'до открытия вкладки');
   const web = await browser('web-only');
   await login(web, b.user.username);
+  assert.equal(await js(web, "performance.getEntriesByType('resource').some(e => e.name.includes('/api/key-backup/read'))"), false);
   await chat(web, a.user.id);
   await received(web, a.user.id, 'до открытия вкладки');
   assert.equal(await js(web, 'e2ee.identity.publicKey'), await js(bob, 'e2ee.identity.publicKey'));

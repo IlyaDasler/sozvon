@@ -249,7 +249,7 @@ test('only an exact local identity and confirmed password reset allow an automat
     let count = 0;
     ctx.Api.post = async () => ({ ct: 'existing', needsRewrap: reset });
     identity.unwrapBackup = async () => { throw Error('different password'); };
-    identity.wrapBackup = async () => ({ ct: 'new' });
+    identity.wrapBackup = async () => ({ ct: 'new', publicKey: 'public' });
     ctx.Api.put = async (path, body) => {
       if (path === '/key-backup') {
         count++;
@@ -260,4 +260,34 @@ test('only an exact local identity and confirmed password reset allow an automat
     assert.equal(await ctx.setupE2EE('new-password'), Boolean(writes));
     assert.equal(count, writes);
   }
+});
+
+test('legacy backup reads retry once on a transient outage, never across sessions', async () => {
+  for (const logout of [false, true]) {
+    const { ctx } = session();
+    let reads = 0;
+    ctx.setTimeout = done => {
+      if (logout) ctx.state.me.id = 8;
+      done();
+    };
+    ctx.Api.post = async () => {
+      if (++reads === 1) throw Object.assign(Error('unavailable'), { status: 503 });
+      return { ct: 'sealed' };
+    };
+    const backup = await ctx.fetchKeyBackup('password');
+    assert.equal(reads, logout ? 1 : 2);
+    assert.equal(backup?.ct, logout ? undefined : 'sealed');
+  }
+});
+
+test('a malformed success response is not proof that the account has no key', async () => {
+  const { ctx, identity } = session();
+  ctx.console = { warn() {} };
+  ctx.Api.post = async () => ({});
+  ctx.$ = () => ({ classList: { add() {}, remove() {} }, focus() {} });
+  identity.load = async () => ({ publicKey: 'public' });
+  let writes = 0;
+  identity.wrapBackup = async () => { writes++; };
+  assert.equal(await ctx.setupE2EE('password'), false);
+  assert.equal(writes, 0);
 });

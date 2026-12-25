@@ -277,6 +277,43 @@ func (s *Store) CompletePhonePasswordReset(userID int64, id, pollHash, passwordH
 	return tx.Commit()
 }
 
+// Consume a verified link exactly once. A cancel, password change or a link
+// completed by a second device must leave the account untouched.
+func (s *Store) CompletePhoneLink(user *User, sessionID string, signup *PhoneSignup) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := checkCurrentCredentials(tx, user, sessionID); err != nil {
+		return err
+	}
+	result, err := tx.Exec(`DELETE FROM phone_signups WHERE id = ? AND purpose = 'link'
+        AND user_id = ? AND poll_hash = ? AND phone_hmac = ? AND telegram_chat_id = ?
+        AND verified_at > 0 AND used_at IS NULL AND expires_at > unixepoch() AND password_hash = ?`,
+		signup.ID, user.ID, signup.PollHash, signup.PhoneHMAC, signup.ChatID, signup.PasswordHash)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrPhoneSignupNotFound
+	}
+	result, err = tx.Exec(`UPDATE users SET phone_hmac = ?, telegram_recovery_chat_id = ?, password_hash = ?
+        WHERE id = ? AND COALESCE(deleted_at,0) = 0 AND COALESCE(phone_hmac,'') = ''
+        AND (password_hash = '' OR password_hash = ?)`, signup.PhoneHMAC, signup.ChatID, signup.PasswordHash, user.ID, signup.PasswordHash)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrPhoneSignupMismatch
+	}
+	return tx.Commit()
+}
+
 func (s *Store) SetUserPhone(userID int64, phoneHMAC, pendingPasswordHash string, chatID int64) error {
 	_, err := s.db.Exec(`
 		UPDATE users

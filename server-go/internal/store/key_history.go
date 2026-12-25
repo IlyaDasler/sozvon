@@ -52,20 +52,37 @@ func (s *Store) RecordKeyHistory(userID int64, publicKey string, sign func(entry
 // SetPublicKeyWithHistory commits the account key, signed transparency entry,
 // and account security event together. A key must never become visible without
 // the append-only history that clients use to detect unexpected key changes.
-func (s *Store) SetPublicKeyWithHistory(userID int64, expectedKey, publicKey, ip, keepSessionID string, sign func(entryHash string) string) (string, bool, []string, error) {
+func (s *Store) SetPublicKeyWithHistory(user *User, publicKey, ip, keepSessionID string, sign func(entryHash string) string, initialBackup *KeyBackup) (string, bool, []string, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return "", false, nil, err
 	}
 	defer tx.Rollback()
 
+	userID := user.ID
 	var previousKeyValue sql.NullString
 	if err := tx.QueryRow(`SELECT public_key FROM users WHERE id = ?`, userID).Scan(&previousKeyValue); err != nil {
 		return "", false, nil, err
 	}
 	previousKey := previousKeyValue.String
-	if previousKey != expectedKey {
+	if previousKey != user.PublicKey {
 		return "", false, nil, ErrPublicKeyChanged
+	}
+	if err := checkCurrentCredentials(tx, user, keepSessionID); err != nil {
+		return "", false, nil, err
+	}
+	if initialBackup != nil {
+		if previousKey != "" {
+			return "", false, nil, ErrPublicKeyChanged
+		}
+		if _, err := readKeyBackup(tx, userID); err == nil {
+			return "", false, nil, ErrPublicKeyChanged
+		} else if err != ErrNotFound {
+			return "", false, nil, err
+		}
+		if err := putKeyBackup(tx, userID, *initialBackup); err != nil {
+			return "", false, nil, err
+		}
 	}
 	if previousKey == publicKey {
 		return previousKey, false, nil, tx.Commit()

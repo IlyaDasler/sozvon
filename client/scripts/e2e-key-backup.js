@@ -1,6 +1,6 @@
 // Новый вход по паролю сам забирает ключ шифрования с сервера — без кода переноса.
 // Запуск: node scripts/e2e-room-backfill-runner.js e2e-key-backup
-const { SERVER, js, waitFor, openClient, runTest } = require('./e2e-lib');
+const { SERVER, js, waitFor, openClient, register, closeClient, runTest } = require('./e2e-lib');
 
 const { openSecondDevice } = require('./second-device');
 
@@ -47,6 +47,32 @@ runTest(async () => {
   if (!backup.ok) throw new Error(`key-backup ${backup.status}`);
   const blob = await backup.json();
   if (!blob.ct || blob.ct.includes('privateJwk')) throw new Error('ключ уехал на сервер в открытом виде');
+
+  // Simulate the confirmed Telegram callback. Key publication, backup and
+  // subsequent login all use the real local API and independent vaults.
+  const link = await register('link', 'Привязка');
+  const oauth = await openClient('link', link, undefined, { skipE2EE: true });
+  const linkedKey = await js(oauth, `(async () => {
+    await initialE2eeSetup;
+    const user = { ...state.me, hasPhone: true, hasPassword: true };
+    const post = Api.post;
+    try {
+      Api.post = (path, body) => path === '/me/phone/status' ? Promise.resolve({ status: 'ready', user }) : post(path, body);
+      state.me.hasPassword = false;
+      phoneLink = { id: 'pending', secret: 'test', needsPassword: true, password: 'test-pass-1' };
+      await pollPhoneLink();
+      return e2eeReady() && user.id === state.me.id && state.me.publicKey === e2ee.identity.publicKey && state.me.publicKey;
+    } finally { Api.post = post; }
+  })()`);
+  if (!linkedKey || linkedKey === firstKey) throw new Error('Для нового аккаунта не создан отдельный ключ');
+  await closeClient(oauth);
+  const linked = await openSecondDevice(link.user.username);
+  try {
+    await checkAutomaticRestore(linked, linkedKey);
+  } finally {
+    await linked.close();
+  }
+  console.log('✔ первый пароль при привязке телефона создал отдельный ключ и копию для нового устройства');
 
   const fresh = await openSecondDevice(username);
   try {

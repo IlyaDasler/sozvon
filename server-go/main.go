@@ -630,26 +630,27 @@ type privacyJSON struct {
 }
 
 type selfJSON struct {
-	ID          int64          `json:"id"`
-	Username    string         `json:"username"`
-	DisplayName string         `json:"displayName"`
-	AvatarColor string         `json:"avatarColor"`
-	AvatarURL   *string        `json:"avatarUrl"`
-	Bio         string         `json:"bio"`
-	BannerColor *string        `json:"bannerColor"`
-	BannerURL   *string        `json:"bannerUrl"`
-	Game        *string        `json:"game"`
-	NameColor   *string        `json:"nameColor"`
-	MemberSince int64          `json:"memberSince"`
-	PublicKey   *string        `json:"publicKey"`
-	Email       *string        `json:"email"`
-	Status      string         `json:"status"`
-	HasPassword bool           `json:"hasPassword"`
-	TwoFactor   bool           `json:"twoFactor"`
-	Identities  []identityJSON `json:"identities"`
-	Privacy     privacyJSON    `json:"privacy"`
-	DeletedAt   int64          `json:"deletedAt"`
-	HasPhone    bool           `json:"hasPhone"`
+	ID             int64          `json:"id"`
+	Username       string         `json:"username"`
+	DisplayName    string         `json:"displayName"`
+	AvatarColor    string         `json:"avatarColor"`
+	AvatarURL      *string        `json:"avatarUrl"`
+	Bio            string         `json:"bio"`
+	BannerColor    *string        `json:"bannerColor"`
+	BannerURL      *string        `json:"bannerUrl"`
+	Game           *string        `json:"game"`
+	NameColor      *string        `json:"nameColor"`
+	MemberSince    int64          `json:"memberSince"`
+	PublicKey      *string        `json:"publicKey"`
+	Email          *string        `json:"email"`
+	Status         string         `json:"status"`
+	HasPassword    bool           `json:"hasPassword"`
+	TwoFactor      bool           `json:"twoFactor"`
+	Identities     []identityJSON `json:"identities"`
+	Privacy        privacyJSON    `json:"privacy"`
+	DeletedAt      int64          `json:"deletedAt"`
+	HasPhone       bool           `json:"hasPhone"`
+	AtomicKeySetup bool           `json:"atomicKeySetup"`
 }
 
 func optional(value string) *string {
@@ -666,20 +667,21 @@ func (a *server) self(user *store.User) (selfJSON, error) {
 		email = user.Email
 	}
 	body := selfJSON{
-		ID:          user.ID,
-		DeletedAt:   user.DeletedAt,
-		HasPhone:    user.PhoneHMAC != "",
-		Username:    user.Username,
-		DisplayName: user.DisplayName,
-		AvatarColor: safeHexColor(user.AvatarColor, "#555555"),
-		Bio:         user.Bio,
-		MemberSince: user.CreatedAt,
-		Status:      user.Status,
-		HasPassword: user.PasswordHash != "",
-		TwoFactor:   user.TotpSecret != "",
-		Email:       optional(email),
-		PublicKey:   optional(user.PublicKey),
-		Game:        optional(user.Game),
+		ID:             user.ID,
+		DeletedAt:      user.DeletedAt,
+		HasPhone:       user.PhoneHMAC != "",
+		AtomicKeySetup: true,
+		Username:       user.Username,
+		DisplayName:    user.DisplayName,
+		AvatarColor:    safeHexColor(user.AvatarColor, "#555555"),
+		Bio:            user.Bio,
+		MemberSince:    user.CreatedAt,
+		Status:         user.Status,
+		HasPassword:    user.PasswordHash != "",
+		TwoFactor:      user.TotpSecret != "",
+		Email:          optional(email),
+		PublicKey:      optional(user.PublicKey),
+		Game:           optional(user.Game),
 		Privacy: privacyJSON{
 			Typing:         user.PrivacyTyping,
 			ReadReceipts:   user.PrivacyRead,
