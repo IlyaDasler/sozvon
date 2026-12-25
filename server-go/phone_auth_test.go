@@ -72,6 +72,26 @@ func TestPhoneSignupCompletesAndLogsIn(t *testing.T) {
 		return result.User.ID
 	}
 	id := login(phone)
+	// Simulate the app losing the first response after Telegram confirmation.
+	repeat := httptest.NewRecorder()
+	app.phoneSignupStatus(repeat, httptest.NewRequest(http.MethodPost, "/api/phone/signup/status", bytes.NewReader(body)))
+	var used struct {
+		Status string
+		UserID int64
+		Token  string
+	}
+	if repeat.Code != 200 || json.Unmarshal(repeat.Body.Bytes(), &used) != nil || used.Status != "used" || used.UserID != id || used.Token != "" {
+		t.Fatalf("expected the original account id without a session on repeated confirmation, status=%d", repeat.Code)
+	}
+	for _, expected := range []int64{id + 1, id} {
+		data, _ := json.Marshal(map[string]any{"username": phone, "password": password, "expectedUserId": expected})
+		rec := httptest.NewRecorder()
+		app.login(rec, httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(data)))
+		if (expected == id && rec.Code != 200) || (expected != id && rec.Code != http.StatusConflict) {
+			t.Fatalf("login after interrupted signup: %d", rec.Code)
+		}
+	}
+
 	account, err := app.loginUser(phone)
 	if err != nil {
 		t.Fatal(err)

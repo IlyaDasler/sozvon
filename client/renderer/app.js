@@ -661,6 +661,11 @@ $('auth-toggle').onclick = (e) => {
     return digits.length >= (text.startsWith('+') ? 8 : 10) && digits.length <= 15;
   }
 
+  function phoneLogin(phone) {
+    const digits = phone.replace(/\D/g, '');
+    return '+' + (!phone.startsWith('+') && /^8\d{10}$/.test(digits) ? '7' + digits.slice(1) : digits);
+  }
+
   let phoneSignup = null;
   let phoneTimer = null;
   let signupRevision = 0;
@@ -726,16 +731,29 @@ $('auth-toggle').onclick = (e) => {
   const pollPhone = async () => {
     const signup = phoneSignup;
     if (!signup) return;
-    const base = Api.base;
+    const base = signup.base;
+    if (base !== Api.base || Api.token) return resetPhonePanel();
     try {
       const result = await Api.post('/phone/signup/status', { id: signup.id, secret: signup.secret });
       if (signup !== phoneSignup) {
         if (result.token) await Api.revokeCurrentSession({ base, token: result.token });
         return;
       }
-      if (result.status === 'ready') {
+      let login = result.status === 'ready' ? result : null;
+      if (result.status === 'used' && Number.isSafeInteger(result.userId) && result.userId > 0) {
+        const username = phoneLogin(signup.phone);
+        login = await Api.post(keyBackupPath('/login'), {
+          username, password: signup.password, expectedUserId: result.userId, includeKeyBackup: true,
+        });
+        if (signup !== phoneSignup || login.user?.id !== result.userId) {
+          if (login.token) await Api.revokeCurrentSession({ base, token: login.token });
+          if (signup === phoneSignup) throw new Error('Войдите заново по номеру телефона');
+          return;
+        }
+      }
+      if (login?.token && login.user) {
         resetPhonePanel();
-        await finishLogin(base, result, signup.password).catch(err => { $('auth-error').textContent = err.message; });
+        await finishLogin(base, login, signup.password).catch(err => { $('auth-error').textContent = err.message; });
         return;
       }
       if (result.status === 'expired' || result.status === 'used') {
@@ -780,7 +798,7 @@ $('auth-toggle').onclick = (e) => {
       if (!result?.id || !result?.secret || !deepLink || !Number.isFinite(Number(result.expiresAt))) {
         throw new Error('Сервер вернул неполную или небезопасную ссылку Telegram. Начните регистрацию заново.');
       }
-      phoneSignup = { ...result, deepLink, password };
+      phoneSignup = { ...result, deepLink, password, phone, base };
       document.getElementById('phone-confirm-text').textContent =
         `Откройте Telegram @${result.botUsername} и нажмите «Отправить номер». Регистрация завершится сама.`;
       document.getElementById('phone-link-text').textContent = deepLink;
@@ -841,7 +859,7 @@ $('auth-toggle').onclick = (e) => {
     const current = phoneSignup;
     resetPhonePanel();
     $('auth-password').value = '';
-    if (current) {
+    if (current && current.base === Api.base) {
       try { await Api.post('/phone/signup/cancel', { id: current.id, secret: current.secret }); } catch {}
     }
   }
@@ -886,6 +904,7 @@ $('auth-toggle').onclick = (e) => {
 
   const finishPhoneReset = async (signup, code = '') => {
     if (phoneResetSignup !== signup || signup.submitting) return;
+    if (Api.base !== signup.base || Api.token) return resetPhoneReset();
     signup.submitting = true;
     clearTimeout(phoneResetTimer);
     $('auth-submit').disabled = true;
@@ -906,8 +925,7 @@ $('auth-toggle').onclick = (e) => {
         return;
       }
       setAuthMode('login');
-      const digits = signup.phone.replace(/\D/g, '');
-      $('auth-username').value = '+' + (!signup.phone.startsWith('+') && /^8\d{10}$/.test(digits) ? '7' + digits.slice(1) : digits);
+      $('auth-username').value = phoneLogin(signup.phone);
       if (result.token && result.user) {
         $('auth-submit').disabled = true;
         try {
@@ -941,6 +959,7 @@ $('auth-toggle').onclick = (e) => {
     clearTimeout(phoneResetTimer);
     const signup = phoneResetSignup;
     if (!signup || signup.submitting) return;
+    if (Api.base !== signup.base || Api.token) return resetPhoneReset();
     try {
       const result = await Api.post('/password/phone/status', { id: signup.id, secret: signup.secret });
       if (phoneResetSignup !== signup || signup.submitting) return;
@@ -987,7 +1006,7 @@ $('auth-toggle').onclick = (e) => {
         $('auth-error').textContent = 'Не удалось начать восстановление по номеру. Проверьте номер или выберите почту.';
         return;
       }
-      phoneResetSignup = { ...result, deepLink, phone };
+      phoneResetSignup = { ...result, deepLink, phone, base };
       $('auth-email').disabled = true;
       $('phone-reset-link').textContent = deepLink;
       showTelegramQR('phone-reset-qr', deepLink);
@@ -1020,7 +1039,7 @@ $('auth-toggle').onclick = (e) => {
     resetPhoneReset();
     $('auth-totp').value = '';
     $('totp-field').classList.add('hidden');
-    if (current) {
+    if (current && current.base === Api.base) {
       try { await Api.post('/phone/signup/cancel', { id: current.id, secret: current.secret }); } catch {}
     }
   };
@@ -4216,7 +4235,7 @@ async function probeServer(timeout = 4000) {
 
 /** Сервер ответил или перестал отвечать: обновляем карточку, точку и переподключаемся */
 function setServerReachable(ok) {
-  const recovered = net.reachable === false && ok;
+  const recovered = net.reachable !== true && ok;
   net.reachable = ok;
   renderNetOverlay();
   renderConnDot();
@@ -4231,8 +4250,7 @@ function setServerReachable(ok) {
   }
   if (!recovered) return;
   if (net.pendingBoot) {
-    resumeBoot();
-    return;
+    return resumeBoot();
   }
   if (!state.providers.length) loadProviders(Api.base);
   if (state.me && socket && !socket.ws) socket.connect();
@@ -4242,12 +4260,21 @@ function setServerReachable(ok) {
 async function checkServerNow() {
   net.reachable = null;
   renderNetOverlay();
-  setServerReachable(await probeServer());
+  await refreshReachability();
+}
+
+let probeRevision = 0;
+async function refreshReachability() {
+  const revision = ++probeRevision;
+  const base = Api.base;
+  const ok = await probeServer();
+  if (revision !== probeRevision || base !== Api.base) return;
+  return setServerReachable(ok);
 }
 
 function watchConnection() {
   if (net.timer) return;
-  const tick = () => probeServer().then((ok) => setServerReachable(ok));
+  const tick = refreshReachability;
   net.timer = setInterval(tick, 15_000);
   for (const event of ['online', 'offline']) window.addEventListener(event, tick);
   window.addEventListener('focus', tick);
@@ -4385,7 +4412,18 @@ async function boot() {
   $('server-url').onchange = () => {
     if (isWeb) return;
     const url = normalizeServer($('server-url').value);
-    if (!url) return;
+    if (!url || Api.token) return;
+    if (Api.base && url !== Api.base) {
+      // Pending codes and credentials belong to the server that issued them.
+      sessionWrite++;
+      setAuthMode('login');
+      clearInterval(codeTimer);
+      $('auth-send-code').disabled = false;
+      $('auth-send-code').textContent = 'Отправить код';
+      $('auth-submit').disabled = false;
+      hideVisiblePasswords($('auth'));
+      for (const id of ['auth-password', 'auth-email', 'auth-display', 'auth-invite', 'auth-username', 'phone-reset-code']) $(id).value = '';
+    }
     store.set('customServer', url === DEFAULT_SERVER ? '' : url);
     $('server-url').value = url;
     applyServer();
@@ -4401,13 +4439,9 @@ async function boot() {
   showScreen('boot');
   renderNetOverlay();
   renderConnDot();
+  net.pendingBoot = true;
   watchConnection();
-  setServerReachable(await probeServer());
-  if (net.reachable === false) {
-    net.pendingBoot = true;
-    return;
-  }
-  await bootAfterConnection();
+  await refreshReachability();
 }
 
 window.addEventListener('DOMContentLoaded', boot);

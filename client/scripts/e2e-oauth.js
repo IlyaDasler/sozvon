@@ -36,9 +36,50 @@ function reservePort() {
   });
 }
 
+function testTelegram() {
+  const updates = [];
+  let resetCode;
+  const chat = { id: 7001, type: 'private' };
+  const from = { id: chat.id, is_bot: false };
+  return {
+    confirm(link) {
+      const token = new URL(link).searchParams.get('start');
+      if (!token) throw new Error('В ссылке нет заявки на подтверждение');
+      updates.push(
+        { update_id: 1, message: { from, chat, text: '/start ' + token } },
+        { update_id: 2, message: { from, chat, contact: { user_id: chat.id, phone_number: '+79990000001' } } },
+      );
+    },
+    async code() {
+      for (let i = 0; i < 50 && !resetCode; i++) await sleep(100);
+      if (!resetCode) throw new Error('Бот не прислал код для привязанного номера');
+      return resetCode;
+    },
+    async handle(req, res) {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const params = JSON.parse(body || '{}');
+      let result;
+      if (req.url.endsWith('/getMe')) result = { id: 123, username: 'sozvon_test_bot', is_bot: true };
+      else if (req.url.endsWith('/getUpdates')) {
+        await sleep(150);
+        result = updates.filter(item => item.update_id >= params.offset);
+      } else if (req.url.endsWith('/sendMessage')) {
+        if (params.chat_id === chat.id && params.text.startsWith('Код сброса пароля')) {
+          resetCode = params.text.match(/\b\d{6}\b/)?.[0];
+        }
+        result = { message_id: 42 };
+      } else return res.writeHead(404).end();
+      res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' }).end(JSON.stringify({ ok: true, result }));
+    },
+  };
+}
+
 function startMockOAuth() {
+  const telegram = testTelegram();
   const mock = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname.startsWith('/bot123:test/')) return telegram.handle(req, res);
     if (url.pathname === '/yandex/authorize') {
       const callback = new URL(url.searchParams.get('redirect_uri'));
       callback.searchParams.set('code', 'e2e-oauth-code');
@@ -64,6 +105,7 @@ function startMockOAuth() {
   return new Promise((resolve, reject) => {
     mock.once('error', reject);
     mock.listen(0, '127.0.0.1', () => resolve({
+      telegram,
       base: `http://127.0.0.1:${mock.address().port}`,
       close: () => new Promise((done) => mock.close(done)),
     }));
@@ -117,9 +159,26 @@ async function webOAuth(serverUrl, expectedKey) {
     webPreferences: { partition: 'web-oauth', sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   });
   const js = (expr) => browser.webContents.executeJavaScript(expr);
+  const requests = browser.webContents.session.webRequest;
+  const trace = [];
+  const allowed = new Set(['/api/oauth/yandex/web', '/api/oauth/yandex/callback', '/api/oauth/web/exchange', '/api/health', '/api.mjs', '/app.js', '/']);
+  function record(info) {
+    const path = new URL(info.url).pathname;
+    if (allowed.has(path)) trace.push([path, info.error || info.statusCode, info.responseHeaders?.['Content-Type']?.[0]]);
+  }
+  requests.onCompleted(record);
+  requests.onErrorOccurred(record);
   const enter = async () => {
+    trace.length = 0;
     await browser.loadURL(serverUrl + '/api/oauth/yandex/web');
-    await waitFor(browser, "state.me?.username === 'ivan.petrov' && !location.search", 'вход в браузере через Яндекс');
+    try {
+      await waitFor(browser, "state.me?.username === 'ivan.petrov' && !location.search", 'вход в браузере через Яндекс');
+    } catch (error) {
+      const flags = await js(`({ api: !!window.Api, secure: isSecureContext, online: navigator.onLine,
+        pending: net.pendingBoot, reachable: net.reachable, hasQuery: !!location.search,
+        error: !!$('auth-error').textContent, hasUser: !!state.me, hasKey: e2eeReady() })`);
+      throw new Error(error.message + ' ' + JSON.stringify({ flags, trace }));
+    }
   };
   const verify = async () => {
     await waitFor(browser, "e2eeReady() && $('e2ee-setup').classList.contains('hidden')", 'ключ в веб-клиенте');
@@ -139,7 +198,48 @@ async function webOAuth(serverUrl, expectedKey) {
   }
 }
 
-async function run(mailFile, serverUrl) {
+async function phoneJourney(win, telegram) {
+  const js = code => win.webContents.executeJavaScript(code);
+  await js('initialE2eeSetup');
+  await js('logout()');
+  await js(`(() => {
+    setAuthMode('register');
+    $('auth-email').value = '8 (999) 000-00-01';
+    $('auth-display').value = 'phone-one';
+    $('auth-password').value = 'first-phone-password';
+    $('auth-invite').value = 'friends';
+    const original = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await original(...args);
+      if (String(args[0]).endsWith('/phone/signup/status') && (await response.clone().json()).status === 'ready') {
+        window.fetch = original;
+        window.lostConfirmation = true;
+        throw new TypeError('simulated dropped response');
+      }
+      return response;
+    };
+    $('auth-form').requestSubmit();
+  })()`);
+  await waitFor(win, 'Boolean(phoneSignup?.deepLink)', 'ссылка на тестового бота');
+  telegram.confirm(await js('phoneSignup.deepLink'));
+  await waitFor(win, "window.lostConfirmation && state.me?.username === 'phone-one' && e2eeReady()", 'вход после потери подтверждения');
+  const account = await js('initialE2eeSetup.then(ok => ok && { id: state.me.id, key: e2ee.identity.publicKey })');
+  if (!account?.key) throw new Error('После обрыва не сохранён ключ');
+  await js('logout()');
+  await js(`setAuthMode('reset');
+    $('auth-email').value = '8 (999) 000-00-01';
+    $('auth-password').value = 'second-phone-password';
+    $('auth-form').requestSubmit(); true`);
+  await waitFor(win, "phoneResetSignup && !$('phone-reset-code-field').classList.contains('hidden')", 'сброс через код бота');
+  const code = await telegram.code();
+  await js(`$('phone-reset-code').value = ${JSON.stringify(code)}; $('auth-form').requestSubmit(); true`);
+  await waitFor(win, "state.me?.username === 'phone-one' && e2eeReady()", 'вход после сброса через Telegram');
+  const key = await js('initialE2eeSetup.then(ok => ok && e2ee.identity.publicKey)');
+  if (account.key !== key || account.id !== await js('state.me.id')) throw new Error('При сбросе ключ аккаунта изменился');
+  console.log('✔ тестовый Telegram, обрыв после регистрации, повторный вход и сброс по коду сохранили профиль и ключ');
+}
+
+async function run(mailFile, serverUrl, telegram) {
   // Вместо браузера: переходим по ссылке входа, поддельный сервис сразу перенаправляет на localhost
   ipcMain.handle('oauth', async (_e, authUrl) => {
     const pending = await listenForOAuth(authUrl);
@@ -323,6 +423,7 @@ async function run(mailFile, serverUrl) {
   await click(win, '#auth-submit', 'Войти');
   await waitFor(win, `state.me?.email === 'anna@mail.ru'`, 'вход по почте с новым паролем');
   console.log('✔ «Забыли пароль?» меняет пароль по коду из письма, вход по почте работает');
+  await phoneJourney(win, telegram);
 }
 
 app.whenReady().then(async () => {
@@ -352,6 +453,8 @@ app.whenReady().then(async () => {
       AUTH_RATE_LIMIT: '100',
       MAIL_TEST_FILE: mailFile,
       OAUTH_TEST_BASE: mock.base,
+      TELEGRAM_BOT_TOKEN: '123:test',
+      TELEGRAM_API_BASE: mock.base,
       UPDATE_SIGNING_KEY: signingKeyPath,
       YANDEX_CLIENT_ID: 'e2e-client',
       YANDEX_CLIENT_SECRET: 'e2e-secret',
@@ -382,7 +485,7 @@ app.whenReady().then(async () => {
       serverOutput = fs.existsSync(serverLogPath) ? fs.readFileSync(serverLogPath, 'utf8').slice(-4000) : '';
       throw new Error(`Go API не запустился для OAuth E2E${serverOutput ? `: ${serverOutput}` : ''}`);
     }
-    await run(mailFile, serverUrl);
+    await run(mailFile, serverUrl, mock.telegram);
     console.log('\nВсе проверки пройдены');
   } catch (err) {
     console.error('✖', err.message);

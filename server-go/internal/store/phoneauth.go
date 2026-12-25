@@ -182,7 +182,7 @@ func (s *Store) CompletePhoneSignup(id, pollHash string) (*User, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(`UPDATE phone_signups SET used_at = unixepoch(), telegram_chat_id = NULL WHERE id = ?`, id); err != nil {
+	if _, err := tx.Exec(`UPDATE phone_signups SET used_at = unixepoch(), user_id = ?, password_hash = '', telegram_chat_id = NULL WHERE id = ?`, uid, id); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {

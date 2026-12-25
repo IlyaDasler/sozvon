@@ -846,6 +846,7 @@ func (a *server) login(w http.ResponseWriter, r *http.Request) {
 		Password         string `json:"password"`
 		TotpCode         string `json:"totpCode"`
 		IncludeKeyBackup bool   `json:"includeKeyBackup"`
+		ExpectedUserID   int64  `json:"expectedUserId"`
 	}
 	if err := decode(r, &body); err != nil {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
@@ -894,6 +895,10 @@ func (a *server) login(w http.ResponseWriter, r *http.Request) {
 		// иначе TOTP можно перебирать, а счётчик обнуляется до проверки кода.
 		a.loginFailed(login)
 		fail(http.StatusUnauthorized, "Неверный код").write(w)
+		return
+	}
+	if body.ExpectedUserID != 0 && body.ExpectedUserID != user.ID {
+		fail(http.StatusConflict, "Данные аккаунта изменились. Войдите заново").write(w)
 		return
 	}
 	a.loginSucceeded(login)

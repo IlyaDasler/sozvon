@@ -233,7 +233,7 @@ func (a *server) phoneSignupStatus(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	if signup.Purpose != "signup" || signup.UserID != 0 {
+	if signup.Purpose != "signup" || (signup.UsedAt == 0 && signup.UserID != 0) {
 		// Это привязка к существующему аккаунту, а не новая регистрация.
 		fail(http.StatusNotFound, "Заявка не найдена").write(w)
 		return
@@ -247,7 +247,9 @@ func (a *server) phoneSignupStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if signup.UsedAt != 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "used"})
+		// A lost completion response can be recovered via normal password login.
+		// Never issue a second session from the polling secret.
+		writeJSON(w, http.StatusOK, map[string]any{"status": "used", "userId": signup.UserID})
 		return
 	}
 	if signup.VerifiedAt == 0 {
@@ -258,7 +260,8 @@ func (a *server) phoneSignupStatus(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrPhoneSignupUsed):
-			writeJSON(w, http.StatusOK, map[string]any{"status": "used"})
+			// A concurrent completion won. Let the next poll read its committed account.
+			writeJSON(w, http.StatusOK, map[string]any{"status": "pending"})
 		case errors.Is(err, store.ErrPhoneSignupPending):
 			writeJSON(w, http.StatusOK, map[string]any{"status": "pending"})
 		case errors.Is(err, store.ErrPhoneSignupExpired):

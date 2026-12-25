@@ -103,6 +103,31 @@ runTest(async () => {
       && !document.getElementById('server-field').closest('.hidden')`))) throw new Error('Смена сервера не закрыла старый профиль');
     if (await status(beforeSwitch, 'e2e-device-key') !== 401) throw new Error('Смена сервера сохранила активный сеанс');
     console.log('✔ смена сервера закрывает соединение и показывает форму с адресом');
+
+    const clearedAuth = await js(win, `(async () => {
+      const current = Api.base;
+      const alternate = current.replace('127.0.0.1', 'localhost');
+      if (current === alternate) throw Error('different local origin required');
+      const fields = ['auth-username','auth-email','auth-password','auth-code','auth-invite','auth-totp','phone-reset-code'];
+      for (const mode of ['reset', 'register', 'invite']) {
+        const previous = Api.base;
+        const pending = { id: 'pending', secret: 'mock', base: previous, phone: '+79990000001' };
+        if (mode === 'invite') showPendingSignup('mock-ticket', 'yandex');
+        else {
+          setAuthMode(mode);
+          if (mode === 'reset') phoneResetSignup = pending;
+          else phoneSignup = pending;
+        }
+        for (const field of fields) $(field).value = 'mock';
+        $('server-url').value = previous === current ? alternate : current;
+        $('server-url').onchange();
+        if (state.authMode !== 'login' || phoneSignup || phoneResetSignup || state.pendingSignup ||
+            fields.some(id => $(id).value) || $('auth-submit').disabled) return mode;
+      }
+      return 'ok';
+    })()`);
+    if (clearedAuth !== 'ok') throw new Error('смена сервера оставила незавершённый вход: ' + clearedAuth);
+    console.log('✔ при смене сервера сброшены заявка Telegram, коды и приглашение Яндекса');
   } finally {
     await other?.close();
   }

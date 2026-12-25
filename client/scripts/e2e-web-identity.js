@@ -117,6 +117,19 @@ runTest(async () => {
   await received(web, a.user.id, 'до открытия вкладки');
   assert.equal(await js(web, 'e2ee.identity.publicKey'), await js(bob, 'e2ee.identity.publicKey'));
   console.log('✔ новый браузер восстановил историю десктопа');
+  const requests = web.webContents.session.webRequest;
+  requests.onBeforeRequest({ urls: ['*://*/api/health*'] }, (_details, done) => done({ cancel: true }));
+  try {
+    await web.loadURL(SERVER + '/');
+    await waitFor(web, "net.pendingBoot && !$('net-retry').classList.contains('hidden')", 'обрыв при запуске');
+  } finally {
+    requests.onBeforeRequest(null);
+  }
+  await js(web, `SozvonBrowser.publicKey = () => ${JSON.stringify(process.env.SOZVON_UPDATE_PUBLIC_KEY)}; $('net-retry').click(); true`);
+  await waitFor(web, "Api.online && !net.pendingBoot && e2eeReady()", 'повтор после обрыва при запуске', 5000);
+  await chat(web, a.user.id);
+  await received(web, a.user.id, 'до открытия вкладки');
+  console.log('✔ ручная проверка связи продолжила запуск с сохранённой перепиской');
   await send(web, 'ответ из браузера');
   await received(alice, b.user.id, 'ответ из браузера');
   const tab = await browser('web-only');

@@ -34,7 +34,7 @@ async function checkPhoneFlows() {
   await waitFor(win, "document.querySelector('.screen:not(.hidden)')?.id === 'auth'", 'вход по телефону');
   const result = await js(win, `(async () => {
     const post = Api.post;
-    const signup = { phone: '8 (999) 000-00-01', id: 'pending', secret: 'test', password: 'test-pass-1' };
+    const signup = { base: Api.base, phone: '8 (999) 000-00-01', id: 'pending', secret: 'test', password: 'test-pass-1' };
     const credentials = { username: ${JSON.stringify(account.user.username)}, password: signup.password };
     const cancelled = await post('/login', credentials);
     let release;
@@ -42,10 +42,6 @@ async function checkPhoneFlows() {
       Api.post = (path, body) => {
         if (path === '/phone/signup/status') return new Promise(resolve => { release = resolve; });
         if (path === '/phone/signup/cancel') return Promise.resolve({ ok: true });
-        if (path === '/password/phone/reset') {
-          if (!body.signIn || body.password !== credentials.password || body.code !== '123456') throw Error('reset contract');
-          return post('/login', credentials);
-        }
         return post(path, body);
       };
       setAuthMode('register');
@@ -62,18 +58,43 @@ async function checkPhoneFlows() {
       } catch (error) {
         if (error.status !== 401) throw error;
       }
+      setAuthMode('register');
+      const retry = { ...signup, expiresAt: Math.floor(Date.now() / 1000) + 60 };
+      phoneSignup = retry;
+      let attempts = 0;
+      Api.post = async (path, body) => {
+        if (path === '/phone/signup/status') return { status: 'used', userId: cancelled.user.id };
+        if (path === '/login') {
+          attempts++;
+          if (body.username !== '+79990000001' || body.password !== credentials.password ||
+              body.expectedUserId !== cancelled.user.id) throw Error('signup resume contract');
+          return post(path, { ...body, username: credentials.username });
+        }
+        return post(path, body);
+      };
+      await pollPhone();
+      if (attempts !== 1 || phoneSignup || state.me?.id !== cancelled.user.id || !await initialE2eeSetup) return 'lost signup response';
+      const firstKey = e2ee.identity.publicKey;
+      await logout();
+      Api.post = (path, body) => {
+        if (path === '/password/phone/reset') {
+          if (!body.signIn || body.password !== credentials.password || body.code !== '123456') throw Error('reset contract');
+          return post('/login', credentials);
+        }
+        return post(path, body);
+      };
       setAuthMode('reset');
       phoneResetSignup = signup;
       $('auth-password').value = credentials.password;
       await finishPhoneReset(signup, '123456');
       if (!Api.token || state.me?.id !== cancelled.user.id || $('auth-password').value) return 'reset did not sign in';
-      if (!(await initialE2eeSetup) || !e2eeReady()) return 'identity missing';
+      if (!(await initialE2eeSetup) || !e2eeReady() || firstKey !== e2ee.identity.publicKey) return 'identity missing';
       return 'ok';
     } finally { Api.post = post; }
   })()`);
   if (result !== 'ok') throw new Error(result);
   await closeClient(win);
-  console.log('✔ поздняя регистрация отменена, сессия закрыта, подтверждённый сброс открывает профиль');
+  console.log('✔ отмена регистрации отзывает сеанс, повтор после обрыва и подтверждённый сброс открывают тот же профиль и ключ');
 }
 
 runTest(async () => {
