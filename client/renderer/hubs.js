@@ -90,6 +90,7 @@ async function refreshHubs() {
 
 /** Свежие данные канала: столбец, шапка, права в его комнатах и открытые окна */
 function applyHub(hub) {
+  if (hub.reactionsVisible === false && roomById(state.selectedRoomId)?.hubId === hub.id) hideReactionWho();
   state.hubs.set(hub.id, hub);
   state.hubInvites = state.hubInvites.filter((i) => i.hub.id !== hub.id);
   renderRooms();

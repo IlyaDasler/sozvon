@@ -70,8 +70,6 @@ runTest(async () => {
   console.log('✔ в тексте — картинка, в коде — текст, неизвестное имя не трогаем');
 
   if (process.env.E2E_SHOTS) {
-    winA.show();
-    winA.setAlwaysOnTop(true, 'screen-saver');
     await js(winA, `openHubSettings(${hub.id}); document.querySelector('#hs-nav [data-tab="emojis"]').click(); true`);
     await sleep(600);
     winA.webContents.invalidate();
@@ -82,7 +80,6 @@ runTest(async () => {
     winA.webContents.invalidate();
     await sleep(300);
     fs.writeFileSync(`${process.env.E2E_SHOTS}/emojis-chat.png`, (await winA.webContents.capturePage()).toPNG());
-    winA.setAlwaysOnTop(false);
   }
 
   // В личном чате вкладки канала нет

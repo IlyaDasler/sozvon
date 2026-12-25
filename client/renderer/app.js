@@ -1074,6 +1074,8 @@ async function refreshContacts() {
 }
 
 async function logout(message) {
+  window.closeThread?.();
+  hideReactionWho();
   closeDrafts();
   clearTyping();
   hangup();
@@ -1207,6 +1209,8 @@ $('remove-contact-btn').onclick = async () => {
 };
 
 async function selectContact(id) {
+  hideReactionWho();
+  window.closeThread?.();
   state.view = 'home';
   state.selectedId = id;
   state.selectedRoomId = null;
@@ -1445,15 +1449,11 @@ async function saveEdit(m, chat, next) {
   const { files = [], preview = null, reply = null, forward = null } = m.plain || {};
   // Без текста может остаться только сообщение с вложением
   if ((!text && !files.length) || text === m.plain?.text) return;
-  try {
-    const conv = chat.kind === 'dm' ? dmConvOf(chat.peerId) : roomConvOf(chat.roomId);
-    // Конверт заменяется целиком: файлы (их ключи только здесь), цитата и превью должны перейти в новый
-    const { body, plain } = await encryptOutgoing(conv, { text, files, preview, reply, forward });
-    Object.assign(m, await Api.patch(chatPath(chat, m), { enc: body.enc }), { plain });
-    refreshChat(chat);
-  } catch (err) {
-    toast(err.message);
-  }
+  const conv = chat.kind === 'dm' ? dmConvOf(chat.peerId) : roomConvOf(chat.roomId);
+  // Конверт заменяется целиком: файлы (их ключи только здесь), цитата и превью должны перейти в новый
+  const { body, plain } = await encryptOutgoing(conv, { text, files, preview, reply, forward });
+  Object.assign(m, await Api.patch(chatPath(chat, m), { enc: body.enc }), { plain });
+  refreshChat(chat);
 }
 
 async function togglePin(m, chat) {
@@ -1640,6 +1640,7 @@ function hideReactionWho() {
   clearTimeout(whoTimer);
   whoChip = null;
   $('reaction-who').classList.add('hidden');
+  $('reaction-who').textContent = '';
 }
 
 function whoNames(users) {
@@ -1652,7 +1653,7 @@ async function showReactionWho(chip, chat) {
   const m = chip.closest('.msg')?.message;
   if (!m) return;
   const list = await Api.get(chatPath(chat, m, '/reactions')).catch(() => null);
-  if (whoChip !== chip) return;
+  if (whoChip !== chip || !chip.isConnected || !reactionsOpen(chat)) return;
   const users = list?.find((r) => r.emoji === chip.dataset.emoji)?.users;
   if (!users?.length) return;
   const box = $('reaction-who');
@@ -1666,13 +1667,14 @@ async function showReactionWho(chip, chat) {
 
 /** Видно ли в этом чате, кто поставил: в канале это выключается в настройках */
 function reactionsOpen(chat) {
-  if (chat.kind === 'dm') return true;
-  const hubId = roomById(chat.roomId)?.hubId;
-  return !hubId || hubById(hubId)?.reactionsVisible !== false;
+  if (chat.kind === 'dm') return state.selectedId === chat.peerId;
+  const room = roomById(chat.roomId);
+  if (!room || state.selectedRoomId !== chat.roomId) return false;
+  return !room.hubId || hubById(room.hubId)?.reactionsVisible === true;
 }
 
 function watchReactionChips(feedId, chatOf) {
-  $(feedId).addEventListener('mouseover', (e) => {
+  const hover = (e) => {
     const chip = e.target.closest('.reaction-chip');
     if (chip === whoChip) return;
     hideReactionWho();
@@ -1680,7 +1682,9 @@ function watchReactionChips(feedId, chatOf) {
     if (!chip || !reactionsOpen(chat)) return;
     whoChip = chip;
     whoTimer = setTimeout(() => showReactionWho(chip, chat), WHO_DELAY_MS);
-  });
+  };
+  $(feedId).addEventListener('mouseover', hover);
+  $(feedId).addEventListener('mousemove', hover);
   $(feedId).addEventListener('mouseleave', hideReactionWho);
   $(feedId).addEventListener('click', hideReactionWho);
 }

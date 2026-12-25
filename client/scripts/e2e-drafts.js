@@ -79,6 +79,52 @@ runTest(async () => {
   if ((await js(win, field('message-input'))) !== '') throw new Error('Отправленный текст вернулся после перезапуска');
   console.log('✔ отправленное черновиком не остаётся');
 
+  await js(win, `(() => {
+    window.realEdit = saveEdit;
+    saveEdit = async () => { throw new Error('test network error'); };
+    startEdit(document.querySelector('#messages .msg').message, {kind:'dm', peerId:${b.user.id}});
+  })()`);
+  await js(win, type('message-input', 'повторить правку'));
+  await js(win, 'dmComposer.submit().then(() => true)');
+  if (!(await js(win, "Boolean(editDraft) && !dmComposer.sendBtn.disabled && dmComposer.area.value === 'повторить правку'"))) {
+    throw new Error('После сбоя потеряна правка или заблокирована повторная отправка');
+  }
+  await js(win, 'saveEdit = window.realEdit; cancelEdit(); true');
+  console.log('✔ при ошибке правку можно повторить');
+
+  // Hold a real send in flight, then switch chats or start the next draft.
+  await js(win, `(() => {
+    window.realEncrypt = encryptOutgoing;
+    window.sentConvs = [];
+    encryptOutgoing = async (conv, payload) => {
+      window.sentConvs.push(conv);
+      await new Promise((resolve) => { window.releaseSend = resolve; });
+      return window.realEncrypt(conv, payload);
+    };
+  })()`);
+  await js(win, type('message-input', 'одно отправление'));
+  await js(win, 'window.sendDone = dmComposer.submit(); dmComposer.submit(); true');
+  await waitFor(win, 'Boolean(window.releaseSend)', 'задержка отправки');
+  await js(win, type('message-input', 'следующий текст'));
+  await js(win, 'window.releaseSend(); window.sendDone.then(() => true)');
+  if ((await js(win, 'window.sentConvs.length')) !== 1) throw new Error('Повторная отправка');
+  if ((await js(win, field('message-input'))) !== 'следующий текст') throw new Error('Ответ сервера стёр новый текст');
+  console.log('✔ два Enter не дублируют сообщение, следующий черновик остаётся');
+
+  await js(win, `(() => {
+    encryptOutgoing = window.realEncrypt;
+    window.realUpload = uploadEncrypted;
+    uploadEncrypted = () => ({ done: new Promise((resolve) => { window.finishUpload = resolve; }) });
+    window.realSend = dmComposer.send;
+    dmComposer.send = async (_, key) => { window.fileTarget = key; };
+    window.uploadDone = dmComposer.sendFileNow({});
+  })()`);
+  await js(win, `selectContact(${c.user.id}).then(() => true)`);
+  await js(win, 'window.finishUpload({}); window.uploadDone.then(() => true)');
+  if ((await js(win, 'window.fileTarget')) !== `dm:${b.user.id}`) throw new Error('GIF ушёл в другой чат');
+  await js(win, 'dmComposer.send = window.realSend; uploadEncrypted = window.realUpload; true');
+  console.log('✔ получатель GIF не меняется во время загрузки');
+
   // Выход: черновики одного аккаунта не видны следующему
   await js(win, `selectContact(${c.user.id}).then(() => true)`);
   if ((await js(win, field('message-input'))) !== 'для Вики') throw new Error('Черновик Вики пропал');

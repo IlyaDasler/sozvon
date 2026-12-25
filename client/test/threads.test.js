@@ -163,3 +163,27 @@ test('opening a readable thread refreshes a stale locked root in room history', 
   assert.equal(cachedRoot.editedAt, 12);
   assert.equal(cachedRoot.locked, undefined);
 });
+
+test('live replies stay hidden when the root cannot be read', async () => {
+  const h = harness({ decryptableIds: new Set() });
+  await h.window.openThread({ id: 10 }, { roomId: 2 });
+  h.window.bumpThreadReplies(10, 2, { message: { id: 11, fromId: 6, enc: { v: 4 } } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(h.decryptedIds, [10]);
+  assert.equal(h.rendered.length, 0);
+});
+
+test('a late live reply cannot land in the next thread or carry across its input', async () => {
+  const h = harness();
+  await h.window.openThread({ id: 10 }, { roomId: 2 });
+  h.input.value = 'first thread';
+  h.window.bumpThreadReplies(10, 2, { message: { id: 11, fromId: 6, enc: { v: 4, defer: true } } });
+  await h.window.openThread({ id: 20 }, { roomId: 3 });
+  h.releaseDeferredDecrypt();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.input.value, '');
+  assert.equal(h.list.children.length, 1);
+  assert.equal(h.rendered.at(-1).id, 20);
+  h.window.closeThread();
+  assert.equal(h.list.children.length, 0);
+});

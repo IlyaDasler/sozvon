@@ -460,7 +460,9 @@ async function refreshConversationRecipientKeys(conv) {
 
 /** Ключ для отправки: последняя версия, если она у нас есть и её не пора менять; иначе — новая версия */
 async function sendKey(conv, retry = true) {
+  const checkSession = Api.sessionGuard();
   const c = await loadConv(conv);
+  checkSession();
   if (c.epoch && !c.rotate && c.keys.has(c.epoch)) return { epoch: c.epoch, key: c.keys.get(c.epoch) };
   if (c.epoch && c.unreadableEpochs.includes(c.epoch)) {
     throw new Error('Сохранённый ключ переписки не удалось открыть на этом устройстве. Восстановите ключ аккаунта; новый ключ не создавайте, чтобы сохранить доступ к истории.');
@@ -477,11 +479,13 @@ async function sendKey(conv, retry = true) {
   }
   let acceptedSealed = '';
   try {
+    checkSession();
     const response = await Api.post(`/keys/${conv}`, { epoch: c.epoch + 1, sealed, keyHashes });
     if (Number(response?.acceptedEpoch) === c.epoch + 1 && typeof response.acceptedSealed === 'string') {
       acceptedSealed = response.acceptedSealed;
     }
   } catch (err) {
+    checkSession();
     // Кто-то успел раньше — берём его версию
     e2ee.convs.delete(conv);
     if (retry && err.status === 409 && err.message.includes('Ключ участника изменился')) {
@@ -503,6 +507,7 @@ async function sendKey(conv, retry = true) {
     }
   }
 
+  checkSession();
   e2ee.convs.delete(conv);
   let accepted = null;
   try {
@@ -512,6 +517,7 @@ async function sendKey(conv, retry = true) {
     console.warn('Не удалось обновить состояние ключей переписки после записи:', err);
   }
 
+  checkSession();
   const acceptedEpoch = c.epoch + 1;
   if (!acceptedKey) acceptedKey = accepted?.keys.get(acceptedEpoch) ?? null;
   if (!acceptedKey) throw new Error('Сервер не вернул ключ для этого устройства. Проверьте синхронизацию ключа аккаунта и повторите отправку.');
@@ -560,11 +566,13 @@ async function encryptForUpload(file) {
 /** Тело запроса для отправки: конверт вместо текста; plain — то, что увидит отправитель сразу */
 async function encryptV2Outgoing(conv, peerId, plain) {
   if (!window.desktop?.identity?.x3dhInitiator) return null;
+  const checkSession = Api.sessionGuard();
   let list;
   try { list = await Api.get(`/users/${peerId}/prekeys`); } catch { return null; }
   if (!list?.identityPublic || !Array.isArray(list.devices) || !list.devices.length) return null;
   const serverKey = await window.desktop?.update?.publicKey?.();
   if (!serverKey) return null;
+  checkSession();
   const context = identityContext();
   const role = state.me.id < peerId ? 'a' : 'b';
   const myDevice = await deviceHash();
@@ -579,6 +587,7 @@ async function encryptV2Outgoing(conv, peerId, plain) {
       createdAt: device.createdAt,
     };
     if (!(await window.desktop.identity.x3dhVerify(bundle, serverKey))) continue;
+    checkSession();
     const init = await window.desktop.identity.x3dhInitiator(context, bundle);
     const stateKey = `${conv}|to:${device.deviceHash}`;
     await window.desktop.identity.ratchetEnsureStatic(context, stateKey, init.root, role, bundle.identityPublic);
@@ -593,6 +602,7 @@ async function encryptV2Outgoing(conv, peerId, plain) {
     accountCopies.push({ userId: Number(peerId), deviceHash: device.deviceHash, sealedKey: await E2EE.seal(messageKey, list.identityPublic) });
   }
   if (!copies.length) return null;
+  checkSession();
   const { epoch, key } = await sendKey(conv);
   const self = await E2EE.encryptMessage(key, plain, { conv, epoch, from: state.me.id });
   return { v: 3, conv, from: state.me.id, fromDevice: myDevice, copies, accountCopies, self };
@@ -753,6 +763,7 @@ function scheduleRoomHistoryBackfill() {
 
 async function encryptV4Room(conv, room, plain) {
   if (!window.desktop?.identity?.x3dhInitiator) return null;
+  const checkSession = Api.sessionGuard();
   const members = room?.members?.map((m) => Number(m.id)).filter(Boolean) || [];
   if (!members.length) return null;
   const serverKey = await window.desktop?.update?.publicKey?.();
@@ -771,6 +782,7 @@ async function encryptV4Room(conv, room, plain) {
   const accountCopies = [];
   const msgKeyB64 = btoa(String.fromCharCode(...msgKey));
   for (const memberId of members) {
+    checkSession();
     let list;
     try { list = await Api.get(`/users/${memberId}/prekeys`); } catch { return null; }
     if (!list?.identityPublic || !Array.isArray(list.devices) || !list.devices.length) return null;
@@ -779,6 +791,7 @@ async function encryptV4Room(conv, room, plain) {
       if (!device?.deviceHash || !device?.signature || !device?.signedPrekeyPublic) return null;
       const bundle = { identityPublic: list.identityPublic, signedPrekeyPublic: device.signedPrekeyPublic, signature: device.signature, createdAt: device.createdAt };
       if (!(await window.desktop.identity.x3dhVerify(bundle, serverKey))) return null;
+      checkSession();
       const init = await window.desktop.identity.x3dhInitiator(context, bundle);
       const sealedKey = await wrapWithRoot(init.root, msgKey);
       copies.push({
@@ -803,6 +816,7 @@ async function encryptV4Room(conv, room, plain) {
 
 async function encryptOutgoing(conv, { text, files = [], preview = null, reply = null, forward = null, eventId = null }) {
   if (!e2eeReady()) throw new Error('Сначала настройте шифрование на этом устройстве');
+  const checkSession = Api.sessionGuard();
   const plain = {
     text,
     files: files.map(({ id, key, iv, name, mime, size, kind }) => ({ id, key, iv, name, mime, size, kind })),
@@ -821,6 +835,7 @@ async function encryptOutgoing(conv, { text, files = [], preview = null, reply =
     const peer = a === state.me.id ? b : a;
     try {
       const wire = await encryptV2Outgoing(conv, peer, plain);
+      checkSession();
       if (wire) {
         return {
           body: { text: LOCKED_TEXT, enc: wire, attachmentIds: files.map((f) => f.id), replyToId: reply?.id ?? null },
@@ -837,6 +852,7 @@ async function encryptOutgoing(conv, { text, files = [], preview = null, reply =
     if (room) {
       try {
         const wire = await encryptV4Room(conv, room, plain);
+        checkSession();
         if (wire) {
           return { body: { text: LOCKED_TEXT, enc: wire, attachmentIds: files.map((f) => f.id), replyToId: reply?.id ?? null }, plain };
         }
@@ -845,8 +861,11 @@ async function encryptOutgoing(conv, { text, files = [], preview = null, reply =
       }
     }
   }
+  checkSession();
   const { epoch, key } = await sendKey(conv);
+  checkSession();
   const enc = await E2EE.encryptMessage(key, plain, { conv, epoch, from: state.me.id });
+  checkSession();
   return {
     body: { text: LOCKED_TEXT, enc, attachmentIds: files.map((f) => f.id), replyToId: reply?.id ?? null },
     plain,
@@ -855,20 +874,15 @@ async function encryptOutgoing(conv, { text, files = [], preview = null, reply =
 
 /** Файл ушёл на сервер зашифрованным; attachment — { id, url } от сервера и { key, iv, name, mime, size, kind } для сообщения */
 function uploadEncrypted(file, onProgress) {
-  let upload = null;
-  let aborted = false;
+  const current = currentIdentitySession();
+  const controller = new AbortController();
   const done = encryptForUpload(file).then(async ({ blob, secret }) => {
-    if (aborted) throw new Error('Загрузка отменена');
-    upload = await uploadFile(blob, onProgress);
-    return upload.done.then((stored) => ({ ...secret, id: stored.id, url: stored.url }));
+    if (!current()) throw new Error('Загрузка отменена');
+    const stored = await uploadFile(blob, onProgress, controller.signal);
+    if (!current()) throw new Error('Загрузка отменена');
+    return { ...secret, id: stored.id, url: stored.url };
   });
-  return {
-    done,
-    abort() {
-      aborted = true;
-      upload?.abort();
-    },
-  };
+  return { done, abort: () => controller.abort(new Error('Загрузка отменена')) };
 }
 
 // ---------- Расшифровка ----------

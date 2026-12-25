@@ -540,6 +540,10 @@ function openRoom(id) {
 
 function selectRoom(id) {
   const room = roomById(id);
+  if (state.selectedRoomId !== room?.id) {
+    hideReactionWho();
+    window.closeThread?.();
+  }
   if (room) {
     state.view = room.hubId;
     lastRoomOf.set(room.hubId, room.id);
