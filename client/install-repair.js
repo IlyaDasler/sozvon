@@ -4,7 +4,8 @@
 // и старая копия в Program Files. Чиним ярлыки сами и предлагаем удалить старую копию.
 const { app, dialog, shell } = require('electron');
 const { execFile } = require('node:child_process');
-const fs = require('node:fs');
+// Compare app.asar as a file, without traversing the archive in Electron.
+const fs = process.versions.electron ? require('original-fs') : require('node:fs');
 const path = require('node:path');
 
 const SHORTCUT_NAME = /^(созвон|sozvon)\.lnk$/i;
@@ -28,20 +29,19 @@ const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toL
 
 /** HKCU is user-writable; only recognize a real app folder under Program Files as an old install. */
 function isSafeLegacyInstallPath(dir, env = process.env, fsImpl = fs) {
-  if (!dir) return false;
-  let candidate;
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return false;
+  const candidate = path.resolve(dir);
+  const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramW6432].filter(Boolean);
   try {
-    candidate = path.resolve(String(dir));
-    if (fsImpl.lstatSync(candidate).isSymbolicLink()) return false;
+    for (let current = candidate; ; current = path.dirname(current)) {
+      if (!fsImpl.lstatSync(current).isDirectory()) return false;
+      const parent = path.dirname(current);
+      if (parent === current) return false;
+      if (roots.some((root) => samePath(root, parent))) return true;
+    }
   } catch {
     return false;
   }
-  const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramW6432].filter(Boolean);
-  return roots.some((root) => {
-    const absoluteRoot = path.resolve(root);
-    const relative = path.relative(absoluteRoot, candidate);
-    return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-  });
 }
 
 /** Ярлыки «Созвон» / «Sozvon», которые ведут не на эту копию приложения, перенаправляем на неё */
@@ -71,7 +71,7 @@ function repairShortcuts(dirs = shortcutDirs(), exe = process.execPath) {
 //  - machine — установленные «для всех пользователей» (запись об удалении в HKLM), убираем их деинсталлятором;
 //  - folder — копия в папке, куда без прав администратора не записать (например, Program Files):
 //    установщик поставил новую версию в папку пользователя и запомнил старый путь в HKCU\Software\Sozvon.
-//    Её деинсталлятор не запускаем (он удалил бы и ярлыки новой версии) — просто удаляем папку
+//    Её деинсталлятор не запускаем, чтобы сохранить ярлыки новой версии.
 function findOldCopies() {
   const script = `
     $ErrorActionPreference = 'SilentlyContinue'
@@ -94,7 +94,9 @@ function findOldCopies() {
         // "C:\Program Files\Sozvon\Uninstall Sozvon.exe" /allusers -> папка программы
         for (const cmd of [].concat(data.machine || [])) {
           const dir = /^"?(.*?)\\Uninstall Sozvon\.exe/i.exec(cmd || '')?.[1];
-          if (isCopy(dir) && fs.existsSync(path.join(dir, 'Uninstall Sozvon.exe'))) copies.push({ dir, kind: 'machine' });
+          if (isCopy(dir) && isSafeLegacyInstallPath(dir) && fs.existsSync(path.join(dir, 'Uninstall Sozvon.exe'))) {
+            copies.push({ dir, kind: 'machine' });
+          }
         }
         if (isCopy(data.moved) && fs.existsSync(path.join(data.moved, 'resources')) && isSafeLegacyInstallPath(data.moved)) {
           copies.push({ dir: data.moved, kind: 'folder' });
@@ -110,17 +112,36 @@ function findOldCopies() {
 const forgetMovedCopy = () =>
   execFile('reg.exe', ['delete', 'HKCU\\Software\\Sozvon', '/v', 'OldInstallLocation', '/f'], { windowsHide: true }, () => {});
 
-// HKCU-controlled old folders are never deleted by an elevated process. If normal
-// access is denied, the UI asks the user to remove that old folder manually.
-function removeLegacyFolder(dir, fsImpl = fs) {
-  fsImpl.rmSync(dir, { recursive: true, force: true });
+// Older uninstallers remove the entire directory. Only offer automatic cleanup
+// when every file belongs to the layout of the installed application.
+function legacyFiles(dir, installed, files = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const file = path.join(dir, entry.name);
+    const current = path.join(installed, entry.name);
+    if (entry.isSymbolicLink() || !fs.existsSync(current)) throw new Error('В папке есть дополнительные файлы');
+    const stat = fs.lstatSync(current);
+    if (entry.isDirectory() && stat.isDirectory()) legacyFiles(file, current, files);
+    else if (!entry.isFile() || !stat.isFile()) throw new Error('Неизвестный тип файла');
+    files.push({ file, directory: entry.isDirectory() });
+  }
+  return files;
 }
 
-// Machine-wide uninstall location comes from HKLM and its signed NSIS uninstaller
-// requests elevation. A moved path from HKCU must never be passed to elevated PowerShell.
-function removeCopy({ dir, kind }, execFileImpl = execFile) {
-  if (kind === 'folder') return Promise.resolve().then(() => removeLegacyFolder(dir));
-  if (kind !== 'machine') return Promise.reject(new Error('Неизвестный тип старой установки'));
+async function removeCopy({ dir, kind }, execFileImpl = execFile, installed = path.dirname(process.execPath), env = process.env) {
+  if (kind !== 'machine' && kind !== 'folder') throw new Error('Неизвестный тип старой установки');
+  if (samePath(dir, installed) || !isSafeLegacyInstallPath(dir, env) ||
+      !fs.existsSync(path.join(dir, 'Sozvon.exe')) || !fs.existsSync(path.join(dir, 'resources', 'app.asar'))) {
+    throw new Error('Не удалось подтвердить папку старой установки');
+  }
+  const files = legacyFiles(dir, installed);
+  if (kind === 'folder') {
+    for (const { file, directory } of files) {
+      if (directory) fs.rmdirSync(file);
+      else fs.unlinkSync(file);
+    }
+    fs.rmdirSync(dir);
+    return;
+  }
   const script =
     `Start-Process -FilePath (Join-Path $env:SOZVON_OLD_DIR 'Uninstall Sozvon.exe') -ArgumentList '/S','/allusers' -Verb RunAs -Wait`;
   return new Promise((resolve, reject) => {
@@ -164,15 +185,18 @@ async function offerRemoveOldCopy(parent) {
     if (checkboxChecked) fs.writeFileSync(dismissedFile(), JSON.stringify([...dismissed, copy.dir.toLowerCase()]));
     return;
   }
+  let removed = false;
   try {
     await removeCopy(copy);
+    removed = !fs.existsSync(path.join(copy.dir, 'Sozvon.exe'));
   } catch {}
-  if (fs.existsSync(path.join(copy.dir, 'Sozvon.exe'))) {
+  if (!parent || parent.isDestroyed()) return;
+  if (!removed) {
     dialog.showMessageBox(parent, {
       type: 'warning',
       title: 'Созвон',
       message: 'Старую копию удалить не получилось',
-      detail: `Удалите папку вручную:\n${copy.dir}`,
+      detail: `В папке могут быть личные файлы. Проверьте её содержимое перед удалением:\n${copy.dir}`,
     });
     return;
   }
@@ -182,4 +206,4 @@ async function offerRemoveOldCopy(parent) {
   dialog.showMessageBox(parent, { type: 'info', title: 'Созвон', message: 'Старая копия удалена', detail: 'Ярлыки теперь открывают новую версию.' });
 }
 
-module.exports = { repairShortcuts, offerRemoveOldCopy, isSafeLegacyInstallPath, removeLegacyFolder, removeCopy };
+module.exports = { repairShortcuts, offerRemoveOldCopy, isSafeLegacyInstallPath, removeCopy };

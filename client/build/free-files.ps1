@@ -9,7 +9,10 @@ $ErrorActionPreference = 'Stop'
 if (-not $Dir) { exit 2 }
 if (-not (Test-Path -LiteralPath $Dir)) { exit 0 }
 $dirItem = Get-Item -LiteralPath $Dir
-if (-not $dirItem.PSIsContainer) { exit 2 }
+if (-not $dirItem.PSIsContainer -or -not $dirItem.Parent) { exit 2 }
+for ($parentDir = $dirItem; $parentDir; $parentDir = $parentDir.Parent) {
+  if ($parentDir.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 2 }
+}
 $root = $dirItem.FullName.TrimEnd('\') + '\'
 
 Add-Type -ErrorAction Stop @"
@@ -70,7 +73,18 @@ function Ours {
   }
 }
 
-$files = @(Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object { $_.Extension -match '^\.(exe|dll|pak|asar|bin|dat|node|json)$' } | Select-Object -First 400 -ExpandProperty FullName)
+# Never follow a junction when scanning or let extraction write through one.
+function Get-InstallFiles([string]$Path) {
+  foreach ($item in Get-ChildItem -LiteralPath $Path -Force) {
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 2 }
+    if ($item.PSIsContainer) {
+      Get-InstallFiles $item.FullName
+    } elseif ($item.Extension -match '^\.(exe|dll|pak|asar|bin|dat|node|json)$') {
+      $item.FullName
+    }
+  }
+}
+$files = @(Get-InstallFiles $root)
 $deadline = (Get-Date).AddSeconds($Seconds)
 $closeRequested = @{}
 $others = @()

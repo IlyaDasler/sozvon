@@ -6,6 +6,8 @@ const test = require('node:test');
 const buildDir = path.join(__dirname, '..', 'build');
 const installer = fs.readFileSync(path.join(buildDir, 'installer.nsh'), 'utf8');
 const freeFiles = fs.readFileSync(path.join(buildDir, 'free-files.ps1'), 'utf8');
+const { isDisposableBuild } = require('../scripts/e2e-windows-update');
+const { uninstallList } = require('../scripts/windows-uninstall-list');
 
 test('installer only closes the Sozvon.exe at the selected install path', () => {
   const ours = freeFiles.match(/function Ours\s*\{([\s\S]*?)\n\}/)?.[1] || '';
@@ -19,4 +21,32 @@ test('installer only closes the Sozvon.exe at the selected install path', () => 
 test('installer does not use a global taskkill fallback when safe file checks fail', () => {
   assert.doesNotMatch(installer, /taskkill\s+\/F\s+\/IM/i);
   assert.match(installer, /Не удалось безопасно проверить файлы Созвона/);
+});
+
+test('real installer test is confined to the hosted Windows main build', () => {
+  const env = {
+    GITHUB_ACTIONS: 'true', GITHUB_JOB: 'windows-installer', GITHUB_EVENT_NAME: 'push',
+    GITHUB_REF: 'refs/heads/main', GITHUB_REPOSITORY: 'IlyaDasler/sozvon',
+    RUNNER_ENVIRONMENT: 'github-hosted', RUNNER_OS: 'Windows', RUNNER_ARCH: 'X64', RUNNER_TEMP: 'temp'
+  };
+  assert.equal(isDisposableBuild(env), true);
+  for (const key of Object.keys(env)) assert.equal(isDisposableBuild({ ...env, [key]: '' }), false, key);
+  assert.equal(isDisposableBuild({ ...env, RUNNER_ENVIRONMENT: 'self-hosted' }), false);
+  assert.equal(isDisposableBuild({ ...env, GITHUB_EVENT_NAME: 'pull_request' }), false);
+});
+
+test('NSIS only removes literal package files, including the archive-only helper', (t) => {
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'sozvon-package-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'resources'));
+  for (const file of ['Sozvon.exe', 'resources/app.asar', 'resources/app-update.yml']) {
+    fs.writeFileSync(path.join(root, file), '');
+  }
+  const list = uninstallList(root);
+  assert.match(list, /Delete "\$INSTDIR\\resources\\elevate\.exe"/);
+  assert.match(list, /Delete "\$INSTDIR\\resources\\app\.asar"/);
+  assert.doesNotMatch(installer + list, /RMDir\s+\/r|Delete .*\*/i);
+  assert.doesNotMatch(installer, /DeleteRegValue.*UninstallString/);
+  fs.writeFileSync(path.join(root, '$INSTDIR'), '');
+  assert.throws(() => uninstallList(root), /Unsupported/);
 });
