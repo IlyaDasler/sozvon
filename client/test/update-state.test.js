@@ -120,6 +120,7 @@ test('startup and manual installation hand off only once, even if the window clo
     let exits = 0;
     let resume;
     let onQuit;
+    let deny;
     const context = {
       process: { platform, argv: [] }, quitting: false,
       app: { isPackaged: true, removeAllListeners() {}, quit() { exits++; } },
@@ -130,7 +131,7 @@ test('startup and manual installation hand off only once, even if the window clo
       manualUpdate: () => platform === 'darwin',
       macUpdateApp: 'prepared', macUpdate: {
         bundlePath: () => '/Applications/Sozvon.app',
-        apply(options) { swaps++; onQuit = options.onQuit; return { ok: true }; },
+        apply(options) { swaps++; onQuit = options.onQuit; deny = options.onAuthorizationDenied; return { ok: true }; },
       },
       autoUpdater: { quitAndInstall() { exits++; } },
       updateStatus: { state: 'ready', version: '4.0.0' },
@@ -152,6 +153,13 @@ test('startup and manual installation hand off only once, even if the window clo
     if (platform === 'darwin') {
       assert.equal(swaps, 1);
       assert.equal(exits, 0);
+      deny();
+      assert.equal(context.updateStatus.state, 'ready');
+      assert.ok(context.revealed);
+      assert.equal(context.macUpdateApp, 'prepared');
+      assert.equal(exits, 0);
+      install();
+      assert.equal(swaps, 2);
       onQuit();
       onQuit();
     }

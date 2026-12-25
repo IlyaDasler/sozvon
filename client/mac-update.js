@@ -403,7 +403,7 @@ ${installSteps()}`;
 
 /** Run the elevated updater detached so its wait-for-app-exit loop does not block
  * AppleScript's authorization result. A canceled admin prompt must keep Sozvon open. */
-function launchPrivilegedSwap(script, { spawnProcess = spawn, onAuthorized = () => {}, onError = () => {} } = {}) {
+function launchPrivilegedSwap(script, { spawnProcess = spawn, onAuthorized = () => {}, onError = () => {}, onDenied = onError } = {}) {
   const encoded = Buffer.from(script, 'utf8').toString('base64');
   const command = `/bin/sh -c '(printf %s ${encoded} | /usr/bin/base64 -D | /usr/bin/nohup /bin/sh) >/dev/null 2>&1 &'`;
   const apple = `do shell script ${JSON.stringify(command)} with administrator privileges`;
@@ -418,6 +418,7 @@ function launchPrivilegedSwap(script, { spawnProcess = spawn, onAuthorized = () 
     if (settled) return;
     settled = true;
     if (code === 0) onAuthorized();
+    else if (code === 1) onDenied();
     else onError();
   });
   child.unref?.();
@@ -572,7 +573,7 @@ async function prepare({ version, onProgress = () => {}, onStage = () => {}, bas
 }
 
 /** Поставить скачанное и перезапуститься. Журнал обычной установки — mac-update.log. */
-function apply({ newApp, app, onQuit, onError = () => {} }) {
+function apply({ newApp, app, onQuit, onError = () => {}, onAuthorizationDenied }) {
   const prepared = preparedUpdates.get(newApp);
   if (!prepared) return { ok: false, reason: 'Не найдены проверенные данные обновления' };
   const dir = path.dirname(app);
@@ -606,6 +607,8 @@ function apply({ newApp, app, onQuit, onError = () => {} }) {
     });
     try {
       launchPrivilegedSwap(script, {
+        // The helper hasn't taken ownership yet. A retry rechecks the ZIP in private staging.
+        onDenied: onAuthorizationDenied,
         onAuthorized: () => {
           preparedUpdates.delete(newApp);
           onQuit?.();

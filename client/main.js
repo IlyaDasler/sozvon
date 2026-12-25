@@ -660,6 +660,10 @@ async function startWithSplash() {
         newApp: macUpdateApp,
         app: bundle,
         onQuit: quitForUpdate,
+        onAuthorizationDenied: () => {
+          macAuthorizationDenied();
+          if (!quitting) revealWindowWithWatchdog(win, splash, { timeoutMs: WINDOW_LOAD_TIMEOUT_MS });
+        },
         onError: (message) => {
           macUpdateApp = null;
           setUpdateStatus({ state: 'error', message, checkedAt: Date.now() });
@@ -690,6 +694,11 @@ async function startWithSplash() {
       rendererRecovery.loadIfFailed(mainRendererLoadFailed);
     },
   });
+}
+
+function macAuthorizationDenied() {
+  if (quitting) return macUpdate.discard(macUpdateApp);
+  setUpdateStatus({ state: 'ready', message: '', checkedAt: Date.now() });
 }
 
 function quitForUpdate() {
@@ -785,6 +794,7 @@ mainIpc.on('update:install', () => {
             newApp: macUpdateApp,
             app: bundle,
             onQuit: quitForUpdate,
+            onAuthorizationDenied: macAuthorizationDenied,
             onError: (message) => {
               macUpdateApp = null;
               setUpdateStatus({ state: 'error', message, checkedAt: Date.now() });

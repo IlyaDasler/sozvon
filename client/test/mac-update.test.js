@@ -182,7 +182,7 @@ test('macOS updater E2E selects its previous release from the signed production 
   assert.doesNotMatch(runner, /api\.github\.com\/repos\/IlyaDasler\/sozvon\/releases/);
 });
 
-test('отмена запроса прав macOS не закрывает приложение и не теряет готовое обновление', () => {
+test('отмена запроса прав macOS возвращает ошибку ровно один раз', () => {
   const child = new EventEmitter();
   let command = '';
   let authorized = 0;
@@ -202,8 +202,57 @@ test('отмена запроса прав macOS не закрывает при�
   assert.equal(Buffer.from(/printf %s ([A-Za-z0-9+/=]+)/.exec(command)[1], 'base64').toString(), 'signed updater payload');
   assert.equal(authorized, 0);
   child.emit('exit', 1);
+  child.emit('error', Error('late event'));
   assert.equal(authorized, 0);
   assert.equal(errors, 1);
+});
+
+test('отмена сохраняет проверенный архив до повтора установки или выхода', () => {
+  for (const retry of [true, false]) {
+    const newApp = '/tmp/prepared/Sozvon.app';
+    const app = '/Applications/Sozvon.app';
+    const removed = [];
+    const requests = [];
+    const files = {
+      accessSync() { throw Object.assign(Error('protected'), { code: 'EACCES' }); },
+      mkdirSync() {}, writeFileSync() {}, statSync: () => ({ size: 1234 }),
+      rmSync(dir) { removed.push(dir); }
+    };
+    const context = {
+      module: {}, Buffer, process: { pid: 123 },
+      require(name) {
+        if (name === 'node:fs') return { ...files, constants: fs.constants };
+        if (name === 'node:child_process') return { spawn(command, args) {
+          assert.equal(command, '/usr/bin/osascript');
+          const child = new EventEmitter();
+          requests.push({ child, args });
+          return child;
+        } };
+        return require('node:module').createRequire(require.resolve('../mac-update'))(name);
+      }
+    };
+    const source = fs.readFileSync(require.resolve('../mac-update'), 'utf8');
+    const prepared = require('node:vm').runInNewContext(source + '\npreparedUpdates', context);
+    prepared.set(newApp, { dir: '/tmp/prepared', zip: '/tmp/prepared/archive.zip', sha512: 'expected', size: 1234, version: '4.0.0' });
+    const updater = context.module.exports;
+    let exits = 0;
+    let cancelled = 0;
+    const options = { app, newApp, onQuit() { exits++; }, onAuthorizationDenied() { cancelled++; } };
+    assert.ok(updater.apply(options).pendingAuthorization);
+    requests[0].child.emit('exit', 1);
+    assert.equal(exits, 0);
+    assert.equal(cancelled, 1);
+    assert.deepEqual(removed, []);
+    if (retry) {
+      assert.ok(updater.apply(options).pendingAuthorization);
+      assert.deepEqual(requests[1].args, requests[0].args);
+      requests[1].child.emit('exit', 0);
+      assert.equal(exits, 1);
+    }
+    updater.discard(newApp);
+    assert.deepEqual(removed, retry ? [] : ['/tmp/prepared']);
+    assert.equal(prepared.size, 0);
+  }
 });
 
 test('приложение закрывается только после успешной авторизации и запуска фонового обновлятора', () => {

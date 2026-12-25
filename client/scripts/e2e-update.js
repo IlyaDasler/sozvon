@@ -45,4 +45,18 @@ runTest(async () => {
   await js(win, `document.getElementById('update-close').click(); true`);
   await waitFor(win, `!${visible('update-modal')}`, 'окно закрылось');
   console.log('✔ при проверке видно, что нового в последней версии');
+
+  await js(win, `
+    onUpdateStatus({ state: 'ready', version: '9.9.9' });
+    $('update-btn').click();
+    onUpdateStatus({ state: 'installing' });
+    onUpdateStatus({ state: 'ready' });
+    true`);
+  await waitFor(win, `!${visible('updating')} && ${visible('update-bar')} && !updateRequested && !installTimer && !installWatchdog`, 'отмена без повторного запуска');
+  if (!(await js(win, `
+    $('update-btn').click();
+    const retryStarted = !!installTimer && updateRequested;
+    cancelUpdateInstall();
+    retryStarted`))) throw Error('Не удалось повторить установку без скачивания');
+  console.log('✔ после отмены установка повторяется только по кнопке, без новой загрузки');
 });

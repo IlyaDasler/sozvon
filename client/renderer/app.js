@@ -4087,7 +4087,13 @@ async function startUpdate() {
 }
 
 function onUpdateStatus(s) {
+  const cancelled = updateStatus.state === 'installing' && s.state === 'ready';
   updateStatus = { ...updateStatus, ...s };
+  if (cancelled) {
+    cancelUpdateInstall();
+    if (versionGateInfo) showVersionGate(versionGateInfo);
+    return;
+  }
   const { state: st } = updateStatus;
   // Окно «Что нового» само открывается только по кнопке; при запуске — плашка и точка (renderUpdate)
   if (st === 'available' && manualCheck) openUpdateModal();
