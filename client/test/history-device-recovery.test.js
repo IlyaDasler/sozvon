@@ -11,7 +11,7 @@ function session() {
   const identity = { ensurePrekey: async () => null, x3dhResponder: async () => { throw Error('stale device'); } };
   const elements = new Map();
   const ctx = vm.createContext({
-    ...policy, atob, btoa, crypto, TextEncoder, TextDecoder, URL, console,
+    ...policy, atob, btoa, crypto, TextEncoder, TextDecoder, URL, console, AbortController, AbortSignal,
     state: { me: { id: 7, publicKey: 'public', hasPassword: true } },
     Api: { base: 'https://one.test' },
     createRatchetDecryptQueue: () => (_, work) => work(),
@@ -285,6 +285,33 @@ test('legacy backup reads retry once on a transient outage, never across session
   }
 });
 
+test('a stalled key read gets a fresh deadline on retry and logout cancels the retry', async () => {
+  const { ctx } = session();
+  const deadlines = [];
+  ctx.AbortSignal = {
+    any: signals => AbortSignal.any(signals),
+    timeout(ms) {
+      assert.equal(ms, 8000);
+      const controller = new AbortController();
+      deadlines.push(controller);
+      return controller.signal;
+    },
+  };
+  ctx.setTimeout = done => done();
+  let reads = 0;
+  ctx.Api.post = async (_, body, signal) => {
+    reads++;
+    assert.equal(signal.aborted, false);
+    if (reads === 1) deadlines[0].abort();
+    else ctx.resetE2EE();
+    assert.equal(signal.aborted, true);
+    throw Object.assign(Error('interrupted'), { network: true });
+  };
+  assert.equal(await ctx.fetchKeyBackup('password'), null);
+  assert.equal(reads, 2);
+  assert.equal(deadlines.length, 2);
+});
+
 test('a malformed success response is not proof that the account has no key', async () => {
   const { ctx, identity } = session();
   ctx.console = { warn() {} };
@@ -300,7 +327,6 @@ test('a malformed success response is not proof that the account has no key', as
 function waitingLogin() {
   const { ctx, identity } = session();
   const timers = new Map();
-  ctx.AbortController = AbortController;
   ctx.setTimeout = (fn, delay) => { timers.set(delay, fn); return delay; };
   ctx.clearTimeout = delay => timers.delete(delay);
   ctx.Api.request = async () => ({ needsRewrap: false, ct: 'latest' });
@@ -430,4 +456,30 @@ test('first key retries are bounded, account-specific and require confirmation o
     else await assert.rejects(attempt, /failed/);
     assert.equal(writes, expected, status + ' ' + change);
   }
+});
+
+test('a reconnect retrieves a missed backup without flashing a password prompt or replaying login', async () => {
+  const { ctx, identity, timers } = waitingLogin();
+  let reads = 0;
+  let prompts = 0;
+  ctx.$('e2ee-setup').classList.remove = () => { prompts++; };
+  const connect = vm.runInContext('pendingBackup.onConnected', ctx);
+  ctx.Api.request = async () => {
+    if (++reads === 1) throw Object.assign(Error('offline'), { network: true });
+    return { needsRewrap: false, ct: 'latest' };
+  };
+  identity.unwrapBackup = async () => ({ publicKey: 'public', candidateToken: 'temp' });
+  identity.acceptBackup = async () => {};
+  connect();
+  assert.equal(reads, 0);
+  ctx.Api.online = false;
+  await timers.get(1500)();
+  timers.get(2500)();
+  ctx.Api.online = true;
+  connect();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 2);
+  assert.equal(prompts, 0);
+  assert.equal(vm.runInContext('e2eeReady()', ctx), true);
+  assert.equal(timers.size, 0);
 });

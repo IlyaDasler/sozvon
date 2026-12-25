@@ -159,6 +159,34 @@ runTest(async () => {
   await closeClient(delayed);
   console.log('✔ копия появилась после входа, история открылась без повторного ввода пароля');
 
+  // Lose the notification while disconnected, after the first timed retry.
+  const interrupted = await browser('web-interrupted-backup');
+  await waitFor(interrupted, 'Boolean(window.Api && Api.base)', 'web boot');
+  await js(interrupted, `(async () => {
+    const password = 'test-pass-1';
+    const result = await Api.post('/login', { username: ${JSON.stringify(b.user.username)}, password });
+    const request = window.fetch;
+    window.readAttempts = 0;
+    window.fetch = async (url, opts) => {
+      if (String(url).includes('/api/key-backup/read') && ++readAttempts <= 3) {
+        return new Response('{}', { status: 503 });
+      }
+      return request(url, opts);
+    };
+    await finishLogin(location.origin, result, password);
+    await initialE2eeSetup;
+  })()`);
+  await waitFor(interrupted, 'Api.online && readAttempts === 3 && !e2eeReady()', 'сбой первого фонового чтения', 6000);
+  await js(interrupted, 'setServerReachable(false); true');
+  assert.equal(await js(bob, "uploadKeyBackup('test-pass-1')"), true);
+  await js(interrupted, 'checkServerNow()');
+  await waitFor(interrupted, "Api.online && e2eeReady() && $('e2ee-setup').classList.contains('hidden')", 'ключ сразу после переподключения', 5000);
+  assert.equal(await js(interrupted, 'readAttempts'), 4);
+  await chat(interrupted, a.user.id);
+  await received(interrupted, a.user.id, 'до открытия вкладки');
+  await closeClient(interrupted);
+  console.log('✔ после переподключения открылась переписка, даже если уведомление о копии пропущено');
+
   const web = await browser('web-only');
   await login(web, b.user.username);
   assert.equal(await js(web, "performance.getEntriesByType('resource').some(e => e.name.includes('/api/key-backup/read'))"), false);

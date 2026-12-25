@@ -154,6 +154,33 @@ test('logout sends only the original session even if another profile becomes act
   assert.equal(Api.token, 'second');
 });
 
+test('cancelling a backup read interrupts a stalled response body without replaying the POST', async (t) => {
+  const { Api } = await import('../renderer/api.mjs');
+  const previous = globalThis.fetch;
+  t.after(() => { globalThis.fetch = previous; });
+  globalThis.window = { SozvonServerUrl: serverUrlPolicy };
+  Api.base = 'https://one.example';
+  Api.token = '';
+  const controller = new AbortController();
+  const started = Promise.withResolvers();
+  let requests = 0;
+  globalThis.fetch = async (_, { signal }) => {
+    requests++;
+    return {
+      ok: true,
+      json() {
+        started.resolve(signal);
+        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+      },
+    };
+  };
+  const read = Api.post('/key-backup/read', {}, controller.signal);
+  assert.equal(await started.promise, controller.signal);
+  controller.abort();
+  await assert.rejects(read, err => err.network === true);
+  assert.equal(requests, 1);
+});
+
 test('truncated success responses fail without replaying writes, and non-JSON errors keep their status', async (t) => {
   const { Api } = await import('../renderer/api.mjs');
   const previous = globalThis.fetch;

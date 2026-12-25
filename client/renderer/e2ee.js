@@ -212,6 +212,13 @@ function temporaryKeyError(err) {
   return Boolean(err.network || [502, 503, 504].includes(err.status));
 }
 
+let backupSession;
+
+function backupReadSignal(signal) {
+  // Give each read its own deadline so a stalled request can't block a reconnect.
+  return AbortSignal.any([signal, AbortSignal.timeout(8000)]);
+}
+
 async function fetchKeyBackup(password, loginBackup) {
   if (!password || !state.me?.hasPassword) return null;
   lastKeyBackupError = '';
@@ -219,7 +226,9 @@ async function fetchKeyBackup(password, loginBackup) {
     return loginBackup;
   }
   const current = currentIdentitySession();
-  const read = () => Api.post(keyBackupPath('/key-backup/read'), { password });
+  backupSession ??= new AbortController();
+  const { signal } = backupSession;
+  const read = () => Api.post(keyBackupPath('/key-backup/read'), { password }, backupReadSignal(signal));
   try {
     const backup = await read().catch(async (err) => {
       if (!current() || !temporaryKeyError(err)) throw err;
@@ -331,6 +340,7 @@ function waitForMatchingBackup(password, serverKey, recoveryError) {
   const needsKey = () => current() && state.me?.publicKey === serverKey && !e2eeReady();
   const active = () => !signal.aborted && Date.now() < expiresAt && needsKey() && !$('e2ee-password').value;
   let prompted = false;
+  let promptDue = false;
   const showRecovery = () => {
     if (prompted || !needsKey() || $('e2ee-password').value) return;
     prompted = true;
@@ -361,7 +371,7 @@ function waitForMatchingBackup(password, serverKey, recoveryError) {
     if (++attempts > 4) return fallback();
     reading = true;
     try {
-      const updated = await Api.request('POST', keyBackupPath('/key-backup/read'), { password }, false, signal);
+      const updated = await Api.request('POST', keyBackupPath('/key-backup/read'), { password }, false, backupReadSignal(signal));
       if (!active()) return fallback();
       if (updated?.previousPassword) return fallback();
       if (updated?.needsRewrap !== false || !updated.ct) return;
@@ -387,15 +397,26 @@ function waitForMatchingBackup(password, serverKey, recoveryError) {
       if (queued && active()) {
         queued = false;
         void refresh();
+      } else if (active() && promptDue && Api.online) {
+        showRecovery();
       }
     }
   }
   // Cover a notification just before socket connection or during a reconnect.
-  const prompt = setTimeout(showRecovery, 2500);
+  const prompt = setTimeout(() => {
+    promptDue = true;
+    if (Api.online && !reading) showRecovery();
+  }, 2500);
   const early = setTimeout(refresh, 1500);
   const late = setTimeout(refresh, 55000);
   const expiry = setTimeout(fallback, 60000);
-  pendingBackup = { cancel, refresh };
+  pendingBackup = {
+    cancel, refresh,
+    onConnected() {
+      // The first timer already handles a normal, fast initial connection.
+      if (attempts > 0) void refresh();
+    },
+  };
 }
 
 async function setupE2EE(password = '', loginBackup, { login = false } = {}) {
@@ -1491,6 +1512,8 @@ function retryFailedKeyShares() {
 /** Выход из аккаунта: ключи и расшифрованные файлы — из памяти */
 function resetE2EE() {
   cancelBackupWait();
+  backupSession?.abort();
+  backupSession = null;
   e2ee.sessionEpoch++;
   window.SozvonBrowser?.stop();
   window.desktop?.identity?.clear?.().catch(() => console.warn('Не удалось закрыть локальное хранилище ключей'));

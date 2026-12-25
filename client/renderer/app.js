@@ -1154,6 +1154,8 @@ async function enterMain(user, password = '', keyBackup) {
       net.socketOk = ok;
       renderConnDot();
       if (ok) {
+        // The backup notification may have been sent while this device was offline.
+        pendingBackup?.onConnected();
         retryFailedKeyShares();
         catchUpHistory();
         refreshUnread();

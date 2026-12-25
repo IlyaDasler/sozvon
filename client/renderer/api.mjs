@@ -125,7 +125,7 @@ const Api = {
   },
 
   get: (path) => Api.request('GET', path),
-  post: (path, body = {}) => Api.request('POST', path, body),
+  post: (path, body = {}, signal) => Api.request('POST', path, body, false, signal),
   patch: (path, body = {}) => Api.request('PATCH', path, body),
   put: (path, body = {}) => Api.request('PUT', path, body),
   del: (path, body) => Api.request('DELETE', path, body)
