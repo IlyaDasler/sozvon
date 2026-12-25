@@ -186,13 +186,47 @@ runTest(async () => {
   // ---------- Окна не выходят за пределы окна ----------
   await js(win, `openSettings('profile'); true`);
   await sleep(600);
-  const modal = await js(win, `(() => {
-    const card = document.querySelector('#settings .modal-card').getBoundingClientRect();
-    return JSON.stringify({ left: Math.round(card.left), top: Math.round(card.top), right: Math.round(innerWidth - card.right), bottom: Math.round(innerHeight - card.bottom) });
-  })()`);
-  const m = JSON.parse(modal);
-  if (m.left < 0 || m.top < 0 || m.right < 0 || m.bottom < 0) throw new Error('Окно настроек выходит за пределы экрана');
-  console.log('✔ окна не выходят за пределы экрана');
+  for (const [width, height] of [[820, 540], [1100, 720]]) {
+    win.setContentSize(width, height);
+    await waitFor(win, `innerWidth === ${width} && innerHeight === ${height}`, 'размер окна настроек');
+    const errors = await js(win, `(async () => {
+      const failures = [];
+      const form = document.getElementById('settings-form');
+      const tabs = [...form.querySelectorAll('#set-nav [data-tab]')].filter(tab => tab.getClientRects().length);
+      for (const required of ['profile', 'look', 'sound', 'notify', 'account', 'privacy', 'about']) {
+        if (!tabs.some(tab => tab.dataset.tab === required)) failures.push('Нет раздела ' + required);
+      }
+      for (const tab of tabs) {
+        tab.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+        tab.click();
+        // Hidden Electron windows may only get one animation frame per second.
+        // Layout reads below force reflow; allow async tab contents to arrive first.
+        await new Promise(resolve => setTimeout(resolve, 160));
+        const name = tab.dataset.tab;
+        const pane = form.querySelector('.set-pane:not(.hidden)');
+        if (pane?.dataset.pane !== name || !pane.clientHeight) failures.push(name + ': раздел не открылся');
+        const rect = form.getBoundingClientRect();
+        if (rect.left < -1 || rect.top < -1 || rect.right > innerWidth + 1 || rect.bottom > innerHeight + 1)
+          failures.push(name + ': окно за границами');
+        const controls = [tab, document.getElementById('settings-close')];
+        if (!['privacy', 'admin'].includes(name)) {
+          controls.push(form.querySelector('#settings-cancel'), form.querySelector('.set-foot .primary'));
+        }
+        for (const button of controls) {
+          if (!button?.getClientRects().length) {
+            failures.push(name + ': кнопка отсутствует или скрыта');
+            continue;
+          }
+          const r = button.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          if (!button.contains(hit)) failures.push(name + ': перекрыта кнопка ' + (button.id || button.textContent));
+        }
+      }
+      return failures;
+    })()`);
+    if (errors.length) throw Error(width + '×' + height + ': ' + errors.join(', '));
+  }
+  console.log('✔ вкладки настроек, закрытие и нижние кнопки доступны при 820×540 и 1100×720');
 
   // ---------- Панель трансляции не под кнопками окна (Windows) ----------
   const fullview = await js(win, `(() => {
