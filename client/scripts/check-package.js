@@ -114,8 +114,7 @@ console.log('✔ latest.yml совпадает с установщиком по 
 
 // Keep critical Electron fuses as an enforced package invariant, not a one-time manual inspection.
 const executable = path.join(unpackedApp, 'Sozvon.exe');
-require('./check-electron-fuses')(executable)
-  .catch((error) => {
-    console.error(`✖ Не удалось проверить Electron fuses: ${error.message}`);
-    process.exitCode = 1;
-  });
+require('./check-electron-fuses')(executable).catch((error) => {
+  console.error(`✖ Не удалось проверить Electron fuses: ${error.message}`);
+  process.exitCode = 1;
+});
