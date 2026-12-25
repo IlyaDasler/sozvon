@@ -102,6 +102,43 @@ test('identity vault persists before success, rolls back failed writes, and relo
 
   const cache = await invoke('cache-seal', context, JSON.stringify({ text: 'cached' }));
   assert.equal(await invoke('cache-open', context, cache), JSON.stringify({ text: 'cached' }));
+  const beforeClear = fs.readFileSync(identityPath);
+  const originalEncrypt = electron.safeStorage.encryptStringAsync;
+  electron.safeStorage.encryptStringAsync = async () => Buffer.alloc(16 * 1024 * 1024 + 1);
+  try {
+    await assert.rejects(invoke('generate', { ...context, userId: 79 }), /сохранить ключ устройства/);
+  } finally {
+    electron.safeStorage.encryptStringAsync = originalEncrypt;
+  }
+  assert.equal(await invoke('load', { ...context, userId: 79 }), null);
+  assert.deepEqual(fs.readFileSync(identityPath), beforeClear);
+  await assert.rejects(invoke('generate', { ...context, userId: 0 }), /контекст/);
+  const next = { ...context, userId: 78 };
+  const [, nextKey] = await Promise.all([invoke('clear'), invoke('generate', next)]);
+  assert.ok(nextKey.publicKey && nextKey.publicKey !== identity.publicKey);
+  const retried = await Promise.all([invoke('generate', context), invoke('generate', context)]);
+  assert.deepEqual(retried.map(result => result.publicKey), [identity.publicKey, identity.publicKey]);
+  assert.equal((await invoke('load', context))?.publicKey, identity.publicKey);
+  assert.equal(await invoke('cache-open', context, cache), JSON.stringify({ text: 'cached' }));
+  assert.notDeepEqual(fs.readFileSync(identityPath), beforeClear);
+  await invoke('clear');
+  await utilityProcesses.at(-1).worker.terminate();
+  assert.equal((await invoke('load', next)).publicKey, nextKey.publicKey);
+  assert.equal((await invoke('load', context)).publicKey, identity.publicKey);
+  const fileWithBoth = fs.readFileSync(identityPath);
+  const child = utilityProcesses.at(-1);
+  const post = child.postMessage.bind(child);
+  let snapshots = 0;
+  child.postMessage = message => {
+    if (message.op === 'exportAll' && ++snapshots === 2) {
+      child.emit('exit', 1);
+      return;
+    }
+    post(message);
+  };
+  await assert.rejects(invoke('generate', { ...context, userId: 90 }), /сохранить ключ устройства/);
+  assert.deepEqual(fs.readFileSync(identityPath), fileWithBoth);
+  assert.equal((await invoke('load', context)).publicKey, identity.publicKey);
   const separator = cache.indexOf('.') + 1;
   const corruptedCache = `${cache.slice(0, separator)}${cache[separator] === 'A' ? 'B' : 'A'}${cache.slice(separator + 1)}`;
   assert.equal(await invoke('cache-open', context, corruptedCache), null);

@@ -217,3 +217,19 @@ test('repeat sign-in preserves this device’s prekey and encrypted cache withou
   assert.notEqual((await clean.call('prekey', { context })).publicKey, prekey.publicKey);
   assert.equal(await clean.call('cache-open', { context, blob }), null);
 });
+
+test('clearing a profile drops keys, unaccepted restores and conversation state together', async t => {
+  const { worker, call } = identityWorker();
+  t.after(() => worker.terminate());
+  const context = { server: 'one.example', userId: 9 };
+  const credentials = { context, password: 'fixture-only', userId: context.userId };
+  await call('generate', { context });
+  const backup = await call('wrap', credentials);
+  const { candidateToken } = await call('unwrap', { ...credentials, backup });
+  await call('ratchet-init', { context, conv: 'test-conversation', root: Buffer.alloc(32, 1).toString('base64'), role: 'a' });
+  assert.equal((await call('ratchet-export')).length, 1);
+  await call('clear');
+  assert.equal(await call('load', { context }), null);
+  assert.deepEqual(await call('ratchet-export'), []);
+  await assert.rejects(call('accept-backup', { context, candidateToken }));
+});

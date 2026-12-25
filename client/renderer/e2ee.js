@@ -1458,6 +1458,7 @@ function resetE2EE() {
   cancelBackupWait();
   e2ee.sessionEpoch++;
   window.SozvonBrowser?.stop();
+  window.desktop?.identity?.clear?.().catch(() => console.warn('Не удалось закрыть локальное хранилище ключей'));
   $('e2ee-password').value = '';
   if (e2ee.openRetry) clearTimeout(e2ee.openRetry);
   e2ee.openRetry = null;

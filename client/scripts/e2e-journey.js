@@ -5,6 +5,8 @@ const fs = require('fs');
 const { randomBytes } = require('node:crypto');
 const { SERVER, register, js, waitFor, sleep, openClient, screenshot, runTest } = require('./e2e-lib');
 
+const { openSecondDevice } = require('./second-device');
+
 const stamp = Date.now().toString(36).slice(-5);
 const PASSWORD = randomBytes(24).toString('base64url');
 const click = (selector) => `(() => { document.querySelector(${JSON.stringify(selector)}).click(); return true; })()`;
@@ -66,7 +68,10 @@ runTest(async () => {
     }
   };
   const [meA, meB] = await Promise.all([js(winA, 'state.me'), js(winB, 'state.me')]);
-  console.log('✔ регистрация по почте с кодом');
+  const firstKey = await js(winA, 'e2ee.identity.publicKey');
+  if (!firstKey || firstKey === await js(winB, 'e2ee.identity.publicKey')) throw new Error('Для новых аккаунтов нужны разные ключи');
+  if (await js(winA, "$('auth-password').value || $('auth-code').value || $('auth-invite').value")) throw new Error('После регистрации остались данные входа');
+  console.log('✔ регистрация по почте с кодом и раздельные ключи новых профилей');
 
   // Друзья
   await js(winA, click('#friend-tabs [data-tab="add"]'));
@@ -199,4 +204,22 @@ runTest(async () => {
   await js(winA, `selectContact(${meB.id}).then(() => true)`);
   await waitFor(winA, shows('messages', 'привет, это я'), 'переписка после повторного входа');
   console.log('✔ выход и вход: переписка на месте');
+
+  const clean = await openSecondDevice(`a${stamp}@example.com`, PASSWORD);
+  try {
+    if (await clean.command("e2ee.identity.publicKey") !== firstKey) throw new Error('На другом компьютере изменился ключ');
+    await clean.command(`selectContact(${meB.id}).then(() => true)`);
+    const historyReady = await clean.command(`(async () => {
+      for (let i = 0; i < 50; i++) {
+        if (${shows('messages', 'привет, это я')} && $('e2ee-setup').classList.contains('hidden') &&
+          state.contacts.has(${meB.id}) && state.hubs.has(${hubId})) return true;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      return false;
+    })()`);
+    if (!historyReady) throw new Error('Не восстановлены контакты, каналы или история');
+    console.log('✔ вход с другого компьютера по почте вернул друзей, канал и переписку без переноса ключа');
+  } finally {
+    await clean.close();
+  }
 });

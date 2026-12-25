@@ -26,6 +26,7 @@ function b64(buf) {
 const fromB64 = (value) => Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
 const random = (n) => webcrypto.getRandomValues(new Uint8Array(n));
 const vaults = new Map();
+const MAX_IDENTITIES = 10_000;
 
 const contextKey = (context) => `${context?.server || ''}|${Number(context?.userId) || 0}`;
 const contextOf = (context) => ({ server: String(context?.server || ''), userId: Number(context?.userId) || 0 });
@@ -50,7 +51,16 @@ async function importIdentity(identity) {
   return { identity: { ...identity, publicKey }, privateKey: await subtle.importKey('jwk', jwk, ECDH, false, ['deriveBits']) };
 }
 
+function validateContext(context) {
+  const userId = Number(context?.userId);
+  if (typeof context?.server !== 'string' || !context.server || context.server.length > 2048 || !Number.isSafeInteger(userId) || userId < 1) {
+    throw new Error('Некорректный контекст ключа устройства');
+  }
+}
+
 async function store(context, identity) {
+  validateContext(context);
+  if (vaults.size >= MAX_IDENTITIES && !vaults.has(contextKey(context))) throw new Error('Слишком много профилей на устройстве');
   const opened = await importIdentity(identity);
   if (!opened.identity.cacheKey) opened.identity.cacheKey = b64(random(32));
   vaults.set(contextKey(context), { ...opened, context: contextOf(context) });
@@ -247,7 +257,13 @@ async function ratchetHandshake(context, conv, remotePublic) {
 }
 
 async function ratchetExportAll() {
-  return [...ratchets.entries()].map(([key, state]) => ({ key, state: ratchet.exportState(state) }));
+  if (ratchets.size > ratchet.MAX_RATCHET_STATES) throw new Error('Слишком много состояний ratchet');
+  let skipped = 0;
+  return [...ratchets.entries()].map(([key, state]) => {
+    skipped += state.skipped.size;
+    if (key.length > 4096 || skipped > ratchet.MAX_TOTAL_SKIPPED_KEYS) throw new Error('Превышен размер хранилища ratchet');
+    return { key, state: ratchet.exportState(state) };
+  });
 }
 
 async function ratchetExportOne(context, conv) {
@@ -338,6 +354,9 @@ async function ensurePrekey(context) {
 }
 
 async function generate(context) {
+  validateContext(context);
+  const existing = vaults.get(contextKey(context));
+  if (existing) return { publicKey: existing.identity.publicKey };
   const pair = await subtle.generateKey(ECDH, true, ['deriveBits']);
   const identity = {
     publicKey: b64(await subtle.exportKey('raw', pair.publicKey)),
@@ -351,14 +370,12 @@ async function exportAll() {
 }
 
 async function replaceAll(entries) {
-  if (!Array.isArray(entries) || entries.length > 10_000) throw new Error('Некорректный список ключей устройства');
+  if (!Array.isArray(entries) || entries.length > MAX_IDENTITIES) throw new Error('Некорректный список ключей устройства');
   const restored = new Map();
   for (const entry of entries) {
     const context = entry?.context;
-    const userId = Number(context?.userId);
-    if (!entry || !context || typeof context.server !== 'string' || !context.server || context.server.length > 2048 || !Number.isSafeInteger(userId) || userId < 1) {
-      throw new Error('Некорректный контекст ключа устройства');
-    }
+    validateContext(context);
+    const userId = Number(context.userId);
     const opened = await importIdentity(entry.identity);
     if (!opened.identity.cacheKey) opened.identity.cacheKey = b64(random(32));
     const key = contextKey(context);
@@ -404,7 +421,7 @@ async function dispatch(message) {
   else if (op === 'cache-open') result = await cacheOpen(message.context, message.blob);
   else if (op === 'exportAll') result = await exportAll();
   else if (op === 'vault-replace-all') result = await replaceAll(message.entries);
-  else if (op === 'clear') { vaults.clear(); backupCandidates.clear(); result = true; }
+  else if (op === 'clear') { vaults.clear(); ratchets.clear(); backupCandidates.clear(); result = true; }
   else throw new Error('unknown identity op');
   return result;
 }
