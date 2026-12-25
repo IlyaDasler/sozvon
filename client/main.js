@@ -538,6 +538,7 @@ function setupUpdater({ checkNow = true } = {}) {
     try {
       attemptedPayload = snapshotDownload(info, fileSha512Base64);
       const verified = await verifyDownloadedUpdate(info, attemptedPayload);
+      if (quitting || updateStatus.state === 'installing') return;
       if (!isCurrentDownloadVersion(info?.version, expectedVersion, updateStatus.version)) {
         deleteDownloadedPayloadIfUnchanged(verified);
         return;
@@ -644,20 +645,21 @@ async function startWithSplash() {
   // На macOS обновление ставим своим механизмом, а не Squirrel: quitAndInstall здесь
   // не отвечает и оставляет человека на заставке навсегда
   if (canAutoInstall(process.platform, result)) {
+    // Reserve the installation before the splash delay so a simultaneous click cannot start it again.
+    if (quitting) return;
+    if (updateStatus.state === 'installing') {
+      // Manual installation already owns the bundle. Keep the UI usable if authorization is cancelled.
+      return revealWindowWithWatchdog(win, splash, { timeoutMs: WINDOW_LOAD_TIMEOUT_MS });
+    }
+    setUpdateStatus({ state: 'installing' });
     await new Promise((resolve) => setTimeout(resolve, 600));
+    if (quitting) return;
     if (process.platform === 'darwin') {
-      setUpdateStatus({ state: 'installing' });
       const bundle = macUpdate.bundlePath();
       const installed = macUpdateApp && bundle ? macUpdate.apply({
         newApp: macUpdateApp,
         app: bundle,
-        onQuit: () => {
-          quitting = true;
-          app.removeAllListeners('window-all-closed');
-          try { if (!splash?.isDestroyed?.()) splash.close(); } catch {}
-          try { if (!win?.isDestroyed?.()) win.destroy(); } catch {}
-          app.quit();
-        },
+        onQuit: quitForUpdate,
         onError: (message) => {
           macUpdateApp = null;
           setUpdateStatus({ state: 'error', message, checkedAt: Date.now() });
@@ -669,10 +671,7 @@ async function startWithSplash() {
       macUpdateApp = null;
       setUpdateStatus({ state: 'error', message: `${installed.reason}. Запускаем текущую версию.`, checkedAt: Date.now() });
     } else if (canInstallStartupPayload(process.platform, result, startupVerifiedPayload, updateStatus.version, fileSha512Base64)) {
-      quitting = true;
-      app.removeAllListeners('window-all-closed');
-      win?.destroy();
-      autoUpdater.quitAndInstall(true, true);
+      quitForUpdate();
       return;
     } else {
       updateDownloadVerified = null;
@@ -691,6 +690,21 @@ async function startWithSplash() {
       rendererRecovery.loadIfFailed(mainRendererLoadFailed);
     },
   });
+}
+
+function quitForUpdate() {
+  if (quitting) return;
+  quitting = true;
+  app.removeAllListeners('window-all-closed');
+  for (const target of [splash, win]) {
+    try {
+      if (target && !target.isDestroyed()) target.destroy();
+    } catch (error) {
+      if (error?.message !== 'Object has been destroyed') console.error('Ошибка закрытия окна при обновлении:', error);
+    }
+  }
+  if (manualUpdate()) app.quit();
+  else autoUpdater.quitAndInstall(true, true);
 }
 
 mainIpc.handle('update:status', () => ({ ...updateStatus, current: app.getVersion() }));
@@ -755,7 +769,7 @@ async function prepareMacUpdate(version, clientBase, reportProgress) {
 // Что идёт обновление, человек видит в самом приложении («Устанавливаем обновление…») перед его закрытием.
 // Окно приложения закрываем заранее: установщик не должен застать Созвон ещё запущенным
 mainIpc.on('update:install', () => {
-  if (updateStatus.state !== 'ready') return;
+  if (quitting || updateStatus.state !== 'ready') return;
   if (!manualUpdate() && !canInstallVerifiedPayload(updateDownloadVerified, updateStatus.version, fileSha512Base64)) {
     updateDownloadVerified = null;
     setUpdateStatus({ state: 'error', message: 'Установщик не проверен по подписи', checkedAt: Date.now() });
@@ -770,12 +784,7 @@ mainIpc.on('update:install', () => {
         ? macUpdate.apply({
             newApp: macUpdateApp,
             app: bundle,
-            onQuit: () => {
-              quitting = true;
-              app.removeAllListeners('window-all-closed');
-              win?.destroy();
-              app.quit();
-            },
+            onQuit: quitForUpdate,
             onError: (message) => {
               macUpdateApp = null;
               setUpdateStatus({ state: 'error', message, checkedAt: Date.now() });
@@ -789,10 +798,8 @@ mainIpc.on('update:install', () => {
     }
     return;
   }
-  quitting = true;
-  app.removeAllListeners('window-all-closed');
-  win?.destroy();
-  autoUpdater.quitAndInstall(true, true);
+  setUpdateStatus({ state: 'installing' });
+  quitForUpdate();
 });
 
 // Вход через Яндекс: страница входа открывается в окне приложения, присылает ответ на localhost

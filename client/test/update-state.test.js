@@ -107,3 +107,54 @@ test('splash and settings share one signed check and a later check revalidates t
   await Promise.all([verify(candidate), verify({ version: '4.0.1' })]);
   assert.equal(checks, 4);
 });
+
+test('startup and manual installation hand off only once, even if the window closes', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const start = source.indexOf('async function startWithSplash()');
+  const end = source.indexOf("mainIpc.handle('update:status'", start);
+  const manual = source.indexOf("mainIpc.on('update:install'");
+  const callbacks = source.slice(start, end) + source.slice(manual, source.indexOf('\n});', manual) + 4);
+  for (const [platform, manualFirst] of [['darwin', false], ['darwin', true], ['win32', false], ['win32', true]]) {
+    let install;
+    let swaps = 0;
+    let exits = 0;
+    let resume;
+    let onQuit;
+    const context = {
+      process: { platform, argv: [] }, quitting: false,
+      app: { isPackaged: true, removeAllListeners() {}, quit() { exits++; } },
+      win: { isDestroyed: () => true, destroy() { throw Error('Object has been destroyed'); } },
+      splash: null, READ_ONLY_INSTALL: false, CHECK_TIMEOUT_MS: 1, showSplashStatus() {},
+      WINDOW_LOAD_TIMEOUT_MS: 100, revealWindowWithWatchdog() { context.revealed = true; },
+      mainIpc: { on(_event, fn) { install = fn; } },
+      manualUpdate: () => platform === 'darwin',
+      macUpdateApp: 'prepared', macUpdate: {
+        bundlePath: () => '/Applications/Sozvon.app',
+        apply(options) { swaps++; onQuit = options.onQuit; return { ok: true }; },
+      },
+      autoUpdater: { quitAndInstall() { exits++; } },
+      updateStatus: { state: 'ready', version: '4.0.0' },
+      setUpdateStatus(next) { Object.assign(context.updateStatus, next); },
+      runStartup: async () => 'install', canAutoInstall: () => true,
+      verifyUpdateCandidate() {}, canInstallStartupPayload: () => true,
+      canInstallVerifiedPayload: () => true, updateDownloadVerified: {}, fileSha512Base64() {},
+      setTimeout(done) { resume = done; },
+    };
+    require('node:vm').runInNewContext(callbacks, context);
+    const startup = context.startWithSplash();
+    if (!manualFirst) await new Promise(resolve => setImmediate(resolve));
+    install();
+    install();
+    if (manualFirst) assert.equal(resume, undefined);
+    else resume();
+    await startup;
+    if (platform === 'darwin' && manualFirst) assert.ok(context.revealed);
+    if (platform === 'darwin') {
+      assert.equal(swaps, 1);
+      assert.equal(exits, 0);
+      onQuit();
+      onQuit();
+    }
+    assert.equal(exits, 1);
+  }
+});
