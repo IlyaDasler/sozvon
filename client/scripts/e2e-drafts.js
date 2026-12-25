@@ -84,6 +84,8 @@ runTest(async () => {
   // The server committed the encrypted message but the HTTP response never reached the sender.
   const inbox = '/messages/' + b.user.id;
   const before = (await api('GET', inbox, null, a.token)).length;
+  await waitFor(win, `state.history.get(${b.user.id})?.at(-1)?.plain`, 'исходное сообщение');
+  const quoteId = await js(win, `startReply(state.history.get(${b.user.id}).at(-1), { kind: 'dm', peerId: ${b.user.id} }); replyDraft.id`);
   await js(win, type('message-input', 'пропал ответ сервера'));
   await js(win, `(async () => {
     const post = Api.post;
@@ -100,7 +102,9 @@ runTest(async () => {
   await waitFor(win, 'e2eeReady() && !dmComposer.draftKey', 'перезагрузка после потери ответа');
   await js(win, `selectContact(${b.user.id}).then(() => true)`);
   if ((await js(win, field('message-input'))) !== 'пропал ответ сервера') throw Error('После обрыва исчез черновик');
+  if (!(await js(win, `replyDraft?.id === ${quoteId} && replyChat?.peerId === ${b.user.id}`))) throw Error('Потеряна цитата ответа');
   await js(win, 'dmComposer.submit().then(() => true)');
+  if (await js(win, 'Boolean(replyDraft)')) throw Error('После подтверждения осталась цитата');
   if ((await js(win, field('message-input'))) !== '') throw Error('Не подтверждён повтор отправки');
   if ((await api('GET', inbox, null, a.token)).length !== before + 1) throw Error('Потерянный ответ привёл к дубликату');
   await js(win, type('message-input', 'пропал ответ сервера'));
@@ -158,6 +162,9 @@ runTest(async () => {
   const roomCount = (await api('GET', roomPath, null, a.token)).length;
   await js(win, `selectRoom(${room.id}); true`);
   await js(win, type('room-message-input', 'одно сообщение в комнату'));
+  await js(win, `roomComposer.addFiles([new File(['test'], 'повтор.txt', { type: 'text/plain' })]); true`);
+  await waitFor(win, 'Boolean(roomComposer.files[0]?.attachment)', 'файл комнаты');
+  const fileId = await js(win, 'roomComposer.files[0].attachment.id');
   await js(win, `(async () => {
     const post = Api.post;
     Api.post = async (...args) => {
@@ -170,10 +177,33 @@ runTest(async () => {
   })()`);
   if ((await api('GET', roomPath, null, a.token)).length !== roomCount + 1) throw Error('Нет первой записи в комнате');
   if (!(await js(win, field('room-message-input')))) throw Error('Пустой ответ стёр текст');
+  await js(win, 'location.reload()').catch(() => {});
+  await waitFor(win, `e2eeReady() && Boolean(roomById(${room.id})) && !roomComposer.draftKey`, 'перезапуск с вложением');
+  await js(win, `selectRoom(${room.id}); true`);
+  if ((await js(win, 'roomComposer.files[0]?.attachment.id')) !== fileId) throw Error('После обрыва потеряно вложение');
   await js(win, 'roomComposer.submit().then(() => true)');
+  if (await js(win, 'roomComposer.files.length')) throw Error('После подтверждения осталось вложение');
   if ((await js(win, field('room-message-input'))) !== '') throw Error('Не получен повторный ответ в комнате');
   if ((await api('GET', roomPath, null, a.token)).length !== roomCount + 1) throw Error('Повторная запись в комнате');
   console.log('✔ при потере ответа комната получает сообщение один раз');
+  // No request reached the server. An attachment-only draft must still be removable after restart.
+  await js(win, `roomComposer.addFiles([new File(['test'], 'отмена.txt', { type: 'text/plain' })]); true`);
+  await waitFor(win, 'Boolean(roomComposer.files[0]?.attachment)', 'вложение без текста');
+  await js(win, `(async () => {
+    const send = roomComposer.send;
+    roomComposer.send = async () => { throw Error('offline'); };
+    try { await roomComposer.submit(); } finally { roomComposer.send = send; }
+    return true;
+  })()`);
+  await js(win, 'location.reload()').catch(() => {});
+  await waitFor(win, `e2eeReady() && Boolean(roomById(${room.id})) && !roomComposer.draftKey`, 'перезапуск без текста');
+  await js(win, `selectRoom(${room.id}); true`);
+  if ((await js(win, 'roomComposer.files[0]?.file.name')) !== 'отмена.txt') throw Error('Исчез файл без текста');
+  await js(win, 'roomComposer.removeFile(roomComposer.files[0]); draftWrites.then(() => true)');
+  if (await js(win, `store.getSecret(draftsStoreKey(), {}).then(data => Boolean(data['send:room:${room.id}']))`)) {
+    throw Error('Удалённое вложение осталось в хранилище');
+  }
+  console.log('✔ вложение без текста после сбоя можно удалить без отправки');
   await api('POST', roomPath, { enc: { v: 1, epoch: 2147483647, iv: 'test', ct: 'test' } }, a.token).then(
     () => { throw Error('Принято сообщение для ещё не существующей версии ключа'); },
     err => { if (!err.message.includes('версии ключа')) throw err; }

@@ -162,7 +162,7 @@ class Composer {
     if (this.draftKey) this.drafts.set(this.draftKey, this.takeDraft());
     this.draftKey = key;
     this.sendBtn.disabled = this.area.disabled || this.pending.has(key);
-    const draft = this.drafts.get(key) || { text: draftSession?.texts[key] || '' };
+    const draft = this.drafts.get(key) || loadComposerDraft(key);
     this.drafts.delete(key);
     this.files = draft.files || [];
     this.preview = draft.preview || null;
@@ -333,7 +333,8 @@ class Composer {
   }
 
   removeFile(item) {
-    item.upload.abort();
+    item.upload?.abort();
+    if (item.attachment) forgetDraftSend(this.draftKey);
     if (item.url) URL.revokeObjectURL(item.url);
     this.files = this.files.filter((f) => f !== item);
     this.renderFiles();
@@ -430,17 +431,18 @@ class Composer {
         await finishEdit(editing, text);
         return;
       }
+      this.saveDraftText();
       const link = findLinks(text).find((u) => !this.removedPreviews.has(u));
       let preview = link && this.preview?.url === link ? this.preview.data : undefined;
+      const files = ready.map(f => f.attachment);
+      const sendId = await draftSendId(key, original, files, reply);
+      if (!current()) return;
       if (link && preview === undefined && window.desktop?.preview) {
         preview = await Promise.race([
           window.desktop.preview(link).catch(() => null),
           new Promise((resolve) => setTimeout(() => resolve(null), 3500)),
         ]);
       }
-      if (!current()) return;
-      const files = ready.map(f => f.attachment);
-      const sendId = await draftSendId(key, original, files, reply);
       if (!current()) return;
       await this.send({ text, files, preview: preview || null, reply }, key, sendId);
       if (!current()) return;
@@ -511,8 +513,21 @@ function setDraftText(key, text) {
   saveDrafts(session);
 }
 
-// Keep the retry ID inside the same sealed snapshot as its text. A lost
-// acknowledgement must survive a restart, even when encryption changes.
+function loadComposerDraft(key) {
+  const texts = draftSession?.texts;
+  const retry = texts?.['send:' + key];
+  const draft = { text: texts?.[key] || '' };
+  if (retry?.files) draft.files = retry.files.map(attachment => ({ file: attachment, attachment }));
+  if (retry?.reply) {
+    const [kind, id] = key.split(':');
+    const chat = kind === 'dm' ? { kind, peerId: Number(id) } : { kind, roomId: Number(id) };
+    draft.reply = [retry.reply, chat];
+  }
+  return draft;
+}
+
+// Preserve the encrypted draft's retry ID and the parts needed to recreate
+// the same send. Keep uploaded references only, never File objects or blobs.
 async function draftSendId(key, original, files, reply) {
   const session = draftSession;
   if (!session || (session.texts[key] || '') !== original) return crypto.randomUUID();
@@ -521,7 +536,10 @@ async function draftSendId(key, original, files, reply) {
   const previous = session.texts[slot];
   if (previous?.parts === parts) return previous.id;
   const id = crypto.randomUUID();
-  session.texts[slot] = { id, parts };
+  const retry = { id, parts };
+  if (files.length) retry.files = files;
+  if (reply && !key.startsWith('thread:')) retry.reply = reply;
+  session.texts[slot] = retry;
   saveDrafts(session);
   await draftWrites;
   return id;
@@ -529,7 +547,8 @@ async function draftSendId(key, original, files, reply) {
 
 function forgetDraftSend(key, id) {
   const slot = 'send:' + key;
-  if (draftSession?.texts[slot]?.id === id) {
+  const pending = draftSession?.texts[slot];
+  if (pending && (id === undefined || pending.id === id)) {
     delete draftSession.texts[slot];
     saveDrafts(draftSession);
   }
@@ -725,6 +744,7 @@ function renderReplyBars() {
 }
 
 function setReplyDraft(draft, chat) {
+  if (replyDraft?.id !== draft.id) forgetDraftSend(composerOf(chat).draftKey);
   replyDraft = draft;
   replyChat = chat;
   renderReplyBars();
@@ -732,6 +752,7 @@ function setReplyDraft(draft, chat) {
 }
 
 function clearReply() {
+  if (replyChat) forgetDraftSend(composerOf(replyChat).draftKey);
   replyDraft = null;
   replyChat = null;
   renderReplyBars();
