@@ -45,6 +45,35 @@ async function received(win, id, text) {
   }
 }
 
+async function interruptedFirstLogin() {
+  const account = await register('retrykey', 'Повтор входа');
+  const first = await browser('interrupted-setup');
+  const other = await browser('after-interrupted-setup');
+  try {
+    await js(first, `(() => {
+      const request = window.fetch;
+      window.setupWrites = [];
+      window.fetch = async (url, opts) => {
+        if (opts?.method !== 'PUT' || !String(url).endsWith('/api/me/key')) return request(url, opts);
+        const body = JSON.parse(opts.body);
+        setupWrites.push([body.publicKey, body.keyBackup.ct]);
+        if (setupWrites.length === 1) return new Response('{}', { status: 503 });
+        const response = await request(url, opts);
+        if (response.ok && setupWrites.length === 2) throw new TypeError('lost acknowledgement');
+        return response;
+      };
+    })()`);
+    await login(first, account.user.username);
+    assert.ok(await js(first, `setupWrites.length === 2 && setupWrites[0][0] === state.me.publicKey &&
+      setupWrites[1][0] === state.me.publicKey && setupWrites[0][1] === setupWrites[1][1] && e2eeReady()`));
+    await login(other, account.user.username);
+    assert.equal(await js(other, 'e2ee.identity.publicKey'), await js(first, 'e2ee.identity.publicKey'));
+  } finally {
+    await Promise.all([closeClient(first), closeClient(other)]);
+  }
+  console.log('✔ обрыв до записи и после неё сохранил один ключ, доступный на втором устройстве');
+}
+
 async function simultaneousFirstLogin() {
   const newcomer = await register('twins', 'Два устройства');
   const twins = await Promise.all([browser('twin1'), browser('twin2')]);
@@ -79,6 +108,7 @@ runTest(async () => {
   await befriend(a, b);
   const alice = await openClient('web1', a);
   const bob = await openClient('web2', b);
+  await interruptedFirstLogin();
   await simultaneousFirstLogin();
   await chat(alice, b.user.id);
   await chat(bob, a.user.id);
@@ -125,7 +155,19 @@ runTest(async () => {
   } finally {
     requests.onBeforeRequest(null);
   }
-  await js(web, `SozvonBrowser.publicKey = () => ${JSON.stringify(process.env.SOZVON_UPDATE_PUBLIC_KEY)}; $('net-retry').click(); true`);
+  await js(web, `(() => {
+    SozvonBrowser.publicKey = () => ${JSON.stringify(process.env.SOZVON_UPDATE_PUBLIC_KEY)};
+    const request = window.fetch;
+    window.fetch = async (url, opts) => {
+      if (!String(url).endsWith('/api/me')) return request(url, opts);
+      window.fetch = request;
+      window.failedProfile = true;
+      return new Response('{}', { status: 503 });
+    };
+    $('net-retry').click();
+  })()`);
+  await waitFor(web, "window.failedProfile && net.pendingBoot && !Api.token && net.reachable === false", 'сохранение входа при 503 профиля', 3500);
+  await js(web, "$('net-retry').click(); true");
   await waitFor(web, "Api.online && !net.pendingBoot && e2eeReady()", 'повтор после обрыва при запуске', 5000);
   await chat(web, a.user.id);
   await received(web, a.user.id, 'до открытия вкладки');

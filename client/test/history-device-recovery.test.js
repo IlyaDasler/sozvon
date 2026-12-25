@@ -404,3 +404,30 @@ test('a late backup does not flash the recovery dialog, a failed vault still lea
     assert.equal(timers.size, 0);
   }
 });
+
+test('first key retries are bounded, account-specific and require confirmation of an empty profile', async () => {
+  for (const [status, change, expected] of [
+    [503, '', 2], [502, 'logout', 1], [504, 'other-account', 1], [503, 'legacy', 1], [503, 'partial', 1],
+    [409, '', 1], [403, '', 1], [429, '', 1],
+  ]) {
+    const { ctx, identity } = session();
+    ctx.state.me = { id: 7, atomicKeySetup: true, publicKey: null };
+    identity.wrapBackup = async () => ({ publicKey: 'first', ct: 'sealed' });
+    ctx.setTimeout = done => {
+      if (change === 'logout') ctx.state.me = null;
+      done();
+    };
+    let writes = 0;
+    ctx.Api.put = async () => {
+      writes++;
+      throw Object.assign(Error('failed'), { status });
+    };
+    ctx.Api.get = async () => ({
+      id: change === 'other-account' ? 8 : 7, atomicKeySetup: change !== 'legacy', publicKey: change === 'partial' ? undefined : null,
+    });
+    const attempt = ctx.initializeIdentity({ publicKey: 'first' }, 'test-pass');
+    if (change === 'logout') assert.equal(await attempt, false);
+    else await assert.rejects(attempt, /failed/);
+    assert.equal(writes, expected, status + ' ' + change);
+  }
+});

@@ -392,6 +392,7 @@ runTest(async () => {
 
     await js(winB1, `document.getElementById('server-url').value=${JSON.stringify(SERVER)}; document.getElementById('auth-username').value=${JSON.stringify(b.user.username)}; document.getElementById('auth-password').value='test-pass-1'; document.getElementById('auth-form').requestSubmit(); true`);
     await waitFor(winB1, `Boolean(Api.token) && Number(state.me?.id) === ${b.user.id} && !document.getElementById('main').classList.contains('hidden')`, 'вход после 401 восстанавливает bearer и профиль');
+    if (!await js(winB1, 'initialE2eeSetup')) throw new Error('Вход после 401 не восстановил ключ');
     console.log('✔ вход после 401 создаёт новую авторизованную сессию');
 
     await js(winB1, 'logout()');

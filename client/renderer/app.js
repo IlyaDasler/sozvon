@@ -4366,17 +4366,18 @@ async function bootAfterConnection() {
     Api.token = session.token;
     $('server-current-main').textContent = session.base.replace(/^https?:\/\//, '');
     try {
-      return enterMain(await Api.get('/me'));
+      const profile = await Api.get('/me');
+      if (!Number.isSafeInteger(profile?.id) || profile.id <= 0) throw Api.networkError();
+      return enterMain(profile);
     } catch (err) {
+      if (Api.base !== session.base || Api.token !== session.token) return;
+      // Keep the saved credential for a retry, but never use it on the sign-in screen.
+      Api.token = '';
       if (err.status === 401) {
-        // The saved bearer is no longer valid. Drop it from memory before the
-        // vault write, so a storage failure cannot leave the auth screen using
-        // the expired account's credentials.
-        Api.token = '';
         resetE2EE();
         await store.setSecret('session', null);
       }
-      if (err.network) {
+      if (err.network || [502, 503, 504].includes(err.status)) {
         // Сеть пропала между проверкой и запросом: возвращаемся к карточке «нет соединения»
         net.pendingBoot = true;
         showScreen('boot');

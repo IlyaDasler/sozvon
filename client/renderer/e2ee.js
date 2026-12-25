@@ -208,6 +208,10 @@ async function publishIdentity(identity, password = '', totpCode = '', keyBackup
 /** При входе: свой ключ есть и совпадает — работаем; нет нигде — создаём; на сервере другой — спрашиваем */
 let lastKeyBackupError = '';
 
+function temporaryKeyError(err) {
+  return Boolean(err.network || [502, 503, 504].includes(err.status));
+}
+
 async function fetchKeyBackup(password, loginBackup) {
   if (!password || !state.me?.hasPassword) return null;
   lastKeyBackupError = '';
@@ -218,7 +222,7 @@ async function fetchKeyBackup(password, loginBackup) {
   const read = () => Api.post(keyBackupPath('/key-backup/read'), { password });
   try {
     const backup = await read().catch(async (err) => {
-      if (!current() || !(err.network || [502, 503, 504].includes(err.status))) throw err;
+      if (!current() || !temporaryKeyError(err)) throw err;
       await new Promise(resolve => setTimeout(resolve, 500));
       if (!current()) throw err;
       return read();
@@ -233,7 +237,7 @@ async function fetchKeyBackup(password, loginBackup) {
       lastKeyBackupError = 'Не удалось проверить резервную копию ключа. Проверьте соединение и попробуйте снова.';
       console.warn('Резервная копия ключа:', err.message);
     }
-    return { readFailed: true, retryable: Boolean(err.network || [502, 503, 504].includes(err.status)) };
+    return { readFailed: true, retryable: temporaryKeyError(err) };
   }
 }
 
@@ -245,14 +249,23 @@ async function initializeIdentity(identity, password) {
   const backup = atomic ? await identityProvider().wrapBackup(identityContext(), password, state.me.id) : undefined;
   if (!current()) return false;
   if (atomic && (!backup?.ct || backup.publicKey !== identity.publicKey)) throw new Error('Локальный ключ изменился во время входа');
-  try {
-    await publishIdentity(identity, password, '', backup);
-  } catch (err) {
-    if (!current() || !atomic || (err.status !== 409 && !err.network)) throw err;
-    const me = await Api.get('/me');
-    if (!current() || !me.publicKey || me.id !== state.me.id) throw err;
-    state.me = me;
-    return setupE2EE(password);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await publishIdentity(identity, password, '', backup);
+      break;
+    } catch (err) {
+      if (!current() || !atomic || (err.status !== 409 && !temporaryKeyError(err))) throw err;
+      const me = await Api.get('/me');
+      if (!current() || me.id !== state.me.id) throw err;
+      if (me.publicKey) {
+        state.me = me;
+        return setupE2EE(password);
+      }
+      // Only retry the same initial-only write, once, after confirming no key exists.
+      if (attempt || err.status === 409 || me.atomicKeySetup !== true || me.publicKey !== null) throw err;
+      await new Promise(resolve => setTimeout(resolve, 500));
+      if (!current() || state.me.publicKey) return false;
+    }
   }
   if (!current()) return false;
   await useIdentity(identity);
