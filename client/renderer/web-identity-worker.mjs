@@ -15,14 +15,33 @@ const reads = new Set([
 
 // Each account has an independent encrypted record. The non-exportable wrapping
 // key is stored by structured clone, never serialized into application storage.
-const database = new Promise((resolve, reject) => {
-  const request = indexedDB.open('sozvon-identities', 1);
-  request.onupgradeneeded = () => request.result.createObjectStore('accounts');
-  request.onsuccess = () => resolve(request.result);
-  request.onerror = () => reject(request.error);
-});
+let database;
+function openDatabase() {
+  if (database) return database;
+  const opening = new Promise((resolve, reject) => {
+    const request = indexedDB.open('sozvon-identities', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('accounts');
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onclose = forget;
+      db.onversionchange = () => {
+        db.close();
+        forget();
+      };
+      resolve(db);
+    };
+    request.onerror = () => reject(request.error);
+  });
+  database = opening;
+  function forget() {
+    if (database === opening) database = null;
+  }
+  opening.catch(forget);
+  return opening;
+}
+
 async function record(id, value) {
-  const db = await database;
+  const db = await openDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction('accounts', value ? 'readwrite' : 'readonly');
     const store = tx.objectStore('accounts');
