@@ -187,3 +187,14 @@ test('a late live reply cannot land in the next thread or carry across its input
   h.window.closeThread();
   assert.equal(h.list.children.length, 0);
 });
+
+test('retrying a locked thread unlocks replies only when its root is readable', async () => {
+  const decryptableIds = new Set();
+  const h = harness({ decryptableIds });
+  await h.window.openThread({ id: 10 }, { roomId: 2 });
+  assert.equal(h.input.disabled, true);
+  decryptableIds.add(10);
+  await h.window.retryThreadKeys();
+  assert.equal(h.input.disabled, false);
+  assert.equal(h.rendered.at(-1).plain.text, 'decrypted-10');
+});

@@ -18,6 +18,8 @@ const e2ee = {
   accountCopyPending: new Map(), // migration key -> queued server write
   roomHistoryBackfillRuns: new Map(), // server/account scope -> background legacy-history scan
   sessionEpoch: 0,
+  openRetry: null,
+  partialKeys: new Map(),
 };
 const serializeRatchetDecrypt = createRatchetDecryptQueue();
 
@@ -163,6 +165,7 @@ async function useIdentity(identity) {
   e2ee.identity = { publicKey: identity.publicKey };
   e2ee.privateKey = true;
   e2ee.convs.clear();
+  e2ee.partialKeys.clear();
   $('e2ee-setup').classList.add('hidden');
   redecryptAll();
   await publishPrekey();
@@ -402,6 +405,30 @@ function openKeyUnlock(mode = 'restore') {
 
 // ---------- Ключи переписок ----------
 
+// Keep the vault limit in force and retry locked messages once per window.
+const vaultBusy = (error) => error?.message?.includes('Слишком много открытий ключей');
+
+async function openEnvelope(context, sealed) {
+  const current = currentIdentitySession();
+  try {
+    return await window.desktop.identity.open(context, sealed);
+  } catch (error) {
+    if (vaultBusy(error) && current() && !e2ee.openRetry) {
+      e2ee.openRetry = setTimeout(async () => {
+        if (!current()) return;
+        e2ee.openRetry = null;
+        try {
+          await redecryptAll();
+          if (current()) await window.retryThreadKeys?.();
+        } catch (err) {
+          if (current()) console.warn('Не удалось перечитать историю:', err.message);
+        }
+      }, 61_000);
+    }
+    throw error;
+  }
+}
+
 function loadConv(conv) {
   const current = currentIdentitySession();
   const context = identityContext();
@@ -410,17 +437,26 @@ function loadConv(conv) {
   const c = { keys: new Map(), epoch: 0, missing: [], rotate: false, unreadableEpochs: [] };
   c.loading = (async () => {
     const data = await Api.get(`/keys/${conv}`);
+    if (!current()) throw new Error('Сеанс изменился');
+    const partial = e2ee.partialKeys.get(conv);
     for (const [epoch, sealed] of Object.entries(data.mine || {})) {
       if (!current()) throw new Error('Сеанс изменился');
       try {
-        c.keys.set(Number(epoch), await window.desktop.identity.open(context, sealed));
+        const previous = partial?.mine[epoch] === sealed && partial?.keys.get(Number(epoch));
+        c.keys.set(Number(epoch), previous || await openEnvelope(context, sealed));
       } catch (error) {
+        if (vaultBusy(error)) {
+          // A conversation can span more epochs than fit in one minute.
+          if (current() && c.keys.size) e2ee.partialKeys.set(conv, { mine: data.mine, keys: c.keys });
+          throw error;
+        }
         c.unreadableEpochs.push(Number(epoch));
         console.warn(`Не удалось открыть конверт ключа переписки ${conv}, версия ${epoch}:`, error?.message || error);
       }
     }
     Object.assign(c, { epoch: Number(data.epoch) || 0, missing: data.missing || [], rotate: Boolean(data.rotate) });
     if (!current()) throw new Error('Сеанс изменился');
+    e2ee.partialKeys.delete(conv);
     E2EEShareRetry.sendTracked(conv, c, shareKeys).catch(() => {});
     return c;
   })();
@@ -501,7 +537,7 @@ async function sendKey(conv, retry = true) {
   let acceptedKey = null;
   if (acceptedSealed) {
     try {
-      acceptedKey = await window.desktop.identity.open(identityContext(), acceptedSealed);
+      acceptedKey = await openEnvelope(identityContext(), acceptedSealed);
     } catch (err) {
       console.error('Принятый ключ переписки сохранён, но не открылся на этом устройстве:', err);
     }
@@ -921,7 +957,7 @@ async function decryptV2(m, conv) {
     const archived = copies.find((c) => c.deviceHash === account.deviceHash);
     if (!archived) continue;
     try {
-      const key = await identity.open(context, account.sealedKey);
+      const key = await openEnvelope(context, account.sealedKey);
       const payload = await identity.ratchetDecryptWithMessageKey(archived.ratchet, `${conv}|v3|${account.deviceHash}`, key);
       if (current()) return payload;
     } catch {
@@ -990,7 +1026,7 @@ async function decryptV4Room(m, conv, { awaitBackfill = false } = {}) {
     }
   }
   if (!account || !current()) throw new Error('Нет копии сообщения для этого аккаунта');
-  const raw = await window.desktop.identity.open(context, account.sealedKey);
+  const raw = await openEnvelope(context, account.sealedKey);
   const payload = await decryptRoomPayload(m, conv, Uint8Array.from(atob(raw), (c) => c.charCodeAt(0)));
   if (!current()) throw new Error('Аккаунт изменился');
   return payload;
@@ -1132,13 +1168,16 @@ function* knownConvs() {
 
 /** Заново пробуем то, что не расшифровалось (появился свой ключ или поделились ключом переписки) */
 async function redecryptAll(onlyConv = null) {
+  const current = currentIdentitySession();
   for (const [conv, list] of knownConvs()) {
+    if (!current()) return;
     if (onlyConv && conv !== onlyConv) continue;
     const locked = list.filter((m) => m.locked);
     if (!locked.length) continue;
     for (const m of locked) delete m.locked;
     await decryptMessages(locked, conv);
   }
+  if (!current()) return;
   renderMessages();
   if (state.selectedRoomId) renderRoomMessages();
 }
@@ -1287,8 +1326,11 @@ function retryFailedKeyShares() {
 /** Выход из аккаунта: ключи и расшифрованные файлы — из памяти */
 function resetE2EE() {
   e2ee.sessionEpoch++;
+  if (e2ee.openRetry) clearTimeout(e2ee.openRetry);
+  e2ee.openRetry = null;
   e2ee.identity = e2ee.privateKey = null;
   e2ee.convs.clear();
+  e2ee.partialKeys.clear();
   e2ee.accountCopySync.clear();
   e2ee.accountCopyPending.clear();
   e2ee.roomHistoryBackfillRuns.clear();

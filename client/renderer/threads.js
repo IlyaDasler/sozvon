@@ -240,6 +240,7 @@
         box.replaceChildren(notice);
         thread.unsupported = false;
         thread.locked = true;
+        thread.waitingForKey = true;
         setComposerEnabled(false, 'Нет ключа исходного сообщения');
         return;
       }
@@ -632,6 +633,18 @@
     if (state.selectedRoomId === roomId && typeof renderRoomMessages === 'function') renderRoomMessages();
   }
 
+  window.retryThreadKeys = async () => {
+    const active = thread;
+    if (!active) return;
+    if (active.waitingForKey) return openThread({ id: active.rootId }, { roomId: active.roomId });
+    const locked = rowCache.filter((row) => row.locked);
+    if (!locked.length) return;
+    await decryptMessages(locked, roomConvOf(active.roomId));
+    if (thread !== active) return;
+    for (const row of locked) {
+      if (row.plain && rowCache.includes(row)) updateThreadRow(row);
+    }
+  };
   window.openThread = openThread;
   window.closeThread = closeThread;
   window.editThreadMessage = editThreadMessage;

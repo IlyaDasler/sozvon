@@ -151,3 +151,37 @@ test('storage quota errors do not hide messages or remove the only copy', async 
   assert.equal(message.plain.text, 'visible');
   assert.deepEqual([...records.values()], ['old']);
 });
+
+test('vault throttling retries once, resumes long histories and cancels on logout', async () => {
+  const { ctx, identity } = session();
+  const callbacks = [];
+  ctx.setTimeout = (cb, ms) => {
+    assert.ok(ms >= 60_000);
+    return callbacks.push(cb);
+  };
+  ctx.clearTimeout = id => { callbacks[id - 1] = null; };
+  ctx.E2EEShareRetry = { sendTracked: async () => {} };
+  ctx.Api.get = async () => ({ mine: { 1: 'first', 2: 'second' }, epoch: 2 });
+  let calls = 0;
+  let busy = true;
+  identity.open = async (_, sealed) => {
+    calls++;
+    if (busy && sealed === 'second') throw Error('Слишком много открытий ключей, подождите минуту');
+    return 'key-' + sealed;
+  };
+  await assert.rejects(ctx.loadConv('room:1'), /минуту/);
+  await assert.rejects(ctx.openEnvelope({}, 'second'), /минуту/);
+  assert.equal(callbacks.length, 1);
+  busy = false;
+  ctx.redecryptAll = async () => {
+    const conv = await ctx.loadConv('room:1');
+    assert.equal(conv.keys.get(1), 'key-first');
+    assert.equal(conv.keys.get(2), 'key-second');
+  };
+  await callbacks[0]();
+  assert.equal(calls, 4);
+  busy = true;
+  await assert.rejects(ctx.openEnvelope({}, 'second'));
+  ctx.resetE2EE();
+  assert.equal(callbacks[1], null);
+});
