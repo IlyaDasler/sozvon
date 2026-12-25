@@ -3,7 +3,8 @@
 // Запуск: npx electron scripts/e2e-oauth.js   (E2E_SHOTS=папка — сохранить скриншоты)
 process.env.SOZVON_E2E = '1';
 const { app, BrowserWindow, ipcMain, session } = require('electron');
-const { execFileSync, spawn } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
+const { promisify } = require('node:util');
 const { once } = require('node:events');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -463,7 +464,10 @@ app.whenReady().then(async () => {
       GOCACHE: path.join(dataDir, 'go-cache'),
     };
     const serverExe = path.join(dataDir, 'sozvon-e2e-server.exe');
-    execFileSync('go', ['build', '-tags=e2e', '-o', serverExe, '.'], { cwd: serverDir, env: serverEnv, stdio: 'pipe', timeout: 180_000 });
+    // A cold Go build can take longer than Chromium's network service watchdog.
+    await promisify(execFile)('go', ['build', '-tags=e2e', '-o', serverExe, '.'], {
+      cwd: serverDir, env: serverEnv, windowsHide: true, timeout: 180_000,
+    });
     const serverLogPath = path.join(dataDir, 'server.log');
     const serverLogFd = fs.openSync(serverLogPath, 'a');
     server = spawn(serverExe, [], {

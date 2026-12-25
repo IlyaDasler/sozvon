@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -55,6 +56,32 @@ func TestStaticWebDir(t *testing.T) {
 	}
 	if contentType := api.Header().Get("Content-Type"); !strings.Contains(contentType, "application/json") {
 		t.Fatalf("api 404: content-type %q", contentType)
+	}
+}
+
+func TestStaticModuleIgnoresHostMIME(t *testing.T) {
+	// Some Windows hosts register .mjs as text/plain. Browsers reject such modules.
+	original := mime.TypeByExtension(".mjs")
+	if err := mime.AddExtensionType(".mjs", "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := mime.AddExtensionType(".mjs", original); err != nil {
+			t.Error(err)
+		}
+	})
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "api.mjs"), []byte("export const api = true;"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app := &server{cfg: config.Config{WebDir: dir}, limits: newLimiter()}
+	handler := app.routes()
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(method, "/api.mjs?v=4", nil))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "javascript") {
+			t.Errorf("%s module: status %d, type %q", method, rec.Code, rec.Header().Get("Content-Type"))
+		}
 	}
 }
 

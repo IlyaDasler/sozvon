@@ -551,7 +551,7 @@ func (a *server) routes() http.Handler {
 			r.Post("/uploads", a.upload)
 		})
 	})
-	// Веб-версия клиента: Веб-версия клиента раздаётся из WEB_DIR.
+	// Веб-клиент раздаётся из WEB_DIR.
 	fileServer := a.staticHandler()
 	router.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		// Неизвестный API — JSON-ошибка, как в Node; остальное — файлы клиента
@@ -578,7 +578,14 @@ func (a *server) staticHandler() http.Handler {
 	if err != nil || !info.IsDir() {
 		return nil
 	}
-	return http.FileServer(http.Dir(dir))
+	files := http.FileServer(http.Dir(dir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Browser modules require JavaScript even when the host registry says text/plain.
+		if strings.HasSuffix(r.URL.Path, ".mjs") || strings.HasSuffix(r.URL.Path, ".js") {
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		}
+		files.ServeHTTP(w, r)
+	})
 }
 
 // ---------- ответы ----------
