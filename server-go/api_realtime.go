@@ -279,18 +279,21 @@ func (a *server) handleRead(user *store.User, message map[string]any) {
 	if !ok || roomID == 0 {
 		return
 	}
-	lastID, _ := number(message["lastId"])
+	lastID, ok := number(message["lastId"])
+	if !ok || lastID <= 0 {
+		return
+	}
 	if member, err := a.store.IsRoomMember(roomID, user.ID); err != nil || !member {
+		return
+	}
+	if messageRoom, _, err := a.store.MessageRoom(lastID); err != nil || messageRoom != roomID {
 		return
 	}
 	if err := a.store.MarkRoomRead(user.ID, roomID, lastID); err != nil {
 		return
 	}
 	// Другие устройства того же человека должны снять непрочитанное
-	event := map[string]any{"type": "read", "conv": "room:" + itoa(roomID)}
-	for _, id := range []int64{user.ID} {
-		a.hub.Send(id, event)
-	}
+	a.hub.Send(user.ID, map[string]any{"type": "read", "conv": "room:" + itoa(roomID), "lastId": lastID})
 }
 
 var statuses = map[string]bool{"online": true, "idle": true, "dnd": true, "invisible": true}

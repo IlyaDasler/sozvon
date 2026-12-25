@@ -286,56 +286,49 @@ func (s *Store) DMPinnedIDs(a, b int64) ([]int64, error) {
 func (s *Store) UnreadDM(userID int64) ([]map[string]any, error) {
 	dmBaseline, _ := s.ReadBaseline()
 	rows, err := s.db.Query(`
-		SELECT m.from_id AS peer, MAX(m.id) AS last_id,
-		       COALESCE((SELECT last_id FROM read_state WHERE user_id = ? AND conv = 'dm:' || m.from_id), ?) AS read_id
+		SELECT m.from_id, COUNT(*), MAX(m.id), COALESCE(rs.last_id, ?)
 		FROM messages m
-		WHERE m.to_id = ?
-		GROUP BY m.from_id`, userID, dmBaseline, userID)
+		LEFT JOIN read_state rs ON rs.user_id = ? AND rs.conv = 'dm:' || m.from_id
+		WHERE m.to_id = ? AND m.id > COALESCE(rs.last_id, ?)
+		GROUP BY m.from_id`, dmBaseline, userID, userID, dmBaseline)
 	if err != nil {
 		return nil, err
 	}
-	// Сначала выбираем строки и закрываем набор: при одном соединении SQLite
-	// вложенный COUNT внутри цикла ждёт освобождения соединения и вешает весь сервер
-	type unreadRow struct {
-		peer, lastID, readID int64
-	}
-	var pending []unreadRow
-	for rows.Next() {
-		var row unreadRow
-		if err := rows.Scan(&row.peer, &row.lastID, &row.readID); err != nil {
-			return nil, errors.Join(err, rows.Close())
-		}
-		if row.lastID > row.readID {
-			pending = append(pending, row)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, errors.Join(err, rows.Close())
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
+	defer rows.Close()
 	list := []map[string]any{}
-	for _, row := range pending {
-		var count int64
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE from_id = ? AND to_id = ? AND id > ?`,
-			row.peer, userID, row.readID).Scan(&count); err != nil {
+	for rows.Next() {
+		var peer, count, lastID, readID int64
+		if err := rows.Scan(&peer, &count, &lastID, &readID); err != nil {
 			return nil, err
 		}
-		list = append(list, map[string]any{"peerId": row.peer, "count": count, "lastId": row.lastID, "lastRead": row.readID})
+		list = append(list, map[string]any{"peerId": peer, "count": count, "lastId": lastID, "lastRead": readID})
 	}
-	return list, nil
+	return list, rows.Err()
 }
 
 func (s *Store) MarkDMRead(userID, peerID int64) error {
-	var lastID int64
-	if err := s.db.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM messages WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)`,
-		userID, peerID, peerID, userID).Scan(&lastID); err != nil {
-		return err
+	_, err := s.MarkDMReadThrough(userID, peerID, 0)
+	return err
+}
+
+func (s *Store) MarkDMReadThrough(userID, peerID, lastID int64) (int64, error) {
+	if lastID == 0 {
+		if err := s.db.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM messages WHERE from_id = ? AND to_id = ?`,
+			peerID, userID).Scan(&lastID); err != nil {
+			return 0, err
+		}
+	} else {
+		var found bool
+		if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM messages WHERE id = ? AND from_id = ? AND to_id = ?)`, lastID, peerID, userID).Scan(&found); err != nil {
+			return 0, err
+		}
+		if !found {
+			return 0, ErrNotFound
+		}
 	}
 	_, err := s.db.Exec(`
 		INSERT INTO read_state (user_id, conv, last_id) VALUES (?, ?, ?)
 		ON CONFLICT (user_id, conv) DO UPDATE SET last_id = MAX(last_id, excluded.last_id)`,
 		userID, "dm:"+strconv.FormatInt(peerID, 10), lastID)
-	return err
+	return lastID, err
 }

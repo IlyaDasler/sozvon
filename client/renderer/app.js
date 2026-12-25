@@ -1106,6 +1106,9 @@ async function refreshContacts() {
 function clearSessionViews() {
   stopRecoveryTimer();
   recoveryPassword = '';
+  tone.stop();
+  tone.stopEffects();
+  clearCustomSounds();
   closeSettings();
   hideVisiblePasswords(document);
   closeDialog(false);
@@ -1120,6 +1123,7 @@ function clearSessionViews() {
   }
   resetPhoneLink();
   lastRoomOf.clear();
+  resetUnreadTracking();
   window.refreshModerationAccess?.();
   for (const id of ['messages', 'room-messages', 'chat-pinned', 'room-pinned', 'thread-list',
     'profile-card', 'popup-menu', 'notif-list', 'device-list', 'identity-list', 'members-list',
@@ -2129,7 +2133,10 @@ function addMessage(m) {
   }
   // Ответы параллельных отправок могут приходить не по ID; сохраняем серверный порядок и дедупликацию.
   m = insertMessageChronologically(list, m);
-  decryptMessages([m], dmConvOf(peerId)).then(() => showNewMessage(m, peerId));
+  const history = state.history;
+  decryptMessages([m], dmConvOf(peerId)).then(() => {
+    if (state.me && history === state.history) showNewMessage(m, peerId);
+  });
 }
 
 function showNewMessage(m, peerId) {
@@ -2140,7 +2147,8 @@ function showNewMessage(m, peerId) {
 
   const visible = peerId === state.selectedId && document.hasFocus();
   if (peerId === state.selectedId) renderMessages();
-  if (visible) markRead(`dm:${peerId}`);
+  if (m.id <= (readThrough.get(`dm:${peerId}`) || 0)) return;
+  if (visible) markRead(`dm:${peerId}`, m.id);
   else {
     if (peerId !== state.selectedId) state.unread.set(peerId, (state.unread.get(peerId) || 0) + 1);
     noteUnread(`dm:${peerId}`, m.id);
@@ -2214,10 +2222,7 @@ function handleEvent(msg) {
       } else onUserKey(msg.user);
       return updateUser(msg.user.id, msg.user);
     case 'read':
-      forgetUnread(msg.conv);
-      renderContacts();
-      renderRooms();
-      return renderRail();
+      return receiveRead(msg.conv, msg.lastId);
     case 'typing':
       return showTyping(msg);
     case 'keys:updated':

@@ -110,7 +110,19 @@ func TestReadConvCoversThreadReplies(t *testing.T) {
 	}
 
 	app := &server{store: st, hub: realtime.NewHub()}
-	request := httptest.NewRequest(http.MethodPost, "/api/read", strings.NewReader(fmt.Sprintf(`{"conv":"room:%d"}`, roomID)))
+	// A delayed read of the root must not clear the reply that followed it.
+	request := httptest.NewRequest(http.MethodPost, "/api/read", strings.NewReader(fmt.Sprintf(`{"conv":"room:%d","lastId":%d}`, roomID, root.ID)))
+	request = request.WithContext(context.WithValue(request.Context(), userKey, owner))
+	partial := httptest.NewRecorder()
+	app.readConv(partial, request)
+	if got, err := st.UnreadRooms(owner.ID); err != nil || partial.Code != http.StatusOK || len(got) != 1 || got[0]["lastId"] != reply.ID || got[0]["count"] != int64(1) {
+		t.Fatalf("new reply lost: %v %v", got, err)
+	}
+	app.handleRead(owner, map[string]any{"roomId": float64(roomID), "lastId": float64(reply.ID + 100)})
+	if got, err := st.UnreadRooms(owner.ID); err != nil || len(got) != 1 {
+		t.Fatalf("invalid read changed counter: %v %v", got, err)
+	}
+	request = httptest.NewRequest(http.MethodPost, "/api/read", strings.NewReader(fmt.Sprintf(`{"conv":"room:%d"}`, roomID)))
 	request = request.WithContext(context.WithValue(request.Context(), userKey, owner))
 	recorder := httptest.NewRecorder()
 	app.readConv(recorder, request)

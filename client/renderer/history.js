@@ -104,14 +104,47 @@ function catchUpHistory() {
 // Хранит сервер: счётчики переживают перезапуск и совпадают на всех устройствах человека.
 
 /** Счётчики с сервера: при входе и после обрыва */
+let unreadFetch = null;
+let unreadLatest = new Map();
+const readThrough = new Map();
+
+function resetUnreadTracking() {
+  unreadFetch = null;
+  unreadLatest.clear();
+  readThrough.clear();
+}
+
 async function refreshUnread() {
+  const changed = new Set();
+  unreadFetch = changed;
   let snapshot;
   try {
     snapshot = await Api.get('/unread');
+    if (unreadFetch !== changed) return;
   } catch {
-    return; // Preserve the last known counters until a complete server snapshot arrives.
+    return;
+  } finally {
+    if (unreadFetch === changed) unreadFetch = null;
   }
-  if (!applyUnreadSnapshot(state, snapshot)) return;
+  // A live event in one conversation must not discard the rest of the snapshot.
+  const next = {};
+  if (!applyUnreadSnapshot(next, snapshot)) return;
+  const latest = new Map();
+  for (const item of snapshot.dm) latest.set(`dm:${item.peerId}`, item.lastId);
+  for (const item of snapshot.rooms) latest.set(`room:${item.roomId}`, item.lastId);
+  for (const conv of changed) {
+    const [kind, id] = conv.split(':');
+    const key = Number(id);
+    const field = kind === 'dm' ? 'unread' : 'roomUnread';
+    next[field].delete(key);
+    next.readMarks.delete(conv);
+    latest.delete(conv);
+    if (state[field].has(key)) next[field].set(key, state[field].get(key));
+    if (state.readMarks.has(conv)) next.readMarks.set(conv, state.readMarks.get(conv));
+    if (unreadLatest.has(conv)) latest.set(conv, unreadLatest.get(conv));
+  }
+  Object.assign(state, next);
+  unreadLatest = latest;
   // Открытый чат человек и так видит
   if (document.hasFocus()) readOpenChat();
   renderContacts();
@@ -121,10 +154,28 @@ async function refreshUnread() {
 
 /** Пришло непрочитанное: линия «Новые сообщения» встанет перед первым таким сообщением */
 function noteUnread(conv, id) {
-  if (!state.readMarks.has(conv)) state.readMarks.set(conv, id - 1);
+  unreadFetch?.add(conv);
+  unreadLatest.set(conv, Math.max(unreadLatest.get(conv) || 0, id));
+  state.readMarks.set(conv, Math.min(state.readMarks.get(conv) ?? id - 1, id - 1));
+}
+
+function receiveRead(conv, lastId) {
+  if (!/^(dm|room):\d+$/.test(conv)) return;
+  if (!Number.isSafeInteger(lastId) || lastId <= 0) return void refreshUnread();
+  if (lastId <= (readThrough.get(conv) || 0)) return;
+  readThrough.set(conv, lastId);
+  if (lastId < unreadLatest.get(conv)) {
+    if (lastId > state.readMarks.get(conv)) void refreshUnread();
+    return;
+  }
+  forgetUnread(conv);
+  renderContacts();
+  renderRooms();
 }
 
 function forgetUnread(conv) {
+  unreadFetch?.add(conv);
+  unreadLatest.delete(conv);
   const [, kind, id] = /^(dm|room):(\d+)$/.exec(conv);
   (kind === 'dm' ? state.unread : state.roomUnread).delete(Number(id));
   state.readMarks.delete(conv);
@@ -133,9 +184,11 @@ function forgetUnread(conv) {
 }
 
 /** Человек прочитал переписку до конца */
-function markRead(conv) {
+function markRead(conv, messageId) {
+  const lastId = Math.max(messageId || 0, unreadLatest.get(conv) || 0);
   forgetUnread(conv);
-  Api.post('/read', { conv }).catch(() => {}); // не дошло — отметка вернётся, ничего не потеряно
+  if (lastId) readThrough.set(conv, Math.max(lastId, readThrough.get(conv) || 0));
+  Api.post('/read', lastId ? { conv, lastId } : { conv }).catch(() => {});
 }
 
 /** Открыть чат: снять отметку и запомнить, где поставить линию «Новые сообщения» */

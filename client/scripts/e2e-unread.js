@@ -68,6 +68,28 @@ runTest(async () => {
   await waitFor(winB, `document.querySelector('#messages .new-line')?.nextElementSibling?.textContent.includes('живое')`, 'линия у живого сообщения');
   console.log('✔ живое сообщение — счётчик и линия');
 
+  // Hold the first read until a second DM arrives, as on a slow connection.
+  await js(winB, 'selectContact(null)');
+  await js(winA, sendDm(b.user.id, 'первая отметка'));
+  await waitFor(winB, `state.unread.get(${a.user.id}) === 1`, 'первое непрочитанное');
+  await js(winB, `(() => {
+    const post = Api.post;
+    Api.post = function(path, body) {
+      if (path !== '/read') return post.call(this, path, body);
+      Api.post = post;
+      return new Promise(resolve => { window.releaseRead = () => resolve(post.call(this, path, body)); });
+    };
+    markRead('dm:${a.user.id}');
+  })()`);
+  await js(winA, sendDm(b.user.id, 'пришло после прочтения'));
+  await waitFor(winB, `state.unread.get(${a.user.id}) === 1`, 'новое до ответа');
+  await js(winB, 'releaseRead(); true');
+  await waitFor(winB, `Api.get('/unread').then(({dm}) => dm.find(c => c.peerId === ${a.user.id})?.count === 1)`, 'сервер сохранил новое непрочитанное', 5000);
+  await js(winB, `receiveRead('dm:${a.user.id}', readThrough.get('dm:${a.user.id}')); true`);
+  if (!(await js(winB, `state.unread.get(${a.user.id}) === 1`))) throw Error('Позднее подтверждение сбросило новый счётчик');
+  await js(winB, `selectContact(${a.user.id})`);
+  console.log('✔ поздняя отметка не поглощает следующее сообщение');
+
   // Второе устройство: прочитал на нём — здесь отметка ушла сама
   await js(winB, `selectContact(null); true`);
   await js(winA, sendDm(b.user.id, 'для двух устройств'));

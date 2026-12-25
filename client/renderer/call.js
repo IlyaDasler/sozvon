@@ -71,6 +71,7 @@ class Tone {
     this.ctx = null;
     this.timer = null;
     this.sinkId = '';
+    this.effect = null;
   }
 
   /** Повторяющийся сигнал: 'ring' — входящий, 'ringback' — исходящий. Свой звук (sounds.js) — вместо стандартного */
@@ -109,9 +110,21 @@ class Tone {
 
   /** Короткий одиночный звук: 'end', 'mute', 'unmute', 'join', 'leave', 'test' */
   blip(kind, sinkId = this.sinkId, volume = 0.08) {
-    const ctx = newAudioContext(sinkId);
-    const length = this.play(ctx, kind, volume);
-    setTimeout(() => ctx.close(), Math.max(2000, length * 1000 + 500));
+    if (this.effect?.sinkId !== sinkId || this.effect?.ctx.state === 'closed') this.stopEffects();
+    const effect = this.effect ??= { ctx: newAudioContext(sinkId), sinkId, until: 0 };
+    const seconds = this.play(effect.ctx, kind, volume);
+    const now = performance.now();
+    // A short beep must not cut off a longer custom sound already playing.
+    effect.until = Math.max(effect.until, now + Math.max(2000, seconds * 1000 + 500));
+    clearTimeout(effect.timer);
+    effect.timer = setTimeout(() => this.stopEffects(), effect.until - now);
+  }
+
+  stopEffects() {
+    if (!this.effect) return;
+    clearTimeout(this.effect.timer);
+    if (this.effect.ctx.state !== 'closed') void this.effect.ctx.close();
+    this.effect = null;
   }
 }
 

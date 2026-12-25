@@ -683,14 +683,18 @@ function addRoomMessage(m) {
     state.roomHistory.set(m.roomId, list);
   }
   m = insertMessageChronologically(list, m);
-  decryptMessages([m], roomConvOf(m.roomId)).then(() => showNewRoomMessage(m));
+  const history = state.roomHistory;
+  decryptMessages([m], roomConvOf(m.roomId)).then(() => {
+    if (state.me && history === state.roomHistory) showNewRoomMessage(m);
+  });
 }
 
 function showNewRoomMessage(m) {
   const viewing = m.roomId === state.selectedRoomId;
   if (viewing) renderRoomMessages();
   if (m.fromId === state.me.id) return;
-  if (viewing && document.hasFocus()) markRead(`room:${m.roomId}`);
+  if (m.id <= (readThrough.get(`room:${m.roomId}`) || 0)) return;
+  if (viewing && document.hasFocus()) markRead(`room:${m.roomId}`, m.id);
   else {
     if (!viewing) state.roomUnread.set(m.roomId, (state.roomUnread.get(m.roomId) || 0) + 1);
     noteUnread(`room:${m.roomId}`, m.id);

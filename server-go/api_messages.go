@@ -536,7 +536,8 @@ func linkInText(text, rawURL string) bool {
 func (a *server) readConv(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
 	var request struct {
-		Conv string `json:"conv"`
+		Conv   string `json:"conv"`
+		LastID int64  `json:"lastId"`
 	}
 	if err := decode(r, &request); err != nil {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
@@ -552,12 +553,22 @@ func (a *server) readConv(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверная переписка").write(w)
 		return
 	}
+	last := request.LastID
+	if last < 0 {
+		fail(http.StatusBadRequest, "Неверная отметка прочтения").write(w)
+		return
+	}
 	switch parts[0] {
 	case "dm":
 		if !a.requireDMPeer(w, id, user.ID, "Собеседник не найден") {
 			return
 		}
-		if err := a.store.MarkDMRead(user.ID, id); err != nil {
+		last, err = a.store.MarkDMReadThrough(user.ID, id, last)
+		if errors.Is(err, store.ErrNotFound) {
+			fail(http.StatusBadRequest, "Неверная отметка прочтения").write(w)
+			return
+		}
+		if err != nil {
 			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 			return
 		}
@@ -571,11 +582,15 @@ func (a *server) readConv(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusNotFound, "Комната не найдена").write(w)
 			return
 		}
-		// Именно MAX(id), а не последнее корневое сообщение: ответы в тредах
-		// тоже должны закрываться отметкой, иначе счётчик непрочитанного не сбросить
-		last, err := a.store.RoomNewestMessageID(id)
-		if err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		if last == 0 {
+			// Older clients include all current thread replies when opening a room.
+			last, err = a.store.RoomNewestMessageID(id)
+			if err != nil {
+				fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+				return
+			}
+		} else if messageRoom, _, err := a.store.MessageRoom(last); err != nil || messageRoom != id {
+			fail(http.StatusBadRequest, "Неверная отметка прочтения").write(w)
 			return
 		}
 		if err := a.store.MarkRoomRead(user.ID, id, last); err != nil {
@@ -586,6 +601,6 @@ func (a *server) readConv(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверная переписка").write(w)
 		return
 	}
-	a.hub.Send(user.ID, map[string]any{"type": "read", "conv": request.Conv})
+	a.hub.Send(user.ID, map[string]any{"type": "read", "conv": request.Conv, "lastId": last})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

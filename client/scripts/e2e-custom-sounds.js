@@ -17,7 +17,7 @@ const wavFile = (seconds, name) => `(() => {
 runTest(async () => {
   const a = await register('snd', 'Илья');
   const win = await openClient('snd', a);
-  await js(win, `openSettings('audio'); true`);
+  await js(win, `openSettings('sound'); true`);
   await waitFor(win, `Boolean(document.querySelector('#custom-sounds [data-sound="notify"]'))`, 'список своих звуков в настройках');
 
   // Свой звук уведомления: строка показывает имя файла, уведомление играет его
@@ -40,11 +40,44 @@ runTest(async () => {
   // Слишком длинный не берём; «Стандартный» возвращает свой звук приложения
   const err = await js(win, `saveCustomSound('ring', ${wavFile(40, 'песня.wav')}).then(() => '', (e) => e.message)`);
   if (!/30 секунд/.test(err)) throw new Error(`Длинный файл принят: «${err}»`);
-  await js(win, `openSettings('audio'); true`);
+  await js(win, `openSettings('sound'); true`);
   await waitFor(win, `Boolean(document.querySelector('#custom-sounds [data-sound="notify"] .sound-reset'))`, 'кнопка «Стандартный»');
   await js(win, `document.querySelector('#custom-sounds [data-sound="notify"] .sound-reset').click(); true`);
   await waitFor(win, `!customSounds.has('notify')`, 'свой звук сброшен');
   await js(win, `tone.blip('notify'); true`);
   if ((await js(win, 'tone.lastPlayed')) !== 'pattern:notify') throw new Error('После сброса играет не стандартный звук');
   console.log('✔ длинный файл не принимается, «Стандартный» возвращает звук приложения');
+  const reused = await js(win, `(() => {
+    const ctx = tone.effect.ctx;
+    for (let i = 0; i < 50; i++) tone.blip('notify', undefined, 0);
+    return tone.effect.ctx === ctx;
+  })()`);
+  if (!reused) throw new Error('Серия уведомлений создаёт лишние аудиовыходы');
+  await js(win, `saveCustomSound('notify', ${wavFile(1, 'личный.wav')})`);
+  const scoped = await js(win, `(() => {
+    const base = Api.base;
+    const original = soundKey('notify');
+    try {
+      Api.base = 'https://other.invalid';
+      return soundKey('notify') !== original;
+    } finally { Api.base = base; }
+  })()`);
+  if (!scoped) throw new Error('Серверы с одинаковыми ID делят настройки звуков');
+  await js(win, `(async () => {
+    const file = ${wavFile(1, 'отложенный.wav')};
+    const data = await file.arrayBuffer();
+    const key = soundKey('join');
+    let resume;
+    const save = saveCustomSound('join', {
+      name: file.name, size: file.size, arrayBuffer: () => new Promise(resolve => { resume = resolve; })
+    });
+    await logout();
+    resume(data);
+    await save;
+    if (await soundsStore('readonly', store => store.get(key))) throw new Error('Файл записан после выхода');
+  })()`);
+  if (await js(win, "!!tone.effect || customSounds.size || $('custom-sounds').textContent.length")) {
+    throw new Error('После выхода остался звук предыдущего профиля');
+  }
+  console.log('✔ один аудиовыход на серию уведомлений, звуки очищаются при выходе');
 });
