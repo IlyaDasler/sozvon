@@ -207,15 +207,24 @@ test('отмена запроса прав macOS возвращает ошибк
   assert.equal(errors, 1);
 });
 
-test('отмена сохраняет проверенный архив до повтора установки или выхода', () => {
-  for (const retry of [true, false]) {
+test('после отмены установка повторяется только с доступным архивом', () => {
+  for (const action of ['retry', 'exit', 'missing', 'short', 'symlink', 'missing bundle', 'wrong version']) {
     const newApp = '/tmp/prepared/Sozvon.app';
     const app = '/Applications/Sozvon.app';
     const removed = [];
     const requests = [];
+    let change;
     const files = {
-      accessSync() { throw Object.assign(Error('protected'), { code: 'EACCES' }); },
-      mkdirSync() {}, writeFileSync() {}, statSync: () => ({ size: 1234 }),
+      accessSync() {
+        if (change !== 'missing bundle' && change !== 'wrong version') throw Object.assign(Error('protected'), { code: 'EACCES' });
+      },
+      mkdirSync() {}, writeFileSync() {},
+      lstatSync(file) {
+        if (file === newApp) return { isDirectory: () => change !== 'missing bundle' };
+        if (change === 'missing') throw Object.assign(Error('missing'), { code: 'ENOENT' });
+        return { isFile: () => change !== 'symlink', size: change === 'short' ? 100 : 1234 };
+      },
+      readFileSync() { return '<key>CFBundleShortVersionString</key><string>3.9.5</string>'; },
       rmSync(dir) { removed.push(dir); }
     };
     const context = {
@@ -243,14 +252,19 @@ test('отмена сохраняет проверенный архив до п�
     assert.equal(exits, 0);
     assert.equal(cancelled, 1);
     assert.deepEqual(removed, []);
-    if (retry) {
+    change = action;
+    if (action === 'retry') {
       assert.ok(updater.apply(options).pendingAuthorization);
       assert.deepEqual(requests[1].args, requests[0].args);
       requests[1].child.emit('exit', 0);
       assert.equal(exits, 1);
+    } else if (action !== 'exit') {
+      assert.equal(updater.apply(options).ok, false, action);
+      assert.equal(requests.length, 1);
+      assert.equal(exits, 0);
     }
     updater.discard(newApp);
-    assert.deepEqual(removed, retry ? [] : ['/tmp/prepared']);
+    assert.deepEqual(removed, action === 'retry' ? [] : ['/tmp/prepared']);
     assert.equal(prepared.size, 0);
   }
 });

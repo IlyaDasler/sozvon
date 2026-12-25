@@ -4,7 +4,7 @@
 // подпись манифеста, целостность проверяется до распаковки. Ограничения:
 //   • после обновления macOS заново спросит разрешения (микрофон, камера, экран, универсальный
 //     доступ) — они привязаны к подписи, а она у каждого билда своя;
-//   • папка с приложением должна быть доступна на запись (обычно да: её создал сам человек).
+//   • для защищённой папки требуется системное подтверждение прав администратора.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -583,6 +583,23 @@ function apply({ newApp, app, onQuit, onError = () => {}, onAuthorizationDenied 
     fs.accessSync(app, fs.constants.W_OK);
   } catch {
     needsAdmin = true;
+  }
+  // macOS may purge temporary files while the user postpones installation.
+  // Validate the input this particular helper will use before handing off.
+  let available = false;
+  try {
+    if (needsAdmin) {
+      const archive = fs.lstatSync(prepared.zip);
+      available = archive.isFile() && archive.size === prepared.size;
+    } else {
+      available = fs.lstatSync(newApp).isDirectory() && bundleVersion(newApp) === prepared.version;
+    }
+  } catch {
+    // Missing files and unreadable metadata both require a fresh download.
+  }
+  if (!available) {
+    discard(newApp);
+    return { ok: false, reason: 'Файлы обновления недоступны или изменились. Повторите загрузку в приложении.' };
   }
   const log = path.join(os.homedir(), 'Library', 'Logs', 'Sozvon', 'mac-update.log');
   try {

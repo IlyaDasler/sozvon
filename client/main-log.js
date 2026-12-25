@@ -6,9 +6,25 @@ const guardedConsoleMethods = Symbol.for('sozvon.mainLog.guardedConsoleMethods')
 const guardedUncaughtState = Symbol.for('sozvon.mainLog.guardedUncaughtState');
 
 function writeMainError(logPath, context, error) {
-  let descriptor;
   try {
     const detail = diagnosticText(error instanceof Error ? error.stack || error.message : error);
+    return appendLog(logPath, `[${diagnosticText(context)}] ${detail}`);
+  } catch {
+    return false;
+  }
+}
+
+function writeUpdateStatus(logPath, { state, version, percent, message }) {
+  const entry = { state };
+  if (typeof version === 'string') entry.version = diagnosticText(version).slice(0, 64);
+  if (state === 'downloading' && Number.isFinite(percent)) entry.percent = percent;
+  if (state === 'error' && message) entry.message = diagnosticText(message).slice(0, 1024);
+  return appendLog(logPath, JSON.stringify(entry), 1024 * 1024);
+}
+
+function appendLog(logPath, line, limit = Infinity) {
+  let descriptor;
+  try {
     let before = null;
     try {
       before = fs.lstatSync(logPath);
@@ -17,16 +33,20 @@ function writeMainError(logPath, context, error) {
       if (statError?.code !== 'ENOENT') return false;
     }
 
-    const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT |
+    // On Windows an append-only descriptor cannot be truncated. Open for
+    // regular writes only when the old log already reached its size limit.
+    const reset = before && before.size >= limit;
+    const flags = fs.constants.O_WRONLY | (reset ? 0 : fs.constants.O_APPEND) | fs.constants.O_CREAT |
       (fs.constants.O_NOFOLLOW || 0);
     descriptor = fs.openSync(logPath, flags, 0o600);
     const opened = fs.fstatSync(descriptor);
     const current = fs.lstatSync(logPath);
-    if (!opened.isFile() || !current.isFile() || current.isSymbolicLink() ||
+    if (!opened.isFile() || opened.nlink !== 1 || !current.isFile() || current.isSymbolicLink() ||
         opened.dev !== current.dev || opened.ino !== current.ino ||
         (before && (before.dev !== opened.dev || before.ino !== opened.ino))) return false;
     if (process.platform !== 'win32') fs.fchmodSync(descriptor, 0o600);
-    fs.writeSync(descriptor, `${new Date().toISOString()} [${diagnosticText(context)}] ${detail}\n`, null, 'utf8');
+    if (reset) fs.ftruncateSync(descriptor, 0);
+    fs.writeSync(descriptor, `${new Date().toISOString()} ${line}\n`, null, 'utf8');
     return true;
   } catch {
     return false;
@@ -123,4 +143,4 @@ function guardConsoleMethods(consoleObject, methods = ['log', 'info', 'warn', 'e
   return true;
 }
 
-module.exports = { guardConsoleMethods, guardConsoleStream, guardUncaughtConsoleEpipe, isConsoleWriteEpipe, writeMainError };
+module.exports = { guardConsoleMethods, guardConsoleStream, guardUncaughtConsoleEpipe, isConsoleWriteEpipe, writeMainError, writeUpdateStatus };

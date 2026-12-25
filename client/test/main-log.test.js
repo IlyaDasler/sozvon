@@ -10,7 +10,8 @@ const {
   guardConsoleStream,
   guardUncaughtConsoleEpipe,
   isConsoleWriteEpipe,
-  writeMainError
+  writeMainError,
+  writeUpdateStatus
 } = require('../main-log');
 
 test('process fallback recognizes only Electron console EPIPE stacks', () => {
@@ -156,6 +157,40 @@ test('repeated stream guards keep one error listener and update the later app-lo
   assert.equal(stream.listenerCount('error'), listenerCount);
   assert.deepEqual(earlyReport, []);
   assert.deepEqual(lateReport, [failure]);
+});
+
+test('update log omits release notes, credentials and stale errors, and bounds growth', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-update-log-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'update.log');
+  const status = {
+    state: 'error', version: '4.0.0', notes: 'private notes', token: 'secret',
+    message: 'ENOENT\nhttps://example.test?token=secret Bearer hidden'
+  };
+  assert.equal(writeUpdateStatus(file, status), true);
+  assert.equal(writeUpdateStatus(file, { ...status, state: 'ready' }), true);
+  const log = fs.readFileSync(file, 'utf8');
+  assert.doesNotMatch(log, /private notes|secret|hidden/);
+  const lines = log.trim().split('\n').map(line => JSON.parse(line.slice(line.indexOf(' ') + 1)));
+  assert.match(lines[0].message, /ENOENT/);
+  assert.deepEqual(lines[1], { state: 'ready', version: '4.0.0' });
+  fs.truncateSync(file, 1024 * 1024);
+  assert.equal(writeUpdateStatus(file, { state: 'latest' }), true);
+  assert.ok(fs.statSync(file).size < 256);
+  assert.match(fs.readFileSync(file, 'utf8'), /latest/);
+});
+
+test('update log cleanup leaves a file with another hard link intact', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-linked-log-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const original = path.join(dir, 'original');
+  const log = path.join(dir, 'update.log');
+  fs.writeFileSync(original, 'preserve');
+  fs.truncateSync(original, 1024 * 1024);
+  fs.linkSync(original, log);
+  assert.equal(writeUpdateStatus(log, { state: 'latest' }), false);
+  assert.equal(fs.statSync(original).size, 1024 * 1024);
+  assert.equal(fs.readFileSync(original, 'utf8').slice(0, 8), 'preserve');
 });
 
 test('main process errors can be written without using stderr', () => {

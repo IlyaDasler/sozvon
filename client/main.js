@@ -3,6 +3,7 @@ const {
   guardConsoleMethods,
   guardUncaughtConsoleEpipe,
   writeMainError,
+  writeUpdateStatus,
 } = require('./main-log');
 
 // Attach one EPIPE-safe listener before Electron or application modules can log.
@@ -403,10 +404,7 @@ function setUpdateStatus(status) {
   updateStatus = { ...updateStatus, ...status };
   toPage('update', updateStatus);
   try {
-    fs.appendFileSync(
-      path.join(app.getPath('userData'), 'update.log'),
-      `${new Date().toISOString()} ${JSON.stringify(updateStatus)}\n`
-    );
+    writeUpdateStatus(path.join(app.getPath('userData'), 'update.log'), updateStatus);
   } catch {}
 }
 
