@@ -128,7 +128,8 @@ const Api = {
 
 // Постоянное соединение с сервером; при обрыве переподключается само
 class ServerSocket {
-  constructor({ onMessage, onStatus, onUnauthorized }) {
+  constructor({ onMessage, onStatus, onUnauthorized, onDeleted }) {
+    this.onDeleted = onDeleted;
     this.onMessage = onMessage;
     this.onStatus = onStatus;
     this.onUnauthorized = onUnauthorized;
@@ -155,6 +156,7 @@ class ServerSocket {
       if (attempt !== this.connectAttempt) return;
       this.connecting = false;
       if (this.closed) return;
+      if (error.status === 403 && error.data?.deletedAt && this.onDeleted) return this.onDeleted(error.data.deletedAt);
       return error.status === 401 ? this.onUnauthorized() : this.retryLater();
     }
     if (attempt !== this.connectAttempt) return;
@@ -193,7 +195,9 @@ class ServerSocket {
       if (this.closed) return;
       // Проверяем, не истёк ли токен, прежде чем переподключаться
       try {
-        await Api.get('/me');
+        const me = await Api.get('/me');
+        if (this.ws !== ws || this.closed) return;
+        if (me?.deletedAt && this.onDeleted) return this.onDeleted(me.deletedAt);
       } catch (err) {
         if (this.ws !== ws || this.closed) return;
         if (err.status === 401) return this.onUnauthorized();

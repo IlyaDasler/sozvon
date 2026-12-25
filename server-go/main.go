@@ -1003,8 +1003,12 @@ func (a *server) requireAuth(next http.Handler) http.Handler {
 			fail(http.StatusForbidden, "Аккаунт временно заморожен").write(w)
 			return
 		}
-		if user.DeletedAt != 0 && r.URL.Path != "/api/me" && r.URL.Path != "/api/account/restore" {
-			fail(http.StatusForbidden, "Аккаунт удаляется. Восстановите его или дождитесь окончания срока").write(w)
+		if user.DeletedAt != 0 && !(r.Method == http.MethodGet && r.URL.Path == "/api/me") &&
+			!(r.Method == http.MethodPost && r.URL.Path == "/api/account/restore") &&
+			!(r.Method == http.MethodDelete && r.URL.Path == "/api/sessions/current") {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": "Аккаунт удаляется. Восстановите его или дождитесь окончания срока", "deletedAt": user.DeletedAt,
+			})
 			return
 		}
 		if time.Now().UnixMilli()-session.LastSeen > 5*60*1000 {

@@ -413,6 +413,7 @@ function showPendingSignup(ticket, provider) {
   const name = state.providers.find((p) => p.id === provider)?.name || 'сервиса';
   state.inviteRequired = true;
   setAuthMode(true);
+  $('auth-password').value = '';
   state.pendingSignup = { ticket };
   for (const id of ['username-field', 'email-field', 'code-field', 'password-field', 'display-field', 'oauth-block', 'forgot-row'])
     $(id).classList.add('hidden');
@@ -426,25 +427,35 @@ function showPendingSignup(ticket, provider) {
 
 let recoveryTimer = null;
 let recoveryPassword = '';
+let recoveryPasswordUntil = 0;
 
 function stopRecoveryTimer() {
   if (recoveryTimer) clearInterval(recoveryTimer);
   recoveryTimer = null;
+  recoveryPassword = '';
+  recoveryPasswordUntil = 0;
 }
 
 function showRecovery(user, password = '') {
   stopRecoveryTimer();
+  if (state.me && !state.me.deletedAt) {
+    closeActiveProfile();
+    clearSessionViews();
+  }
+  // A fresh device may need the login password on immediate restore.
+  // Never keep it for the lifetime of the deletion countdown.
   recoveryPassword = password;
+  recoveryPasswordUntil = Date.now() + 60000;
   state.me = user;
   $('recovery-error').textContent = '';
   $('recovery-btn').disabled = false;
   const deadline = (Number(user.deletedAt) || 0) * 1000 + 30 * 86400 * 1000;
   const tick = () => {
+    if (Date.now() >= recoveryPasswordUntil) recoveryPassword = '';
     const left = Math.max(0, deadline - Date.now());
     if (left <= 0) {
       $('recovery-timer').textContent = 'Срок истёк';
       $('recovery-btn').disabled = true;
-      recoveryPassword = '';
       stopRecoveryTimer();
       return;
     }
@@ -465,10 +476,10 @@ $('recovery-btn').onclick = async () => {
   $('recovery-error').textContent = '';
   try {
     const result = await Api.post('/account/restore', {});
+    if (!state.me?.deletedAt || result.user?.id !== state.me.id) throw new Error('Профиль изменился. Войдите заново.');
+    const password = Date.now() < recoveryPasswordUntil ? recoveryPassword : '';
     stopRecoveryTimer();
-    const password = recoveryPassword;
-    recoveryPassword = '';
-    await finishLogin(Api.base, { token: Api.token, user: result.user }, password);
+    await enterMain(result.user, password);
   } catch (err) {
     $('recovery-error').textContent = err.message;
     button.disabled = false;
@@ -486,7 +497,9 @@ async function finishLogin(base, { token, user, created, keyBackup }, password =
   if (remember) sessionStorage.removeItem('sozvon.tab');
   else sessionStorage.setItem('sozvon.tab', '1');
   store.set('server', base);
-  $('auth-password').value = '';
+  hideVisiblePasswords($('auth'));
+  for (const id of ['auth-password', 'auth-code', 'auth-totp', 'phone-reset-code', 'auth-invite']) $(id).value = '';
+  state.pendingSignup = null;
   if (user.deletedAt) {
     showRecovery(user, password);
     return;
@@ -1049,7 +1062,7 @@ $('auth-form').onsubmit = async (e) => {
   Api.token = '';
   try {
     if (state.pendingSignup) {
-      await finishLogin(base, await Api.post('/signup/complete', { ticket: state.pendingSignup.ticket, inviteCode }), password);
+      await finishLogin(base, await Api.post('/signup/complete', { ticket: state.pendingSignup.ticket, inviteCode }));
       return;
     }
     if (mode === 'reset') {
@@ -1131,6 +1144,9 @@ async function enterMain(user, password = '', keyBackup) {
       }
       onVoiceSocketStatus(ok);
     },
+    onDeleted: deletedAt => {
+      if (state.me && !state.me.deletedAt) showRecovery({ ...state.me, deletedAt });
+    },
     onUnauthorized: () => logout('Сессия истекла, войдите заново'),
   });
   socket.connect();
@@ -1162,7 +1178,6 @@ async function loadContacts() {
 
 function clearSessionViews() {
   stopRecoveryTimer();
-  recoveryPassword = '';
   tone.stop();
   tone.stopEffects();
   clearCustomSounds();
@@ -1196,7 +1211,7 @@ function clearSessionViews() {
     'set-cur-pass', 'set-new-pass', 'set-display', 'set-bio', 'friend-search', 'friend-add-input']) $(id).value = '';
 }
 
-async function logout(message) {
+function closeActiveProfile() {
   contactsLoading = null;
   window.closeThread?.();
   hideReactionWho();
@@ -1207,10 +1222,8 @@ async function logout(message) {
   if (state.incoming) declineIncoming();
   socket?.close();
   socket = null;
-  // Drop the in-memory bearer credential before any asynchronous vault work.
-  Api.token = '';
-  // Invalidate the E2EE session before the asynchronous vault write. Queued
-  // account-key backfills must stop as soon as logout begins, not after disk IO.
+  net.socketOk = false;
+  renderConnDot();
   resetE2EE();
   Object.assign(state, {
     me: null,
@@ -1232,6 +1245,11 @@ async function logout(message) {
     requests: { incoming: [], outgoing: [] },
     blocked: [],
   });
+}
+
+async function logout(message) {
+  closeActiveProfile();
+  Api.token = '';
   const cleared = store.setSecret('session', null).then(() => true, () => false);
   showScreen('auth');
   clearSessionViews();
@@ -3650,7 +3668,12 @@ $('set-cam').onchange = () => {
 // Удаление аккаунта: мягкое удаление на 30 дней с восстановлением.
 const deleteAccountModal = document.getElementById('delete-account-modal');
 const deleteAccountOpen = document.getElementById('delete-account-btn');
-const deleteAccountClose = () => deleteAccountModal.classList.add('hidden');
+const deleteAccountClose = () => {
+  deleteAccountModal.classList.add('hidden');
+  $('delete-password').value = '';
+  $('delete-confirm').value = '';
+  hideVisiblePasswords(deleteAccountModal);
+};
 const deletePasswordField = document.getElementById('delete-password-field');
 const resetDeleteModal = () => {
   document.getElementById('delete-account-error').textContent = '';
@@ -3687,7 +3710,7 @@ document.getElementById('delete-account-confirm').onclick = async () => {
     const result = await Api.post('/account/delete', { password, confirm });
     deleteAccountClose();
     closeSettings();
-    showRecovery({ ...state.me, deletedAt: result.deletedAt }, password);
+    if (state.me && !state.me.deletedAt) showRecovery({ ...state.me, deletedAt: result.deletedAt });
   } catch (err) {
     error.textContent = err.message;
   } finally {

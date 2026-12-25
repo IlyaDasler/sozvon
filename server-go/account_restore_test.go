@@ -66,6 +66,31 @@ func TestAccountDeleteRequiresConfirmationAndPasswordThenCanRestore(t *testing.T
 	if err != nil || deleted.DeletedAt != deletion.DeletedAt {
 		t.Fatalf("account deletion was not persisted: user=%+v err=%v", deleted, err)
 	}
+	if err := st.CreateSession("pending", user.ID, "desktop"); err != nil {
+		t.Fatal(err)
+	}
+	protected := app.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{"GET", "/api/me", 204},
+		{"PATCH", "/api/me", 403},
+		{"POST", "/api/account/restore", 204},
+		{"DELETE", "/api/sessions/current", 204},
+		{"POST", "/api/key-backup/read", 403},
+		{"POST", "/api/ws-ticket", 403},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Authorization", "Bearer "+auth.SignToken(app.secret, user.ID, "pending"))
+		rec := httptest.NewRecorder()
+		protected.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("%s %s during deletion: got %d, want %d", tc.method, tc.path, rec.Code, tc.want)
+		}
+	}
 	request := httptest.NewRequest(http.MethodPost, "/api/account/restore", nil)
 	request = request.WithContext(context.WithValue(request.Context(), userKey, deleted))
 	response = httptest.NewRecorder()

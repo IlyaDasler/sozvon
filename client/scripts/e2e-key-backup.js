@@ -138,6 +138,26 @@ runTest(async () => {
   const restored = await openSecondDevice(username, 'second-password-2');
   try {
     await checkAutomaticRestore(restored, firstKey);
+    await js(primary, `openSettings('account');
+      $('delete-account-btn').click();
+      $('delete-password').value = 'second-password-2';
+      $('delete-confirm').value = 'УДАЛИТЬ';
+      $('delete-account-confirm').onclick()`);
+    const isolated = await js(primary, `!$('recovery').classList.contains('hidden') &&
+      !$('delete-password').value && !socket && !e2eeReady() && !Api.online`);
+    if (!isolated) throw new Error('В режиме восстановления остались активные данные или подключение');
+    const remote = await restored.command(`(async () => {
+      for (let i = 0; i < 50; i++) {
+        if (!socket && !e2eeReady() && !$('recovery').classList.contains('hidden')) return true;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      return false;
+    })()`);
+    if (!remote) throw new Error('Второй клиент не перешёл в режим восстановления');
+    await js(primary, "$('recovery-btn').onclick()");
+    await waitFor(primary, "Api.online && e2eeReady() && $('recovery').classList.contains('hidden')", 'подключение после восстановления');
+    if (await js(primary, 'e2ee.identity.publicKey') !== firstKey) throw new Error('Изменился ключ восстановленного аккаунта');
+    console.log('✔ оба клиента остановили чат, восстановление вернуло исходный ключ');
   } finally {
     await restored.close();
   }

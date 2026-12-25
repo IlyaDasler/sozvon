@@ -158,3 +158,30 @@ test('late messages and delayed unauthorized responses from a closed socket are 
   assert.deepEqual(events, [false]);
   assert.equal(socket.retryTimer, null);
 });
+
+test('pending deletion stops reconnecting even when the device was offline at deletion time', async t => {
+  const { Api, ServerSocket } = await import('../renderer/api.mjs');
+  const previous = { WebSocket: global.WebSocket, post: Api.post, get: Api.get };
+  t.after(() => {
+    global.WebSocket = previous.WebSocket;
+    Api.post = previous.post;
+    Api.get = previous.get;
+  });
+  global.WebSocket = class {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    close() {}
+  };
+  const notices = [];
+  const socket = new ServerSocket({ onStatus() {}, onDeleted: time => notices.push(time) });
+  Api.post = async () => { throw Object.assign(Error('pending'), { status: 403, data: { deletedAt: 123 } }); };
+  await socket.connect();
+  assert.equal(socket.retryTimer, null);
+  Api.post = async () => ({ ticket: 'ticket' });
+  Api.get = async () => ({ deletedAt: 456 });
+  await socket.connect();
+  await socket.ws.onclose();
+  assert.equal(socket.retryTimer, null);
+  assert.deepEqual(notices, [123, 456]);
+  socket.close();
+});

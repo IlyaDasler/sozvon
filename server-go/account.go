@@ -43,6 +43,7 @@ func (a *server) accountDelete(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
+	a.hub.CloseUserSessions(user.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"deletedAt": now, "restoreUntil": now + accountRestoreDays*86400})
 }
 
