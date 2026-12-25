@@ -474,7 +474,7 @@ $('recovery-btn').onclick = async () => {
   }
 };
 
-async function finishLogin(base, { token, user, created }, password = '') {
+async function finishLogin(base, { token, user, created, keyBackup }, password = '') {
   // «Запомнить меня»: без галочки вход действует до закрытия приложения
   const remember = $('auth-remember')?.checked !== false;
   // Persist the credential before activating it. If the OS vault is
@@ -490,7 +490,7 @@ async function finishLogin(base, { token, user, created }, password = '') {
     showRecovery(user, password);
     return;
   }
-  await enterMain(user, password);
+  await enterMain(user, password, keyBackup);
   if (created) toast(`Профиль создан! Ваш логин для друзей: ${user.username}`, 8000);
 }
 
@@ -1021,7 +1021,7 @@ $('auth-form').onsubmit = async (e) => {
       await finishLogin(base, await Api.post('/register', { email, password, displayName: $('auth-display').value.trim(), inviteCode, code }), password);
       return;
     }
-    await finishLogin(base, await Api.post('/login', { username, password, totpCode: $('auth-totp').value.trim() }), password);
+    await finishLogin(base, await Api.post(keyBackupPath('/login'), { username, password, includeKeyBackup: true, totpCode: $('auth-totp').value.trim() }), password);
   } catch (err) {
     $('auth-error').textContent = err.message;
     if (err.data?.needTotp) {
@@ -1035,7 +1035,7 @@ $('auth-form').onsubmit = async (e) => {
 
 let initialE2eeSetup = Promise.resolve();
 
-async function enterMain(user, password = '') {
+async function enterMain(user, password = '', keyBackup) {
   if (user.deletedAt) {
     showRecovery(user, password);
     return;
@@ -1052,7 +1052,7 @@ async function enterMain(user, password = '') {
   applyAudioState();
   showScreen('main');
   selectContact(null);
-  initialE2eeSetup = setupE2EE(password);
+  initialE2eeSetup = setupE2EE(password, keyBackup);
   loadCustomSounds();
 
   socket = new ServerSocket({

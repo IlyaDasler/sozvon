@@ -217,25 +217,45 @@ func (s *Store) CreateSessionWithKey(id string, userID int64, device, deviceKeyH
 	return err
 }
 
-// CreateSessionReplacingDeviceKey creates the new session before removing stale sessions
-// for the same install, in one transaction so a failed login cannot revoke the old session.
-func (s *Store) CreateSessionReplacingDeviceKey(id string, userID int64, device, deviceKeyHash string) error {
+// CreateLoginSession binds the verified credentials, new session and optional
+// backup to one snapshot. A concurrent password reset must invalidate the login
+// before it displaces this installation's previous session.
+func (s *Store) CreateLoginSession(id string, user *User, device, deviceKeyHash string, includeBackup bool) (*KeyBackup, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	now := time.Now().UnixMilli()
-	if _, err := tx.Exec(`INSERT INTO sessions (id, user_id, device, device_key_hash, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)`,
-		id, userID, device, deviceKeyHash, now, now); err != nil {
-		return err
+	result, err := tx.Exec(`INSERT INTO sessions (id, user_id, device, device_key_hash, created_at, last_seen)
+        SELECT ?, id, ?, ?, ?, ? FROM users WHERE id = ? AND password_hash = ?
+        AND coalesce(totp_secret,'') = ? AND coalesce(public_key,'') = ?
+        AND coalesce(deleted_at,0) = ? AND coalesce(banned_at,0) = 0 AND coalesce(suspended_at,0) = 0`,
+		id, device, deviceKeyHash, now, now, user.ID, user.PasswordHash, user.TotpSecret, user.PublicKey, user.DeletedAt)
+	if err != nil {
+		return nil, err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return nil, err
+	} else if n != 1 {
+		return nil, ErrCredentialsChanged
 	}
 	if deviceKeyHash != "" {
-		if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ? AND device_key_hash = ? AND id <> ?`, userID, deviceKeyHash, id); err != nil {
-			return err
+		if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ? AND device_key_hash = ? AND id <> ?`, user.ID, deviceKeyHash, id); err != nil {
+			return nil, err
 		}
 	}
-	return tx.Commit()
+	var backup *KeyBackup
+	if includeBackup && user.PasswordHash != "" && user.DeletedAt == 0 {
+		backup, err = readKeyBackup(tx, user.ID)
+		if err != nil && err != ErrNotFound {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return backup, nil
 }
 
 func (s *Store) SessionByID(id string) (*Session, error) {

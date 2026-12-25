@@ -313,6 +313,7 @@ func (a *server) passwordReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Письмо не заменяет вход: сразу пускаем человека с новым паролем
+	user.PasswordHash = hash
 	token, err := a.openSession(user, r)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)

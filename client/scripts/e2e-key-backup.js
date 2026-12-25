@@ -17,6 +17,17 @@ const login = async (name, username, opts, password = 'test-pass-1') => {
   return win;
 };
 
+async function checkAutomaticRestore(device, expectedKey) {
+  const result = await device.command(`({
+    key: e2ee.identity.publicKey,
+    prompted: !$('e2ee-setup').classList.contains('hidden'),
+    requests: performance.getEntriesByType('resource').map(e => new URL(e.name).pathname).filter(path => ['/api/login', '/api/key-backup/read'].includes(path))
+  })`);
+  if (result.key !== expectedKey || result.prompted || result.requests.join(',') !== '/api/login') {
+    throw new Error('Восстановление не завершилось за один вход: ' + result.requests.join(','));
+  }
+}
+
 runTest(async () => {
   const username = `keybackup_${Date.now().toString(36).slice(-6)}`;
   const known = await fetch(`${SERVER}/api/register`, {
@@ -39,7 +50,7 @@ runTest(async () => {
 
   const fresh = await openSecondDevice(username);
   try {
-    if (await fresh.command('e2ee.identity.publicKey') !== firstKey) throw new Error('на новом устройстве другой ключ');
+    await checkAutomaticRestore(fresh, firstKey);
   } finally {
     await fresh.close();
   }
@@ -51,7 +62,7 @@ runTest(async () => {
   await waitFor(primary, `document.getElementById('settings').classList.contains('hidden')`, 'смена пароля');
   const restored = await openSecondDevice(username, 'second-password-2');
   try {
-    if (await restored.command('e2ee.identity.publicKey') !== firstKey) throw new Error('при смене пароля изменился ключ');
+    await checkAutomaticRestore(restored, firstKey);
   } finally {
     await restored.close();
   }

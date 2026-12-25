@@ -728,18 +728,24 @@ func (a *server) currentSelf(userID int64) (selfJSON, error) {
 // ---------- вход и регистрация ----------
 
 func (a *server) openSession(user *store.User, r *http.Request) (string, error) {
+	token, _, err := a.startSession(user, r, false)
+	return token, err
+}
+
+func (a *server) startSession(user *store.User, r *http.Request, includeBackup bool) (string, *store.KeyBackup, error) {
 	sid := auth.RandomID(16)
 	device := auth.DeviceNameWithVersion(r.UserAgent(), r.Header.Get("X-Client-Version"))
 	keyHash := ""
 	if key := strings.TrimSpace(r.Header.Get("X-Device-Key")); key != "" {
 		keyHash = auth.HashDeviceKey(key)
 	}
-	if err := a.store.CreateSessionReplacingDeviceKey(sid, user.ID, device, keyHash); err != nil {
-		return "", err
+	backup, err := a.store.CreateLoginSession(sid, user, device, keyHash, includeBackup)
+	if err != nil {
+		return "", nil, err
 	}
 	_ = a.store.SetSessionIPHash(sid, a.adminIPHash(r))
 	_ = a.store.MarkLogin(user.ID)
-	return auth.SignToken(a.secret, user.ID, sid), nil
+	return auth.SignToken(a.secret, user.ID, sid), backup, nil
 }
 
 func (a *server) health(w http.ResponseWriter, _ *http.Request) {
@@ -826,14 +832,16 @@ func (a *server) register(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *server) login(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !a.authLimit(r, "login") {
 		fail(http.StatusTooManyRequests, "Слишком много попыток, подождите минуту").write(w)
 		return
 	}
 	var body struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		TotpCode string `json:"totpCode"`
+		Username         string `json:"username"`
+		Password         string `json:"password"`
+		TotpCode         string `json:"totpCode"`
+		IncludeKeyBackup bool   `json:"includeKeyBackup"`
 	}
 	if err := decode(r, &body); err != nil {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
@@ -893,7 +901,13 @@ func (a *server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.loginSucceeded(login)
-	token, err := a.openSession(user, r)
+	includeBackup := body.IncludeKeyBackup && user.DeletedAt == 0 && !keyBackupClientTooOld(r) &&
+		a.authLimit(r, "key-backup") && a.userLimit(user.ID, "key-backup-read", 10, time.Minute)
+	token, backup, err := a.startSession(user, r, includeBackup)
+	if errors.Is(err, store.ErrCredentialsChanged) {
+		fail(http.StatusConflict, "Данные аккаунта изменились. Войдите снова").write(w)
+		return
+	}
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
@@ -903,7 +917,11 @@ func (a *server) login(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": self})
+	response := map[string]any{"token": token, "user": self}
+	if backup != nil {
+		response["keyBackup"] = keyBackupResponse(backup, false, true)
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func userPasswordHash(user *store.User) string {

@@ -93,16 +93,20 @@ func (a *server) keyBackupRead(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUpgradeRequired, map[string]any{"error": "Обновите Созвон, чтобы восстановить ключ", "updateRequired": true})
 		return
 	}
+	writeJSON(w, http.StatusOK, keyBackupResponse(backup, oldClient, currentPassword))
+}
+
+func keyBackupResponse(backup *store.KeyBackup, oldClient, currentPassword bool) map[string]any {
 	salt, iv, ct, iterations := backup.Salt, backup.IV, backup.CT, backup.Iterations
 	if oldClient {
 		salt, iv, ct, iterations = backup.LegacySalt, backup.LegacyIV, backup.LegacyCT, backup.LegacyIterations
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	return map[string]any{
 		"salt": salt, "iv": iv, "ct": ct, "iterations": iterations,
 		"updatedAt":        backup.UpdatedAt,
 		"needsRewrap":      backup.NeedsRewrap && currentPassword,
 		"previousPassword": !currentPassword,
-	})
+	}
 }
 
 func (a *server) keyBackupPut(w http.ResponseWriter, r *http.Request) {

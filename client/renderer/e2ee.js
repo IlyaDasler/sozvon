@@ -210,10 +210,13 @@ async function publishIdentity(identity, password = '', totpCode = '') {
 let lastKeyBackupError = '';
 let keyBackupReadFailed = false;
 
-async function fetchKeyBackup(password) {
+async function fetchKeyBackup(password, loginBackup) {
   if (!password || !state.me?.hasPassword) return null;
   lastKeyBackupError = '';
   keyBackupReadFailed = false;
+  if (typeof loginBackup?.ct === 'string' && loginBackup.ct && loginBackup.salt && loginBackup.iv && Number.isInteger(loginBackup.iterations)) {
+    return loginBackup;
+  }
   try {
     return await Api.post(keyBackupPath('/key-backup/read'), { password });
   } catch (err) {
@@ -263,7 +266,7 @@ function notifyKeyBackupFailure(context = '') {
   toast(`${prefix}ключ шифрования работает на этом устройстве, но резервная копия не сохранена. Откройте Настройки → Аккаунт → Сквозное шифрование и нажмите «Сохранить под текущим паролем».`, 10000);
 }
 
-async function setupE2EE(password = '') {
+async function setupE2EE(password = '', loginBackup) {
   const current = currentIdentitySession();
   let local;
   try {
@@ -279,7 +282,7 @@ async function setupE2EE(password = '') {
     // Пароль есть только в момент входа. По нему открываем серверную копию
     // автоматически — без кодов переноса и второго устройства.
     if (password && state.me.hasPassword) {
-      const backup = await fetchKeyBackup(password);
+      const backup = await fetchKeyBackup(password, loginBackup);
       if (!current()) return false;
       const readFailed = keyBackupReadFailed;
       // A server-confirmed reset leaves the old backup encrypted with the

@@ -20,8 +20,14 @@ type KeyBackup struct {
 }
 
 func (s *Store) KeyBackup(userID int64) (*KeyBackup, error) {
+	return readKeyBackup(s.db, userID)
+}
+
+func readKeyBackup(db interface {
+	QueryRow(string, ...any) *sql.Row
+}, userID int64) (*KeyBackup, error) {
 	var b KeyBackup
-	err := s.db.QueryRow(
+	err := db.QueryRow(
 		`SELECT salt, iv, ct, iterations, legacy_salt, legacy_iv, legacy_ct, legacy_iterations, updated_at, needs_rewrap FROM key_backups WHERE user_id = ?`,
 		userID,
 	).Scan(&b.Salt, &b.IV, &b.CT, &b.Iterations, &b.LegacySalt, &b.LegacyIV, &b.LegacyCT, &b.LegacyIterations, &b.UpdatedAt, &b.NeedsRewrap)
