@@ -1,14 +1,15 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { assetName, hashFileSha512Base64 } = require('../mac-update');
-const { signedManifestUpdateInfo, updateInfoMatchesSignedManifest } = require('../update-signature');
+const { load } = require('js-yaml');
+const { updateInfoMatchesSignedManifest } = require('../update-signature');
 
 // Validate both processor families before the server signs the generated feed.
 // The end-to-end installation can only run on the runner's own architecture.
 module.exports = async function checkMacFeed(dist, version) {
   const text = fs.readFileSync(path.join(dist, 'latest-mac.yml'), 'utf8');
-  const info = signedManifestUpdateInfo(text);
-  if (info.version !== version || !updateInfoMatchesSignedManifest(info, text)) {
+  const info = load(text);
+  if (info?.version !== version || !updateInfoMatchesSignedManifest(info, text)) {
     throw new Error('latest-mac.yml не соответствует версии или формату обновлятора');
   }
   for (const arch of ['x64', 'arm64']) {
@@ -23,4 +24,5 @@ module.exports = async function checkMacFeed(dist, version) {
       }
     }
   }
+  if (info.files.length !== 4) throw new Error('В latest-mac.yml есть посторонние файлы');
 };

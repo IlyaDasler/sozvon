@@ -97,15 +97,15 @@ if (!fs.existsSync(installerPath) || !fs.existsSync(manifestPath)) {
 const installer = fs.readFileSync(installerPath);
 const installerHash = require('node:crypto').createHash('sha512').update(installer).digest('base64');
 const manifest = fs.readFileSync(manifestPath, 'utf8');
-const manifestVersion = manifest.match(/^version:\s*(.+)$/m)?.[1]?.trim();
-const manifestPathValue = manifest.match(/^path:\s*(.+)$/m)?.[1]?.trim();
-const manifestHash = manifest.match(/^sha512:\s*(.+)$/m)?.[1]?.trim();
-const manifestSize = Number(manifest.match(/^\s+size:\s*(\d+)\s*$/m)?.[1]);
+const info = load(manifest);
+const { updateInfoMatchesSignedManifest } = require('../update-signature');
 if (
-  manifestVersion !== packageVersion ||
-  manifestPathValue !== installerName ||
-  manifestHash !== installerHash ||
-  manifestSize !== installer.length
+  !updateInfoMatchesSignedManifest(info, manifest) ||
+  info.version !== packageVersion ||
+  info.path !== installerName ||
+  info.sha512 !== installerHash ||
+  info.files.length !== 1 ||
+  info.files[0].size !== installer.length
 ) {
   console.error('✖ latest.yml не соответствует текущему установщику и версии приложения');
   process.exit(1);

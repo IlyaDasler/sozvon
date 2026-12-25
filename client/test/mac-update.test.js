@@ -402,6 +402,11 @@ test('mac feed binds ZIP and DMG files for both architectures before sign-off', 
   await assert.rejects(check(dir, '4.0.0'), /arm64.dmg/);
   write([...files, files[0]]);
   await assert.rejects(check(dir, '4.0.0'), /x64.zip/);
+  write([...files, files[0].replace('x64.zip', 'older.zip')]);
+  await assert.rejects(check(dir, '4.0.0'), /посторонние/);
+  write(files);
+  fs.appendFileSync(feed, 'version: 4.0.0\n');
+  await assert.rejects(check(dir, '4.0.0'), /duplicated mapping key/);
   write(files);
   fs.writeFileSync(path.join(dir, 'Sozvon-4.0.0-x64.zip'), 'xxx.zip');
   await assert.rejects(check(dir, '4.0.0'), /SHA-512/);
