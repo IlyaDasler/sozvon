@@ -59,17 +59,33 @@ const dmColumns = `id, from_id, to_id, text, created_at, attachments, preview, e
 var ErrDMMessageKeyCopyUnavailable = errors.New("dm message has no key copy for this user")
 
 func (s *Store) InsertDM(fromID, toID int64, text, attachments, preview, enc string, replyTo *int64) (*DMMessage, error) {
+	message, _, err := s.InsertDMOnce(fromID, toID, text, attachments, preview, enc, replyTo, "")
+	return message, err
+}
+
+func (s *Store) InsertDMOnce(fromID, toID int64, text, attachments, preview, enc string, replyTo *int64, sendID string) (*DMMessage, bool, error) {
 	result, err := s.db.Exec(`
-		INSERT INTO messages (from_id, to_id, text, created_at, attachments, preview, enc, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		fromID, toID, text, time.Now().UnixMilli(), attachments, preview, enc, replyTo)
+		INSERT INTO messages (from_id, to_id, text, created_at, attachments, preview, enc, reply_to, send_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''))
+		ON CONFLICT(from_id, to_id, send_id) WHERE send_id IS NOT NULL DO NOTHING`,
+		fromID, toID, text, time.Now().UnixMilli(), attachments, preview, enc, replyTo, sendID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return nil, false, err
+	}
+	if changed == 0 {
+		message, err := scanDM(s.db.QueryRow(`SELECT `+dmColumns+` FROM messages WHERE from_id=? AND to_id=? AND send_id=?`, fromID, toID, sendID))
+		return message, false, err
 	}
 	id, err := result.LastInsertId()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return s.DMByID(id)
+	message, err := s.DMByID(id)
+	return message, true, err
 }
 
 func (s *Store) DMByID(id int64) (*DMMessage, error) {

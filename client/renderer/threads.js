@@ -423,6 +423,10 @@
         return;
       }
       const { body, plain } = await encryptOutgoing(roomConvOf(roomId), { text, reply: quoted });
+      if (target.retry?.text !== text || target.retry.replyId !== quoted?.id) {
+        target.retry = { text, replyId: quoted?.id, id: crypto.randomUUID() };
+      }
+      body.sendId = target.retry.id;
       body.threadRootId = rootId;
       // @all внутри треда: сервер разошлёт всем участникам канала, а не только треду
       if (/@all\b/i.test(text)) body.mentionAll = true;
@@ -432,7 +436,8 @@
         .filter((u) => u.id !== state.me?.id && mentioned.includes(String(u.username || '').toLowerCase()))
         .map((u) => u.id);
       if (mentionIds.length) body.mentionIds = mentionIds;
-      const saved = await Api.post(`/rooms/${roomId}/messages`, body);
+      const saved = await postChatMessage(`/rooms/${roomId}/messages`, body);
+      target.retry = null;
       if (thread !== target) return;
       if (!editing && area.value === original) {
         area.value = '';

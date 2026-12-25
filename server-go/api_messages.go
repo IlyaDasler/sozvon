@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 )
 
 var errRoomEnvelopeEpoch = errors.New("room envelope uses an unknown key epoch")
+var sendIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 // validateRoomEnvelope accepts the legacy v1 room envelope (which is tied to a
 // conversation-key epoch) and the v4 per-message-key envelope (which is tied to
@@ -184,6 +186,7 @@ func (a *server) sendRoomMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
+		SendID        string          `json:"sendId"`
 		Text          string          `json:"text"`
 		MentionAll    bool            `json:"mentionAll"`
 		MentionIDs    []int64         `json:"mentionIds"`
@@ -199,7 +202,7 @@ func (a *server) sendRoomMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	// Зашифрованный конверт комнаты несёт копии ключа для всех участников и устройств.
 	// Обычный лимит JSON в 16 KiB обрезал такие сообщения при росте состава комнаты.
-	if err := decodeLimit(r, &request, 1<<20); err != nil {
+	if err := decodeLimit(r, &request, 1<<20); err != nil || (request.SendID != "" && !sendIDPattern.MatchString(request.SendID)) {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
 	}
@@ -218,12 +221,12 @@ func (a *server) sendRoomMessage(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusInternalServerError, "Не удалось проверить версию ключа комнаты").write(w)
 			return
 		}
-		if err := validateRoomEnvelope(request.Enc, roomID, user.ID, current); err != nil && !errors.Is(err, errRoomEnvelopeEpoch) {
-			fail(http.StatusBadRequest, "Неверный зашифрованный конверт").write(w)
-			return
-		}
-		if errors.Is(err, errRoomEnvelopeEpoch) {
-			fail(http.StatusBadRequest, "Такой версии ключа у комнаты нет").write(w)
+		if err := validateRoomEnvelope(request.Enc, roomID, user.ID, current); err != nil {
+			if errors.Is(err, errRoomEnvelopeEpoch) {
+				fail(http.StatusBadRequest, "Такой версии ключа у комнаты нет").write(w)
+			} else {
+				fail(http.StatusBadRequest, "Неверный зашифрованный конверт").write(w)
+			}
 			return
 		}
 	}
@@ -301,7 +304,7 @@ func (a *server) sendRoomMessage(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверное вложение").write(w)
 		return
 	}
-	message, err := a.store.CreateRoomMessageWithData(roomID, user.ID, text, request.MentionAll, threadRoot, request.ReplyTo, attachmentsJSON, previewJSON, envelope)
+	message, created, err := a.store.CreateRoomMessageOnce(roomID, user.ID, text, request.MentionAll, threadRoot, request.ReplyTo, attachmentsJSON, previewJSON, envelope, request.SendID)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Не удалось сохранить сообщение целиком").write(w)
 		return
@@ -324,8 +327,10 @@ func (a *server) sendRoomMessage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	a.broadcastRoomMessage(roomID, message, request.MentionAll, threadRoot, mentions)
-	a.pushRoomMessage(roomID, user.ID, message.ID, threadRoot, text, hasEnc)
+	if created {
+		a.broadcastRoomMessage(roomID, message, request.MentionAll, threadRoot, mentions)
+		a.pushRoomMessage(roomID, user.ID, message.ID, threadRoot, text, hasEnc)
+	}
 	body := withMeta(a.messageJSON(message), message)
 	if len(mentions) > 0 {
 		body["mentions"] = mentions

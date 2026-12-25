@@ -131,14 +131,30 @@ runTest(async () => {
   if (panel.rows < 2) throw new Error(`В треде ожидали корень и ответ, а строк ${panel.rows}`);
   if (!panel.rootMarked) throw new Error('Корневое сообщение не отмечено в треде');
 
-  // Ответ из панели
+  // Lose the first reply's acknowledgement after the server has committed it.
+  const threadPath = `/rooms/${room.id}/messages/${root}/thread`;
+  const countBefore = (await api('GET', threadPath, null, a.token)).length;
   await js(win, `(() => {
+    const post = Api.post;
+    Api.post = async (...args) => {
+      const saved = await post(...args);
+      if (args[0] === '/rooms/${room.id}/messages' && args[1].threadRootId === ${root}) {
+        Api.post = post;
+        window.lostReply = saved.id;
+        throw Object.assign(Error('lost reply'), { network: true });
+      }
+      return saved;
+    };
     const area = document.getElementById('thread-input');
     area.value = 'Третий ответ из панели';
     document.getElementById('thread-form').requestSubmit();
     return true;
   })()`);
-  await sleep(1400);
+  await waitFor(win, 'Boolean(window.lostReply)', 'сохранение ответа треда');
+  await js(win, `document.getElementById('thread-form').requestSubmit(); true`);
+  await waitFor(win, "document.getElementById('thread-input').value === ''", 'повтор ответа треда');
+  const replies = await api('GET', threadPath, null, a.token);
+  if (replies.length !== countBefore + 1) throw Error('Тред содержит повторный ответ');
   const after = await js(win, `JSON.stringify({ rows: document.querySelectorAll('#thread-list .msg').length })`);
   const rowsAfter = JSON.parse(after).rows;
   if (rowsAfter < 3) throw new Error(`Ответ из панели не добавился: строк ${rowsAfter}`);

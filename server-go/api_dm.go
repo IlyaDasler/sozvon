@@ -189,13 +189,14 @@ func (a *server) sendDM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
+		SendID        string          `json:"sendId"`
 		Text          string          `json:"text"`
 		Enc           json.RawMessage `json:"enc"`
 		PreviewURL    string          `json:"previewUrl"`
 		AttachmentIDs []string        `json:"attachmentIds"`
 		ReplyToID     *int64          `json:"replyToId"`
 	}
-	if err := decode(r, &request); err != nil {
+	if err := decode(r, &request); err != nil || (request.SendID != "" && !sendIDPattern.MatchString(request.SendID)) {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
 	}
@@ -255,16 +256,19 @@ func (a *server) sendDM(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверное вложение").write(w)
 		return
 	}
-	message, err := a.store.InsertDM(user.ID, peerID, text, attachments, previewJSON, envelope, request.ReplyToID)
+	message, created, err := a.store.InsertDMOnce(user.ID, peerID, text, attachments, previewJSON, envelope, request.ReplyToID, request.SendID)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	event := map[string]any{"type": "message", "message": a.dmJSON(message)}
-	a.hub.Send(user.ID, event)
-	a.hub.Send(peerID, event)
-	a.pushDM(user.ID, peerID, message.ID, text, envelope != "")
-	writeJSON(w, http.StatusOK, a.dmJSON(message))
+	body := a.dmJSON(message)
+	if created {
+		event := map[string]any{"type": "message", "message": body}
+		a.hub.Send(user.ID, event)
+		a.hub.Send(peerID, event)
+		a.pushDM(user.ID, peerID, message.ID, text, envelope != "")
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (a *server) editDM(w http.ResponseWriter, r *http.Request) {

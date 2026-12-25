@@ -162,22 +162,39 @@ func (s *Store) CreateRoomMessage(roomID, fromID int64, text string, mentionAll 
 // CreateRoomMessageWithData persists the message body and its metadata in one
 // insert so an encrypted message can never be acknowledged without its envelope.
 func (s *Store) CreateRoomMessageWithData(roomID, fromID int64, text string, mentionAll bool, threadRoot, replyTo *int64, attachments, preview, enc string) (*Message, error) {
+	message, _, err := s.CreateRoomMessageOnce(roomID, fromID, text, mentionAll, threadRoot, replyTo, attachments, preview, enc, "")
+	return message, err
+}
+
+func (s *Store) CreateRoomMessageOnce(roomID, fromID int64, text string, mentionAll bool, threadRoot, replyTo *int64, attachments, preview, enc, sendID string) (*Message, bool, error) {
 	mention := 0
 	if mentionAll {
 		mention = 1
 	}
 	result, err := s.db.Exec(
-		`INSERT INTO room_messages (room_id, from_id, text, created_at, attachments, preview, enc, thread_root, reply_to, mention_all) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		roomID, fromID, text, time.Now().UnixMilli(), attachments, preview, enc, threadRoot, replyTo, mention,
+		`INSERT INTO room_messages (room_id, from_id, text, created_at, attachments, preview, enc, thread_root, reply_to, mention_all, send_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''))
+		ON CONFLICT(from_id, room_id, send_id) WHERE send_id IS NOT NULL DO NOTHING`,
+		roomID, fromID, text, time.Now().UnixMilli(), attachments, preview, enc, threadRoot, replyTo, mention, sendID,
 	)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return nil, false, err
+	}
+	if changed == 0 {
+		message, err := scanMessage(s.db.QueryRow(`SELECT `+messageColumns+`, `+repliesExpr+`, `+rootFromExpr+`
+			FROM room_messages WHERE from_id=? AND room_id=? AND send_id=? AND thread_root IS ?`, fromID, roomID, sendID, threadRoot))
+		return message, false, err
 	}
 	id, err := result.LastInsertId()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return s.RoomMessageByID(id)
+	message, err := s.RoomMessageByID(id)
+	return message, true, err
 }
 
 func (s *Store) RoomMessageByID(id int64) (*Message, error) {

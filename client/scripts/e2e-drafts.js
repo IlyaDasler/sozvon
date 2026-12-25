@@ -81,6 +81,33 @@ runTest(async () => {
   if ((await js(win, field('message-input'))) !== '') throw new Error('Отправленный текст вернулся после перезапуска');
   console.log('✔ отправленное черновиком не остаётся');
 
+  // The server committed the encrypted message but the HTTP response never reached the sender.
+  const inbox = '/messages/' + b.user.id;
+  const before = (await api('GET', inbox, null, a.token)).length;
+  await js(win, type('message-input', 'пропал ответ сервера'));
+  await js(win, `(async () => {
+    const post = Api.post;
+    Api.post = async (...args) => {
+      const saved = await post(...args);
+      if (args[0] === '${inbox}') throw Object.assign(Error('lost acknowledgement'), { network: true });
+      return saved;
+    };
+    try { await dmComposer.submit(); await draftWrites; } finally { Api.post = post; }
+    return true;
+  })()`);
+  if ((await api('GET', inbox, null, a.token)).length !== before + 1) throw Error('Первая запись не подтверждена сервером');
+  await js(win, 'location.reload()').catch(() => {});
+  await waitFor(win, 'e2eeReady() && !dmComposer.draftKey', 'перезагрузка после потери ответа');
+  await js(win, `selectContact(${b.user.id}).then(() => true)`);
+  if ((await js(win, field('message-input'))) !== 'пропал ответ сервера') throw Error('После обрыва исчез черновик');
+  await js(win, 'dmComposer.submit().then(() => true)');
+  if ((await js(win, field('message-input'))) !== '') throw Error('Не подтверждён повтор отправки');
+  if ((await api('GET', inbox, null, a.token)).length !== before + 1) throw Error('Потерянный ответ привёл к дубликату');
+  await js(win, type('message-input', 'пропал ответ сервера'));
+  await js(win, 'dmComposer.submit().then(() => true)');
+  if ((await api('GET', inbox, null, a.token)).length !== before + 2) throw Error('Не отправилось новое сообщение с тем же текстом');
+  console.log('✔ потеря ответа и перезапуск не дублируют сообщение, одинаковый текст можно отправить повторно');
+
   await js(win, `(() => {
     window.realEdit = saveEdit;
     saveEdit = async () => { throw new Error('test network error'); };
@@ -126,6 +153,32 @@ runTest(async () => {
   if ((await js(win, 'window.fileTarget')) !== `dm:${b.user.id}`) throw new Error('GIF ушёл в другой чат');
   await js(win, 'dmComposer.send = window.realSend; uploadEncrypted = window.realUpload; true');
   console.log('✔ получатель GIF не меняется во время загрузки');
+
+  const roomPath = '/rooms/' + room.id + '/messages';
+  const roomCount = (await api('GET', roomPath, null, a.token)).length;
+  await js(win, `selectRoom(${room.id}); true`);
+  await js(win, type('room-message-input', 'одно сообщение в комнату'));
+  await js(win, `(async () => {
+    const post = Api.post;
+    Api.post = async (...args) => {
+      const saved = await post(...args);
+      if (args[0] === '${roomPath}') return {};
+      return saved;
+    };
+    try { await roomComposer.submit(); } finally { Api.post = post; }
+    return true;
+  })()`);
+  if ((await api('GET', roomPath, null, a.token)).length !== roomCount + 1) throw Error('Нет первой записи в комнате');
+  if (!(await js(win, field('room-message-input')))) throw Error('Пустой ответ стёр текст');
+  await js(win, 'roomComposer.submit().then(() => true)');
+  if ((await js(win, field('room-message-input'))) !== '') throw Error('Не получен повторный ответ в комнате');
+  if ((await api('GET', roomPath, null, a.token)).length !== roomCount + 1) throw Error('Повторная запись в комнате');
+  console.log('✔ при потере ответа комната получает сообщение один раз');
+  await api('POST', roomPath, { enc: { v: 1, epoch: 2147483647, iv: 'test', ct: 'test' } }, a.token).then(
+    () => { throw Error('Принято сообщение для ещё не существующей версии ключа'); },
+    err => { if (!err.message.includes('версии ключа')) throw err; }
+  );
+  if ((await api('GET', roomPath, null, a.token)).length !== roomCount + 1) throw Error('Нечитаемая запись попала в историю');
 
   // Выход: черновики одного аккаунта не видны следующему
   await js(win, `selectContact(${c.user.id}).then(() => true)`);

@@ -439,8 +439,12 @@ class Composer {
         ]);
       }
       if (!current()) return;
-      await this.send({ text, files: ready.map((f) => f.attachment), preview: preview || null, reply }, key);
+      const files = ready.map(f => f.attachment);
+      const sendId = await draftSendId(key, original, files, reply);
       if (!current()) return;
+      await this.send({ text, files, preview: preview || null, reply }, key, sendId);
+      if (!current()) return;
+      forgetDraftSend(key, sendId);
 
       // A late acknowledgement owns only the text, files and quote we sent.
       const active = this.draftKey === key;
@@ -501,8 +505,37 @@ async function openDrafts() {
 function setDraftText(key, text) {
   const session = draftSession;
   if (!session || (session.texts[key] || '') === text) return;
+  delete session.texts['send:' + key];
   if (text) session.texts[key] = text;
   else delete session.texts[key];
+  saveDrafts(session);
+}
+
+// Keep the retry ID inside the same sealed snapshot as its text. A lost
+// acknowledgement must survive a restart, even when encryption changes.
+async function draftSendId(key, original, files, reply) {
+  const session = draftSession;
+  if (!session || (session.texts[key] || '') !== original) return crypto.randomUUID();
+  const slot = 'send:' + key;
+  const parts = JSON.stringify([reply?.id, files.map(file => file.id)]);
+  const previous = session.texts[slot];
+  if (previous?.parts === parts) return previous.id;
+  const id = crypto.randomUUID();
+  session.texts[slot] = { id, parts };
+  saveDrafts(session);
+  await draftWrites;
+  return id;
+}
+
+function forgetDraftSend(key, id) {
+  const slot = 'send:' + key;
+  if (draftSession?.texts[slot]?.id === id) {
+    delete draftSession.texts[slot];
+    saveDrafts(draftSession);
+  }
+}
+
+function saveDrafts(session) {
   if (!session.writable || session.queued) return;
   // Coalesce keystrokes while a prior snapshot is being sealed. The captured
   // account owns this write even if logout happens before the vault responds.
@@ -743,19 +776,27 @@ async function finishEdit(target, text) {
 
 // ---------- Два поля ввода: чат с другом и комната ----------
 
-const dmComposer = new Composer($('message-form'), $('message-input'), async (payload, key) => {
+async function postChatMessage(path, body) {
+  const saved = await Api.post(path, body);
+  if (!Number.isSafeInteger(saved?.id) || saved.id < 1) {
+    throw new Error('Сервер не подтвердил отправку. Повторите попытку.');
+  }
+  return saved;
+}
+
+const dmComposer = new Composer($('message-form'), $('message-input'), async (payload, key, sendId) => {
   const peerId = Number(key.slice(3));
   const { body, plain } = await encryptOutgoing(dmConvOf(peerId), payload);
-  addMessage({ ...(await Api.post(`/messages/${peerId}`, body)), plain });
+  addMessage({ ...(await postChatMessage(`/messages/${peerId}`, { ...body, sendId })), plain });
 }, { mentionCandidates: () => [state.contacts.get(state.selectedId)] });
 dmComposer.acceptDrops($('chat'));
 
-const roomComposer = new Composer($('room-message-form'), $('room-message-input'), async (payload, key) => {
+const roomComposer = new Composer($('room-message-form'), $('room-message-input'), async (payload, key, sendId) => {
   const roomId = Number(key.slice(5));
   const { body, plain } = await encryptOutgoing(roomConvOf(roomId), payload);
   // @all: текст зашифрован, поэтому серверу передаём отдельный флаг
   if (/@all\b/i.test(payload.text || '')) body.mentionAll = true;
-  addRoomMessage({ ...(await Api.post(`/rooms/${roomId}/messages`, body)), plain });
+  addRoomMessage({ ...(await postChatMessage(`/rooms/${roomId}/messages`, { ...body, sendId })), plain });
 }, { mentionCandidates: () => (roomById(state.selectedRoomId)?.members || []).filter((m) => m.id !== state.me.id) });
 roomComposer.acceptDrops($('room-view'), true);
 
