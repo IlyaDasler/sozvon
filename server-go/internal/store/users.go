@@ -538,6 +538,9 @@ func (s *Store) ChangePasswordAndRevokeOtherSessions(user *User, currentSessionI
 		if err := putKeyBackup(tx, userID, *backup); err != nil {
 			return err
 		}
+	} else if err := markBackupForRewrap(tx, userID); err != nil {
+		// Pre-4.0 clients upload a new backup in a separate request.
+		return err
 	}
 	if previous != "" {
 		if _, err := tx.Exec(`INSERT INTO password_history (user_id, password_hash, changed_at) VALUES (?, ?, ?)`, userID, previous, time.Now().Unix()); err != nil {
@@ -599,7 +602,7 @@ func updatePasswordAndRevokeSessionsTx(tx *sql.Tx, userID int64, hash string, re
 	if revoke {
 		// Mail and phone resets cannot re-encrypt an existing backup.
 		// Keep it intact until a device with the matching identity signs in.
-		if _, err := tx.Exec(`UPDATE key_backups SET needs_rewrap = 1 WHERE user_id = ?`, userID); err != nil {
+		if err := markBackupForRewrap(tx, userID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {

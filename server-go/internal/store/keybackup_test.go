@@ -80,3 +80,25 @@ func TestResetRetainsBackupUntilRewrappedByLoggedInDevice(t *testing.T) {
 		t.Fatalf("rewrap: %v %v", saved, err)
 	}
 }
+
+func TestInterruptedLegacyPasswordChangePreservesRecoverableCopy(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("oldclient", "initial", "Legacy", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession("legacy", user.ID, "desktop"); err != nil {
+		t.Fatal(err)
+	}
+	before := KeyBackup{Salt: "salt", IV: "iv", CT: "original", Iterations: 310000}
+	if err := st.PutKeyBackup(user, "legacy", before); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ChangePasswordAndRevokeOtherSessions(user, "legacy", "next", nil); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := st.KeyBackup(user.ID)
+	if err != nil || backup.CT != before.CT || !backup.NeedsRewrap {
+		t.Fatalf("interrupted old client password change: %v %v", backup, err)
+	}
+}

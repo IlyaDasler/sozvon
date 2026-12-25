@@ -1,6 +1,8 @@
 // Новый вход по паролю сам забирает ключ шифрования с сервера — без кода переноса.
-// Запуск: electron scripts/e2e-key-backup.js [http://127.0.0.1:3000]
-const { SERVER, js, waitFor, openClient, closeClient, runTest } = require('./e2e-lib');
+// Запуск: node scripts/e2e-room-backfill-runner.js e2e-key-backup
+const { SERVER, js, waitFor, openClient, runTest } = require('./e2e-lib');
+
+const { openSecondDevice } = require('./second-device');
 
 const login = async (name, username, opts, password = 'test-pass-1') => {
   const win = await openClient(name, null, undefined, { ...opts, waitReady: false });
@@ -23,10 +25,10 @@ runTest(async () => {
   });
   if (!known.ok) throw new Error(`register ${known.status}: ${await known.text()}`);
 
-  const a = await login('key-backup-a', username, { serverUrl: SERVER });
-  const firstKey = await js(a, `e2ee.identity.publicKey`);
-  const token = await js(a, `Api.token`);
-  const base = await js(a, `Api.base`);
+  const primary = await login('key-backup-a', username, { serverUrl: SERVER });
+  const firstKey = await js(primary, `e2ee.identity.publicKey`);
+  const token = await js(primary, `Api.token`);
+  const base = await js(primary, `Api.base`);
   const backup = await fetch(`${base}/api/key-backup/read`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Device-Key': 'e2e-device-key', 'X-Client-Version': '3.7.0', Authorization: `Bearer ${token}` },
     body: JSON.stringify({ password: 'test-pass-1' }),
@@ -35,19 +37,23 @@ runTest(async () => {
   const blob = await backup.json();
   if (!blob.ct || blob.ct.includes('privateJwk')) throw new Error('ключ уехал на сервер в открытом виде');
 
-  const b = await login('key-backup-b', username, { serverUrl: SERVER });
-  const secondKey = await js(b, `e2ee.identity.publicKey`);
-  if (secondKey !== firstKey) throw new Error('на новом устройстве другой ключ');
+  const fresh = await openSecondDevice(username);
+  try {
+    if (await fresh.command('e2ee.identity.publicKey') !== firstKey) throw new Error('на новом устройстве другой ключ');
+  } finally {
+    await fresh.close();
+  }
   console.log('✔ новый вход по паролю восстановил тот же ключ автоматически');
-  await js(b, `openSettings('account');
+  await js(primary, `openSettings('account');
     document.getElementById('set-cur-pass').value = 'test-pass-1';
     document.getElementById('set-new-pass').value = 'second-password-2';
     document.getElementById('settings-form').requestSubmit(); true`);
-  await waitFor(b, `document.getElementById('settings').classList.contains('hidden')`, 'смена пароля');
-  await closeClient(a);
-  await closeClient(b);
-  const c = await login('key-backup-c', username, { serverUrl: SERVER }, 'second-password-2');
-  if (await js(c, 'e2ee.identity.publicKey') !== firstKey) throw new Error('при смене пароля изменился ключ');
-  await closeClient(c);
+  await waitFor(primary, `document.getElementById('settings').classList.contains('hidden')`, 'смена пароля');
+  const restored = await openSecondDevice(username, 'second-password-2');
+  try {
+    if (await restored.command('e2ee.identity.publicKey') !== firstKey) throw new Error('при смене пароля изменился ключ');
+  } finally {
+    await restored.close();
+  }
   console.log('✔ новый пароль восстанавливает прежний ключ в чистом профиле');
 });

@@ -71,3 +71,8 @@ func putKeyBackup(db interface {
 		userID, b.Salt, b.IV, b.CT, b.Iterations, b.LegacySalt, b.LegacyIV, b.LegacyCT, b.LegacyIterations)
 	return err
 }
+
+func markBackupForRewrap(tx *sql.Tx, userID int64) error {
+	_, err := tx.Exec(`UPDATE key_backups SET needs_rewrap = 1 WHERE user_id = ?`, userID)
+	return err
+}

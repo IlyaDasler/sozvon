@@ -1,94 +1,7 @@
 // Два устройства одного аккаунта: отдельный Electron-процесс с другим device key.
-const { spawn } = require('node:child_process');
+const { openSecondDevice } = require('./second-device');
 const crypto = require('node:crypto');
-const fs = require('node:fs');
-const path = require('node:path');
 const { SERVER, api, befriend, register, js, waitFor, sleep, openClient, runTest } = require('./e2e-lib');
-
-const DEVICE2_KEY = 'e2e-device-key-2';
-
-async function loginWithDevice(username, password, deviceKey) {
-  const res = await fetch(`${SERVER}/api/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Device-Key': deviceKey, 'X-Client-Version': '3.7.0' },
-    body: JSON.stringify({ username, password })
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || `login ${res.status}`);
-  return data;
-}
-
-function readResult(file) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
-async function createSecondDevice(auth, dir) {
-  const resultFile = path.join(dir, 'result.json');
-  const commandFile = path.join(dir, 'command.json');
-  const userData = path.join(dir, 'profile');
-  const sessionData = path.join(dir, 'session');
-  fs.mkdirSync(userData, { recursive: true });
-  fs.mkdirSync(sessionData, { recursive: true });
-  const child = spawn(process.execPath, ['--no-sandbox', path.join(__dirname, 'e2e-device-child.js'), SERVER], {
-    env: {
-      ...process.env,
-      SOZVON_E2E: '1',
-      SOZVON_E2E_DEVICE_KEY: DEVICE2_KEY,
-      SOZVON_E2E_USER_DATA: userData,
-      SOZVON_E2E_SESSION_DATA: sessionData,
-      E2E_AUTH: JSON.stringify(auth),
-      E2E_COMMAND_FILE: commandFile,
-      E2E_RESULT_FILE: resultFile,
-      E2E_NAME: 'second-device',
-      E2E_TRACE: '1'
-    },
-    stdio: ['ignore', 'pipe', 'pipe']
-  });
-  let childOutput = '';
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => {
-    childOutput = `${childOutput}${String(chunk)}`.slice(-4000);
-  });
-  const until = Date.now() + 90_000;
-  while (Date.now() < until) {
-    const data = readResult(resultFile);
-    if (data?.ready) break;
-    if (data?.error) throw new Error(`${data.error}; child output=${childOutput}`);
-    if (child.exitCode !== null) throw new Error(`child exit ${child.exitCode}: ${childOutput.slice(-800)}`);
-    await sleep(250);
-  }
-  if (!readResult(resultFile)?.ready) {
-    child.kill();
-    throw new Error(`child timeout: ${childOutput.slice(-800)}`);
-  }
-  let seq = 0;
-  async function command(code) {
-    const id = ++seq;
-    fs.writeFileSync(commandFile, JSON.stringify({ id, type: 'js', code }));
-    const deadline = Date.now() + 30_000;
-    while (Date.now() < deadline) {
-      const data = readResult(resultFile);
-      if (data?.id === id) {
-        if (data.error) throw new Error(data.error);
-        return data.result;
-      }
-      await sleep(100);
-    }
-    throw new Error('второе устройство не ответило');
-  }
-  return {
-    command,
-    close() {
-      try {
-        fs.writeFileSync(commandFile, JSON.stringify({ id: 9999, type: 'close' }));
-      } catch {}
-      setTimeout(() => child.kill(), 500);
-    }
-  };
-}
 
 const lastText = (box) => `[...document.querySelectorAll('#${box} .msg-text')].at(-1)?.textContent`;
 const sendDm = (win, text) =>
@@ -117,7 +30,6 @@ runTest(async () => {
   const a = await register(`mda${suffix}`, 'Аня');
   const b = await register(`mdb${suffix}`, 'Боря');
   await befriend(a, b);
-  const dir = fs.mkdtempSync(path.join(__dirname, '..', '.e2e-md-'));
   let second = null;
   try {
     const winA = await openClient('mda', a);
@@ -321,8 +233,7 @@ runTest(async () => {
 
     // Чистое второе устройство восстанавливает аккаунтный ключ и может читать
     // старое сообщение за пределами обычной последней страницы истории.
-    const b2 = await loginWithDevice(b.user.username, 'test-pass-1', DEVICE2_KEY);
-    second = await createSecondDevice(b2, dir);
+    second = await openSecondDevice(b.user.username);
     const readyUntil = Date.now() + 20_000;
     while (Date.now() < readyUntil) {
       if (await second.command('Boolean(e2eeReady() && state.me.publicKey === e2ee.identity.publicKey)')) break;
@@ -423,7 +334,7 @@ runTest(async () => {
       throw new Error(`Ответ с B2 не появился: A=${aState}; B2=${b2State}`);
     }
     console.log('✔ чистое устройство восстановило историю DM и комнаты и отправило ответ');
-    second.close();
+    await second.close();
     second = null;
     await sleep(500); // исключить независимый room-event decrypt второго профиля
 
@@ -488,10 +399,6 @@ runTest(async () => {
     if (failedVaultLogin !== JSON.stringify({ token: '', me: null, mainHidden: true })) throw new Error(`ошибка записи vault активировала bearer или профиль: ${failedVaultLogin}`);
     console.log('✔ ошибка vault при входе не активирует bearer');
   } finally {
-    second?.close();
-    await sleep(1500);
-    try {
-      fs.rmSync(dir, { recursive: true, force: true });
-    } catch {}
+    await second?.close();
   }
 });
