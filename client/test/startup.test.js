@@ -330,6 +330,23 @@ test('на macOS при запуске ставим подготовленный
   assert.equal(canAutoInstall('darwin', 'start'), false);
 });
 
+test('после отката macOS проверяет версию, но не закрывает восстановленное приложение ради повторной установки', async () => {
+  const u = fakeUpdater({ check: (u) => u.emit('update-available', { version: '4.0.1' }) });
+  let checks = 0;
+  let downloads = 0;
+  const options = {
+    platform: 'darwin',
+    onStatus() {},
+    verifyCandidate: async () => { checks++; },
+    downloadMacUpdate: async () => { downloads++; },
+  };
+  assert.equal(await runStartup(u, { ...options, recovered: true }), 'start');
+  assert.equal(checks, 1);
+  assert.equal(downloads, 0);
+  assert.equal(await runStartup(u, options), 'install');
+  assert.equal(downloads, 1);
+});
+
 test('renderer crash fallback loads once and can retry after load failure', async () => {
   let calls = 0;
   let rejectLoad;

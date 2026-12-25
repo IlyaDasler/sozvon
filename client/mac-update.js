@@ -259,16 +259,37 @@ function macReleaseSignatureFunction() {
 }`;
 }
 
-// В обоих режимах сохраняем установленный бандл на том же томе до успешного open.
+// open returns before the process has finished launching. Keep the previous
+// bundle until the same executable at the installed path stays alive.
 function swapSteps() {
   return `BACKUP=""
 OLD=""
 launch_app() {
   if [ "$(/usr/bin/id -u)" = 0 ]; then
-    /bin/launchctl asuser "$CONSOLE_UID" /usr/bin/sudo -u "#$CONSOLE_UID" /usr/bin/open "$APP"
+    /bin/launchctl asuser "$CONSOLE_UID" /usr/bin/sudo -u "#$CONSOLE_UID" /usr/bin/open "$APP" "$@"
   else
-    /usr/bin/open "$APP"
+    /usr/bin/open "$APP" "$@"
   fi
+}
+app_pid() {
+  /bin/ps -axww -o pid=,comm= | EXE="$EXECUTABLE" ORIGINAL="$APP/Contents/MacOS/Sozvon" /usr/bin/awk '
+    { pid = $1; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "") }
+    $0 == ENVIRON["EXE"] || $0 == ENVIRON["ORIGINAL"] { print pid; exit }
+  '
+}
+confirm_launch() {
+  count=0
+  while [ "$count" -lt 20 ]; do
+    launched_pid=$(app_pid)
+    if [ -n "$launched_pid" ]; then
+      /bin/sleep 3
+      [ "$(app_pid)" = "$launched_pid" ]
+      return $?
+    fi
+    count=$((count+1))
+    /bin/sleep 0.5
+  done
+  return 1
 }
 finish_swap() {
   status=$?
@@ -282,7 +303,7 @@ finish_swap() {
       /bin/mv "$OLD" "$APP" || { echo "старая копия сохранена: $OLD"; cleanup_stage; exit 1; }
       /bin/rm -rf "$BACKUP/failed.app"
     fi
-    if [ -d "$APP" ]; then launch_app || true; fi
+    if [ -d "$APP" ]; then launch_app --args --sozvon-update-recovered || true; fi
   elif [ -n "$OLD" ]; then
     /bin/rm -rf "$OLD"
   fi
@@ -307,6 +328,7 @@ while /bin/kill -0 "$PID" 2>/dev/null; do
   /bin/sleep 0.3
 done
 [ -d "$APP" ] && [ ! -L "$APP" ] || exit 1
+EXECUTABLE="$(cd -P "$APP" && pwd -P)/Contents/MacOS/Sozvon"
 BACKUP=$(/usr/bin/mktemp -d "$(/usr/bin/dirname "$APP")/.sozvon-restore.XXXXXX")
 OLD="$BACKUP/previous.app"
 /bin/mv "$APP" "$OLD" || exit 1
@@ -316,6 +338,7 @@ if ! verify_release_signature "$APP"; then
   exit 1
 fi
 launch_app || { echo "не удалось запустить новую версию"; exit 1; }
+confirm_launch || { echo "новая версия закрылась при запуске — возвращаем старую"; exit 1; }
 echo "новая версия запущена"
 `;
 }

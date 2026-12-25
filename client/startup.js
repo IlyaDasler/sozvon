@@ -84,7 +84,7 @@ function revealWindowWithWatchdog(win, splash, { timeoutMs = WINDOW_LOAD_TIMEOUT
 }
 
 /** Чем кончился запуск: 'install' — обновление скачано, ставим; 'start' — открываем приложение */
-function runStartup(updater, { onStatus, timeoutMs = CHECK_TIMEOUT_MS, downloadTimeoutMs = DOWNLOAD_STALL_TIMEOUT_MS, platform = process.platform, verifyCandidate, verifyDownloaded, downloadMacUpdate }) {
+function runStartup(updater, { onStatus, timeoutMs = CHECK_TIMEOUT_MS, downloadTimeoutMs = DOWNLOAD_STALL_TIMEOUT_MS, platform = process.platform, verifyCandidate, verifyDownloaded, downloadMacUpdate, recovered = false }) {
   return new Promise((resolve) => {
     let version = null;
     let timer = null;
@@ -105,7 +105,9 @@ function runStartup(updater, { onStatus, timeoutMs = CHECK_TIMEOUT_MS, downloadT
         // macOS uses the verified ZIP swapper because Squirrel.Mac requires an Apple signature.
         // Do not finish startup until our updater has prepared the complete, verified app bundle.
         if (platform === 'darwin') {
-          if (typeof downloadMacUpdate !== 'function') return finish('start');
+          // A rollback must reopen the previous app without immediately repeating
+          // the failed install. The normal verified manual update remains available.
+          if (recovered || typeof downloadMacUpdate !== 'function') return finish('start');
           onStatus({ state: 'downloading', version, percent: 0 });
           timer = setTimeout(() => finish('start'), downloadTimeoutMs);
           try {

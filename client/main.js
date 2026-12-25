@@ -627,6 +627,7 @@ async function startWithSplash() {
   let startupVerifiedPayload = null;
   const result = await runStartup(autoUpdater, {
     onStatus: showSplashStatus,
+    recovered: process.argv.includes('--sozvon-update-recovered'),
     timeoutMs: app.isPackaged ? CHECK_TIMEOUT_MS : 1500,
     platform: process.platform,
     verifyDownloaded: process.platform === 'darwin' ? undefined : async (info) => {

@@ -243,8 +243,9 @@ test('macOS installers use a private rollback directory and reject ambiguous bun
   assert.match(script, /sudo -u "#\$CONSOLE_UID" \/usr\/bin\/open/);
 });
 
-for (const failLaunch of [false, true]) {
-  test(`macOS file swap ${failLaunch ? 'restores the previous app on launch failure' : 'commits after successful launch'}`, (t) => {
+for (const outcome of ['success', 'open rejected', 'no process', 'early exit', 'wrong bundle']) {
+  test(`macOS file swap — ${outcome}`, (t) => {
+    const failLaunch = outcome !== 'success';
     const { spawnSync } = require('node:child_process');
     const shell = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : '/bin/sh';
     if (!fs.existsSync(shell)) return t.skip('POSIX shell unavailable');
@@ -259,9 +260,19 @@ for (const failLaunch of [false, true]) {
       pid: 2147483647, appDir: app, newApp: 'stage/update.app', log: 'swap.log', workDir: 'stage'
     });
     // Model only the macOS-specific system calls. Execute the real swap and rollback in the fixture.
+    const processList = {
+      success: 'echo "   543  $EXECUTABLE"',
+      'open rejected': ':',
+      'no process': ':',
+      'early exit': '[ -f first ] || { touch first; echo "   543  $EXECUTABLE"; }',
+      'wrong bundle': 'echo "   543  /Other.app/Contents/MacOS/Sozvon"'
+    };
     const fixture = script.replace(/verify_release_signature\(\) \{[\s\S]*?\n\}/, 'verify_release_signature() { return 0; }')
-      .replace(/launch_app\(\) \{[\s\S]*?\n\}/, 'launch_app() { cat "$APP/version" >> launches; ' +
-        (failLaunch ? 'grep -q previous "$APP/version";' : 'return 0;') + ' }')
+      .replace(/launch_app\(\) \{[\s\S]*?\n\}/, 'launch_app() { cat "$APP/version" >> launches; echo "$*" >> args; ' +
+        (outcome === 'open rejected' ? 'grep -q previous "$APP/version";' : 'return 0;') + ' }')
+      .replace('/bin/ps -axww -o pid=,comm=', () => '( ' + processList[outcome] + ' )')
+      .replaceAll('/bin/sleep', ':')
+      .replaceAll('/usr/bin/awk', 'awk')
       .replaceAll('/usr/bin/mktemp', 'mktemp');
     const result = spawnSync(shell, ['-s'], { cwd: root, input: fixture, encoding: 'utf8', windowsHide: true });
     const log = fs.readFileSync(path.join(root, 'swap.log'), 'utf8');
@@ -269,6 +280,7 @@ for (const failLaunch of [false, true]) {
     assert.equal(fs.readFileSync(path.join(root, app, 'version'), 'utf8'), failLaunch ? 'previous' : 'new');
     assert.equal(fs.readFileSync(path.join(root, app + '.old', 'version'), 'utf8'), 'unrelated');
     assert.equal(fs.readFileSync(path.join(root, 'launches'), 'utf8'), failLaunch ? 'newprevious' : 'new');
+    assert.equal(fs.readFileSync(path.join(root, 'args'), 'utf8').trim(), failLaunch ? '--args --sozvon-update-recovered' : '');
     assert.equal(fs.existsSync(path.join(root, 'stage')), false);
     assert.ok(!fs.readdirSync(root).some((name) => name.startsWith('.sozvon-restore')));
   });
