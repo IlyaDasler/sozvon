@@ -207,12 +207,10 @@ async function publishIdentity(identity, password = '', totpCode = '', keyBackup
 
 /** При входе: свой ключ есть и совпадает — работаем; нет нигде — создаём; на сервере другой — спрашиваем */
 let lastKeyBackupError = '';
-let keyBackupReadFailed = false;
 
 async function fetchKeyBackup(password, loginBackup) {
   if (!password || !state.me?.hasPassword) return null;
   lastKeyBackupError = '';
-  keyBackupReadFailed = false;
   if (typeof loginBackup?.ct === 'string' && loginBackup.ct && loginBackup.salt && loginBackup.iv && Number.isInteger(loginBackup.iterations)) {
     return loginBackup;
   }
@@ -228,14 +226,14 @@ async function fetchKeyBackup(password, loginBackup) {
     if (!backup?.ct) throw new Error('В ответе нет данных резервной копии');
     return backup;
   } catch (err) {
-    if (!current() || err.status === 404) return null;
-    keyBackupReadFailed = true;
+    if (!current()) return null;
+    if (err.status === 404) return { missing: true };
     if (err.status === 401) lastKeyBackupError = 'Неверный пароль аккаунта.';
     else {
       lastKeyBackupError = 'Не удалось проверить резервную копию ключа. Проверьте соединение и попробуйте снова.';
       console.warn('Резервная копия ключа:', err.message);
     }
-    return null;
+    return { readFailed: true, retryable: Boolean(err.network || [502, 503, 504].includes(err.status)) };
   }
 }
 
@@ -300,7 +298,7 @@ function notifyKeyBackupFailure(context = '') {
   toast(`${prefix}ключ шифрования работает на этом устройстве, но резервная копия не сохранена. Откройте Настройки → Аккаунт → Сквозное шифрование и нажмите «Сохранить под текущим паролем».`, 10000);
 }
 
-// A second device can finish resealing the backup after this login started.
+// Another device can finish creating or resealing the backup after login.
 // Only the login attempt can wait for it. Never persist the password or send
 // backup contents over the socket.
 let pendingBackup;
@@ -309,7 +307,7 @@ function cancelBackupWait() {
   pendingBackup?.cancel();
 }
 
-function waitForRewrap(password, serverKey) {
+function waitForMatchingBackup(password, serverKey, recoveryError) {
   const current = currentIdentitySession();
   const controller = new AbortController();
   const { signal } = controller;
@@ -317,43 +315,59 @@ function waitForRewrap(password, serverKey) {
   let queued = false;
   let attempts = 0;
   const expiresAt = Date.now() + 60000;
-  const active = () => !signal.aborted && Date.now() < expiresAt && current() &&
-    state.me?.publicKey === serverKey && !e2eeReady() && !$('e2ee-password').value;
+  const needsKey = () => current() && state.me?.publicKey === serverKey && !e2eeReady();
+  const active = () => !signal.aborted && Date.now() < expiresAt && needsKey() && !$('e2ee-password').value;
+  let prompted = false;
+  const showRecovery = () => {
+    if (prompted || !needsKey() || $('e2ee-password').value) return;
+    prompted = true;
+    showKeyUnlock('restore');
+    $('e2ee-setup-error').textContent = recoveryError;
+  };
   const cancel = () => {
     if (signal.aborted) return;
     pendingBackup = null;
+    clearTimeout(prompt);
     clearTimeout(early);
     clearTimeout(late);
     clearTimeout(expiry);
     password = '';
     controller.abort();
   };
+  function fallback() {
+    if (signal.aborted) return;
+    cancel();
+    showRecovery();
+  }
   async function refresh() {
-    if (!active()) return cancel();
+    if (!active()) return fallback();
     if (reading) {
       queued = true;
       return;
     }
-    if (++attempts > 4) return cancel();
+    if (++attempts > 4) return fallback();
     reading = true;
     try {
       const updated = await Api.request('POST', keyBackupPath('/key-backup/read'), { password }, false, signal);
-      if (!active() || updated?.previousPassword) return cancel();
+      if (!active()) return fallback();
+      if (updated?.previousPassword) return fallback();
       if (updated?.needsRewrap !== false || !updated.ct) return;
       const provider = identityProvider();
       const context = identityContext();
       const key = await provider.unwrapBackup(context, updated, password, context.userId);
       if (!active() || key.publicKey !== serverKey) {
         await provider.discardBackup(key.candidateToken);
-        return cancel();
+        return fallback();
       }
-      cancel();
       await provider.acceptBackup(context, key.candidateToken);
+      if (!active()) return fallback();
+      cancel();
       if (!current() || state.me.publicKey !== serverKey) return;
       await useIdentity(key);
       if (current()) await window.retryThreadKeys?.();
     } catch (err) {
-      if ([401, 403, 429].includes(err.status) || !active()) cancel();
+      if (!active()) return fallback();
+      if (!err.network && ![404, 502, 503, 504].includes(err.status)) fallback();
       // Leave manual recovery available on network or vault failure.
     } finally {
       reading = false;
@@ -364,9 +378,10 @@ function waitForRewrap(password, serverKey) {
     }
   }
   // Cover a notification just before socket connection or during a reconnect.
+  const prompt = setTimeout(showRecovery, 2500);
   const early = setTimeout(refresh, 1500);
   const late = setTimeout(refresh, 55000);
-  const expiry = setTimeout(cancel, 60000);
+  const expiry = setTimeout(fallback, 60000);
   pendingBackup = { cancel, refresh };
 }
 
@@ -389,7 +404,7 @@ async function setupE2EE(password = '', loginBackup, { login = false } = {}) {
     if (password && state.me.hasPassword) {
       const backup = await fetchKeyBackup(password, loginBackup);
       if (!current()) return false;
-      const readFailed = keyBackupReadFailed;
+      const readFailed = backup?.readFailed === true;
       // A server-confirmed reset leaves the old backup encrypted with the
       // previous password. Only the matching device can reseal it directly.
       const afterReset = backup?.needsRewrap === true && server && local?.publicKey === server;
@@ -453,9 +468,12 @@ async function setupE2EE(password = '', loginBackup, { login = false } = {}) {
           : 'Резервную копию не удалось открыть. Введите пароль, которым она была создана.';
       }
       if (state.me.hasPassword) {
-        openKeyUnlock();
-        $('e2ee-setup-error').textContent = lastKeyBackupError;
-        if (login && server && backup?.needsRewrap && !backup.previousPassword) waitForRewrap(password, server);
+        if (login && server && (backup?.missing || backup?.retryable || (backup?.needsRewrap && !backup.previousPassword))) {
+          waitForMatchingBackup(password, server, lastKeyBackupError);
+        } else {
+          openKeyUnlock();
+          $('e2ee-setup-error').textContent = lastKeyBackupError;
+        }
       }
       else toast(lastKeyBackupError, 8000);
       return false;
@@ -510,6 +528,10 @@ let keyUnlockMode = 'restore';
 
 function openKeyUnlock(mode = 'restore') {
   cancelBackupWait();
+  showKeyUnlock(mode);
+}
+
+function showKeyUnlock(mode) {
   keyUnlockMode = mode;
   const rebind = mode === 'rebind';
   $('e2ee-setup-title').textContent = rebind ? 'Сохраните ключ под текущим паролем' : 'Восстановите ключ шифрования';

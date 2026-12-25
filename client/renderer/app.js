@@ -492,7 +492,13 @@ async function finishLogin(base, { token, user, created, keyBackup }, password =
   // Persist the credential before activating it. If the OS vault is
   // unavailable, keep the auth screen unauthenticated instead of retaining a
   // bearer that the user cannot safely resume after restart.
-  await store.setSecret('session', { base, token, remember });
+  try {
+    await store.setSecret('session', { base, token, remember });
+  } catch (error) {
+    // Revoke only the login we couldn't persist, even if another account is active now.
+    await Api.revokeCurrentSession({ base, token }).catch(() => {});
+    throw error;
+  }
   Api.token = token;
   if (remember) sessionStorage.removeItem('sozvon.tab');
   else sessionStorage.setItem('sozvon.tab', '1');
@@ -576,13 +582,17 @@ function renderOAuthButtons() {
 
 // PKCE: сервис входа вернёт код только тому, кто знает исходную случайную строку
 async function runOAuth(provider, mode, extra = {}) {
+  const checkSession = Api.sessionGuard();
   const verifier = randomToken(48);
   const stateToken = randomToken(16);
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
   const challenge = base64url(new Uint8Array(hash));
 
+  checkSession();
   const { url } = await Api.get(`/oauth/${provider}/url?state=${stateToken}&challenge=${challenge}`);
+  checkSession();
   const params = await window.desktop.oauth(url);
+  checkSession();
   if (params.error) throw new Error('Вход отменён');
   if (params.state !== stateToken || !params.code) throw new Error('Ответ сервиса не прошёл проверку, попробуйте ещё раз');
 
@@ -599,7 +609,7 @@ async function runOAuth(provider, mode, extra = {}) {
 async function oauthLogin(provider) {
   const base = isWeb ? location.origin : normalizeServer($('server-url').value);
   if (!base) return ($('auth-error').textContent = 'Укажите адрес сервера');
-  // В браузере код принимает сервер и возвращает нас сюда с токеном
+  // В браузере сервер возвращает одноразовый код в ту же вкладку
   if (isWeb) {
     location.href = `${base}/api/oauth/${provider}/web`;
     return;
@@ -3061,7 +3071,10 @@ function renderIdentities() {
       button.disabled = true;
       $('settings-error').textContent = '';
       try {
-        state.me = linked ? await Api.del(`/me/identities/${p.id}`) : await runOAuth(p.id, 'link');
+        const checkSession = Api.sessionGuard();
+        const profile = linked ? await Api.del(`/me/identities/${p.id}`) : await runOAuth(p.id, 'link');
+        checkSession();
+        state.me = profile;
         renderIdentities();
         renderPasswordSection();
       } catch (err) {

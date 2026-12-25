@@ -594,7 +594,7 @@ func TestCreateSessionReplacingDeviceKeyIsAtomic(t *testing.T) {
 	if err := st.CreateSession("conflicting-session-id", otherUser.ID, "other device"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateLoginSession("conflicting-session-id", user, "new device", "same-install", true); err == nil {
+	if _, err := st.CreateLoginSession("conflicting-session-id", user, "new device", "same-install", true, nil); err == nil {
 		t.Fatal("expected duplicate session ID to fail")
 	}
 	userSessions, err := st.SessionsOf(user.ID)
@@ -603,13 +603,13 @@ func TestCreateSessionReplacingDeviceKeyIsAtomic(t *testing.T) {
 	}
 	stale := *user
 	stale.PasswordHash = "outdated"
-	if b, err := st.CreateLoginSession("stale", &stale, "new device", "same-install", true); err != ErrCredentialsChanged || b != nil {
+	if b, err := st.CreateLoginSession("stale", &stale, "new device", "same-install", true, nil); err != ErrCredentialsChanged || b != nil {
 		t.Fatalf("stale login: %v", err)
 	}
 	if _, err := st.SessionByID("old-install-session"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateLoginSession("new-install-session", user, "new device", "same-install", true); err != nil {
+	if _, err := st.CreateLoginSession("new-install-session", user, "new device", "same-install", true, nil); err != nil {
 		t.Fatal(err)
 	}
 	userSessions, err = st.SessionsOf(user.ID)

@@ -16,6 +16,8 @@ server-go/dist-go/
 client/e2e-logs/
 client/.e2e-profile-*/
 client/.e2e-md-*/
+client/.e2e-oauth-data-*/
+client/.e2e-oauth-profile-*/
 client/undefined.tmp
 server-go/_tools/desktop-e2e-*/
 server-go/_e2ee-cross-device-audit/

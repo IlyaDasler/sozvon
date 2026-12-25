@@ -217,10 +217,14 @@ func (s *Store) CreateSessionWithKey(id string, userID int64, device, deviceKeyH
 	return err
 }
 
+type LoginIdentity struct {
+	Provider, ProviderID string
+}
+
 // CreateLoginSession binds the verified credentials, new session and optional
 // backup to one snapshot. A concurrent password reset must invalidate the login
 // before it displaces this installation's previous session.
-func (s *Store) CreateLoginSession(id string, user *User, device, deviceKeyHash string, includeBackup bool) (*KeyBackup, error) {
+func (s *Store) CreateLoginSession(id string, user *User, device, deviceKeyHash string, includeBackup bool, identity *LoginIdentity) (*KeyBackup, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -239,6 +243,16 @@ func (s *Store) CreateLoginSession(id string, user *User, device, deviceKeyHash 
 		return nil, err
 	} else if n != 1 {
 		return nil, ErrCredentialsChanged
+	}
+	if identity != nil {
+		var owner int64
+		err = tx.QueryRow("SELECT user_id FROM identities WHERE provider=? AND provider_user_id=?", identity.Provider, identity.ProviderID).Scan(&owner)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && owner != user.ID) {
+			return nil, ErrCredentialsChanged
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	if deviceKeyHash != "" {
 		if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ? AND device_key_hash = ? AND id <> ?`, user.ID, deviceKeyHash, id); err != nil {
@@ -552,7 +566,8 @@ func (s *Store) ResetPasswordAndRevokeSessionsWithTotpStep(userID int64, hash st
 func checkCurrentCredentials(tx *sql.Tx, user *User, currentSessionID string) error {
 	var previous, publicKey, totp string
 	err := tx.QueryRow(`SELECT password_hash, coalesce(public_key,''), coalesce(totp_secret,'') FROM users
-    WHERE id = ? AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = users.id)`, user.ID, currentSessionID).Scan(&previous, &publicKey, &totp)
+    WHERE id = ? AND coalesce(banned_at,0)=0 AND coalesce(suspended_at,0)=0 AND coalesce(deleted_at,0)=0
+    AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = users.id)`, user.ID, currentSessionID).Scan(&previous, &publicKey, &totp)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -649,7 +664,30 @@ func resetPasswordTx(tx *sql.Tx, userID int64, hash string) error {
 	return err
 }
 
-// AddIdentity — привязать аккаунт сервиса; у профиля один аккаунт на сервис.
+// LinkIdentity checks the original session again after the provider round trip.
+func (s *Store) LinkIdentity(user *User, sid, provider, providerUserID, email string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = checkCurrentCredentials(tx, user, sid); err != nil {
+		return err
+	}
+	var linkedID string
+	err = tx.QueryRow("SELECT provider_user_id FROM identities WHERE user_id = ? AND provider = ?", user.ID, provider).Scan(&linkedID)
+	if err == nil && linkedID != providerUserID {
+		return ErrIdentityTaken
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err = addIdentityTx(tx, provider, providerUserID, user.ID, email); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) AddIdentity(provider, providerUserID string, userID int64, email string) error {
 	tx, err := s.db.Begin()
 	if err != nil {

@@ -45,16 +45,17 @@ type webFlow struct {
 }
 
 type webCode struct {
-	token   string
-	ticket  string
-	expires time.Time
+	state, provider string
+	profile         *oauth.Profile
+	userID          int64
+	expires         time.Time
 }
 
-var oauthState = struct {
+type oauthState struct {
 	mu    sync.Mutex
 	flows map[string]webFlow
 	codes map[string]webCode
-}{flows: map[string]webFlow{}, codes: map[string]webCode{}}
+}
 
 func (a *server) signTicket(ticket oauthTicket) string {
 	raw, _ := json.Marshal(ticket)
@@ -134,6 +135,12 @@ func (a *server) oauthURL(w http.ResponseWriter, r *http.Request) {
 
 // oauthAuth — вход/регистрация/привязка после кода из приложения.
 func (a *server) oauthAuth(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !a.authLimit(r, "oauth-login") {
+		fail(http.StatusTooManyRequests, "Слишком много попыток, подождите минуту").write(w)
+		return
+	}
+
 	provider := chi.URLParam(r, "provider")
 	if provider != "yandex" || !a.oauth.Enabled() {
 		fail(http.StatusNotFound, "Этот способ входа не настроен на сервере").write(w)
@@ -150,61 +157,62 @@ func (a *server) oauthAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var linking *store.User
 	if request.Mode == "link" {
-		header := strings.TrimPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ")
-		token, err := auth.ReadToken(a.secret, header)
-		if err != nil || token.SID == "" {
-			fail(http.StatusUnauthorized, "Нужно войти заново").write(w)
-			return
-		}
-		session, err := a.store.SessionByID(token.SID)
-		if err != nil || session.UserID != token.UID {
-			fail(http.StatusUnauthorized, "Нужно войти заново").write(w)
-			return
-		}
-		linking, err = a.store.UserByID(session.UserID)
-		if err != nil {
-			fail(http.StatusUnauthorized, "Профиль сессии недоступен").write(w)
-			return
-		}
+		a.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			a.linkOAuth(w, r, provider, request.Code, request.CodeVerifier)
+		})).ServeHTTP(w, r)
+		return
 	}
-
+	if request.Mode != "" && request.Mode != "login" {
+		fail(http.StatusBadRequest, "Неверный способ входа").write(w)
+		return
+	}
 	profile, err := a.oauth.FetchProfile(request.Code, request.CodeVerifier)
 	if err != nil {
 		fail(http.StatusBadGateway, err.Error()).write(w)
 		return
 	}
 
-	if linking != nil {
-		if a.oauthBlacklisted(profile.ProviderID) {
-			fail(http.StatusForbidden, "Вход через этот аккаунт недоступен").write(w)
-			return
-		}
-		existingID, _, exists, err := a.store.FindIdentity(provider, profile.ProviderID)
-		if err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-			return
-		}
-		if exists && existingID != linking.ID {
-			fail(http.StatusConflict, "Этот аккаунт уже привязан к другому профилю").write(w)
-			return
-		}
-		if err := a.store.AddIdentity(provider, profile.ProviderID, linking.ID, profile.Email); err != nil {
-			if errors.Is(err, store.ErrIdentityTaken) {
-				fail(http.StatusConflict, "Этот аккаунт уже привязан к другому профилю").write(w)
-				return
-			}
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-			return
-		}
-		a.respondSelf(w, linking.ID)
+	a.finishOAuth(w, r, provider, profile, request.InviteCode, nil)
+}
+
+func (a *server) linkOAuth(w http.ResponseWriter, r *http.Request, provider, code, verifier string) {
+	user := r.Context().Value(userKey).(*store.User)
+	session := r.Context().Value(sessionKey).(*store.Session)
+	profile, err := a.oauth.FetchProfile(code, verifier)
+	if err != nil {
+		fail(http.StatusBadGateway, err.Error()).write(w)
 		return
 	}
+	if a.oauthBlacklisted(profile.ProviderID) {
+		fail(http.StatusForbidden, "Вход через этот аккаунт недоступен").write(w)
+		return
+	}
+	err = a.store.LinkIdentity(user, session.ID, provider, profile.ProviderID, profile.Email)
+	switch {
+	case errors.Is(err, store.ErrIdentityTaken):
+		fail(http.StatusConflict, "Этот аккаунт уже привязан. Проверьте способы входа").write(w)
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrCredentialsChanged):
+		fail(http.StatusUnauthorized, "Сеанс изменился. Войдите заново").write(w)
+	case err != nil:
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+	default:
+		a.respondSelf(w, user.ID)
+	}
+}
 
+func (a *server) finishOAuth(w http.ResponseWriter, r *http.Request, provider string, profile *oauth.Profile, inviteCode string, web *webCode) {
+	if a.oauthBlacklisted(profile.ProviderID) {
+		fail(http.StatusForbidden, "Вход через этот аккаунт недоступен").write(w)
+		return
+	}
 	userID, _, exists, err := a.store.FindIdentity(provider, profile.ProviderID)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
+	if web != nil && web.userID != userID {
+		fail(http.StatusConflict, "Привязка аккаунта изменилась. Войдите ещё раз").write(w)
 		return
 	}
 	if exists {
@@ -213,17 +221,25 @@ func (a *server) oauthAuth(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 			return
 		}
-		a.enterUser(w, r, user, false)
+		a.enterUser(w, r, user, false, provider, profile.ProviderID)
 		return
 	}
 
+	if a.blacklistBlocked(r, profile.Login, profile.Email, "") {
+		fail(http.StatusForbidden, "Регистрация недоступна").write(w)
+		return
+	}
 	// Профиль новый: без кода приглашения выдаём подписанный пропуск
-	if a.cfg.InviteCode != "" && strings.TrimSpace(request.InviteCode) != a.cfg.InviteCode {
+	if a.cfg.InviteCode != "" && strings.TrimSpace(inviteCode) != a.cfg.InviteCode {
 		ticket := a.signTicket(oauthTicket{
 			Provider: provider, ProviderID: profile.ProviderID,
 			Email: profile.Email, Login: profile.Login, Name: profile.Name,
 			Expires: time.Now().Add(ticketTTL).UnixMilli(),
 		})
+		if web != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ticket": ticket})
+			return
+		}
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"error":      "Аккаунт подтверждён. Введите код приглашения, чтобы создать профиль",
 			"needInvite": true,
@@ -240,7 +256,7 @@ func (a *server) oauthAuth(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	a.enterUser(w, r, user, true)
+	a.enterUser(w, r, user, true, provider, profile.ProviderID)
 }
 
 func (a *server) createOAuthUser(provider string, profile *oauth.Profile) (*store.User, error) {
@@ -262,19 +278,27 @@ func (a *server) createOAuthUser(provider string, profile *oauth.Profile) (*stor
 	return a.store.CreateUserWithIdentity(username, display, colors[time.Now().UnixNano()%int64(len(colors))], provider, profile.ProviderID, profile.Email)
 }
 
-func (a *server) enterUser(w http.ResponseWriter, r *http.Request, user *store.User, created bool) {
+func (a *server) enterUser(w http.ResponseWriter, r *http.Request, user *store.User, created bool, provider, providerID string) {
+	if a.banActive(user) {
+		fail(http.StatusForbidden, "Вход в аккаунт недоступен").write(w)
+		return
+	}
 	// OAuth-вход не заменяет второй фактор: иначе включённый TOTP
 	// обходится одним паролем/аккаунтом сервиса.
 	if user.TotpSecret != "" {
 		fail(http.StatusForbidden, "У аккаунта включён второй фактор — войдите по логину и паролю").write(w)
 		return
 	}
-	token, err := a.openSession(user, r)
+	self, err := a.self(user)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	self, err := a.self(user)
+	token, _, err := a.startSession(user, r, false, &store.LoginIdentity{Provider: provider, ProviderID: providerID})
+	if errors.Is(err, store.ErrCredentialsChanged) {
+		fail(http.StatusConflict, "Данные аккаунта изменились. Войдите ещё раз").write(w)
+		return
+	}
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
@@ -288,6 +312,12 @@ func (a *server) enterUser(w http.ResponseWriter, r *http.Request, user *store.U
 
 // signupComplete — профиль по пропуску из OAuth и коду приглашения.
 func (a *server) signupComplete(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !a.authLimit(r, "register") {
+		fail(http.StatusTooManyRequests, "Слишком много попыток, подождите минуту").write(w)
+		return
+	}
+
 	var request struct {
 		Ticket     string `json:"ticket"`
 		InviteCode string `json:"inviteCode"`
@@ -305,18 +335,8 @@ func (a *server) signupComplete(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Время на регистрацию истекло. Войдите через сервис ещё раз").write(w)
 		return
 	}
-	userID, _, exists, err := a.store.FindIdentity(ticket.Provider, ticket.ProviderID)
-	if err != nil {
-		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-		return
-	}
-	if exists {
-		user, err := a.store.UserByID(userID)
-		if err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-			return
-		}
-		a.enterUser(w, r, user, false)
+	if ticket.Provider != "yandex" || !a.oauth.Enabled() || a.oauthBlacklisted(ticket.ProviderID) || a.blacklistBlocked(r, ticket.Login, ticket.Email, "") {
+		fail(http.StatusForbidden, "Регистрация недоступна").write(w)
 		return
 	}
 	user, err := a.createOAuthUser(ticket.Provider, &oauth.Profile{ProviderID: ticket.ProviderID, Email: ticket.Email, Login: ticket.Login, Name: ticket.Name})
@@ -328,7 +348,7 @@ func (a *server) signupComplete(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	a.enterUser(w, r, user, true)
+	a.enterUser(w, r, user, true, ticket.Provider, ticket.ProviderID)
 }
 
 func (a *server) publicBase(r *http.Request) (string, error) {
@@ -377,6 +397,12 @@ func (a *server) secureCookie(r *http.Request) bool {
 
 // oauthWebStart — вход из браузера: state и verifier живут на сервере, в куки уходит только state.
 func (a *server) oauthWebStart(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !a.authLimit(r, "oauth-start") {
+		fail(http.StatusTooManyRequests, "Слишком много попыток, подождите минуту").write(w)
+		return
+	}
+
 	provider := chi.URLParam(r, "provider")
 	if provider != "yandex" || !a.oauth.Enabled() {
 		http.Error(w, "Этот способ входа не настроен на сервере", http.StatusNotFound)
@@ -397,15 +423,24 @@ func (a *server) oauthWebStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	oauthState.mu.Lock()
+	a.webOAuth.mu.Lock()
 	now := time.Now()
-	for key, flow := range oauthState.flows {
-		if flow.expires.Before(now) {
-			delete(oauthState.flows, key)
+	if a.webOAuth.flows == nil {
+		a.webOAuth.flows = make(map[string]webFlow)
+		a.webOAuth.codes = make(map[string]webCode)
+	}
+	for code, entry := range a.webOAuth.codes {
+		if !entry.expires.After(now) {
+			delete(a.webOAuth.codes, code)
 		}
 	}
-	oauthState.flows[state] = webFlow{provider: provider, verifier: verifier, expires: now.Add(webFlowTTL)}
-	oauthState.mu.Unlock()
+	for key, flow := range a.webOAuth.flows {
+		if flow.expires.Before(now) {
+			delete(a.webOAuth.flows, key)
+		}
+	}
+	a.webOAuth.flows[state] = webFlow{provider: provider, verifier: verifier, expires: now.Add(webFlowTTL)}
+	a.webOAuth.mu.Unlock()
 	secureCookie := a.secureCookie(r) || strings.HasPrefix(strings.ToLower(base), "https://")
 	// #nosec G124 -- Secure follows TLS or the validated public OAuth origin; HttpOnly and SameSite are explicit.
 	http.SetCookie(w, &http.Cookie{
@@ -419,6 +454,9 @@ func (a *server) oauthWebStart(w http.ResponseWriter, r *http.Request) {
 
 // oauthWebCallback — сервис вернул код: меняем на профиль и отдаём браузеру одноразовый код.
 func (a *server) oauthWebCallback(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+
 	provider := chi.URLParam(r, "provider")
 	if provider != "yandex" {
 		http.NotFound(w, r)
@@ -427,15 +465,15 @@ func (a *server) oauthWebCallback(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
 	cookie, _ := r.Cookie(stateCookie)
-	oauthState.mu.Lock()
-	flow, ok := oauthState.flows[state]
+	a.webOAuth.mu.Lock()
+	flow, ok := a.webOAuth.flows[state]
 	if ok && (cookie == nil || cookie.Value != state || flow.provider != provider || flow.expires.Before(time.Now())) {
 		ok = false
 	}
 	if ok {
-		delete(oauthState.flows, state)
+		delete(a.webOAuth.flows, state)
 	}
-	oauthState.mu.Unlock()
+	a.webOAuth.mu.Unlock()
 	if !ok || code == "" {
 		http.Redirect(w, r, "/?oauth_error="+urlQueryEscape("Ответ сервиса не прошёл проверку, попробуйте ещё раз"), http.StatusFound)
 		return
@@ -447,48 +485,15 @@ func (a *server) oauthWebCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	webCodeValue := auth.RandomID(24)
-	entry := webCode{expires: time.Now().Add(webCodeTTL)}
-	userID, _, exists, err := a.store.FindIdentity(provider, profile.ProviderID)
+	userID, _, _, err := a.store.FindIdentity(provider, profile.ProviderID)
 	if err != nil {
-		http.Redirect(w, r, "/?oauth_error="+urlQueryEscape("Не удалось проверить привязку аккаунта"), http.StatusFound)
+		http.Redirect(w, r, "/?oauth_error="+urlQueryEscape("Не удалось проверить профиль"), http.StatusFound)
 		return
 	}
-	if exists {
-		user, err := a.store.UserByID(userID)
-		if err != nil {
-			http.Redirect(w, r, "/?oauth_error="+urlQueryEscape("Профиль аккаунта недоступен"), http.StatusFound)
-			return
-		}
-		if user.TotpSecret != "" {
-			http.Redirect(w, r, "/?oauth_error="+urlQueryEscape("У аккаунта включён второй фактор — войдите по логину и паролю"), http.StatusFound)
-			return
-		}
-		entry.token, err = a.openSession(user, r)
-		if err != nil {
-			http.Redirect(w, r, "/?oauth_error="+urlQueryEscape("Не удалось создать сессию входа"), http.StatusFound)
-			return
-		}
-	} else if a.cfg.InviteCode != "" {
-		entry.ticket = a.signTicket(oauthTicket{
-			Provider: provider, ProviderID: profile.ProviderID,
-			Email: profile.Email, Login: profile.Login, Name: profile.Name,
-			Expires: time.Now().Add(ticketTTL).UnixMilli(),
-		})
-	} else {
-		user, err := a.createOAuthUser(provider, profile)
-		if err != nil {
-			http.Redirect(w, r, "/?oauth_error="+urlQueryEscape("Не удалось создать профиль через сервис"), http.StatusFound)
-			return
-		}
-		entry.token, err = a.openSession(user, r)
-		if err != nil {
-			http.Redirect(w, r, "/?oauth_error="+urlQueryEscape("Не удалось создать сессию входа"), http.StatusFound)
-			return
-		}
-	}
-	oauthState.mu.Lock()
-	oauthState.codes[webCodeValue] = entry
-	oauthState.mu.Unlock()
+	entry := webCode{state: state, provider: provider, profile: profile, userID: userID, expires: time.Now().Add(webCodeTTL)}
+	a.webOAuth.mu.Lock()
+	a.webOAuth.codes[webCodeValue] = entry
+	a.webOAuth.mu.Unlock()
 	http.Redirect(w, r, "/?oauth_code="+webCodeValue, http.StatusFound)
 }
 
@@ -498,6 +503,12 @@ func urlQueryEscape(value string) string {
 
 // oauthWebExchange — браузер меняет одноразовый код на вход или пропуск регистрации.
 func (a *server) oauthWebExchange(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !a.authLimit(r, "oauth-exchange") {
+		fail(http.StatusTooManyRequests, "Слишком много попыток, подождите минуту").write(w)
+		return
+	}
+
 	var request struct {
 		Code string `json:"code"`
 	}
@@ -505,42 +516,21 @@ func (a *server) oauthWebExchange(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
 	}
-	oauthState.mu.Lock()
-	entry, ok := oauthState.codes[request.Code]
-	if ok && entry.expires.After(time.Now()) {
-		delete(oauthState.codes, request.Code)
-	} else {
-		ok = false
+	cookie, err := r.Cookie(stateCookie)
+	a.webOAuth.mu.Lock()
+	entry, ok := a.webOAuth.codes[request.Code]
+	expired := !entry.expires.After(time.Now())
+	valid := ok && !expired && err == nil && cookie.Value == entry.state
+	if valid || expired {
+		delete(a.webOAuth.codes, request.Code)
 	}
-	oauthState.mu.Unlock()
-	if !ok {
+	a.webOAuth.mu.Unlock()
+	if !valid {
 		fail(http.StatusBadRequest, "Код входа устарел — начните заново").write(w)
 		return
 	}
-	if entry.ticket != "" {
-		writeJSON(w, http.StatusOK, map[string]any{"ticket": entry.ticket})
-		return
-	}
-	if entry.token == "" {
-		fail(http.StatusBadGateway, "Не удалось войти через сервис").write(w)
-		return
-	}
-	token, err := auth.ReadToken(a.secret, entry.token)
-	if err != nil {
-		fail(http.StatusBadGateway, "Не удалось войти через сервис").write(w)
-		return
-	}
-	user, err := a.store.UserByID(token.UID)
-	if err != nil {
-		fail(http.StatusBadGateway, "Не удалось войти через сервис").write(w)
-		return
-	}
-	self, err := a.self(user)
-	if err != nil {
-		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"token": entry.token, "user": self})
+	http.SetCookie(w, &http.Cookie{Name: stateCookie, Path: "/api/oauth", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: a.secureCookie(r)})
+	a.finishOAuth(w, r, entry.provider, entry.profile, "", &entry)
 }
 
 // unlinkIdentity — отвязать сервис; пароль должен остаться, иначе войти будет нечем.

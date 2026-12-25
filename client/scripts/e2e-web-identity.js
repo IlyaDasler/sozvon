@@ -84,6 +84,32 @@ runTest(async () => {
   await chat(bob, a.user.id);
   await send(alice, 'до открытия вкладки');
   await received(bob, a.user.id, 'до открытия вкладки');
+  // A legacy desktop can publish its key before its encrypted backup is available.
+  const delayed = await browser('web-delayed-backup');
+  await waitFor(delayed, 'Boolean(window.Api && Api.base)', 'web boot');
+  await js(delayed, `(async () => {
+    const password = 'test-pass-1';
+    const result = await Api.post('/login', { username: ${JSON.stringify(b.user.username)}, password });
+    const post = Api.post;
+    Api.post = async (path, body) => {
+      if (path.startsWith('/key-backup/read')) throw Object.assign(Error('pending'), { status: 404 });
+      return post(path, body);
+    };
+    try {
+      await finishLogin(location.origin, result, password);
+      await initialE2eeSetup;
+    } finally { Api.post = post; }
+  })()`);
+  assert.equal(await js(delayed, "$('e2ee-setup').classList.contains('hidden')"), true);
+  await waitFor(delayed, "Api.online && !e2eeReady()", 'ожидание копии без создания другого ключа');
+  assert.equal(await js(bob, "uploadKeyBackup('test-pass-1')"), true);
+  await waitFor(delayed, "e2eeReady() && $('e2ee-setup').classList.contains('hidden')", 'автоматическое получение запоздавшей копии', 6000);
+  assert.equal(await js(delayed, 'e2ee.identity.publicKey'), await js(bob, 'e2ee.identity.publicKey'));
+  await chat(delayed, a.user.id);
+  await received(delayed, a.user.id, 'до открытия вкладки');
+  await closeClient(delayed);
+  console.log('✔ копия появилась после входа, история открылась без повторного ввода пароля');
+
   const web = await browser('web-only');
   await login(web, b.user.username);
   assert.equal(await js(web, "performance.getEntriesByType('resource').some(e => e.name.includes('/api/key-backup/read'))"), false);

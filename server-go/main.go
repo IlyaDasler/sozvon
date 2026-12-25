@@ -50,6 +50,7 @@ type server struct {
 	push          *pushService
 	preview       *linkpreview.Fetcher
 	oauth         oauth.Options
+	webOAuth      oauthState
 	calls         *callManager
 	voice         *voiceManager
 	livekit       livekit.Options
@@ -730,18 +731,18 @@ func (a *server) currentSelf(userID int64) (selfJSON, error) {
 // ---------- вход и регистрация ----------
 
 func (a *server) openSession(user *store.User, r *http.Request) (string, error) {
-	token, _, err := a.startSession(user, r, false)
+	token, _, err := a.startSession(user, r, false, nil)
 	return token, err
 }
 
-func (a *server) startSession(user *store.User, r *http.Request, includeBackup bool) (string, *store.KeyBackup, error) {
+func (a *server) startSession(user *store.User, r *http.Request, includeBackup bool, identity *store.LoginIdentity) (string, *store.KeyBackup, error) {
 	sid := auth.RandomID(16)
 	device := auth.DeviceNameWithVersion(r.UserAgent(), r.Header.Get("X-Client-Version"))
 	keyHash := ""
 	if key := strings.TrimSpace(r.Header.Get("X-Device-Key")); key != "" {
 		keyHash = auth.HashDeviceKey(key)
 	}
-	backup, err := a.store.CreateLoginSession(sid, user, device, keyHash, includeBackup)
+	backup, err := a.store.CreateLoginSession(sid, user, device, keyHash, includeBackup, identity)
 	if err != nil {
 		return "", nil, err
 	}
@@ -905,7 +906,7 @@ func (a *server) login(w http.ResponseWriter, r *http.Request) {
 	a.loginSucceeded(login)
 	includeBackup := body.IncludeKeyBackup && user.DeletedAt == 0 && !keyBackupClientTooOld(r) &&
 		a.authLimit(r, "key-backup") && a.userLimit(user.ID, "key-backup-read", 10, time.Minute)
-	token, backup, err := a.startSession(user, r, includeBackup)
+	token, backup, err := a.startSession(user, r, includeBackup, nil)
 	if errors.Is(err, store.ErrCredentialsChanged) {
 		fail(http.StatusConflict, "Данные аккаунта изменились. Войдите снова").write(w)
 		return

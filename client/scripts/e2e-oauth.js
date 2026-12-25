@@ -111,6 +111,34 @@ ipcMain.handle('system:theme', () => ({ accent: '', dark: true }));
 ipcMain.handle('games:running', () => []);
 ipcMain.handle('ptt:names', () => []);
 
+async function webOAuth(serverUrl, expectedKey) {
+  const browser = new BrowserWindow({
+    show: false,
+    webPreferences: { partition: 'web-oauth', sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
+  });
+  const js = (expr) => browser.webContents.executeJavaScript(expr);
+  const enter = async () => {
+    await browser.loadURL(serverUrl + '/api/oauth/yandex/web');
+    await waitFor(browser, "state.me?.username === 'ivan.petrov' && !location.search", 'вход в браузере через Яндекс');
+  };
+  const verify = async () => {
+    await waitFor(browser, "e2eeReady() && $('e2ee-setup').classList.contains('hidden')", 'ключ в веб-клиенте');
+    if (await js('e2ee.identity.publicKey') !== expectedKey) throw new Error('Веб-клиент открыл другой ключ');
+  };
+  try {
+    await enter();
+    await waitFor(browser, "!$('e2ee-setup').classList.contains('hidden')", 'подтверждение пароля на новом устройстве');
+    await js("$('e2ee-password').value = 'secret-pass1'; $('e2ee-unlock-btn').click(); true");
+    await verify();
+    await js('logout()');
+    await enter();
+    await verify();
+    console.log('✔ новый браузер открывает прежний ключ после подтверждения пароля, повторный вход через Яндекс без запроса');
+  } finally {
+    browser.destroy();
+  }
+}
+
 async function run(mailFile, serverUrl) {
   // Вместо браузера: переходим по ссылке входа, поддельный сервис сразу перенаправляет на localhost
   ipcMain.handle('oauth', async (_e, authUrl) => {
@@ -222,11 +250,17 @@ async function run(mailFile, serverUrl) {
     console.log('✔ почта привязывается к профилю в настройках по коду из письма');
   }
 
+  const beforeOAuth = await win.webContents.executeJavaScript('e2ee.identity.publicKey');
   // Выходим и входим заново через Яндекс — должен открыться тот же профиль
   await win.webContents.executeJavaScript(`document.getElementById('logout-btn').click(); true`);
   await click(win, '.oauth-btn', 'Яндекс');
   await waitFor(win, `state.me?.username === 'ivan.petrov'`, 'вход через Яндекс');
-  console.log('✔ вход через Яндекс открывает тот же профиль');
+  await waitFor(win, 'e2eeReady() && state.me?.publicKey', 'ключ после повторного входа через Яндекс');
+  const afterOAuth = await win.webContents.executeJavaScript('initialE2eeSetup.then(ok => ok && e2ee.identity.publicKey)');
+  if (!beforeOAuth || beforeOAuth !== afterOAuth) throw new Error('Вход через Яндекс не восстановил прежний ключ');
+  console.log('✔ вход через Яндекс возвращает тот же профиль и ключ без повторного ввода пароля');
+
+  await webOAuth(serverUrl, beforeOAuth);
 
   // Регистрация по своей почте: код приходит в письме (здесь — в файл), его вводят и создают аккаунт
   const set = (id, value) => win.webContents.executeJavaScript(`document.getElementById('${id}').value = ${JSON.stringify(value)}; true`);
@@ -313,6 +347,7 @@ app.whenReady().then(async () => {
       PORT: String(port),
       LISTEN_ADDR: `127.0.0.1:${port}`,
       DATA_DIR: dataDir,
+      WEB_DIR: path.join(__dirname, '..', 'renderer'),
       INVITE_CODE: 'friends',
       AUTH_RATE_LIMIT: '100',
       MAIL_TEST_FILE: mailFile,

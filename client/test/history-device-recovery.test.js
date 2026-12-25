@@ -17,7 +17,7 @@ function session() {
     createRatchetDecryptQueue: () => (_, work) => work(),
     window: { desktop: { identity }, SozvonAccountCopyQueue: { create: () => (work) => work() } },
     $(id) {
-      if (!elements.has(id)) elements.set(id, { classList: { add() {} } });
+      if (!elements.has(id)) elements.set(id, { classList: { add() {}, remove() {} }, focus() {} });
       return elements.get(id);
     },
     toast() {},
@@ -304,7 +304,7 @@ function waitingLogin() {
   ctx.setTimeout = (fn, delay) => { timers.set(delay, fn); return delay; };
   ctx.clearTimeout = delay => timers.delete(delay);
   ctx.Api.request = async () => ({ needsRewrap: false, ct: 'latest' });
-  ctx.waitForRewrap('new-password', 'public');
+  ctx.waitForMatchingBackup('new-password', 'public');
   return { ctx, identity, timers, refresh: vm.runInContext('pendingBackup.refresh', ctx) };
 }
 
@@ -370,4 +370,37 @@ test('a reseal notification during a read retries once and restores the matching
   assert.deepEqual(accepted, ['temp']);
   assert.equal(threadRetries, 1);
   assert.equal(timers.size, 0);
+});
+
+test('only a login waiting for a missing or temporarily unavailable copy retries in the background', async () => {
+  for (const [status, login, retry] of [[404, true, true], [503, true, true], [401, true, false], [429, true, false], [404, false, false]]) {
+    const { ctx } = session();
+    ctx.console = { warn() {} };
+    ctx.$ = () => ({ classList: { remove() {} }, focus() {} });
+    ctx.readLocalIdentity = async () => null;
+    ctx.setTimeout = done => done();
+    ctx.Api.post = async () => { throw Object.assign(Error('no backup'), { status }); };
+    let waiting = false;
+    ctx.waitForMatchingBackup = (password, key) => {
+      assert.equal(password, 'login-password');
+      assert.equal(key, 'public');
+      waiting = true;
+    };
+    assert.equal(await ctx.setupE2EE('login-password', undefined, { login }), false);
+    assert.equal(waiting, retry, String(status));
+  }
+});
+
+test('a late backup does not flash the recovery dialog, a failed vault still leaves manual recovery', async () => {
+  for (const fail of [true, false]) {
+    const { ctx, identity, timers, refresh } = waitingLogin();
+    let prompts = 0;
+    ctx.$('e2ee-setup').classList.remove = () => { prompts++; };
+    identity.unwrapBackup = async () => ({ publicKey: 'public', candidateToken: 'temp' });
+    identity.acceptBackup = async () => { if (fail) throw Error('vault unavailable'); };
+    assert.equal(prompts, 0);
+    await refresh();
+    assert.equal(prompts, fail ? 1 : 0);
+    assert.equal(timers.size, 0);
+  }
 });

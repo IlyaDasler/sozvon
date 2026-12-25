@@ -395,9 +395,32 @@ runTest(async () => {
     console.log('✔ вход после 401 создаёт новую авторизованную сессию');
 
     await js(winB1, 'logout()');
-    const failedVaultLogin = await js(winB1, `(async () => { const original = store.setSecret; store.setSecret = async (key, value) => { if (key === 'session' && value?.token === 'e2e-vault-failure-token') throw new Error('simulated vault write failure'); return original(key, value); }; try { await finishLogin(${JSON.stringify(SERVER)}, { token: 'e2e-vault-failure-token', user: ${JSON.stringify(b.user)} }, 'test-pass-1'); } catch {} finally { store.setSecret = original; } return JSON.stringify({ token: Api.token, me: state.me?.id || null, mainHidden: document.getElementById('main').classList.contains('hidden') }); })()`);
+    const failedVaultLogin = await js(winB1, `(async () => {
+      const result = await Api.post('/login', { username: ${JSON.stringify(b.user.username)}, password: 'test-pass-1' });
+      const original = store.setSecret;
+      store.setSecret = async (key, value) => {
+        if (key === 'session' && value?.token === result.token) throw new Error('simulated vault write failure');
+        return original(key, value);
+      };
+      try {
+        await finishLogin(Api.base, result, 'test-pass-1');
+        throw new Error('unexpected login success');
+      } catch (error) {
+        if (error.message !== 'simulated vault write failure') throw error;
+      } finally {
+        store.setSecret = original;
+      }
+      const abandoned = { ...Api, token: result.token };
+      try {
+        await abandoned.request('GET', '/me');
+        throw new Error('unused session still active after vault failure');
+      } catch (error) {
+        if (error.status !== 401) throw error;
+      }
+      return JSON.stringify({ token: Api.token, me: state.me?.id || null, mainHidden: document.getElementById('main').classList.contains('hidden') });
+    })()`);
     if (failedVaultLogin !== JSON.stringify({ token: '', me: null, mainHidden: true })) throw new Error(`ошибка записи vault активировала bearer или профиль: ${failedVaultLogin}`);
-    console.log('✔ ошибка vault при входе не активирует bearer');
+    console.log('✔ после ошибки хранилища клиент отзывает неиспользованный сеанс');
   } finally {
     await second?.close();
   }

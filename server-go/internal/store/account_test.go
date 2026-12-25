@@ -74,3 +74,36 @@ func TestOAuthUserAndIdentityCreationRollBackTogether(t *testing.T) {
 		t.Fatalf("orphan user persisted after identity failure: %v", err)
 	}
 }
+
+func TestOAuthSessionRequiresCurrentLink(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("linked", "hash", "Linked", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = st.CreateSession("active", user.ID, "desktop"); err != nil {
+		t.Fatal(err)
+	}
+	if err = st.LinkIdentity(user, "expired", "yandex", "first", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expired session: %v", err)
+	}
+	if err = st.LinkIdentity(user, "active", "yandex", "first", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err = st.LinkIdentity(user, "active", "yandex", "second", ""); !errors.Is(err, ErrIdentityTaken) {
+		t.Fatalf("replaced provider account: %v", err)
+	}
+	identity := &LoginIdentity{Provider: "yandex", ProviderID: "first"}
+	if _, err = st.CreateLoginSession("initial", user, "desktop", "device", false, identity); err != nil {
+		t.Fatal(err)
+	}
+	if err = st.DeleteIdentity(user.ID, "yandex"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.CreateLoginSession("late", user, "desktop", "device", false, identity); !errors.Is(err, ErrCredentialsChanged) {
+		t.Fatalf("stale authorization: %v", err)
+	}
+	if _, err = st.SessionByID("initial"); err != nil {
+		t.Fatal("valid session replaced by interrupted login", err)
+	}
+}
