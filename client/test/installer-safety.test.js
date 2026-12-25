@@ -6,7 +6,7 @@ const test = require('node:test');
 const buildDir = path.join(__dirname, '..', 'build');
 const installer = fs.readFileSync(path.join(buildDir, 'installer.nsh'), 'utf8');
 const freeFiles = fs.readFileSync(path.join(buildDir, 'free-files.ps1'), 'utf8');
-const { isDisposableBuild } = require('../scripts/e2e-windows-update');
+const { isDisposableBuild, installedVersion } = require('../scripts/e2e-windows-update');
 const { uninstallList } = require('../scripts/windows-uninstall-list');
 
 test('installer only closes the Sozvon.exe at the selected install path', () => {
@@ -49,4 +49,22 @@ test('NSIS only removes literal package files, including the archive-only helper
   assert.doesNotMatch(installer, /DeleteRegValue.*UninstallString/);
   fs.writeFileSync(path.join(root, '$INSTDIR'), '');
   assert.throws(() => uninstallList(root), /Unsupported/);
+});
+
+test('upgrade check reads the new ASAR layout after replacement at the same path', async (t) => {
+  const asar = require('@electron/asar');
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'sozvon-archive-'));
+  const archive = path.join(root, 'app.asar');
+  const source = path.join(root, 'source');
+  t.after(() => {
+    asar.uncache(archive);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  fs.mkdirSync(source);
+  for (const version of ['3.9.5', '4.0.0']) {
+    fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ version }));
+    if (version === '4.0.0') fs.writeFileSync(path.join(source, 'added.js'), 'module.exports = {};');
+    await asar.createPackage(source, archive);
+    assert.equal(installedVersion(archive), version);
+  }
 });

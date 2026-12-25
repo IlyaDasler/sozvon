@@ -24,9 +24,15 @@ function powershell(script, target) {
   }).trim();
 }
 
+function installedVersion(archive) {
+  // The old and new archives share a filename, but not their header offsets.
+  asar.uncache(archive);
+  return JSON.parse(asar.extractFile(archive, 'package.json')).version;
+}
+
 function checkInstall(dir, version) {
   const archive = path.join(dir, 'resources', 'app.asar');
-  assert.equal(JSON.parse(asar.extractFile(archive, 'package.json')).version, version);
+  assert.equal(installedVersion(archive), version);
   assert.ok(fs.existsSync(path.join(dir, 'Uninstall Sozvon.exe')));
   const installed = powershell(`
     $ErrorActionPreference = 'Stop'
@@ -71,12 +77,12 @@ async function exerciseUpdate() {
   for (const note of notes) fs.writeFileSync(note, 'keep', { flag: 'wx' });
   console.log(`NSIS: installed ${manifest.version}, updating in place to ${pkg.version}`);
   execFileSync(current, ['--updated', '/S', '--force-run'], options);
-  const archive = checkInstall(dir, pkg.version);
-  for (const note of notes) assert.equal(fs.readFileSync(note, 'utf8'), 'keep');
   for (const relative of ['Sozvon.exe', 'resources/app.asar', 'resources/app-update.yml']) {
     assert.equal(await hashFileSha512Base64(path.join(dir, relative)),
       await hashFileSha512Base64(path.join(dist, 'win-unpacked', relative)), relative);
   }
+  const archive = checkInstall(dir, pkg.version);
+  for (const note of notes) assert.equal(fs.readFileSync(note, 'utf8'), 'keep', path.basename(note));
   const pid = powershell(`
     $ErrorActionPreference = 'Stop'
     for ($i = 0; $i -lt 40; $i++) {
@@ -104,4 +110,4 @@ if (require.main === module && process.platform === 'win32' && isDisposableBuild
   });
 }
 
-module.exports = { isDisposableBuild };
+module.exports = { isDisposableBuild, installedVersion };
