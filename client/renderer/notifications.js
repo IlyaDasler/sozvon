@@ -183,6 +183,9 @@ function formatNotifTime(at) {
 
 async function openNotifTarget(open, notification = null) {
   window.desktop?.focus();
+  if ((open?.contact && !state.contacts.has(open.contact)) || (open?.room && !state.rooms.has(open.room))) {
+    if (!(await resolveChatTarget(open))) return;
+  }
   if (await window.SozvonNotificationMessageNavigation?.navigate(open, {
     state,
     selectContact,

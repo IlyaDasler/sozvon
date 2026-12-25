@@ -1089,7 +1089,17 @@ async function enterMain(user, password = '') {
   socket.connect();
 }
 
-async function refreshContacts() {
+let contactsLoading = null;
+function refreshContacts() {
+  if (contactsLoading) return contactsLoading;
+  const task = loadContacts().finally(() => {
+    if (contactsLoading === task) contactsLoading = null;
+  });
+  contactsLoading = task;
+  return task;
+}
+
+async function loadContacts() {
   try {
     const list = await Api.get('/contacts');
     state.contacts = new Map(list.map((c) => [c.id, c]));
@@ -1140,6 +1150,7 @@ function clearSessionViews() {
 }
 
 async function logout(message) {
+  contactsLoading = null;
   window.closeThread?.();
   hideReactionWho();
   closeDrafts();
@@ -1268,6 +1279,12 @@ $('remove-contact-btn').onclick = async () => {
 };
 
 async function selectContact(id) {
+  // The key can be ready before the initial contact list. Do not mark the
+  // chat read or change drafts until we can actually open it.
+  if (id && !state.contacts.has(id)) {
+    if (await resolveChatTarget({ contact: id })) return selectContact(id);
+    return;
+  }
   hideReactionWho();
   window.closeThread?.();
   state.view = 'home';
@@ -2326,12 +2343,19 @@ function newCall(peer, callId, phase) {
   return call;
 }
 
+async function callContact(id) {
+  const session = state.history;
+  await selectContact(id);
+  if (session === state.history && state.selectedId === id) return startCall();
+}
+
 async function startCall() {
   const peer = state.contacts.get(state.selectedId);
   if (!peer || state.call || state.incoming) return;
   if (!isAvailable(peer)) return toast('Друг не в сети');
   if (state.room) {
     if (!(await ask('Вы в голосовой комнате. Выйти из неё и позвонить?', { title: 'Позвонить?', ok: 'Выйти и позвонить' }))) return;
+    if (state.selectedId !== peer.id || !state.contacts.has(peer.id) || state.call || state.incoming) return;
     leaveRoomVoice();
   }
 
@@ -3698,6 +3722,9 @@ $('settings-form').onsubmit = async (e) => {
 
 let updateStatus = { state: 'idle' };
 let updateRequested = false; // нажали «Обновить»: после загрузки сразу ставим
+let approvedCall = null;
+let installTimer = null;
+let installWatchdog = null;
 let manualCheck = false; // проверка по кнопке показывает окно даже для пропущенной версии
 
 const UPDATE_TEXT = {
@@ -3881,23 +3908,53 @@ function renderUpdate() {
 // Сначала говорим, что происходит: иначе окно просто исчезает, и человек жмёт на ярлык,
 // пока установщик меняет файлы, — Windows отвечает «Отсутствует ярлык»
 function installUpdate() {
+  if (installTimer) return;
+  // The download can outlast the call the user agreed to end.
+  if ((activeSession() && activeSession() !== approvedCall) || state.incoming) {
+    updateRequested = false;
+    approvedCall = null;
+    closeUpdateModal();
+    return;
+  }
+  approvedCall = null;
   hangup();
   leaveRoomVoice();
   for (const el of document.querySelectorAll('.modal')) el.classList.add('hidden');
   $('updating').classList.remove('hidden');
-  setTimeout(() => window.desktop.update.install(), 1500);
+  installTimer = setTimeout(() => {
+    if (updateStatus.state !== 'ready' || !updateRequested || activeSession() || state.incoming) {
+      cancelUpdateInstall();
+      return;
+    }
+    window.desktop.update.install();
+  }, 1500);
   // Если установка не закрыла приложение за 25 секунд — не оставляем человека на экране-заглушке.
-  setTimeout(() => {
+  installWatchdog = setTimeout(() => {
     if (updateStatus.state !== 'ready') return;
-    $('updating').classList.add('hidden');
-    updateRequested = false;
+    if (!installTimer) return;
+    cancelUpdateInstall();
     toast('Не удалось установить обновление. Повторите попытку в настройках.');
   }, 25000);
 }
 
+function cancelUpdateInstall() {
+  clearTimeout(installTimer);
+  clearTimeout(installWatchdog);
+  installTimer = null;
+  installWatchdog = null;
+  approvedCall = null;
+  updateRequested = false;
+  $('updating').classList.add('hidden');
+  renderUpdate();
+}
+
 async function startUpdate() {
-  if (activeSession() && !(await ask('После загрузки приложение перезапустится, и звонок завершится.', { title: 'Сейчас идёт звонок', ok: 'Обновить' })))
+  if (updateRequested || state.incoming) return;
+  const session = activeSession();
+  if (session && !(await ask('После загрузки приложение перезапустится, и звонок завершится.', { title: 'Сейчас идёт звонок', ok: 'Обновить' })))
     return;
+  if (updateRequested || state.incoming || (activeSession() && activeSession() !== session)) return;
+  approvedCall = session;
   // На обеих платформах установка запускается после проверки загруженного файла.
   updateRequested = true;
   $('update-error').textContent = '';
@@ -3918,9 +3975,8 @@ function onUpdateStatus(s) {
   if (['available', 'latest', 'error', 'unsupported'].includes(st)) manualCheck = false;
   if (st === 'ready' && updateRequested) installUpdate();
   if (st === 'error') {
-    $('updating').classList.add('hidden');
     if (updateRequested) {
-      updateRequested = false;
+      cancelUpdateInstall();
       openUpdateModal('error');
     }
   }

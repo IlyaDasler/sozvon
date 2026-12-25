@@ -36,11 +36,33 @@ runTest(async () => {
   }
   console.log('✔ личное сообщение: на сервере только шифр, собеседник читает');
   await waitFor(winB, `Object.keys(localStorage).some((k) => k.includes('v2plain'))`, 'v2 cache записан');
-  await js(winB, `location.reload()`).catch(() => {});
-  await waitFor(winB, `e2eeReady() && state.me.publicKey === e2ee.identity.publicKey`, 'после reload');
-  await js(winB, `selectContact(${a.user.id})`);
-  await waitFor(winB, `${lastText('messages')} === 'секрет-111 жирно'`, 'v2-история после reload');
-  console.log('✔ v2-история пережила reload');
+  // The key may be ready well before /contacts. Hold the list until the
+  // navigation request to exercise that order without relying on fixed sleeps.
+  const requests = winB.webContents.session.webRequest;
+  const held = [];
+  requests.onBeforeRequest({ urls: ['*://*/api/contacts'] }, (details, callback) => {
+    if (details.method === 'GET') held.push(callback);
+    else callback({});
+  });
+  try {
+    const loaded = require('node:events').once(winB.webContents, 'did-finish-load', { signal: AbortSignal.timeout(20000) });
+    winB.webContents.reload();
+    await loaded;
+    await waitFor(winB, `e2eeReady() && state.me.publicKey === e2ee.identity.publicKey && document.getElementById('conn-dot').classList.contains('ok')`, 'ключ после reload');
+    for (let i = 0; !held.length && i < 50; i++) await sleep(100);
+    if (!held.length || await js(winB, `state.contacts.has(${a.user.id})`)) throw new Error('Не удалось задержать список друзей');
+    await js(winB, `window.slowClick = selectContact(${a.user.id}); showFriendsTab('all'); true`);
+  } finally {
+    requests.onBeforeRequest(null);
+    for (const resume of held) resume({});
+  }
+  await waitFor(winB, `state.contacts.has(${a.user.id})`, 'список друзей после reload');
+  if (!(await js(winB, `window.slowClick.then(() => !state.selectedId && !state.selectedRoomId && friendsTab === 'all')`)))
+    throw new Error('Поздний ответ вернул пользователя в прежний чат');
+  // Repeat with the same list order, this time without changing tabs.
+  await js(winB, `state.contacts.clear(); selectContact(${a.user.id}).then(() => true)`);
+  await waitFor(winB, `!$('chat').classList.contains('hidden') && ${lastText('messages')} === 'секрет-111 жирно'`, 'история после задержки списка друзей', 7000);
+  console.log('✔ история v3 открылась после reload при задержке списка друзей');
   // Код шифрования в карточке профиля: у Ани про Борю и у Бори про Аню — один и тот же
   const cardCode = async (win, userId) => {
     await js(win, `openProfileCard(${userId}, document.getElementById('peer-avatar')); true`);

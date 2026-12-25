@@ -6,6 +6,22 @@ const navBack = [];
 const navForward = [];
 let navDepth = 0;
 let navReplaying = false;
+let navigationRevision = 0;
+
+function cancelPendingNavigation() {
+  navigationRevision++;
+}
+
+// Only the latest navigation in the same login may resume after a slow list.
+async function resolveChatTarget({ contact, room }) {
+  if (!state.me) return false;
+  const revision = ++navigationRevision;
+  const session = state.history;
+  if (contact) await refreshContacts();
+  else if (room) await refreshRooms();
+  if (revision !== navigationRevision || session !== state.history) return false;
+  return contact ? state.contacts.has(contact) : state.rooms.has(room);
+}
 
 function currentPlace() {
   if (state.selectedRoomId) return { room: state.selectedRoomId };
@@ -56,6 +72,7 @@ function renderNav() {
 for (const name of ['selectContact', 'selectRoom', 'openHub']) {
   const fn = window[name];
   window[name] = function (...args) {
+    cancelPendingNavigation();
     const from = currentPlace();
     navDepth++;
     try {

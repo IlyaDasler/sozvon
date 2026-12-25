@@ -21,7 +21,10 @@ runTest(async () => {
     }
   }
 
-  await js(winA, `selectContact(${b.user.id}).then(() => startCall())`);
+  // A slow history response must not start a call after leaving the conversation.
+  await js(winA, `{ const pending = callContact(${b.user.id}); selectContact(null); pending.then(() => true); }`);
+  if (await js(winA, 'Boolean(state.call)')) throw new Error('Звонок начался после выхода из чата');
+  await js(winA, `callContact(${b.user.id})`);
   await waitFor(winB, `!document.getElementById('incoming').classList.contains('hidden')`, 'входящий звонок у Б');
   console.log('✔ у Б появился входящий звонок');
 
@@ -30,6 +33,12 @@ runTest(async () => {
   await waitFor(winA, connected, 'соединение у А');
   await waitFor(winB, connected, 'соединение у Б');
   console.log('✔ WebRTC-соединение установлено');
+
+  // Simulate a download requested before the call. No installation IPC is sent.
+  if (!(await js(winA, `updateRequested = true; onUpdateStatus({ state: 'ready', version: '9.9.9' });
+    state.call?.phase === 'connected' && !updateRequested && $('updating').classList.contains('hidden')`)))
+    throw new Error('Завершение загрузки прервало новый звонок');
+  console.log('✔ завершение загрузки обновления не прерывает звонок');
 
   const before = [(await received(winA))[b.user.id].audio, (await received(winB))[a.user.id].audio];
   await sleep(2000);
