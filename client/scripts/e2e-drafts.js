@@ -67,6 +67,8 @@ runTest(async () => {
   if ((await js(win, field('message-input'))) !== 'секрет для Бори') throw new Error('Черновик не пережил перезапуск');
   console.log('✔ черновик пережил перезапуск');
 
+  if (!(await js(win, "Boolean(JSON.parse(localStorage.getItem(draftsStoreKey()))?.vault)"))) throw new Error('Черновики записаны открытым текстом');
+
   // Отправил — черновика больше нет, и после перезапуска тоже
   await js(win, `document.getElementById('message-form').requestSubmit(); true`);
   await waitFor(win, `document.getElementById('message-input').value === ''`, 'отправка');

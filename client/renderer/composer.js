@@ -162,7 +162,7 @@ class Composer {
     if (this.draftKey) this.drafts.set(this.draftKey, this.takeDraft());
     this.draftKey = key;
     this.sendBtn.disabled = this.area.disabled || this.pending.has(key);
-    const draft = this.drafts.get(key) || { text: draftTexts()[key] || '' };
+    const draft = this.drafts.get(key) || { text: draftSession?.texts[key] || '' };
     this.drafts.delete(key);
     this.files = draft.files || [];
     this.preview = draft.preview || null;
@@ -481,17 +481,47 @@ class Composer {
 const draftsStoreKey = () => Api.base === DEFAULT_SERVER
   ? `drafts:${state.me.id}`
   : `drafts:${encodeURIComponent(Api.base)}:${state.me.id}`;
-const draftTexts = () => store.get(draftsStoreKey(), {});
+let draftSession = null;
+let draftWrites = Promise.resolve();
+
+async function openDrafts() {
+  const session = { key: draftsStoreKey(), texts: {}, writable: false, queued: false };
+  draftSession = session;
+  await draftWrites;
+  if (draftSession !== session) return;
+  try {
+    session.texts = await store.getSecret(session.key, {});
+    session.writable = true;
+  } catch {
+    // Don't overwrite a sealed record that the OS keychain could not open.
+    if (draftSession === session) toast('Не удалось открыть черновики. Новые черновики останутся только в памяти.');
+  }
+}
 
 function setDraftText(key, text) {
-  const texts = draftTexts();
-  if (text) texts[key] = text;
-  else delete texts[key];
-  store.set(draftsStoreKey(), texts);
+  const session = draftSession;
+  if (!session || (session.texts[key] || '') === text) return;
+  if (text) session.texts[key] = text;
+  else delete session.texts[key];
+  if (!session.writable || session.queued) return;
+  // Coalesce keystrokes while a prior snapshot is being sealed. The captured
+  // account owns this write even if logout happens before the vault responds.
+  session.queued = true;
+  draftWrites = draftWrites.then(async () => {
+    session.queued = false;
+    try {
+      await store.setSecret(session.key, session.texts);
+      session.warned = false;
+    } catch {
+      if (!session.warned && session === draftSession) toast('Не удалось сохранить черновик на диске.');
+      session.warned = true;
+    }
+  });
 }
 
 /** Выход из аккаунта: черновики в памяти и в полях — следующему они не достаются */
 function closeDrafts() {
+  draftSession = null;
   for (const composer of [dmComposer, roomComposer]) {
     composer.openDraft(null);
     for (const draft of composer.drafts.values()) {

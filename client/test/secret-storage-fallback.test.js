@@ -74,3 +74,20 @@ test('web storage continues to use its browser session value', async () => {
   await store.setSecret('session', { ...session, token: 'rotated' });
   assert.deepEqual(JSON.parse(values.get('session')), { ...session, token: 'rotated' });
 });
+
+test('desktop seals legacy per-server drafts only after a successful vault write', async () => {
+  const key = 'drafts:https%3A%2F%2Fother.test:42';
+  const raw = JSON.stringify({ 'dm:7': 'unfinished' });
+  const vault = { seal: async () => null };
+  const { store, values } = createStore(vault);
+  values.set(key, raw);
+  await assert.rejects(store.getSecret(key, {}));
+  assert.equal(values.get(key), raw);
+  vault.seal = async (value) => {
+    assert.equal(value, raw);
+    return 'sealed';
+  };
+  assert.equal((await store.getSecret(key, {}))['dm:7'], 'unfinished');
+  assert.deepEqual(JSON.parse(values.get(key)), { vault: 'sealed' });
+  assert.equal(store.get(key, null), null);
+});

@@ -35,7 +35,7 @@ const ICONS = {
 
 // Токен и закрытый ключ на диске — только зашифрованными (vault.js)
 // Секретным считается и ключ шифрования нового вида: e2ee:<сервер>:identity:<id>
-const isSecret = (key) => key === 'session' || (key.startsWith('e2ee:') && key.includes(':identity:'));
+const isSecret = (key) => key === 'session' || key.startsWith('drafts:') || (key.startsWith('e2ee:') && key.includes(':identity:'));
 
 const store = {
   get(key, fallback) {
@@ -463,7 +463,7 @@ async function finishLogin(base, { token, user, created }, password = '') {
     showRecovery(user, password);
     return;
   }
-  enterMain(user, password);
+  await enterMain(user, password);
   if (created) toast(`Профиль создан! Ваш логин для друзей: ${user.username}`, 8000);
 }
 
@@ -1008,12 +1008,15 @@ $('auth-form').onsubmit = async (e) => {
 
 let initialE2eeSetup = Promise.resolve();
 
-function enterMain(user, password = '') {
+async function enterMain(user, password = '') {
   if (user.deletedAt) {
     showRecovery(user, password);
     return;
   }
   state.me = user;
+  const checkSession = Api.sessionGuard();
+  await openDrafts();
+  checkSession();
   // The moderation panel can request /moderation/me before a restored or newly
   // entered session has a token. Retry access once the authenticated session is live.
   window.refreshModerationAccess?.();
