@@ -21,7 +21,7 @@ func TestKeyBackupUpsertAndRead(t *testing.T) {
 	if err := store.PutKeyBackup(user, "active", first); err != nil {
 		t.Fatal(err)
 	}
-	got, err := store.KeyBackup(user.ID)
+	got, err := store.KeyBackupForSession(user, "active")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,6 +70,12 @@ func TestResetRetainsBackupUntilRewrappedByLoggedInDevice(t *testing.T) {
 	}
 	if err := st.CreateSession("fresh", user.ID, "desktop"); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := st.KeyBackupForSession(user, "old"); !errors.Is(err, ErrCredentialsChanged) {
+		t.Fatalf("read from revoked session: %v", err)
+	}
+	if _, err := st.KeyBackupForSession(user, "fresh"); !errors.Is(err, ErrCredentialsChanged) {
+		t.Fatalf("read with obsolete credentials: %v", err)
 	}
 	backup.CT = "rewrapped"
 	if err := st.PutKeyBackup(fresh, "fresh", *backup); err != nil {

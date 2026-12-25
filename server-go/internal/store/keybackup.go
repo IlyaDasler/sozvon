@@ -23,6 +23,23 @@ func (s *Store) KeyBackup(userID int64) (*KeyBackup, error) {
 	return readKeyBackup(s.db, userID)
 }
 
+// Credentials and the session may change during password verification.
+// A revoked session must not look like a missing backup to the client.
+func (s *Store) KeyBackupForSession(user *User, sessionID string) (*KeyBackup, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := checkCurrentCredentials(tx, user, sessionID); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, ErrCredentialsChanged
+		}
+		return nil, err
+	}
+	return readKeyBackup(tx, user.ID)
+}
+
 func readKeyBackup(db interface {
 	QueryRow(string, ...any) *sql.Row
 }, userID int64) (*KeyBackup, error) {

@@ -116,30 +116,32 @@ runTest(async () => {
   const key = await js(winOld, 'e2ee.identity.publicKey');
   await js(winOld, `Api.patch('/me', { currentPassword: 'test-pass-1', newPassword: 'test-pass-2' }).then(() => true)`);
   await closeClient(winOld);
-  const updated = await openClient('co', null, undefined, { waitReady: false, serverUrl: SERVER });
-  await waitFor(updated, 'Boolean(window.Api && Api.base)', 'загрузка обновлённого клиента');
-  const recovered = await js(updated, `(async () => {
-    const session = await Api.post('/login', { username: ${JSON.stringify(old.user.username)}, password: 'test-pass-2' });
-    await finishLogin(Api.base, session, 'test-pass-2');
-    if (!await initialE2eeSetup) return null;
-    const backup = await fetchKeyBackup('test-pass-2');
-    if (!backup || backup.needsRewrap) return null;
-    const preview = await identityProvider().unwrapBackup(identityContext(), backup, 'test-pass-2', state.me.id);
-    await identityProvider().discardBackup(preview.candidateToken);
-    return preview.publicKey;
-  })()`);
-  if (recovered !== key) throw new Error('Не удалось восстановить исходный ключ после прерванной смены пароля');
-  console.log('✔ после обрыва между сменой пароля в 3.9 и сохранением ключа 4.0 восстановила копию');
-
-  await closeClient(updated);
-  const clean = await openSecondDevice(old.user.username, 'test-pass-2');
+  const clean = await openSecondDevice(old.user.username, 'test-pass-2', { waitForKey: false });
   try {
-    if (await clean.command('e2ee.identity.publicKey') !== key) throw new Error('Восстановлен другой ключ');
+    if (await clean.command('e2eeReady()')) throw new Error('Ключ появился до восстановления копии');
     await clean.command(`selectContact(${fresh.user.id}).then(() => true)`);
+    const updated = await openClient('co', null, undefined, { waitReady: false, serverUrl: SERVER });
+    await waitFor(updated, 'Boolean(window.Api && Api.base)', 'загрузка обновлённого клиента');
+    const recovered = await js(updated, `(async () => {
+      const session = await Api.post('/login', { username: ${JSON.stringify(old.user.username)}, password: 'test-pass-2' });
+      await finishLogin(Api.base, session, 'test-pass-2');
+      if (!await initialE2eeSetup) return null;
+      const backup = await fetchKeyBackup('test-pass-2');
+      if (!backup || backup.needsRewrap) return null;
+      const preview = await identityProvider().unwrapBackup(identityContext(), backup, 'test-pass-2', state.me.id);
+      await identityProvider().discardBackup(preview.candidateToken);
+      return preview.publicKey;
+    })()`);
+    if (recovered !== key) throw new Error('Не удалось восстановить исходный ключ после прерванной смены пароля');
+    console.log('✔ после обрыва между сменой пароля в 3.9 и сохранением ключа 4.0 восстановила копию');
+
+    await closeClient(updated);
     const deadline = Date.now() + 15_000;
     while (Date.now() < deadline) {
       const messages = await clean.command("Array.from(document.querySelectorAll('#messages .msg-text'), el => el.textContent)");
       if (messages.includes('из 3.9') && messages.includes('из 4.0')) {
+        if (await clean.command('e2ee.identity.publicKey') !== key) throw new Error('Восстановлен другой ключ');
+        if (!await clean.command("document.getElementById('e2ee-setup').classList.contains('hidden')")) throw new Error('Остался диалог восстановления');
         console.log('✔ на новом устройстве видны оба сообщения после обрыва и восстановления');
         return;
       }

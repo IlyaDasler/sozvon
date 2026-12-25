@@ -1099,7 +1099,7 @@ async function enterMain(user, password = '', keyBackup) {
   applyAudioState();
   showScreen('main');
   selectContact(null);
-  initialE2eeSetup = setupE2EE(password, keyBackup);
+  initialE2eeSetup = setupE2EE(password, keyBackup, { login: true });
   loadCustomSounds();
 
   socket = new ServerSocket({
@@ -2289,6 +2289,8 @@ function handleEvent(msg) {
       return receiveRead(msg.conv, msg.lastId);
     case 'typing':
       return showTyping(msg);
+    case 'key-backup:updated':
+      return pendingBackup?.refresh();
     case 'keys:updated':
       return refreshConv(msg.conv);
     case 'message':

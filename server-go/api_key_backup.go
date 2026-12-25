@@ -41,6 +41,7 @@ func keyBackupClientTooOld(r *http.Request) bool {
 }
 
 func (a *server) keyBackupRead(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !a.authLimit(r, "key-backup") {
 		fail(http.StatusTooManyRequests, "Слишком много попыток, подождите минуту").write(w)
 		return
@@ -79,7 +80,16 @@ func (a *server) keyBackupRead(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusUnauthorized, "Неверный пароль").write(w)
 		return
 	}
-	backup, err := a.store.KeyBackup(user.ID)
+	session, ok := r.Context().Value(sessionKey).(*store.Session)
+	if !ok || session == nil {
+		fail(http.StatusUnauthorized, "Войдите заново").write(w)
+		return
+	}
+	backup, err := a.store.KeyBackupForSession(user, session.ID)
+	if err == store.ErrCredentialsChanged {
+		fail(http.StatusUnauthorized, "Данные аккаунта изменились. Войдите заново").write(w)
+		return
+	}
 	if err == store.ErrNotFound {
 		fail(http.StatusNotFound, "Резервной копии ключа нет").write(w)
 		return
@@ -154,6 +164,9 @@ func (a *server) keyBackupPut(w http.ResponseWriter, r *http.Request) {
 		}
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
+	}
+	if a.hub != nil {
+		a.hub.Send(user.ID, map[string]any{"type": "key-backup:updated"})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

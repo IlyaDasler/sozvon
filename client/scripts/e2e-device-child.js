@@ -20,7 +20,7 @@ function write(payload) {
 }
 
 app.whenReady().then(async () => {
-  const { username, password } = JSON.parse(process.env.E2E_LOGIN);
+  const { username, password, waitForKey = true } = JSON.parse(process.env.E2E_LOGIN);
   const win = await openClient('second-device', null, undefined, { serverUrl: SERVER, waitReady: false });
   await waitFor(win, "document.querySelector('.screen:not(.hidden)')?.id === 'auth'", 'форма входа');
   await js(win, `
@@ -28,7 +28,8 @@ app.whenReady().then(async () => {
     document.getElementById('auth-password').value = ${JSON.stringify(password)};
     document.getElementById('auth-form').requestSubmit(); true
   `);
-  await waitFor(win, "document.getElementById('conn-dot').classList.contains('ok') && e2eeReady()", 'вход с другого устройства', 30000);
+  const keyState = waitForKey ? 'e2eeReady()' : "!document.getElementById('e2ee-setup').classList.contains('hidden')";
+  await waitFor(win, "document.getElementById('conn-dot').classList.contains('ok') && " + keyState, 'вход с другого устройства', 30000);
   await js(win, 'initialE2eeSetup');
   write({ ready: true });
   setInterval(async () => {

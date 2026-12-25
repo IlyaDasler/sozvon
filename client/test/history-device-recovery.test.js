@@ -9,13 +9,18 @@ const b64 = (bytes) => Buffer.from(bytes).toString('base64');
 
 function session() {
   const identity = { ensurePrekey: async () => null, x3dhResponder: async () => { throw Error('stale device'); } };
+  const elements = new Map();
   const ctx = vm.createContext({
     ...policy, atob, btoa, crypto, TextEncoder, TextDecoder, URL, console,
     state: { me: { id: 7, publicKey: 'public', hasPassword: true } },
     Api: { base: 'https://one.test' },
     createRatchetDecryptQueue: () => (_, work) => work(),
     window: { desktop: { identity }, SozvonAccountCopyQueue: { create: () => (work) => work() } },
-    $: () => ({ classList: { add() {} } }), toast() {},
+    $(id) {
+      if (!elements.has(id)) elements.set(id, { classList: { add() {} } });
+      return elements.get(id);
+    },
+    toast() {},
     E2EE: { seal: async () => 'sealed' },
   });
   vm.runInContext(source + `
@@ -290,4 +295,79 @@ test('a malformed success response is not proof that the account has no key', as
   identity.wrapBackup = async () => { writes++; };
   assert.equal(await ctx.setupE2EE('password'), false);
   assert.equal(writes, 0);
+});
+
+function waitingLogin() {
+  const { ctx, identity } = session();
+  const timers = new Map();
+  ctx.AbortController = AbortController;
+  ctx.setTimeout = (fn, delay) => { timers.set(delay, fn); return delay; };
+  ctx.clearTimeout = delay => timers.delete(delay);
+  ctx.Api.request = async () => ({ needsRewrap: false, ct: 'latest' });
+  ctx.waitForRewrap('new-password', 'public');
+  return { ctx, identity, timers, refresh: vm.runInContext('pendingBackup.refresh', ctx) };
+}
+
+test('recovery expires and cannot be restarted by a delayed socket event', async () => {
+  for (const reason of ['timeout', 'logout', 'manual', 'later']) {
+    const { ctx, timers, refresh } = waitingLogin();
+    let reads = 0;
+    ctx.Api.request = async () => { reads++; };
+    if (reason === 'timeout') timers.get(60000)();
+    if (reason === 'logout') ctx.resetE2EE();
+    if (reason === 'manual') ctx.$('e2ee-password').oninput();
+    if (reason === 'later') ctx.$('e2ee-later-btn').onclick();
+    await refresh();
+    assert.equal(reads, 0);
+    assert.equal(timers.size, 0);
+    assert.equal(vm.runInContext('pendingBackup', ctx), null);
+  }
+});
+
+test('a late candidate is discarded on logout, user input or key mismatch', async () => {
+  for (const reason of ['logout', 'manual', 'mismatch']) {
+    const { ctx, identity, refresh } = waitingLogin();
+    const discarded = [];
+    let accepted = false;
+    identity.unwrapBackup = async () => {
+      if (reason === 'logout') ctx.resetE2EE();
+      if (reason === 'manual') ctx.cancelBackupWait();
+      return { publicKey: reason === 'mismatch' ? 'unknown' : 'public', candidateToken: 'temp' };
+    };
+    identity.acceptBackup = async () => { accepted = true; };
+    identity.discardBackup = async token => discarded.push(token);
+    await refresh();
+    assert.deepEqual(discarded, ['temp']);
+    assert.equal(accepted, false);
+  }
+});
+
+test('a reseal notification during a read retries once and restores the matching key', async () => {
+  const { ctx, identity, refresh, timers } = waitingLogin();
+  let reads = 0;
+  let threadRetries = 0;
+  const accepted = [];
+  ctx.window.retryThreadKeys = () => { threadRetries++; };
+  ctx.Api.request = async (method, path, body) => {
+    assert.equal(method, 'POST');
+    assert.equal(path, '/key-backup/read');
+    assert.equal(body.password, 'new-password');
+    if (++reads === 1) {
+      await refresh();
+      await refresh();
+      return { needsRewrap: true, ct: 'old' };
+    }
+    return { needsRewrap: false, ct: 'latest' };
+  };
+  identity.unwrapBackup = async (_, backup) => {
+    assert.equal(backup.ct, 'latest');
+    return { publicKey: 'public', candidateToken: 'temp' };
+  };
+  identity.acceptBackup = async (_, token) => accepted.push(token);
+  await timers.get(1500)();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 2);
+  assert.deepEqual(accepted, ['temp']);
+  assert.equal(threadRetries, 1);
+  assert.equal(timers.size, 0);
 });

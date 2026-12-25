@@ -300,7 +300,78 @@ function notifyKeyBackupFailure(context = '') {
   toast(`${prefix}ключ шифрования работает на этом устройстве, но резервная копия не сохранена. Откройте Настройки → Аккаунт → Сквозное шифрование и нажмите «Сохранить под текущим паролем».`, 10000);
 }
 
-async function setupE2EE(password = '', loginBackup) {
+// A second device can finish resealing the backup after this login started.
+// Only the login attempt can wait for it. Never persist the password or send
+// backup contents over the socket.
+let pendingBackup;
+
+function cancelBackupWait() {
+  pendingBackup?.cancel();
+}
+
+function waitForRewrap(password, serverKey) {
+  const current = currentIdentitySession();
+  const controller = new AbortController();
+  const { signal } = controller;
+  let reading = false;
+  let queued = false;
+  let attempts = 0;
+  const expiresAt = Date.now() + 60000;
+  const active = () => !signal.aborted && Date.now() < expiresAt && current() &&
+    state.me?.publicKey === serverKey && !e2eeReady() && !$('e2ee-password').value;
+  const cancel = () => {
+    if (signal.aborted) return;
+    pendingBackup = null;
+    clearTimeout(early);
+    clearTimeout(late);
+    clearTimeout(expiry);
+    password = '';
+    controller.abort();
+  };
+  async function refresh() {
+    if (!active()) return cancel();
+    if (reading) {
+      queued = true;
+      return;
+    }
+    if (++attempts > 4) return cancel();
+    reading = true;
+    try {
+      const updated = await Api.request('POST', keyBackupPath('/key-backup/read'), { password }, false, signal);
+      if (!active() || updated?.previousPassword) return cancel();
+      if (updated?.needsRewrap !== false || !updated.ct) return;
+      const provider = identityProvider();
+      const context = identityContext();
+      const key = await provider.unwrapBackup(context, updated, password, context.userId);
+      if (!active() || key.publicKey !== serverKey) {
+        await provider.discardBackup(key.candidateToken);
+        return cancel();
+      }
+      cancel();
+      await provider.acceptBackup(context, key.candidateToken);
+      if (!current() || state.me.publicKey !== serverKey) return;
+      await useIdentity(key);
+      if (current()) await window.retryThreadKeys?.();
+    } catch (err) {
+      if ([401, 403, 429].includes(err.status) || !active()) cancel();
+      // Leave manual recovery available on network or vault failure.
+    } finally {
+      reading = false;
+      if (queued && active()) {
+        queued = false;
+        void refresh();
+      }
+    }
+  }
+  // Cover a notification just before socket connection or during a reconnect.
+  const early = setTimeout(refresh, 1500);
+  const late = setTimeout(refresh, 55000);
+  const expiry = setTimeout(cancel, 60000);
+  pendingBackup = { cancel, refresh };
+}
+
+async function setupE2EE(password = '', loginBackup, { login = false } = {}) {
+  cancelBackupWait();
   const current = currentIdentitySession();
   let local;
   try {
@@ -384,6 +455,7 @@ async function setupE2EE(password = '', loginBackup) {
       if (state.me.hasPassword) {
         openKeyUnlock();
         $('e2ee-setup-error').textContent = lastKeyBackupError;
+        if (login && server && backup?.needsRewrap && !backup.previousPassword) waitForRewrap(password, server);
       }
       else toast(lastKeyBackupError, 8000);
       return false;
@@ -437,6 +509,7 @@ async function setupE2EE(password = '', loginBackup) {
 let keyUnlockMode = 'restore';
 
 function openKeyUnlock(mode = 'restore') {
+  cancelBackupWait();
   keyUnlockMode = mode;
   const rebind = mode === 'rebind';
   $('e2ee-setup-title').textContent = rebind ? 'Сохраните ключ под текущим паролем' : 'Восстановите ключ шифрования';
@@ -1382,6 +1455,7 @@ function retryFailedKeyShares() {
 
 /** Выход из аккаунта: ключи и расшифрованные файлы — из памяти */
 function resetE2EE() {
+  cancelBackupWait();
   e2ee.sessionEpoch++;
   window.SozvonBrowser?.stop();
   $('e2ee-password').value = '';
@@ -1436,10 +1510,12 @@ $('e2ee-unlock-btn').onclick = async () => {
   }
 };
 
+$('e2ee-password').oninput = cancelBackupWait;
 $('e2ee-password').onkeydown = (e) => {
   if (e.key === 'Enter') $('e2ee-unlock-btn').click();
 };
 $('e2ee-later-btn').onclick = () => {
+  cancelBackupWait();
   $('e2ee-password').value = '';
   $('e2ee-setup').classList.add('hidden');
 };

@@ -7,7 +7,7 @@ const { readE2EResult, writeE2EResult } = require('./e2e-result-file');
 
 const DEVICE2_KEY = 'e2e-device-key-2';
 
-async function openSecondDevice(username, password = 'test-pass-1') {
+async function openSecondDevice(username, password = 'test-pass-1', { waitForKey = true } = {}) {
   const dir = fs.mkdtempSync(path.join(process.env.SOZVON_E2E_USER_DATA, 'second-'));
   const resultFile = path.join(dir, 'result.json');
   const commandFile = path.join(dir, 'command.json');
@@ -22,7 +22,7 @@ async function openSecondDevice(username, password = 'test-pass-1') {
       SOZVON_E2E_DEVICE_KEY: DEVICE2_KEY,
       SOZVON_E2E_USER_DATA: userData,
       SOZVON_E2E_SESSION_DATA: sessionData,
-      E2E_LOGIN: JSON.stringify({ username, password }),
+      E2E_LOGIN: JSON.stringify({ username, password, waitForKey }),
       E2E_COMMAND_FILE: commandFile,
       E2E_RESULT_FILE: resultFile
     },
