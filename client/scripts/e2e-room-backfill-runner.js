@@ -142,8 +142,8 @@ async function main() {
     };
     fs.writeFileSync(env.MAIL_TEST_FILE, '', { mode: 0o600 });
     const serverExe = path.join(tempDir, process.platform === 'win32' ? 'sozvon-e2e-server.exe' : 'sozvon-e2e-server');
-    const buildServer = (cwd, output) => {
-      const build = spawnSync('go', ['build', '-o', output, '.'], { cwd, env, encoding: 'utf8', timeout: 180_000 });
+    const buildServer = (cwd, output, target = '.') => {
+      const build = spawnSync('go', ['build', '-o', output, target], { cwd, env, encoding: 'utf8', timeout: 180_000 });
       if (build.status !== 0)
         throw new Error(`Не удалось собрать временный E2E API: ${build.stderr || build.stdout || build.error?.message}`);
     };
@@ -212,6 +212,25 @@ async function main() {
       server = startServer({ ...env, WEB_DIR: path.join(oldClient, 'renderer') }, oldExe);
       await waitForServer();
       runScenarios({ ...env, E2E_HISTORY_STAGE: 'seed' });
+      if (env.E2E_RESTORE_BACKUP === '1') {
+        const backupExe = path.join(tempDir, 'backup-' + path.basename(serverExe));
+        const backup = path.join(tempDir, 'backup');
+        buildServer(serverDir, backupExe, './cmd/backup');
+        const snapshot = spawnSync(backupExe, [], {
+          cwd: serverDir, env: { ...env, BACKUP_DIR: backup }, windowsHide: true, timeout: 60000, encoding: 'utf8'
+        });
+        if (snapshot.status !== 0) throw new Error(snapshot.stderr || snapshot.error?.message || 'Ошибка резервного копирования');
+        const databases = fs.readdirSync(backup).filter(name => /^sozvon-.*\.db$/.test(name));
+        if (databases.length !== 1) throw new Error('Ожидалась ровно одна проверенная копия базы');
+        env.DATA_DIR = path.join(tempDir, 'restored');
+        fs.mkdirSync(env.DATA_DIR);
+        fs.copyFileSync(path.join(backup, databases[0]), path.join(env.DATA_DIR, 'sozvon.db'));
+        for (const folder of ['files', 'avatars', 'wallpapers']) {
+          const source = path.join(backup, folder);
+          if (fs.existsSync(source)) fs.cpSync(source, path.join(env.DATA_DIR, folder), { recursive: true });
+        }
+        console.log('✔ Снимок работающей 3.9.5 восстановлен в отдельную пустую папку');
+      }
       await stopServer();
       env.E2E_HISTORY_STAGE = 'verify';
     }

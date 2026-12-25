@@ -6,6 +6,7 @@ const { openSecondDevice } = require('./second-device');
 
 const file = process.env.E2E_HISTORY_FILE;
 const messages = ['до обновления', 'ответ до обновления'];
+const payload = 'данные зашифрованного файла 3.9.5';
 
 async function seed() {
   const root = path.resolve(process.env.E2E_OLD);
@@ -19,6 +20,8 @@ async function seed() {
     await waitFor(win, `state.contacts.has(${peer.user.id})`, 'список друзей 3.9.5');
     await js(win, `selectContact(${peer.user.id}).then(() => true)`);
   }
+  await js(a, `dmComposer.addFiles([new File([${JSON.stringify(payload)}], 'архив.txt', { type: 'text/plain' })]); true`);
+  await waitFor(a, 'dmComposer.files.length === 1 && Boolean(dmComposer.files[0].attachment)', 'вложение 3.9.5');
   for (const [from, to, sender, text] of [[a, b, alice, messages[0]], [b, a, bob, messages[1]]]) {
     await js(from, `dmComposer.area.value = ${JSON.stringify(text)}; dmComposer.submit().then(() => true)`);
     await waitFor(to, `state.history.get(${sender.user.id})?.some(m => m.enc?.v === 3 && m.plain?.text === ${JSON.stringify(text)})`, 'зашифрованное сообщение 3.9.5');
@@ -37,7 +40,11 @@ async function verify() {
     const deadline = Date.now() + 15_000;
     while (Date.now() < deadline) {
       const visible = await clean.command("Array.from(document.querySelectorAll('#messages .msg-text'), el => el.textContent)");
-      if (JSON.stringify(visible) === JSON.stringify(messages)) {
+      const fileReady = await clean.command("document.querySelector('#messages .file-card a')?.href.startsWith('blob:') === true");
+      if (JSON.stringify(visible) === JSON.stringify(messages) && fileReady) {
+        const content = await clean.command("fetch(document.querySelector('#messages .file-card a').href).then(r => r.text())");
+        if (content !== payload) throw new Error('Вложение не совпадает с исходным файлом 3.9.5');
+        console.log('✔ Восстановлены и расшифрованы исходные байты вложения');
         if (!await clean.command("document.getElementById('e2ee-setup').classList.contains('hidden')")) throw new Error('Запрошен ручной перенос');
         console.log('✔ 4.0 на чистом устройстве восстановила исходный ключ и показала оба сообщения по порядку');
         return;

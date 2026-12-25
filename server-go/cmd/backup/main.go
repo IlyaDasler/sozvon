@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -20,7 +21,7 @@ import (
 )
 
 // Таблицы, наличие которых подтверждает, что копия содержит схему приложения.
-var checkedTables = []string{"users", "messages", "room_messages", "uploads"}
+var checkedTables = []string{"users", "messages", "room_messages", "uploads", "key_backups", "conv_keys"}
 
 func main() {
 	dataDir := os.Getenv("DATA_DIR")
@@ -51,49 +52,72 @@ func main() {
 
 // runBackup делает копию и возвращает путь к файлу базы и число новых файлов.
 func runBackup(dataDir, backupDir string, keepDays int) (string, int, error) {
+	if keepDays < 1 || keepDays > int((1<<63-1)/(24*time.Hour)) {
+		return "", 0, errors.New("недопустимый срок хранения резервных копий")
+	}
 	dataRoot, err := securefile.OpenDirectory(dataDir)
 	if err != nil {
 		return "", 0, fmt.Errorf("каталог данных: %w", err)
 	}
-	if err := dataRoot.Close(); err != nil {
-		return "", 0, fmt.Errorf("закрыть каталог данных: %w", err)
+	sourceInfo, err := dataRoot.Stat(".")
+	if err := errors.Join(err, dataRoot.Close()); err != nil {
+		return "", 0, fmt.Errorf("проверить каталог данных: %w", err)
 	}
 	backupRoot, err := openOrCreateDirectoryPath(backupDir, 0o700)
 	if err != nil {
 		return "", 0, fmt.Errorf("каталог копий: %w", err)
 	}
+	defer backupRoot.Close()
+	targetInfo, err := backupRoot.Stat(".")
+	if err != nil {
+		return "", 0, fmt.Errorf("проверить каталог копий: %w", err)
+	}
+	if os.SameFile(sourceInfo, targetInfo) {
+		return "", 0, errors.New("каталог копий совпадает с каталогом данных")
+	}
 	if err := backupRoot.Chmod(".", 0o700); err != nil {
-		return "", 0, errors.Join(fmt.Errorf("защитить каталог копий: %w", err), backupRoot.Close())
+		return "", 0, fmt.Errorf("защитить каталог копий: %w", err)
 	}
-	if err := backupRoot.Close(); err != nil {
-		return "", 0, err
+	stamp := time.Now().Format("2006-01-02-15-04-05.000000000")
+	targetName := "sozvon-" + stamp + ".db"
+	target := filepath.Join(backupRoot.Name(), targetName)
+	if _, err := backupRoot.Lstat(targetName); err == nil {
+		return "", 0, fmt.Errorf("файл резервной копии уже существует: %s", target)
+	} else if !os.IsNotExist(err) {
+		return "", 0, fmt.Errorf("проверить путь резервной копии: %w", err)
 	}
-	target, err := copyDatabase(dataDir, backupDir)
+	partial, err := stageDatabase(dataDir, backupRoot)
 	if err != nil {
 		return "", 0, err
 	}
-	copied, err := copyNewFiles(dataDir, backupDir, "files")
-	if err != nil {
-		return target, copied, err
+	// Offsite sync only sees a completed snapshot after every media directory
+	// has succeeded. Never rotate the last good backup after a partial run.
+	copied := 0
+	for _, folder := range []string{"files", "avatars", "wallpapers"} {
+		n, err := copyNewFiles(dataDir, backupDir, folder)
+		copied += n
+		if err != nil {
+			return "", copied, cleanupFailedArtifact(backupRoot, partial, "неполную копию", err)
+		}
 	}
-	more, err := copyNewFiles(dataDir, backupDir, "avatars")
-	if err != nil {
-		return target, copied + more, err
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(backupRoot.Name(), partial)+"?mode=ro")
+	if err == nil {
+		err = errors.Join(checkHistoryFiles(db, backupRoot), db.Close())
 	}
-	copied += more
-	more, err = copyNewFiles(dataDir, backupDir, "wallpapers")
 	if err != nil {
-		return target, copied + more, err
+		return "", copied, cleanupFailedArtifact(backupRoot, partial, "неполную копию", err)
 	}
-	copied += more
+	if err := backupRoot.Rename(partial, targetName); err != nil {
+		return "", copied, cleanupFailedArtifact(backupRoot, partial, "временную копию", fmt.Errorf("опубликовать копию: %w", err))
+	}
 	if err := dropOld(dataDir, backupDir, keepDays); err != nil {
 		return target, copied, err
 	}
 	return target, copied, nil
 }
 
-// copyDatabase — VACUUM INTO на живой базе, затем проверка целостности и схемы.
-func copyDatabase(dataDir, backupDir string) (string, error) {
+// stageDatabase keeps the verified snapshot private until its attachments are ready.
+func stageDatabase(dataDir string, backupRoot *os.Root) (string, error) {
 	sourcePath := filepath.Join(dataDir, "sozvon.db")
 	dataRoot, err := securefile.OpenDirectory(dataDir)
 	if err != nil {
@@ -102,19 +126,6 @@ func copyDatabase(dataDir, backupDir string) (string, error) {
 	defer dataRoot.Close()
 	if err := ensureSQLitePaths(dataRoot); err != nil {
 		return "", fmt.Errorf("unsafe sqlite source path: %w", err)
-	}
-	backupRoot, err := securefile.OpenDirectory(backupDir)
-	if err != nil {
-		return "", fmt.Errorf("unsafe backup root: %w", err)
-	}
-	defer backupRoot.Close()
-	stamp := time.Now().Format("2006-01-02-15-04-05.000000000")
-	targetName := "sozvon-" + stamp + ".db"
-	target := filepath.Join(backupRoot.Name(), targetName)
-	if _, err := backupRoot.Lstat(targetName); err == nil {
-		return "", fmt.Errorf("файл резервной копии уже существует: %s", target)
-	} else if !os.IsNotExist(err) {
-		return "", fmt.Errorf("проверить путь резервной копии: %w", err)
 	}
 	partialName := ""
 	for i := 0; i < 10; i++ {
@@ -182,13 +193,55 @@ func copyDatabase(dataDir, backupDir string) (string, error) {
 	if _, err := countRows(copyDB); err != nil {
 		return "", cleanupFailedArtifact(backupRoot, partialName, "непроверенную копию базы", errors.Join(fmt.Errorf("строки копии: %w", err), copyDB.Close()))
 	}
+	if err := checkHistoryFiles(copyDB, dataRoot); err != nil {
+		return "", cleanupFailedArtifact(backupRoot, partialName, "неполную копию", errors.Join(err, copyDB.Close()))
+	}
 	if err := copyDB.Close(); err != nil {
 		return "", cleanupFailedArtifact(backupRoot, partialName, "непроверенную копию базы", fmt.Errorf("закрыть проверенную копию: %w", err))
 	}
-	if err := backupRoot.Rename(partialName, targetName); err != nil {
-		return "", cleanupFailedArtifact(backupRoot, partialName, "проверенную временную копию базы", fmt.Errorf("опубликовать проверенную копию: %w", err))
+	return partialName, nil
+}
+
+// Only require live attachments in the snapshot. Unsent uploads can disappear
+// during GC. A moderated user's retained posts may refer to purged uploads.
+func checkHistoryFiles(db *sql.DB, root *os.Root) error {
+	rows, err := db.Query(`
+		WITH refs AS (
+			SELECT json_extract(f.value, '$.id') AS id FROM messages m, json_each(NULLIF(m.attachments, '')) f
+			UNION
+			SELECT json_extract(f.value, '$.id') FROM room_messages m, json_each(NULLIF(m.attachments, '')) f
+		)
+		SELECT refs.id, uploads.size FROM refs JOIN uploads ON uploads.id = refs.id`)
+	if err != nil {
+		return err
 	}
-	return target, nil
+	defer rows.Close()
+	var files *os.Root
+	for rows.Next() {
+		var id string
+		var size int64
+		if err := rows.Scan(&id, &size); err != nil {
+			return fmt.Errorf("описание вложения: %w", err)
+		}
+		if !isBasename(id) || size <= 0 {
+			return errors.New("некорректное описание вложения")
+		}
+		if files == nil {
+			files, err = openChildDirectory(root, "files")
+			if err != nil {
+				return fmt.Errorf("папка вложений: %w", err)
+			}
+			defer files.Close()
+		}
+		info, err := files.Lstat(id)
+		if err != nil {
+			return fmt.Errorf("вложение %q: %w", id, err)
+		}
+		if !info.Mode().IsRegular() || info.Size() != size {
+			return fmt.Errorf("вложение %q не соответствует снимку базы", id)
+		}
+	}
+	return rows.Err()
 }
 
 func ensureSQLitePaths(root *os.Root) error {
@@ -263,6 +316,7 @@ func copyNewFiles(dataDir, backupDir, folder string) (int, error) {
 		return 0, err
 	}
 	copied := 0
+	var sourceBuf, targetBuf []byte
 	for _, entry := range entries {
 		name := entry.Name()
 		if !isBasename(name) || !entry.Type().IsRegular() {
@@ -280,14 +334,23 @@ func copyNewFiles(dataDir, backupDir, folder string) (int, error) {
 				return copied, fmt.Errorf("копия %q не является обычным файлом", name)
 			}
 			if targetInfo.Size() == sourceInfo.Size() {
+				if sourceBuf == nil {
+					sourceBuf, targetBuf = make([]byte, 64*1024), make([]byte, 64*1024)
+				}
+				equal, err := sameContents(sourceRoot, destinationRoot, name, sourceBuf, targetBuf)
+				if err != nil {
+					return copied, fmt.Errorf("сравнить вложение %q: %w", name, err)
+				}
+				// Neither copy has a trusted checksum. Replacing the backup
+				// would destroy the last good bytes if the live disk failed.
+				if !equal {
+					return copied, fmt.Errorf("содержимое %s/%q отличается при одинаковом размере, проверьте обе версии файла", folder, name)
+				}
 				now := time.Now()
 				if err := destinationRoot.Chtimes(name, now, now); err != nil {
 					return copied, fmt.Errorf("обновить срок хранения копии %q: %w", name, err)
 				}
 				continue
-			}
-			if err := destinationRoot.Remove(name); err != nil {
-				return copied, fmt.Errorf("удалить усечённую копию %q: %w", name, err)
 			}
 		} else if !os.IsNotExist(err) {
 			return copied, fmt.Errorf("проверить копию %q: %w", name, err)
@@ -300,6 +363,34 @@ func copyNewFiles(dataDir, backupDir, folder string) (int, error) {
 	return copied, nil
 }
 
+func sameContents(src, dst *os.Root, name string, a, b []byte) (bool, error) {
+	left, err := openRegularSource(src.Name(), name)
+	if err != nil {
+		return false, err
+	}
+	defer left.Close()
+	right, err := openRegularSource(dst.Name(), name)
+	if err != nil {
+		return false, err
+	}
+	defer right.Close()
+	for {
+		n, errA := io.ReadFull(left, a)
+		m, errB := io.ReadFull(right, b)
+		for _, err := range []error{errA, errB} {
+			if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
+				return false, err
+			}
+		}
+		if !bytes.Equal(a[:n], b[:m]) {
+			return false, nil
+		}
+		if errA != nil {
+			return true, nil
+		}
+	}
+}
+
 func copyFile(sourceRoot, destinationRoot *os.Root, name string) error {
 	if !isBasename(name) {
 		return errors.New("invalid backup media filename")
@@ -308,7 +399,7 @@ func copyFile(sourceRoot, destinationRoot *os.Root, name string) error {
 	if err != nil || !before.Mode().IsRegular() || before.Mode()&os.ModeSymlink != 0 {
 		return errors.Join(errors.New("backup source is not a regular non-symlink file"), err)
 	}
-	source, err := sourceRoot.Open(name)
+	source, err := openRegularSource(sourceRoot.Name(), name)
 	if err != nil {
 		return fmt.Errorf("open regular backup source %q: %w", name, err)
 	}
@@ -337,7 +428,10 @@ func copyFile(sourceRoot, destinationRoot *os.Root, name string) error {
 	if target == nil {
 		return errors.Join(errors.New("unable to allocate backup temporary file"), source.Close())
 	}
-	_, copyErr := io.Copy(target, source)
+	n, copyErr := io.Copy(target, source)
+	if copyErr == nil && n != info.Size() {
+		copyErr = fmt.Errorf("размер файла %q изменился во время копирования", name)
+	}
 	if copyErr == nil {
 		copyErr = target.Sync()
 	}

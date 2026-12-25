@@ -189,7 +189,7 @@ func TestCopyDatabaseUsesReadOnlySourceWhileWALStoreRemainsOpen(t *testing.T) {
 	}
 
 	backupDir := t.TempDir()
-	target, err := copyDatabase(dataDir, backupDir)
+	target, _, err := runBackup(dataDir, backupDir, 14)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,6 +210,176 @@ func TestCopyDatabaseUsesReadOnlySourceWhileWALStoreRemainsOpen(t *testing.T) {
 	}
 }
 
+func TestBackupDoesNotPublishIncompleteHistory(t *testing.T) {
+	data, dest := t.TempDir(), t.TempDir()
+	st, err := store.Open(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	user, err := st.CreateUser("snapshot", "hash", "A", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := st.CreateUser("snapshot-peer", "hash", "B", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _, err := runBackup(data, dest, 14)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "abcdef0123456789abcdef0123456789"
+	const attachments = `[{"id":"` + id + `","size":4}]`
+	if _, err := st.CreateUpload(id, user.ID, "file", "application/octet-stream", 4, "file"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.InsertDM(user.ID, peer.ID, "", attachments, "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	checkFailure := func(reason string) {
+		t.Helper()
+		if target, _, err := runBackup(data, dest, 14); err == nil || target != "" {
+			t.Errorf("%s: incomplete backup %q, err=%v", reason, target, err)
+		}
+		entries, err := os.ReadDir(dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() && entry.Name() != filepath.Base(first) && entry.Name() != "avatars" {
+				t.Fatalf("%s left artifact %s", reason, entry.Name())
+			}
+		}
+		if _, err := os.Stat(first); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkFailure("missing file")
+	if err := os.MkdirAll(filepath.Join(data, "files"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(data, "files", id)
+	if err := os.WriteFile(source, []byte("cut"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkFailure("short upload")
+	if err := os.WriteFile(source, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "avatars"), []byte("busy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(data, "avatars"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	checkFailure("media destination unavailable")
+	if err := os.Remove(filepath.Join(dest, "avatars")); err != nil {
+		t.Fatal(err)
+	}
+	hub, err := st.CreateHub(user.ID, "Backup", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	room, err := st.CreateRoom(hub.ID, user.ID, "Room", "text", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := st.CreateRoomMessage(room.ID, user.ID, "root", false, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const replyID = "0123456789abcdef0123456789abcdef"
+	if _, err := st.CreateUpload(replyID, user.ID, "reply", "image/png", 4, "image"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateRoomMessageWithData(room.ID, user.ID, "reply", false, &root.ID, nil,
+		`[{"id":"`+replyID+`"}]`, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	checkFailure("missing thread attachment")
+	if err := os.WriteFile(filepath.Join(data, "files", replyID), []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Banned accounts can leave room posts in place after their uploads are purged.
+	if _, err := st.CreateRoomMessageWithData(room.ID, user.ID, "retained", false, nil, nil,
+		`[{"id":"purged"}]`, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runBackup(data, dest, 14); err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(dest, "files", id)
+	expired := time.Now().Add(-30 * 24 * time.Hour)
+	if err := os.Chtimes(first, expired, expired); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, []byte("oops"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if target, _, err := runBackup(data, dest, 14); err == nil || target != "" {
+		t.Fatal("published conflicting same-sized files")
+	}
+	if _, err := os.Stat(first); err != nil {
+		t.Fatalf("rotated backups after a conflict: %v", err)
+	}
+	if got, err := os.ReadFile(backup); err != nil || string(got) != "data" {
+		t.Fatalf("previous complete backup overwritten: %q, %v", got, err)
+	}
+	if err := os.WriteFile(source, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runBackup(data, dest, 14); err == nil {
+		t.Fatal("live file truncation ignored")
+	}
+	if got, err := os.ReadFile(backup); err != nil || string(got) != "data" {
+		t.Fatalf("previous complete backup overwritten: %q, %v", got, err)
+	}
+}
+
+func TestBackupRejectsSameSizeDamage(t *testing.T) {
+	data, dest := t.TempDir(), t.TempDir()
+	for _, root := range []string{data, dest} {
+		if err := os.Mkdir(filepath.Join(root, "files"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backup := filepath.Join(dest, "files", "encrypted")
+	if err := os.WriteFile(filepath.Join(data, "files", "encrypted"), []byte("good"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(backup, []byte("bad!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := copyNewFiles(data, dest, "files"); err == nil || n != 0 {
+		t.Fatalf("expected a conflict: %d, %v", n, err)
+	}
+	if got, err := os.ReadFile(backup); err != nil || string(got) != "bad!" {
+		t.Fatalf("%q, %v", got, err)
+	}
+}
+
+func TestBackupRejectsUnsafeSettings(t *testing.T) {
+	data, dest := t.TempDir(), t.TempDir()
+	st, err := store.Open(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runBackup(data, data, 14); err == nil {
+		t.Fatal("backup placed in live directory")
+	}
+	if _, _, err := runBackup(data, dest, 110000); err == nil {
+		t.Fatal("overflowing retention time accepted")
+	}
+}
+
 func TestCopyDatabaseRejectsSymlinkedSQLiteFilesAndSidecars(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("создание симлинков зависит от прав Windows")
@@ -226,7 +396,7 @@ func TestCopyDatabaseRejectsSymlinkedSQLiteFilesAndSidecars(t *testing.T) {
 			if err := os.Symlink(target, link); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := copyDatabase(dataDir, backupDir); err == nil || !strings.Contains(err.Error(), "unsafe sqlite source path") {
+			if _, _, err := runBackup(dataDir, backupDir, 14); err == nil || !strings.Contains(err.Error(), "unsafe sqlite source path") {
 				t.Fatalf("copyDatabase error = %v, want unsafe-path rejection", err)
 			}
 			if got, err := os.ReadFile(target); err != nil || string(got) != "outside data" {
