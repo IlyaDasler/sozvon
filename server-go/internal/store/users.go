@@ -597,6 +597,11 @@ func updatePasswordAndRevokeSessionsTx(tx *sql.Tx, userID int64, hash string, re
 		return ErrNotFound
 	}
 	if revoke {
+		// Mail and phone resets cannot re-encrypt an existing backup.
+		// Keep it intact until a device with the matching identity signs in.
+		if _, err := tx.Exec(`UPDATE key_backups SET needs_rewrap = 1 WHERE user_id = ?`, userID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
 			return err
 		}

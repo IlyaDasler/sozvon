@@ -254,6 +254,10 @@ async function run(mailFile, serverUrl) {
   await waitFor(win, `state.me?.email === 'anna@mail.ru' && state.me.displayName === 'Аня'`, 'регистрация по почте');
   console.log(`✔ регистрация по почте с кодом из письма: логин ${await win.webContents.executeJavaScript('state.me.username')}`);
 
+  await waitFor(win, 'e2eeReady() && state.me?.publicKey', 'ключ перед сбросом пароля');
+  const originalKey = await win.webContents.executeJavaScript('initialE2eeSetup.then(ok => ok && e2ee.identity.publicKey)');
+  if (!originalKey) throw new Error('Резервная копия до сброса пароля не создана');
+
   // Вход по почте и смена забытого пароля
   await win.webContents.executeJavaScript(`document.getElementById('logout-btn').click(); true`);
   await set('auth-username', 'anna@mail.ru');
@@ -267,6 +271,18 @@ async function run(mailFile, serverUrl) {
   await set('auth-code', resetCode);
   await click(win, '#auth-submit', 'Сменить пароль');
   await waitFor(win, `state.me?.email === 'anna@mail.ru'`, 'вход после смены пароля');
+  await waitFor(win, 'e2eeReady() && state.me?.publicKey', 'ключ после сброса пароля');
+  const restored = await win.webContents.executeJavaScript('initialE2eeSetup.then(ok => ok && e2ee.identity.publicKey)');
+  if (restored !== originalKey) throw new Error('После сброса пароля не обновилась копия прежнего ключа');
+  const checked = await win.webContents.executeJavaScript(`(async () => {
+    const backup = await fetchKeyBackup('newpass1');
+    if (!backup || backup.needsRewrap) return false;
+    const candidate = await identityProvider().unwrapBackup(identityContext(), backup, 'newpass1', state.me.id);
+    await identityProvider().discardBackup(candidate.candidateToken);
+    return candidate.publicKey;
+  })()`);
+  if (checked !== originalKey) throw new Error('Новый пароль не открывает прежний ключ');
+  console.log('✔ после сброса по письму новый пароль открывает ту же копию ключа');
   await win.webContents.executeJavaScript(`document.getElementById('logout-btn').click(); true`);
   await set('auth-username', 'anna@mail.ru');
   await set('auth-password', 'newpass1');

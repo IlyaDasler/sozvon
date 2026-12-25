@@ -74,6 +74,26 @@ runTest(async () => {
   await received(bob, a.user.id, 'доставка на открытые устройства');
   console.log('✔ десктоп и две вкладки читают один диалог');
   assert.equal(await js(web, "Boolean(JSON.parse(localStorage.getItem('session')).vault)"), true);
+  const c = await register('web3', 'Вера');
+  await befriend(a, c);
+  const first = await browser('first-in-web');
+  await login(first, c.user.username);
+  const firstKey = await js(first, 'e2ee.identity.publicKey');
+  await chat(alice, c.user.id);
+  await chat(first, a.user.id);
+  await send(alice, 'первый вход из браузера');
+  await received(first, a.user.id, 'первый вход из браузера');
+  await closeClient(first);
+  const fresh = await openClient('fresh-desktop', null, undefined, { serverUrl: SERVER, waitReady: false });
+  await waitFor(fresh, 'document.querySelector(".screen:not(.hidden)")?.id === "auth"', 'форма входа');
+  await js(fresh, `document.getElementById('auth-username').value = ${JSON.stringify(c.user.username)};
+    document.getElementById('auth-password').value = 'test-pass-1';
+    document.getElementById('auth-form').requestSubmit(); true`);
+  await chat(fresh, a.user.id);
+  assert.equal(await js(fresh, 'e2ee.identity.publicKey'), firstKey);
+  await received(fresh, a.user.id, 'первый вход из браузера');
+  console.log('✔ новый десктоп восстановил ключ и прочитал историю после первого входа в браузере');
+
   const visitor = await browser('visitor');
   await js(visitor, "document.getElementById('auth-remember').checked = false; true");
   await login(visitor, a.user.username);

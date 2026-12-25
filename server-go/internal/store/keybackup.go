@@ -16,14 +16,15 @@ type KeyBackup struct {
 	LegacyCT         string
 	LegacyIterations int
 	UpdatedAt        int64
+	NeedsRewrap      bool
 }
 
 func (s *Store) KeyBackup(userID int64) (*KeyBackup, error) {
 	var b KeyBackup
 	err := s.db.QueryRow(
-		`SELECT salt, iv, ct, iterations, legacy_salt, legacy_iv, legacy_ct, legacy_iterations, updated_at FROM key_backups WHERE user_id = ?`,
+		`SELECT salt, iv, ct, iterations, legacy_salt, legacy_iv, legacy_ct, legacy_iterations, updated_at, needs_rewrap FROM key_backups WHERE user_id = ?`,
 		userID,
-	).Scan(&b.Salt, &b.IV, &b.CT, &b.Iterations, &b.LegacySalt, &b.LegacyIV, &b.LegacyCT, &b.LegacyIterations, &b.UpdatedAt)
+	).Scan(&b.Salt, &b.IV, &b.CT, &b.Iterations, &b.LegacySalt, &b.LegacyIV, &b.LegacyCT, &b.LegacyIterations, &b.UpdatedAt, &b.NeedsRewrap)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -65,6 +66,7 @@ func putKeyBackup(db interface {
 			legacy_iv = excluded.legacy_iv,
 			legacy_ct = excluded.legacy_ct,
 			legacy_iterations = excluded.legacy_iterations,
+			needs_rewrap = 0,
 			updated_at = unixepoch()`,
 		userID, b.Salt, b.IV, b.CT, b.Iterations, b.LegacySalt, b.LegacyIV, b.LegacyCT, b.LegacyIterations)
 	return err

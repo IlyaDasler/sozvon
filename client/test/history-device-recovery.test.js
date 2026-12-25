@@ -185,3 +185,79 @@ test('vault throttling retries once, resumes long histories and cancels on logou
   ctx.resetE2EE();
   assert.equal(callbacks[1], null);
 });
+
+function notesSession() {
+  const { ctx, records } = historySession();
+  ctx.localStorage.getItem = (key) => records.get(key) ?? null;
+  ctx.DEFAULT_SERVER = ctx.Api.base;
+  ctx.store = { set: (key, value) => records.set(key, JSON.stringify(value)) };
+  ctx.secretVault = () => ctx.window.desktop.vault;
+  records.set('e2ee:seen:7', JSON.stringify({ vault: 'sealed' }));
+  return { ctx, records };
+}
+
+test('older sealed contact records survive a locked vault and flag changes on retry', async () => {
+  const { ctx, records } = notesSession();
+  const user = { id: 8, publicKey: 'current' };
+  ctx.window.desktop.vault = { open: async () => ({ ok: false }) };
+  await ctx.prepareKeyNotes();
+  ctx.noteKeys([user]);
+  assert.equal(records.size, 1);
+  ctx.window.desktop.vault.open = async () => ({ ok: true, value: '{"8":"old"}' });
+  await ctx.prepareKeyNotes();
+  assert.equal(records.has('e2ee:seen:7'), false);
+  assert.equal(ctx.noteKeys([user]).length, 1);
+  assert.equal(records.get('e2ee:one.test:changed:7'), '[8]');
+  assert.equal(ctx.noteKeys([user]).length, 0);
+});
+
+test('legacy contact records cannot migrate to a custom server or across sign-out', async () => {
+  const { ctx, records } = notesSession();
+  ctx.Api.base = 'https://other.test';
+  ctx.window.desktop.vault = { open: async () => {
+    ctx.state.me.id = 9;
+    return { ok: true, value: '{"8":"old"}' };
+  } };
+  await ctx.prepareKeyNotes();
+  assert.equal(ctx.state.me.id, 7);
+  ctx.Api.base = ctx.DEFAULT_SERVER;
+  await ctx.prepareKeyNotes();
+  assert.equal(ctx.state.me.id, 9);
+  assert.equal(records.size, 1);
+  assert.ok(records.has('e2ee:seen:7'));
+});
+
+test('a concurrent newer change or write failure cannot erase the previous key', async () => {
+  const { ctx, records } = notesSession();
+  const seen = 'e2ee:one.test:seen:7';
+  ctx.window.desktop.vault = { open: async () => {
+    records.set(seen, '{"8":"newer"}');
+    return { ok: true, value: '{"8":"old"}' };
+  } };
+  await ctx.prepareKeyNotes();
+  assert.equal(records.get(seen), '{"8":"newer"}');
+  ctx.localStorage.setItem = () => { throw Error('quota'); };
+  ctx.noteKeys([{ id: 8, publicKey: 'latest' }]);
+  assert.equal(records.get(seen), '{"8":"newer"}');
+});
+
+test('only an exact local identity and confirmed password reset allow an automatic rewrap', async () => {
+  for (const [local, reset, writes] of [['public', true, 1], ['other', true, 0], ['public', false, 0]]) {
+    const { ctx, identity } = session();
+    ctx.$ = () => ({ classList: { add() {}, remove() {} }, focus() {} });
+    identity.load = async () => ({ publicKey: local });
+    let count = 0;
+    ctx.Api.post = async () => ({ ct: 'existing', needsRewrap: reset });
+    identity.unwrapBackup = async () => { throw Error('different password'); };
+    identity.wrapBackup = async () => ({ ct: 'new' });
+    ctx.Api.put = async (path, body) => {
+      if (path === '/key-backup') {
+        count++;
+        assert.equal(body.expectedPublicKey, 'public');
+        assert.equal(body.ct, 'new');
+      }
+    };
+    assert.equal(await ctx.setupE2EE('new-password'), Boolean(writes));
+    assert.equal(count, writes);
+  }
+});

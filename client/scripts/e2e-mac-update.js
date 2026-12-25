@@ -67,9 +67,8 @@ function runDriver(driver, args, env) {
   // GitHub release-assets из России и на macOS-раннере отдаёт 504.
   // Тест качает тот же предыдущий архив с нашего сервера обновлений.
   const previousZipUrl = `${productionFeed}/${previousName}`;
-  await mac.downloadVerified(previousZipUrl, previousZip, previousAsset);
-
   try {
+    await mac.downloadVerified(previousZipUrl, previousZip, previousAsset);
     await testUpgrade(root, previousZip, previousVersion, 'installed');
     await testUpgrade(root, previousZip, previousVersion, 'current');
   } finally {
@@ -82,7 +81,7 @@ function runDriver(driver, args, env) {
 
 function appPid(app) {
   const executable = fs.realpathSync(path.join(app, 'Contents', 'MacOS', 'Sozvon'));
-  const ps = spawnSync('/bin/ps', ['-axo', 'pid=,comm='], { encoding: 'utf8' });
+  const ps = spawnSync('/bin/ps', ['-axww', '-o', 'pid=,comm='], { encoding: 'utf8' });
   assert.equal(ps.status, 0, ps.stderr);
   for (const line of ps.stdout.split('\n')) {
     const row = line.match(/^\s*(\d+)\s+(.+)$/);

@@ -15,16 +15,17 @@ import (
 // запечатан на клиенте: сервер видит только ciphertext и не может его открыть.
 
 type keyBackupBody struct {
-	Password         string `json:"password"`
-	TotpCode         string `json:"totpCode"`
-	Salt             string `json:"salt"`
-	IV               string `json:"iv"`
-	CT               string `json:"ct"`
-	Iterations       int    `json:"iterations"`
-	LegacySalt       string `json:"legacySalt"`
-	LegacyIV         string `json:"legacyIv"`
-	LegacyCT         string `json:"legacyCt"`
-	LegacyIterations int    `json:"legacyIterations"`
+	ExpectedPublicKey string `json:"expectedPublicKey,omitempty"`
+	Password          string `json:"password"`
+	TotpCode          string `json:"totpCode"`
+	Salt              string `json:"salt"`
+	IV                string `json:"iv"`
+	CT                string `json:"ct"`
+	Iterations        int    `json:"iterations"`
+	LegacySalt        string `json:"legacySalt"`
+	LegacyIV          string `json:"legacyIv"`
+	LegacyCT          string `json:"legacyCt"`
+	LegacyIterations  int    `json:"legacyIterations"`
 }
 
 func keyBackupClientTooOld(r *http.Request) bool {
@@ -62,7 +63,8 @@ func (a *server) keyBackupRead(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
 	}
-	passwordOK := auth.VerifyPassword(body.Password, user.PasswordHash)
+	currentPassword := auth.VerifyPassword(body.Password, user.PasswordHash)
+	passwordOK := currentPassword
 	if !passwordOK {
 		if hashes, err := a.store.PasswordHistory(user.ID, 5); err == nil {
 			for _, hash := range hashes {
@@ -97,7 +99,9 @@ func (a *server) keyBackupRead(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"salt": salt, "iv": iv, "ct": ct, "iterations": iterations,
-		"updatedAt": backup.UpdatedAt,
+		"updatedAt":        backup.UpdatedAt,
+		"needsRewrap":      backup.NeedsRewrap && currentPassword,
+		"previousPassword": !currentPassword,
 	})
 }
 
@@ -125,6 +129,10 @@ func (a *server) keyBackupPut(w http.ResponseWriter, r *http.Request) {
 	}
 	if !auth.VerifyPassword(body.Password, user.PasswordHash) {
 		fail(http.StatusUnauthorized, "Неверный пароль").write(w)
+		return
+	}
+	if body.ExpectedPublicKey != "" && body.ExpectedPublicKey != user.PublicKey {
+		fail(http.StatusConflict, "Ключ аккаунта изменился. Войдите заново").write(w)
 		return
 	}
 	if !a.confirmKeyChange(w, user, body.TotpCode) {

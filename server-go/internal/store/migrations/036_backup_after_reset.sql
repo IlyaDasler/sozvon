@@ -1,0 +1,1 @@
+ALTER TABLE key_backups ADD COLUMN needs_rewrap INTEGER NOT NULL DEFAULT 0;

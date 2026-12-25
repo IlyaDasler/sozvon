@@ -37,43 +37,51 @@ const enqueueRoomAccountCopy = window.SozvonAccountCopyQueue.create({ intervalMs
 const scopedKey = (name, id = state.me.id) => `e2ee:${serverScope()}:${name}:${id}`;
 const legacyKey = (name, id = state.me.id) => `e2ee:${name}:${id}`;
 
-/** Ключ мог лечь в хранилище запечатанным под именем, которое store не считает секретным
- *  (так было в 2.9.5) — тогда распечатываем сами и переписываем уже по правилам */
-function unseal(value) {
-  if (!value || typeof value !== 'object' || !value.vault) return value;
-  try {
-    const opened = JSON.parse(window.desktop?.vault?.open(value.vault));
-    return opened ?? null;
-  } catch {
-    return null;
+// В старых профилях отметки о смене публичных ключей могли быть запечатаны.
+// Перенос завершаем до первой синхронизации контактов. При недоступном
+// хранилище следующая попытка входа должна получить исходную запись.
+function validKeyNotes(name, value) {
+  return name === 'changed' ? Array.isArray(value) : value && typeof value === 'object' && !Array.isArray(value) && !value.vault;
+}
+
+async function prepareKeyNotes() {
+  const current = currentIdentitySession();
+  for (const name of ['changed', 'seen']) {
+    if (!current()) return;
+    const target = scopedKey(name);
+    try {
+      const existing = localStorage.getItem(target);
+      const source = existing === null && Api.base === DEFAULT_SERVER ? legacyKey(name) : target;
+      const raw = localStorage.getItem(source);
+      if (raw === null) continue;
+      let value = JSON.parse(raw);
+      if (value?.vault) {
+        const opened = await secretVault()?.open(value.vault, source);
+        if (!opened?.ok) continue;
+        value = JSON.parse(opened.value);
+      } else if (source === target) continue;
+      if (!current() || !validKeyNotes(name, value)) continue;
+      if (localStorage.getItem(target) !== existing || localStorage.getItem(source) !== raw) continue;
+      localStorage.setItem(target, JSON.stringify(value));
+      if (source !== target) localStorage.removeItem(source);
+    } catch (error) {
+      console.warn('Не удалось перенести отметки о ключах собеседников', error.name);
+    }
   }
 }
 
-/** Читаем ключ сервера; если его нет — один раз переносим ключ прежнего формата.
- *  Значение переносим сырым: запечатанный ключ должен остаться запечатанным */
-function readScoped(name, fallback) {
-  const value = unseal(store.get(scopedKey(name), null));
-  if (value !== null && value !== undefined) {
-    store.set(scopedKey(name), value); // переписываем заново: так ключ снова запечатан
-    return value;
-  }
-  const legacy = legacyKey(name);
-  let raw = null;
+function readKeyNotes(name, fallback) {
   try {
-    raw = localStorage.getItem(legacy);
-  } catch {}
-  if (raw === null) return fallback;
-  let moved = null;
-  try {
-    localStorage.setItem(scopedKey(name), raw);
-    localStorage.removeItem(legacy);
-    moved = unseal(store.get(scopedKey(name), null));
+    const raw = localStorage.getItem(scopedKey(name));
+    if (raw === null) {
+      if (Api.base === DEFAULT_SERVER && localStorage.getItem(legacyKey(name)) !== null) return null;
+      return fallback;
+    }
+    const value = JSON.parse(raw);
+    return validKeyNotes(name, value) ? value : null;
   } catch {
-    return fallback;
+    return null;
   }
-  if (moved === null || moved === undefined) return fallback;
-  store.set(scopedKey(name), moved);
-  return moved;
 }
 
 const identityProvider = () => window.desktop?.identity || window.SozvonBrowser?.identity;
@@ -221,15 +229,15 @@ async function fetchKeyBackup(password) {
 }
 
 /** Сохранить ключ профиля на сервере, запечатав его паролем. Сервер не может его открыть. */
-async function uploadKeyBackup(password, totpCode = '') {
+async function uploadKeyBackup(password, totpCode = '', expectedPublicKey = '') {
   if (!password || !state.me?.hasPassword) return false;
   const current = currentIdentitySession();
   const publicKey = e2ee.identity?.publicKey;
-  if (!publicKey || state.me.publicKey !== publicKey) return false;
+  if (!publicKey || state.me.publicKey !== publicKey || (expectedPublicKey && expectedPublicKey !== publicKey)) return false;
   try {
     const blob = await identityProvider().wrapBackup(identityContext(), password, state.me.id);
     if (!current() || state.me.publicKey !== publicKey) return false;
-    await Api.put(keyBackupPath('/key-backup'), { password, totpCode, ...blob });
+    await Api.put(keyBackupPath('/key-backup'), { password, totpCode, ...blob, ...(expectedPublicKey && { expectedPublicKey }) });
     return true;
   } catch (err) {
     if (err.data?.needTotp && !totpCode && typeof askText === 'function') {
@@ -238,7 +246,7 @@ async function uploadKeyBackup(password, totpCode = '') {
         maxlength: 12,
       });
       if (!code || !current()) return false;
-      return uploadKeyBackup(password, code);
+      return uploadKeyBackup(password, code, publicKey);
     }
     console.warn('Не удалось сохранить резервную копию ключа:', err.message);
     return false;
@@ -274,8 +282,11 @@ async function setupE2EE(password = '') {
       const backup = await fetchKeyBackup(password);
       if (!current()) return false;
       const readFailed = keyBackupReadFailed;
+      // A server-confirmed reset leaves the old backup encrypted with the
+      // previous password. Only the matching device can reseal it directly.
+      const afterReset = backup?.needsRewrap === true && server && local?.publicKey === server;
       let fromBackup = null;
-      if (backup?.ct) {
+      if (backup?.ct && !afterReset) {
         try {
           fromBackup = await identityProvider().unwrapBackup(identityContext(), backup, password, state.me.id);
         } catch {
@@ -299,6 +310,10 @@ async function setupE2EE(password = '') {
         await useIdentity(fromBackup);
         if (!current()) return false;
         if (!server) await publishIdentity(fromBackup, password);
+        if (!current()) return false;
+        // A previous password only unlocks the existing backup. Confirm today's
+        // password in the existing save dialog before changing that backup.
+        if (backup.previousPassword) openKeyUnlock('rebind');
         return true;
       }
       if (fromBackup?.candidateToken) await identityProvider().discardBackup(fromBackup.candidateToken).catch(() => {});
@@ -306,7 +321,7 @@ async function setupE2EE(password = '') {
       if (recovery === 'local') {
         await useIdentity(local);
         if (!current()) return false;
-        if (readFailed || backup?.ct) {
+        if (readFailed || (backup?.ct && !afterReset)) {
           notifyKeyBackupFailure();
           return false;
         }
@@ -314,7 +329,7 @@ async function setupE2EE(password = '') {
         if (!current()) return false;
         // Обновляем/создаём копию: при следующем входе новое устройство
         // подхватит ключ само.
-        const saved = await uploadKeyBackup(password);
+        const saved = await uploadKeyBackup(password, '', afterReset ? server : '');
         if (!saved) notifyKeyBackupFailure();
         return saved;
       }
@@ -1203,7 +1218,7 @@ function decryptedFileUrl(a) {
 
 const seenKeysStore = () => scopedKey('seen');
 const changedKeysStore = () => scopedKey('changed');
-const keyChanged = (userId) => readScoped('changed', []).includes(userId);
+const keyChanged = (userId) => readKeyNotes('changed', [])?.includes(userId) ?? true;
 
 const keyHistoryRootKey = (userId) => `e2ee:${serverScope()}:keyhistory:${userId}`;
 const KEY_WITNESS_URL = 'https://cdn.jsdelivr.net/gh/IlyaDasler/sozvon@main/transparency/key-history.json';
@@ -1266,23 +1281,33 @@ async function fetchKeyHistory(userId) {
 }
 
 function setKeyChanged(userId, changed) {
-  const rest = readScoped('changed', []).filter((id) => id !== userId);
-  store.set(changedKeysStore(), changed ? [...rest, userId] : rest);
+  const ids = readKeyNotes('changed', []);
+  if (!ids) return false;
+  if (ids.includes(userId) === changed) return true;
+  try {
+    localStorage.setItem(changedKeysStore(), JSON.stringify(changed ? [...ids, userId] : ids.filter((id) => id !== userId)));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Запоминаем ключи людей; ключ, отличный от виденного раньше, отмечаем — стоит сверить код. Возвращает сменившихся */
 function noteKeys(users) {
-  const seen = readScoped('seen', {});
+  const seen = readKeyNotes('seen', {});
+  if (!seen) return [];
+  let updated = false;
   const changed = [];
   for (const u of users) {
     if (!u?.publicKey || u.id === state.me.id || seen[u.id] === u.publicKey) continue;
     if (seen[u.id]) {
-      setKeyChanged(u.id, true);
+      if (!setKeyChanged(u.id, true)) continue;
       changed.push(u);
     }
     seen[u.id] = u.publicKey;
+    updated = true;
   }
-  store.set(seenKeysStore(), seen);
+  if (updated) store.set(seenKeysStore(), seen);
   return changed;
 }
 
@@ -1329,6 +1354,7 @@ function retryFailedKeyShares() {
 function resetE2EE() {
   e2ee.sessionEpoch++;
   window.SozvonBrowser?.stop();
+  $('e2ee-password').value = '';
   if (e2ee.openRetry) clearTimeout(e2ee.openRetry);
   e2ee.openRetry = null;
   e2ee.identity = e2ee.privateKey = null;
@@ -1345,6 +1371,7 @@ function resetE2EE() {
 // ---------- Восстановление ключа паролем ----------
 
 $('e2ee-unlock-btn').onclick = async () => {
+  const current = currentIdentitySession();
   const password = $('e2ee-password').value;
   if (!password) return ($('e2ee-setup-error').textContent = 'Введите пароль аккаунта');
   $('e2ee-unlock-btn').disabled = true;
@@ -1352,7 +1379,10 @@ $('e2ee-unlock-btn').onclick = async () => {
   lastKeyBackupError = '';
   try {
     if (keyUnlockMode === 'rebind' && e2eeReady()) {
-      if (await uploadKeyBackup(password)) {
+      const saved = await uploadKeyBackup(password);
+      if (!current()) return;
+      if (saved) {
+        $('e2ee-password').value = '';
         $('e2ee-setup').classList.add('hidden');
         toast('Ключ сохранён под текущим паролем');
         return;
@@ -1361,14 +1391,16 @@ $('e2ee-unlock-btn').onclick = async () => {
       return;
     }
     await setupE2EE(password);
+    if (!current() || keyUnlockMode === 'rebind') return;
     if (e2eeReady()) {
       $('e2ee-setup').classList.add('hidden');
+      $('e2ee-password').value = '';
       toast('Ключ шифрования восстановлен');
     } else {
       $('e2ee-setup-error').textContent = lastKeyBackupError || 'Не удалось открыть резервную копию. Проверьте пароль.';
     }
   } catch (err) {
-    $('e2ee-setup-error').textContent = err.message;
+    if (current()) $('e2ee-setup-error').textContent = err.message;
   } finally {
     $('e2ee-unlock-btn').disabled = false;
   }
@@ -1377,7 +1409,10 @@ $('e2ee-unlock-btn').onclick = async () => {
 $('e2ee-password').onkeydown = (e) => {
   if (e.key === 'Enter') $('e2ee-unlock-btn').click();
 };
-$('e2ee-later-btn').onclick = () => $('e2ee-setup').classList.add('hidden');
+$('e2ee-later-btn').onclick = () => {
+  $('e2ee-password').value = '';
+  $('e2ee-setup').classList.add('hidden');
+};
 $('e2ee-restore-btn').onclick = () => openKeyUnlock('restore');
 $('e2ee-rebind-btn').onclick = () => openKeyUnlock('rebind');
 
@@ -1396,6 +1431,8 @@ function keyCodeBox(user) {
   hint.textContent = 'Сравните с кодом в его карточке — лично или в звонке. Совпадает — переписку никто не подменил.';
   box.append(code, hint);
   if (keyChanged(user.id)) {
+    const current = currentIdentitySession();
+    const publicKey = user.publicKey;
     box.classList.add('changed');
     const warn = document.createElement('div');
     warn.className = 'pc-keycode-warn small';
@@ -1405,7 +1442,7 @@ function keyCodeBox(user) {
     });
     const ok = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: 'Код совпал' });
     ok.onclick = () => {
-      setKeyChanged(user.id, false);
+      if (!current() || readKeyNotes('seen', {})?.[user.id] !== publicKey || !setKeyChanged(user.id, false)) return;
       box.classList.remove('changed');
       warn.remove();
       ok.remove();

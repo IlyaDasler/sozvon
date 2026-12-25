@@ -1025,7 +1025,7 @@ async function enterMain(user, password = '') {
   }
   state.me = user;
   const checkSession = Api.sessionGuard();
-  await openDrafts();
+  await Promise.all([openDrafts(), prepareKeyNotes()]);
   checkSession();
   // The moderation panel can request /moderation/me before a restored or newly
   // entered session has a token. Retry access once the authenticated session is live.

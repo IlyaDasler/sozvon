@@ -40,3 +40,43 @@ func TestKeyBackupUpsertAndRead(t *testing.T) {
 		t.Fatalf("копия не обновилась: %+v", got)
 	}
 }
+
+func TestResetRetainsBackupUntilRewrappedByLoggedInDevice(t *testing.T) {
+	st := newStore(t)
+	user, err := st.CreateUser("recovery", "initial", "Recovery", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession("old", user.ID, "desktop"); err != nil {
+		t.Fatal(err)
+	}
+	before := KeyBackup{Salt: "salt", IV: "iv", CT: "original", Iterations: 310000}
+	if err := st.PutKeyBackup(user, "old", before); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResetPasswordAndRevokeSessions(user.ID, "new"); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := st.KeyBackup(user.ID)
+	if err != nil || !backup.NeedsRewrap || backup.CT != before.CT {
+		t.Fatalf("reset dropped or replaced the original backup: %v %v", backup, err)
+	}
+	if err := st.PutKeyBackup(user, "old", before); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("revoked session: %v", err)
+	}
+	fresh, err := st.UserByID(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession("fresh", user.ID, "desktop"); err != nil {
+		t.Fatal(err)
+	}
+	backup.CT = "rewrapped"
+	if err := st.PutKeyBackup(fresh, "fresh", *backup); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := st.KeyBackup(user.ID)
+	if err != nil || saved.NeedsRewrap || saved.CT != "rewrapped" {
+		t.Fatalf("rewrap: %v %v", saved, err)
+	}
+}
