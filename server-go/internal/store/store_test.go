@@ -802,7 +802,7 @@ func TestPasswordChangePreservesBackupAndSessionsOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := KeyBackup{Salt: "salt", IV: "iv", CT: "before", Iterations: 100000}
-	if err := st.PutKeyBackup(user.ID, old); err != nil {
+	if err := st.PutKeyBackup(user, "current", old); err != nil {
 		t.Fatal(err)
 	}
 	next := old
@@ -833,6 +833,12 @@ func TestPasswordChangePreservesBackupAndSessionsOnFailure(t *testing.T) {
 	}
 	if err := st.ChangePasswordAndRevokeOtherSessions(user, "current", "stale", &old); err != ErrCredentialsChanged {
 		t.Fatalf("stale request: %v", err)
+	}
+	if err := st.PutKeyBackup(user, "current", old); err != ErrCredentialsChanged {
+		t.Fatalf("delayed backup from the old password: %v", err)
+	}
+	if err := st.PutKeyBackup(user, "other", old); err != ErrNotFound {
+		t.Fatalf("delayed backup from a revoked session: %v", err)
 	}
 	backup, err = st.KeyBackup(user.ID)
 	if err != nil || backup.CT != "after" {

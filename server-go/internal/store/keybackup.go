@@ -6,7 +6,6 @@ import (
 )
 
 // KeyBackup — ключ шифрования пользователя, запечатанный паролем на клиенте.
-// Сервер не знает пароль и не может открыть этот blob.
 type KeyBackup struct {
 	Salt             string
 	IV               string
@@ -34,8 +33,21 @@ func (s *Store) KeyBackup(userID int64) (*KeyBackup, error) {
 	return &b, nil
 }
 
-func (s *Store) PutKeyBackup(userID int64, b KeyBackup) error {
-	return putKeyBackup(s.db, userID, b)
+// Recheck the session and credentials in the same transaction as the write.
+// Another device may have rotated the backup while the password was verified.
+func (s *Store) PutKeyBackup(user *User, sessionID string, b KeyBackup) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := checkCurrentCredentials(tx, user, sessionID); err != nil {
+		return err
+	}
+	if err := putKeyBackup(tx, user.ID, b); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func putKeyBackup(db interface {

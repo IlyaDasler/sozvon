@@ -68,6 +68,16 @@ test('identity vault persists before success, rolls back failed writes, and relo
   const identityPath = path.join(userData, 'e2ee-identity-v2.bin');
   const beforeFailedWrite = fs.readFileSync(identityPath);
 
+  const legacyPath = path.join(userData, 'e2ee-identity.bin');
+  const snapshot = JSON.parse((await electron.safeStorage.decryptStringAsync(beforeFailedWrite)).result).entries[0];
+  const unrelated = { server: 'another.invalid', userId: context.userId, identity: snapshot.identity };
+  fs.writeFileSync(legacyPath, await electron.safeStorage.encryptStringAsync(JSON.stringify(unrelated)));
+  await invoke('import', context, snapshot.identity);
+  assert.ok(fs.existsSync(legacyPath), 'unrelated server must retain its legacy file');
+  fs.writeFileSync(legacyPath, await electron.safeStorage.encryptStringAsync(JSON.stringify({ ...context, identity: snapshot.identity })));
+  await invoke('import', context, snapshot.identity);
+  assert.ok(!fs.existsSync(legacyPath), 'migrated legacy identity no longer needed');
+
   const originalWriteFileSync = fs.writeFileSync;
   fs.writeFileSync = function writeFileSync(file, ...args) {
     if (String(file).endsWith('.tmp')) throw new Error('simulated disk full');

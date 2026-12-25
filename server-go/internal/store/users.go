@@ -499,6 +499,22 @@ func (s *Store) ResetPasswordAndRevokeSessionsWithTotpStep(userID int64, hash st
 	return tx.Commit()
 }
 
+func checkCurrentCredentials(tx *sql.Tx, user *User, currentSessionID string) error {
+	var previous, publicKey, totp string
+	err := tx.QueryRow(`SELECT password_hash, coalesce(public_key,''), coalesce(totp_secret,'') FROM users
+    WHERE id = ? AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = users.id)`, user.ID, currentSessionID).Scan(&previous, &publicKey, &totp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if previous != user.PasswordHash || publicKey != user.PublicKey || totp != user.TotpSecret {
+		return ErrCredentialsChanged
+	}
+	return nil
+}
+
 // ChangePasswordAndRevokeOtherSessions keeps the authenticated device alive,
 // while making the password change and revoking every other session atomic.
 func (s *Store) ChangePasswordAndRevokeOtherSessions(user *User, currentSessionID, hash string, backup *KeyBackup) error {
@@ -511,20 +527,12 @@ func (s *Store) ChangePasswordAndRevokeOtherSessions(user *User, currentSessionI
 		return err
 	}
 	defer tx.Rollback()
-	var previous, publicKey, totp string
-	err = tx.QueryRow(`SELECT password_hash, coalesce(public_key,''), coalesce(totp_secret,'') FROM users
-    WHERE id = ? AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = users.id)`, userID, currentSessionID).Scan(&previous, &publicKey, &totp)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
-	}
-	if err != nil {
+	if err := checkCurrentCredentials(tx, user, currentSessionID); err != nil {
 		return err
 	}
-	if previous != user.PasswordHash || publicKey != user.PublicKey || totp != user.TotpSecret {
-		return ErrCredentialsChanged
-	}
+	previous := user.PasswordHash
 	if backup != nil {
-		if publicKey == "" {
+		if user.PublicKey == "" {
 			return ErrPublicKeyChanged
 		}
 		if err := putKeyBackup(tx, userID, *backup); err != nil {

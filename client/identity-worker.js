@@ -195,6 +195,12 @@ async function acceptBackup(context, candidateToken) {
   const candidate = backupCandidates.get(String(candidateToken));
   if (!candidate || candidate.contextKey !== contextKey(context)) throw new Error('Резервная копия ключа больше недоступна');
   backupCandidates.delete(String(candidateToken));
+  // Backups deliberately omit device-local keys. Replacing an identical
+  // account identity here would invalidate both local history and old prekeys.
+  const local = vaults.get(contextKey(context));
+  if (local?.identity.publicKey === candidate.identity.publicKey) {
+    return { publicKey: local.identity.publicKey };
+  }
   return store(context, candidate.identity);
 }
 

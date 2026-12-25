@@ -126,7 +126,16 @@ func (a *server) keyBackupPut(w http.ResponseWriter, r *http.Request) {
 	if !a.confirmKeyChange(w, user, body.TotpCode) {
 		return
 	}
-	if err := a.store.PutKeyBackup(user.ID, *body.stored()); err != nil {
+	session, ok := r.Context().Value(sessionKey).(*store.Session)
+	if !ok || session == nil {
+		fail(http.StatusUnauthorized, "Войдите заново").write(w)
+		return
+	}
+	if err := a.store.PutKeyBackup(user, session.ID, *body.stored()); err != nil {
+		if err == store.ErrCredentialsChanged || err == store.ErrNotFound {
+			fail(http.StatusConflict, "Данные аккаунта изменились. Войдите заново").write(w)
+			return
+		}
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}

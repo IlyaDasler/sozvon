@@ -992,6 +992,63 @@ async function decryptRoomPayload(m, conv, msgKey) {
   return JSON.parse(new TextDecoder().decode(plain));
 }
 
+// Old caches shared a name across all accounts on a server. Only migrate
+// a record once the active device has authenticated and opened it.
+async function decryptCachedMessage(m, conv, current) {
+  if (!current()) return;
+  const context = identityContext();
+  const room = m.enc.v === 4;
+  const prefix = `e2ee:${room ? 'v4' : 'v2'}plain:${context.server}`;
+  const suffix = `${m.id}:${m.editedAt || 0}`;
+  const cacheKey = `${prefix}:${context.userId}:${conv}:${suffix}`;
+  const legacyKey = `${prefix}:${suffix}`;
+  const identity = window.desktop.identity;
+  for (const key of [cacheKey, legacyKey]) {
+    if (!current()) return;
+    let cached;
+    try {
+      cached = localStorage.getItem(key);
+      if (!cached) continue;
+      const opened = await identity.cacheOpen(context, cached);
+      if (!current()) return;
+      if (opened === null) continue;
+      m.plain = JSON.parse(opened);
+    } catch {
+      continue;
+    }
+    delete m.locked;
+    if (key === legacyKey) {
+      try {
+        localStorage.setItem(cacheKey, cached);
+        if (localStorage.getItem(key) === cached) localStorage.removeItem(key);
+      } catch {
+        // Keep the readable legacy record if storage is full.
+      }
+    }
+    if (room && !m.enc.accountCopies?.some((copy) => Number(copy.userId) === context.userId)
+        && m.enc.copies?.some((copy) => Number(copy.userId) === context.userId)) {
+      decryptV4Room(m, conv).catch(() => {});
+    }
+    return;
+  }
+
+  if (!current()) return;
+  try {
+    const plain = room ? await decryptV4Room(m, conv) : await decryptV2(m, conv);
+    if (!current()) return;
+    m.plain = plain;
+    delete m.locked;
+    try {
+      const sealed = await identity.cacheSeal(context, JSON.stringify(plain));
+      if (current()) localStorage.setItem(cacheKey, sealed);
+    } catch {
+      // A cache write failure must not hide a successfully opened message.
+    }
+  } catch {
+    if (current()) m.locked = 'broken';
+  }
+}
+
 async function decryptMessages(list, conv) {
   const encrypted = list.filter((m) => m.enc && !m.plain);
   if (!encrypted.length) return;
@@ -1002,12 +1059,15 @@ async function decryptMessages(list, conv) {
   const v2 = encrypted.filter((m) => m.enc.v === 2 || m.enc.v === 3).sort((a, b) => Number(a.id) - Number(b.id));
   const v4 = encrypted.filter((m) => m.enc.v === 4);
   const v1 = encrypted.filter((m) => m.enc.v !== 2 && m.enc.v !== 3 && m.enc.v !== 4);
-  let c = await loadConv(conv).catch(() => null);
+  const current = currentIdentitySession();
+  let c = v1.length ? await loadConv(conv).catch(() => null) : null;
+  if (!current()) return;
   // Ключа нужной версии нет — возможно, им только что поделились: перечитываем один раз
   if (c && v1.some((m) => !c.keys.has(m.enc.epoch))) {
     e2ee.convs.delete(conv);
     c = await loadConv(conv).catch(() => null);
   }
+  if (!current()) return;
   let freshConvPromise;
   const refreshConvKeys = () => {
     if (!freshConvPromise) {
@@ -1022,81 +1082,31 @@ async function decryptMessages(list, conv) {
       const key = c?.keys.get(epoch);
       if (!key) return (m.locked = c?.unreadableEpochs.includes(epoch) ? 'key-open-failed' : 'no-key');
       try {
-        m.plain = await E2EE.decryptMessage(key, m.enc, { conv, epoch: m.enc.epoch, from: m.fromId });
+        const plain = await E2EE.decryptMessage(key, m.enc, { conv, epoch: m.enc.epoch, from: m.fromId });
+        if (!current()) return;
+        m.plain = plain;
         delete m.locked;
       } catch {
         try {
+          if (!current()) return;
           const fresh = await refreshConvKeys();
+          if (!current()) return;
           const freshKey = fresh.keys.get(epoch);
           if (!freshKey) {
             m.locked = fresh.unreadableEpochs.includes(epoch) ? 'key-open-failed' : 'no-key';
             return;
           }
-          m.plain = await E2EE.decryptMessage(freshKey, m.enc, { conv, epoch: m.enc.epoch, from: m.fromId });
+          const plain = await E2EE.decryptMessage(freshKey, m.enc, { conv, epoch: m.enc.epoch, from: m.fromId });
+          if (!current()) return;
+          m.plain = plain;
           delete m.locked;
         } catch {
           m.locked = 'broken';
         }
       }
     }),
-    ...v2.map(async (m) => {
-      const cacheKey = `e2ee:v2plain:${serverScope()}:${m.id}:${m.editedAt || 0}`;
-      try {
-        const cached = localStorage.getItem(cacheKey);
-        if (cached) {
-          try {
-            const opened = await window.desktop.identity.cacheOpen(identityContext(), cached);
-            if (opened !== null) {
-              m.plain = JSON.parse(opened);
-              delete m.locked;
-              return;
-            }
-          } catch (err) {
-          }
-          localStorage.removeItem(cacheKey);
-        }
-        const plain = await serializeRatchetDecrypt(conv, () => decryptV2(m, conv));
-        try {
-          const blob = await window.desktop.identity.cacheSeal(identityContext(), JSON.stringify(plain));
-          localStorage.setItem(cacheKey, blob);
-        } catch (err) {
-        }
-        m.plain = plain;
-        delete m.locked;
-      } catch (err) {
-        m.locked = 'broken';
-      }
-    }),
-    ...v4.map(async (m) => {
-      const cacheKey = `e2ee:v4plain:${serverScope()}:${m.id}:${m.editedAt || 0}`;
-      try {
-        const cached = localStorage.getItem(cacheKey);
-        if (cached) {
-          try {
-            const opened = await window.desktop.identity.cacheOpen(identityContext(), cached);
-            if (opened !== null) {
-              m.plain = JSON.parse(opened);
-              delete m.locked;
-              const hasAccountCopy = (m.enc.accountCopies || []).some((copy) => copy.userId === state.me.id);
-              const hasDeviceCopy = (m.enc.copies || []).some((copy) => copy.userId === state.me.id);
-              if (!hasAccountCopy && hasDeviceCopy) decryptV4Room(m, conv).catch(() => {});
-              return;
-            }
-          } catch (err) {
-          }
-          localStorage.removeItem(cacheKey);
-        }
-        const plain = await decryptV4Room(m, conv);
-        try {
-          const blob = await window.desktop.identity.cacheSeal(identityContext(), JSON.stringify(plain));
-          localStorage.setItem(cacheKey, blob);
-        } catch {}
-        m.plain = plain;
-        delete m.locked;
-      } catch (err) {
-        m.locked = 'broken';
-      }
-    }),
+    ...v2.map((m) => serializeRatchetDecrypt(conv, () => decryptCachedMessage(m, conv, current))),
+    ...v4.map((m) => decryptCachedMessage(m, conv, current)),
   ]);
 }
 

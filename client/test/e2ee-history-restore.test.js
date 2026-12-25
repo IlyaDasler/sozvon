@@ -195,3 +195,25 @@ test('identity worker exposes persisted DM ratchet keys for account-history reco
   t.after(async () => freshWorker.worker.terminate());
   assert.deepEqual(await freshWorker.call('ratchet-decrypt-with-message-key', { envelope, aad: `${conv}|v3|device-b`, messageKey }), { text: 'recoverable' });
 });
+
+test('repeat sign-in preserves this device’s prekey and encrypted cache without transferring them', async (t) => {
+  const local = identityWorker();
+  const clean = identityWorker();
+  t.after(() => Promise.all([local.worker.terminate(), clean.worker.terminate()]));
+  const context = { server: 'one.example', userId: 7 };
+  const credentials = { context, password: 'fixture-only', userId: context.userId };
+  const original = await local.call('generate', { context });
+  const prekey = await local.call('prekey', { context });
+  const blob = await local.call('cache-seal', { context, text: 'cached history' });
+  const backup = await local.call('wrap', credentials);
+  for (const worker of [local, clean]) {
+    const { candidateToken } = await worker.call('unwrap', { ...credentials, backup });
+    const result = await worker.call('accept-backup', { context, candidateToken });
+    assert.equal(result.publicKey, original.publicKey);
+    await assert.rejects(worker.call('accept-backup', { context, candidateToken }));
+  }
+  assert.deepEqual(await local.call('prekey', { context }), prekey);
+  assert.equal(await local.call('cache-open', { context, blob }), 'cached history');
+  assert.notEqual((await clean.call('prekey', { context })).publicKey, prekey.publicKey);
+  assert.equal(await clean.call('cache-open', { context, blob }), null);
+});

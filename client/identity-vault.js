@@ -165,7 +165,17 @@ async function load(context) {
 
 async function importFor(context, identity) {
   const result = await mutateIdentity('import', context, { identity });
-  try { fs.unlinkSync(path.join(app.getPath('userData'), 'e2ee-identity.bin')); } catch {}
+  // A legacy file may still be the only copy for another server or account.
+  const legacy = path.join(app.getPath('userData'), 'e2ee-identity.bin');
+  try {
+    if (fs.existsSync(legacy)) {
+      const old = await readEncryptedJson(legacy, MAX_IDENTITY_FILE_BYTES, 'старого ключа');
+      if (old.server === context.server && Number(old.userId) === Number(context.userId) &&
+          old.identity?.publicKey === result.publicKey) fs.unlinkSync(legacy);
+    }
+  } catch {
+    // The v2 vault is durable. Keep an unreadable legacy file for recovery.
+  }
   return result;
 }
 

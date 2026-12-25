@@ -75,11 +75,15 @@ func TestKeyBackupOverwriteRequiresFreshTotpWhenEnabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := &server{store: st, limits: newLimiter(), hub: realtime.NewHub()}
+	if err := st.CreateSession("active", user.ID, "desktop"); err != nil {
+		t.Fatal(err)
+	}
 	put := func(totpCode string) int {
 		body, _ := json.Marshal(keyBackupBody{Password: "test-pass-1", TotpCode: totpCode, Salt: "salt", IV: "iv", CT: "ciphertext", Iterations: 310_000})
 		req := httptest.NewRequest(http.MethodPut, "/api/key-backup", bytes.NewReader(body))
 		req.Header.Set("X-Client-Version", "3.8.7")
 		req = req.WithContext(context.WithValue(req.Context(), userKey, user))
+		req = req.WithContext(context.WithValue(req.Context(), sessionKey, &store.Session{ID: "active", UserID: user.ID}))
 		rec := httptest.NewRecorder()
 		app.keyBackupPut(rec, req)
 		return rec.Code

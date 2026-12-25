@@ -11,11 +11,14 @@ func TestKeyBackupUpsertAndRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := store.CreateSession("active", user.ID, "desktop"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.KeyBackup(user.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("пустая копия: %v", err)
 	}
 	first := KeyBackup{Salt: "salt-1", IV: "iv-1", CT: "ct-1", Iterations: 310000}
-	if err := store.PutKeyBackup(user.ID, first); err != nil {
+	if err := store.PutKeyBackup(user, "active", first); err != nil {
 		t.Fatal(err)
 	}
 	got, err := store.KeyBackup(user.ID)
@@ -26,7 +29,7 @@ func TestKeyBackupUpsertAndRead(t *testing.T) {
 		t.Fatalf("копия прочиталась неверно: %+v", got)
 	}
 	second := KeyBackup{Salt: "salt-2", IV: "iv-2", CT: "ct-2", Iterations: 600000}
-	if err := store.PutKeyBackup(user.ID, second); err != nil {
+	if err := store.PutKeyBackup(user, "active", second); err != nil {
 		t.Fatal(err)
 	}
 	got, err = store.KeyBackup(user.ID)

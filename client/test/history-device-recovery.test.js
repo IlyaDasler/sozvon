@@ -13,7 +13,7 @@ function session() {
     ...policy, atob, btoa, crypto, TextEncoder, TextDecoder, URL, console,
     state: { me: { id: 7, publicKey: 'public', hasPassword: true } },
     Api: { base: 'https://one.test' },
-    createRatchetDecryptQueue: () => null,
+    createRatchetDecryptQueue: () => (_, work) => work(),
     window: { desktop: { identity }, SozvonAccountCopyQueue: { create: () => (work) => work() } },
     $: () => ({ classList: { add() {} } }), toast() {},
     E2EE: { seal: async () => 'sealed' },
@@ -98,4 +98,56 @@ test('a sign-out during device recovery cannot copy keys into the next account',
     return { root: b64(root) };
   };
   await assert.rejects(ctx.decryptV4Room(message, 'room:8'), /Аккаунт/);
+});
+
+function historySession() {
+  const { ctx, identity } = session();
+  const records = new Map();
+  ctx.localStorage = {
+    getItem: (key) => records.get(key),
+    setItem: (key, value) => records.set(key, value),
+    removeItem: (key) => records.delete(key),
+  };
+  vm.runInContext('e2ee.privateKey = true;', ctx);
+  return { ctx, identity, records };
+}
+
+test('migrates only authenticated cache entries to the account and room', async () => {
+  const { ctx, identity, records } = historySession();
+  const legacy = 'e2ee:v4plain:one.test:15:0';
+  records.set(legacy, 'account-eight');
+  identity.cacheOpen = async (context) => context.userId === 8 ? '{"text":"saved"}' : null;
+  const message = { id: 15, enc: { v: 4, copies: [] } };
+  await ctx.decryptMessages([message], 'room:8');
+  assert.equal(records.get(legacy), 'account-eight');
+  assert.equal(message.plain, undefined);
+  ctx.state.me.id = 8;
+  await ctx.decryptMessages([message], 'room:8');
+  assert.equal(message.plain.text, 'saved');
+  assert.equal(records.has(legacy), false);
+  assert.equal(records.get('e2ee:v4plain:one.test:8:room:8:15:0'), 'account-eight');
+});
+
+test('logout while reading cached DMs leaves the cached message untouched', async () => {
+  const { ctx, identity, records } = historySession();
+  records.set('e2ee:v2plain:one.test:15:0', 'old');
+  identity.cacheOpen = async () => {
+    ctx.resetE2EE();
+    return '{"text":"private"}';
+  };
+  const message = { id: 15, enc: { v: 3 } };
+  await ctx.decryptMessages([message], 'dm:7-8');
+  assert.equal(message.plain, undefined);
+  assert.deepEqual([...records.values()], ['old']);
+});
+
+test('storage quota errors do not hide messages or remove the only copy', async () => {
+  const { ctx, identity, records } = historySession();
+  records.set('e2ee:v2plain:one.test:15:0', 'old');
+  ctx.localStorage.setItem = () => { throw Error('full'); };
+  identity.cacheOpen = async () => '{"text":"visible"}';
+  const message = { id: 15, enc: { v: 3 } };
+  await ctx.decryptMessages([message], 'dm:7-8');
+  assert.equal(message.plain.text, 'visible');
+  assert.deepEqual([...records.values()], ['old']);
 });
