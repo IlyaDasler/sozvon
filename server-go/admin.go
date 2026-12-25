@@ -99,19 +99,11 @@ func (a *server) adminLogin(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
 	}
-	login := auth.NormalizeUsername(body.Username)
+	user, err := a.loginUser(body.Username)
+	login := loginLimitKey(user, body.Username)
 	if a.loginLocked(login) {
 		fail(http.StatusTooManyRequests, "Слишком много неудачных попыток. Попробуйте через 15 минут или восстановите пароль").write(w)
 		return
-	}
-	var user *store.User
-	var err error
-	if phone, ok := normalizePhone(body.Username); ok && strings.HasPrefix(strings.TrimSpace(body.Username), "+") {
-		user, err = a.store.UserByPhoneHMAC(a.phoneDigest(phone))
-	} else if strings.Contains(login, "@") {
-		user, err = a.store.UserByEmail(login)
-	} else {
-		user, err = a.store.UserByUsername(login)
 	}
 	if err != nil || !auth.VerifyPassword(body.Password, userPasswordHash(user)) {
 		_ = auth.VerifyPassword(body.Password, a.dummyHash)

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"sozvon/server/internal/auth"
 	"sozvon/server/internal/store"
@@ -24,12 +25,17 @@ func normalizePhone(value string) (string, bool) {
 	if raw == "" {
 		return "", false
 	}
-	digits := strings.Map(func(r rune) rune {
-		if r >= '0' && r <= '9' {
-			return r
+	var number strings.Builder
+	for i, r := range raw {
+		switch {
+		case r >= '0' && r <= '9':
+			number.WriteRune(r)
+		case unicode.IsSpace(r), strings.ContainsRune("().-", r), i == 0 && r == '+':
+		default:
+			return "", false
 		}
-		return -1
-	}, raw)
+	}
+	digits := number.String()
 	if strings.HasPrefix(raw, "+") && len(digits) >= 8 && len(digits) <= 15 {
 		return "+" + digits, true
 	}
@@ -41,6 +47,26 @@ func normalizePhone(value string) (string, bool) {
 		return "+" + digits, true
 	}
 	return "", false
+}
+
+// Preserve existing numeric usernames. An explicit international prefix
+// selects the phone even when the digits are another account's login.
+func (a *server) loginUser(value string) (*store.User, error) {
+	login := auth.NormalizeUsername(value)
+	if strings.Contains(login, "@") {
+		return a.store.UserByEmail(login)
+	}
+	phone, ok := normalizePhone(login)
+	if !ok {
+		return a.store.UserByUsername(login)
+	}
+	if !strings.HasPrefix(login, "+") {
+		user, err := a.store.UserByUsername(login)
+		if !errors.Is(err, store.ErrNotFound) {
+			return user, err
+		}
+	}
+	return a.store.UserByPhoneHMAC(a.phoneDigest(phone))
 }
 
 func (a *server) phoneDigest(phone string) string {
@@ -71,6 +97,7 @@ type phoneStartRequest struct {
 }
 
 func (a *server) phoneSignupStart(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !a.authLimit(r, "phone-signup") {
 		fail(http.StatusTooManyRequests, "Слишком много попыток, подождите минуту").write(w)
 		return
@@ -188,6 +215,7 @@ func (a *server) phoneSignupCancel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *server) phoneSignupStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	var body struct {
 		ID     string `json:"id"`
 		Secret string `json:"secret"`
@@ -261,6 +289,7 @@ type phoneLinkStartRequest struct {
 }
 
 func (a *server) phoneLinkStart(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	user := r.Context().Value(userKey).(*store.User)
 	if !a.userLimit(user.ID, "phone-link", 3, time.Minute) {
 		fail(http.StatusTooManyRequests, "Слишком много попыток, подождите минуту").write(w)
@@ -334,6 +363,7 @@ func (a *server) phoneLinkStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *server) phoneLinkStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	user := r.Context().Value(userKey).(*store.User)
 	var body struct {
 		ID     string `json:"id"`

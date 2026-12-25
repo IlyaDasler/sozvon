@@ -27,6 +27,7 @@ func (a *server) telegramResetCodeHash(id, code string) string {
 }
 
 func (a *server) passwordPhoneStart(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !a.authLimit(r, "password-phone") {
 		fail(http.StatusTooManyRequests, "Слишком много попыток, подождите минуту").write(w)
 		return
@@ -100,6 +101,7 @@ func (a *server) passwordPhoneStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *server) passwordPhoneStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	var body struct {
 		ID     string `json:"id"`
 		Secret string `json:"secret"`
@@ -125,6 +127,7 @@ func (a *server) passwordPhoneStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *server) passwordPhoneReset(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !a.authLimit(r, "password-phone-reset") {
 		fail(http.StatusTooManyRequests, "Слишком много попыток, подождите минуту").write(w)
 		return

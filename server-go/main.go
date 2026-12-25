@@ -765,6 +765,7 @@ func (a *server) health(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (a *server) register(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !a.authLimit(r, "register") {
 		fail(http.StatusTooManyRequests, "Слишком много попыток, подождите минуту").write(w)
 		return
@@ -850,16 +851,8 @@ func (a *server) login(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
 	}
-	login := auth.NormalizeUsername(body.Username)
-	var user *store.User
-	var err error
-	if phone, ok := normalizePhone(body.Username); ok && strings.HasPrefix(strings.TrimSpace(body.Username), "+") {
-		user, err = a.store.UserByPhoneHMAC(a.phoneDigest(phone))
-	} else if strings.Contains(login, "@") {
-		user, err = a.store.UserByEmail(login)
-	} else {
-		user, err = a.store.UserByUsername(login)
-	}
+	user, err := a.loginUser(body.Username)
+	login := loginLimitKey(user, body.Username)
 	if err == nil && user.BannedAt != 0 {
 		appeal := "/appeal"
 		if base := strings.TrimRight(a.cfg.PublicURL, "/"); base != "" {
@@ -925,6 +918,14 @@ func (a *server) login(w http.ResponseWriter, r *http.Request) {
 		response["keyBackup"] = keyBackupResponse(backup, false, true)
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+// Use one failure counter for all sign-in methods on the same account.
+func loginLimitKey(user *store.User, input string) string {
+	if user != nil {
+		return "account:" + itoa(user.ID)
+	}
+	return "unknown:" + auth.NormalizeUsername(input)
 }
 
 func userPasswordHash(user *store.User) string {

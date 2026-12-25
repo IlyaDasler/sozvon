@@ -57,14 +57,46 @@ func TestPhoneSignupCompletesAndLogsIn(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &completed); err != nil {
 		t.Fatal(err)
 	}
-	if completed.Status != "ready" || completed.Token == "" {
+	if completed.Status != "ready" || completed.Token == "" || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("answer: %s", rec.Body.String())
 	}
-	loginBody, _ := json.Marshal(map[string]any{"username": phone, "password": password})
-	loginRec := httptest.NewRecorder()
-	app.login(loginRec, httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(loginBody)))
-	if loginRec.Code != http.StatusOK {
-		t.Fatalf("login: %d %s", loginRec.Code, loginRec.Body.String())
+	login := func(value string) int64 {
+		t.Helper()
+		loginBody, _ := json.Marshal(map[string]string{"username": value, "password": password})
+		loginRec := httptest.NewRecorder()
+		app.login(loginRec, httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(loginBody)))
+		var result struct{ User struct{ ID int64 } }
+		if loginRec.Code != http.StatusOK || json.Unmarshal(loginRec.Body.Bytes(), &result) != nil || result.User.ID == 0 {
+			t.Fatalf("login %q: %d", value, loginRec.Code)
+		}
+		return result.User.ID
+	}
+	id := login(phone)
+	account, err := app.loginUser(phone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := loginLimitKey(account, phone)
+	for _, alias := range []string{"8 (999) 000-11-22", "79990001122", "+7 999 000 11 22", "phoneapi"} {
+		candidate, err := app.loginUser(alias)
+		if err != nil || loginLimitKey(candidate, alias) != limit {
+			t.Fatalf("different account limit for %q", alias)
+		}
+		if login(alias) != id {
+			t.Fatal("different account", alias)
+		}
+	}
+	numeric, err := st.CreateUser("79990001122", hash, "Digits", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if login("79990001122") != numeric.ID || login(phone) != id {
+		t.Fatal("numeric username collision")
+	}
+	for _, invalid := range []string{"user79990001122", "+79990001122@example.com", "++79990001122"} {
+		if _, ok := normalizePhone(invalid); ok {
+			t.Fatalf("invalid phone %q", invalid)
+		}
 	}
 }
 
