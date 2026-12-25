@@ -76,6 +76,10 @@ async function provisionModerationAdmin(base, inviteCode) {
 }
 
 async function main() {
+  const upgrade = scenarios.includes('e2e-upgrade-history');
+  if (upgrade && (!process.env.E2E_OLD || scenarios.length !== 1)) {
+    throw new Error('Запустите e2e-upgrade-history отдельно, указав E2E_OLD на client из тега v3.9.5 рядом с server-go');
+  }
   if (!fs.existsSync(electron)) throw new Error(`Нет Electron: ${electron}`);
   for (const scenario of scenarios) {
     const script = path.join(clientDir, 'scripts', `${scenario}.js`);
@@ -138,14 +142,12 @@ async function main() {
     };
     fs.writeFileSync(env.MAIL_TEST_FILE, '', { mode: 0o600 });
     const serverExe = path.join(tempDir, process.platform === 'win32' ? 'sozvon-e2e-server.exe' : 'sozvon-e2e-server');
-    const build = spawnSync('go', ['build', '-o', serverExe, '.'], {
-      cwd: serverDir,
-      env,
-      encoding: 'utf8',
-      timeout: 180_000
-    });
-    if (build.status !== 0)
-      throw new Error(`Не удалось собрать временный E2E API: ${build.stderr || build.stdout || build.error?.message}`);
+    const buildServer = (cwd, output) => {
+      const build = spawnSync('go', ['build', '-o', output, '.'], { cwd, env, encoding: 'utf8', timeout: 180_000 });
+      if (build.status !== 0)
+        throw new Error(`Не удалось собрать временный E2E API: ${build.stderr || build.stdout || build.error?.message}`);
+    };
+    buildServer(serverDir, serverExe);
     const apiTracePath = path.join(clientDir, 'e2e-logs', `${scenarios.join('-')}-api.log`);
     if (env.E2E_TRACE === '1') {
       fs.mkdirSync(path.dirname(apiTracePath), { recursive: true });
@@ -155,10 +157,10 @@ async function main() {
     // in spawnSync while Electron scenarios execute; piping Go slog output here
     // can fill the OS pipe and deadlock HTTP handlers once the pipe is full.
     const serverLogPath = env.E2E_TRACE === '1' ? apiTracePath : path.join(tempDir, 'server.log');
-    const startServer = (serverEnv) => {
+    const startServer = (serverEnv, executable = serverExe) => {
       const logFd = fs.openSync(serverLogPath, 'a');
       try {
-        return spawn(serverExe, [], {
+        return spawn(executable, [], {
           cwd: serverDir,
           env: serverEnv,
           stdio: ['ignore', logFd, logFd],
@@ -192,6 +194,27 @@ async function main() {
       server = null;
     };
 
+    const runScenarios = (testEnv) => {
+      const test = spawnSync(process.execPath, ['scripts/run-e2e.js', ...scenarios], {
+        cwd: clientDir,
+        env: testEnv,
+        timeout: 600_000,
+        stdio: 'inherit'
+      });
+      if (test.error) throw test.error;
+      if (test.status !== 0) throw new Error(`${scenarios.join(', ')} exited with ${test.status ?? test.signal}`);
+    };
+    if (upgrade) {
+      const oldClient = path.resolve(env.E2E_OLD);
+      const oldExe = path.join(tempDir, 'old-' + path.basename(serverExe));
+      buildServer(path.resolve(oldClient, '../server-go'), oldExe);
+      env.E2E_HISTORY_FILE = path.join(tempDir, 'history.json');
+      server = startServer({ ...env, WEB_DIR: path.join(oldClient, 'renderer') }, oldExe);
+      await waitForServer();
+      runScenarios({ ...env, E2E_HISTORY_STAGE: 'seed' });
+      await stopServer();
+      env.E2E_HISTORY_STAGE = 'verify';
+    }
     server = startServer(env);
     await waitForServer();
 
@@ -212,15 +235,7 @@ async function main() {
       e2eEnv = { ...env, SOZVON_E2E_SERVER: base, E2E_ARTIFACT_DIR: path.join(clientDir, 'e2e-logs', 'railplate') };
     }
 
-    const test = spawnSync(process.execPath, ['scripts/run-e2e.js', ...scenarios], {
-      cwd: clientDir,
-      env: e2eEnv,
-      encoding: 'utf8',
-      timeout: 600_000,
-      stdio: 'inherit'
-    });
-    if (test.error) throw test.error;
-    if (test.status !== 0) throw new Error(`${scenarios.join(', ')} exited with ${test.status ?? test.signal}`);
+    runScenarios(e2eEnv);
   } finally {
     if (server && server.exitCode === null) {
       server.kill();

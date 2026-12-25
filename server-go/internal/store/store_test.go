@@ -277,12 +277,13 @@ func TestDeviceSessionDedupMigrationKeepsMostRecentlyUsedSession(t *testing.T) {
 	}
 }
 
-func TestUpgradeFromPre030KeepsMostRecentlyUsedDeviceSession(t *testing.T) {
-	st, err := Open(t.TempDir())
+func openBeforeMigration(t *testing.T, dir, before string) *Store {
+	t.Helper()
+	st, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { st.Close() })
 	if _, err := st.db.Exec(`CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +293,7 @@ func TestUpgradeFromPre030KeepsMostRecentlyUsedDeviceSession(t *testing.T) {
 	}
 	var names []string
 	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".sql") && entry.Name() < "030_" {
+		if strings.HasSuffix(entry.Name(), ".sql") && entry.Name() < before {
 			names = append(names, entry.Name())
 		}
 	}
@@ -309,6 +310,11 @@ func TestUpgradeFromPre030KeepsMostRecentlyUsedDeviceSession(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	return st
+}
+
+func TestUpgradeFromPre030KeepsMostRecentlyUsedDeviceSession(t *testing.T) {
+	st := openBeforeMigration(t, t.TempDir(), "030_")
 	user, err := st.CreateUser("pre030-session-upgrade", "hash", "Session", "#0090ff")
 	if err != nil {
 		t.Fatal(err)
