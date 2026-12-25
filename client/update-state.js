@@ -1,4 +1,19 @@
+const fs = require('node:fs');
+const path = require('node:path');
 const { canInstallVerifiedPayload } = require('./download-verifier');
+
+// setFeedURL affects discovery only. NSIS also reads app-update.yml when
+// creating its download cache and checking the configured publisher.
+function configureWindowsUpdater(updater, resources, url) {
+  // Sozvon publishes a complete NSIS installer, never a separate web package.
+  updater.disableWebInstaller = true;
+  try {
+    fs.statSync(path.join(resources, 'app-update.yml'));
+  } catch (error) {
+    if (error.code === 'ENOENT') updater.updateConfigPath = path.join(__dirname, 'assets', 'windows-update.yml');
+  }
+  updater.setFeedURL({ provider: 'generic', url });
+}
 
 // The splash and main window listen to the same update-available event.
 // Both must see the same verification result even if the feed changes.
@@ -30,4 +45,4 @@ function updaterErrorAction(message, alreadyRetried) {
   return { state: 'error', retry: !alreadyRetried, retried: !alreadyRetried };
 }
 
-module.exports = { shareCandidateCheck, canCheckForUpdates, canInstallStartupPayload, updaterErrorAction };
+module.exports = { configureWindowsUpdater, shareCandidateCheck, canCheckForUpdates, canInstallStartupPayload, updaterErrorAction };

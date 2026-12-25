@@ -15,6 +15,23 @@ runTest(async () => {
   const expected = require('../package.json').version;
   if (version !== expected) throw new Error(`Expected packaged renderer ${expected}, got ${version}`);
 
+  if (process.platform === 'win32') {
+    const { configureWindowsUpdater } = require(path.join(archiveRoot, 'update-state.js'));
+    const { NsisUpdater } = require(path.join(archiveRoot, 'node_modules', 'electron-updater'));
+    const temp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'sozvon-config-'));
+    try {
+      const updater = new NsisUpdater(null, {
+        version, baseCachePath: temp, appUpdateConfigPath: path.join(temp, 'app-update.yml')
+      });
+      configureWindowsUpdater(updater, temp, 'https://example.invalid/updates/win');
+      const helper = await updater.getOrCreateDownloadHelper();
+      if (helper.cacheDir !== path.join(temp, 'sozvon-updater')) throw new Error('Unexpected packaged update cache');
+      console.log('✔ NSIS reads fallback config directly from app.asar without an external app-update.yml');
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  }
+
   const account = await register(`packaged${Date.now().toString(36)}`, 'Проверка пакета');
   const win = await openClient('packaged-renderer', account, archiveRoot);
   await waitFor(win, `document.getElementById('conn-dot').classList.contains('ok')`, 'подключение packaged renderer');

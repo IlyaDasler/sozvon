@@ -66,7 +66,7 @@ const { applyChromiumFlags } = require('./chromium-flags');
 const { UPDATE_EVERY_MS, checkDue } = require('./update-schedule');
 const { fetchSignedManifest, manifestHashForFile, updateInfoMatchesSignedManifest, fileSha512Base64, verifyKeyHistorySignature, PUBLIC_KEY } = require('./update-signature');
 const { createDownloadVerifier, snapshotDownload, deleteDownloadedPayloadIfUnchanged, canInstallVerifiedPayload, isCurrentDownloadVersion } = require('./download-verifier');
-const { shareCandidateCheck, canCheckForUpdates, canInstallStartupPayload, updaterErrorAction } = require('./update-state');
+const { configureWindowsUpdater, shareCandidateCheck, canCheckForUpdates, canInstallStartupPayload, updaterErrorAction } = require('./update-state');
 const { canGrantDisplayCapture, canGrantDisplayAudio, shouldClearDisplayChoiceAfterNativeCapture } = require('./display-media-policy');
 const { isTrustedLocalNavigation } = require('./navigation-policy');
 const { canOpenPip, canSendPipFrame, canClosePip, isSafePipFrameData } = require('./pip-bridge-policy');
@@ -476,8 +476,8 @@ function releaseNotes(info) {
 // Use the public production feed explicitly so checking updates never depends on it.
 const UPDATE_SERVER = 'https://135-106-226-12.sslip.io';
 function configureUpdateFeed() {
-  const platformPath = process.platform === 'win32' ? '/updates/win' : process.platform === 'darwin' ? '/updates/mac' : null;
-  if (platformPath) autoUpdater.setFeedURL({ provider: 'generic', url: `${UPDATE_SERVER}${platformPath}` });
+  if (process.platform === 'win32') configureWindowsUpdater(autoUpdater, process.resourcesPath, `${UPDATE_SERVER}/updates/win`);
+  if (process.platform === 'darwin') autoUpdater.setFeedURL({ provider: 'generic', url: `${UPDATE_SERVER}/updates/mac` });
 }
 
 function setupUpdater({ checkNow = true } = {}) {

@@ -3,8 +3,55 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { shareCandidateCheck, canCheckForUpdates, canInstallStartupPayload, updaterErrorAction } = require('../update-state');
+const { configureWindowsUpdater, shareCandidateCheck, canCheckForUpdates, canInstallStartupPayload, updaterErrorAction } = require('../update-state');
 const { snapshotDownload } = require('../download-verifier');
+
+test('NSIS can stage a verified download when the external app-update.yml is missing', async (t) => {
+  const { NsisUpdater } = require('electron-updater');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-missing-yml-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const app = { version: '4.0.0', baseCachePath: dir, appUpdateConfigPath: path.join(dir, 'app-update.yml') };
+  const feed = 'https://example.invalid/updates/win';
+  const updater = new NsisUpdater(null, app);
+  updater.logger = null;
+  updater.autoInstallOnAppQuit = false;
+  configureWindowsUpdater(updater, dir, feed);
+  assert.equal(updater.disableWebInstaller, true);
+  const data = Buffer.from('local test payload, never installed');
+  const file = { url: 'Sozvon-Setup-4.0.1.exe', size: data.length, sha512: require('node:crypto').createHash('sha512').update(data).digest('base64') };
+  const provider = await updater.clientPromise;
+  const info = { version: '4.0.1', files: [file] };
+  updater.httpExecutor = {
+    async download(url, destination, options) {
+      assert.equal(url.href, feed + '/' + file.url);
+      assert.equal(options.sha512, file.sha512);
+      fs.writeFileSync(destination, data);
+    }
+  };
+  let downloaded;
+  updater.once('update-downloaded', (value) => { downloaded = value; });
+  await updater.doDownloadUpdate({
+    updateInfoAndProvider: { info, provider },
+    disableDifferentialDownload: true,
+    disableWebInstaller: updater.disableWebInstaller,
+    requestHeaders: {}
+  });
+  assert.equal(downloaded.downloadedFile, path.join(dir, 'sozvon-updater', 'pending', file.url));
+  assert.deepEqual(fs.readFileSync(downloaded.downloadedFile), data);
+  assert.equal(fs.existsSync(app.appUpdateConfigPath), false);
+});
+
+test('an installed Windows publisher policy is never replaced with the fallback', async (t) => {
+  const { NsisUpdater } = require('electron-updater');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-existing-yml-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const appUpdateConfigPath = path.join(dir, 'app-update.yml');
+  fs.writeFileSync(appUpdateConfigPath, 'publisherName: Test Publisher\nupdaterCacheDirName: test-updater\n');
+  const updater = new NsisUpdater(null, { version: '4.0.0', baseCachePath: dir, appUpdateConfigPath });
+  configureWindowsUpdater(updater, dir, 'https://example.invalid/updates/win');
+  updater.verifyUpdateCodeSignature = async (names) => names.join(',');
+  assert.equal(await updater.verifySignature('test-only'), 'Test Publisher');
+});
 
 test('failed download leaves downloading state so one scheduled retry can start', () => {
   const error = updaterErrorAction('net::ERR_CONNECTION_RESET', false);

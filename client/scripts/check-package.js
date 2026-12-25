@@ -42,6 +42,13 @@ if (!fs.existsSync(path.join(unpackedApp, 'resources', 'app-update.yml'))) {
   process.exit(1);
 }
 const updateConfig = fs.readFileSync(path.join(unpackedApp, 'resources', 'app-update.yml'), 'utf8');
+const { load } = require('js-yaml');
+const fallbackConfig = asar.extractFile(archive, path.join('assets', 'windows-update.yml')).toString('utf8');
+require('node:assert/strict').deepEqual(
+  load(fallbackConfig),
+  load(updateConfig),
+  'Параметры резервной конфигурации Windows в app.asar отличаются от app-update.yml'
+);
 const updateConfigLines = updateConfig.split('\n').map((line) => line.trim());
 if (
   !updateConfigLines.includes('provider: generic') ||
