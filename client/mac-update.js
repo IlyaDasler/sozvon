@@ -447,7 +447,8 @@ end try`;
     else if (code === 0 && response.trim() === 'cancelled') onDenied();
     else onError();
   });
-  child.unref?.();
+  // Keep osascript referenced through 'close'. Its stdout can reach EOF
+  // before the exit status arrives, losing the ready/cancelled callback.
   return child;
 }
 

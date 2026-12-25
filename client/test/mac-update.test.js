@@ -188,6 +188,24 @@ function authorizationChild() {
   return child;
 }
 
+test('updater waits for the helper exit status even if stdout closes first', () => {
+  const { spawnSync } = require('node:child_process');
+  // Run with no other event-loop handles, just like the staged updater driver.
+  const result = spawnSync(process.execPath, ['-e', `
+    const { spawn } = require('node:child_process');
+    const mac = require(${JSON.stringify(require.resolve('../mac-update'))});
+    mac.launchPrivilegedSwap('test', {
+      spawnProcess: (_cmd, _args, options) => spawn(process.execPath, ['-e',
+        "process.stdout.write('ready', () => { process.stdout.destroy(); setTimeout(() => process.exit(0), 250); })"
+      ], { ...options, windowsHide: true }),
+      onAuthorized: () => console.log('accepted'),
+      onError: () => { process.exitCode = 1; },
+    });
+  `], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), 'accepted');
+});
+
 test('отмена запроса прав macOS возвращает ошибку ровно один раз', () => {
   const child = authorizationChild();
   let command = '';
