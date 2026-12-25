@@ -208,3 +208,22 @@ test('main process logger refuses to follow a symlink on POSIX', (t) => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('diagnostic logs filter credentials before writing to disk or printing test output', () => {
+  const { diagnosticText } = require('../diagnostic-text');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-logs-'));
+  const log = path.join(dir, 'main.log');
+  try {
+    const message = 'Authorization: Bearer synthetic.secret-1 ' +
+      JSON.stringify({ newPassword: 'a"synthetic', token: 'synthetic', totpCode: 'synthetic', status: 401 }) +
+      ' https://example.invalid/?ticket=synthetic&status=expired';
+    assert.equal(writeMainError(log, 'callback?code=synthetic', new Error(message)), true);
+    for (const text of [diagnosticText(message), fs.readFileSync(log, 'utf8')]) {
+      assert.doesNotMatch(text, /synthetic/);
+      assert.match(text, /401/);
+      assert.match(text, /&status=expired/);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

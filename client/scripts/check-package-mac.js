@@ -46,6 +46,9 @@ for (const { dir, app } of apps) {
     process.exit(1);
   }
 
+  const count = require('./verify-app-sources')(archive, root);
+  console.log(`✔ ${dir}: файлы app.asar совпадают с исходниками (${count})`);
+
   // Без него приложение не знает, откуда брать обновления (проверка версий, даже ручная)
   if (!fs.existsSync(path.join(resources, 'app-update.yml'))) {
     console.error(`✖ ${dir}: нет app-update.yml`);

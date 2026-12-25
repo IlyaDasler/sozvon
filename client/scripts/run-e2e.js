@@ -4,6 +4,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { diagnosticText } = require('../diagnostic-text');
 const { e2eScenarioPreflight } = require('../e2e-safety-policy');
 const { classifyE2ERun, readE2EResult } = require('./e2e-result-file');
 
@@ -39,10 +40,8 @@ for (const name of names) {
   }
 }
 
-const tmp = path.join(os.tmpdir(), `sozvon-e2e-${process.pid}`);
-fs.mkdirSync(tmp, { recursive: true });
-const profileRoot = path.join(client, `.e2e-profile-${process.pid}`);
-fs.mkdirSync(profileRoot, { recursive: true });
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-e2e-'));
+const profileRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-e2e-profile-'));
 env.TEMP = tmp;
 env.TMP = tmp;
 env.MAIL_TEST_FILE = env.MAIL_TEST_FILE || path.join(tmp, 'mail.log');
@@ -62,30 +61,24 @@ for (const name of names) {
   const started = Date.now();
   const script = path.join(client, 'scripts', `${name}.js`);
   const requiresResult = fs.readFileSync(script, 'utf8').includes('runTest(');
-  const userData = path.join(profileRoot, `profile-${name}`);
-  const sessionData = path.join(profileRoot, `session-${name}`);
-  const resultFile = path.join(profileRoot, `result-${name}.json`);
-  fs.mkdirSync(userData, { recursive: true });
-  fs.mkdirSync(sessionData, { recursive: true });
-  try {
-    fs.rmSync(resultFile, { force: true });
-  } catch {}
+  const userData = fs.mkdtempSync(path.join(profileRoot, `profile-${name}-`));
+  const sessionData = fs.mkdtempSync(path.join(profileRoot, `session-${name}-`));
+  const resultFile = path.join(userData, 'result.json');
   const gpu = process.env.E2E_NO_GPU ? ['--disable-gpu'] : [];
-  const saveFailureOutput = process.env.E2E_SAVE_FAILURE_LOG === '1' || process.env.E2E_TRACE === '1';
   const res = spawnSync(electron, ['--no-sandbox', ...gpu, `scripts/${name}.js`], {
     cwd: client,
     env: { ...env, SOZVON_E2E_USER_DATA: userData, SOZVON_E2E_SESSION_DATA: sessionData, E2E_RESULT_FILE: resultFile },
-    stdio: saveFailureOutput ? ['ignore', 'pipe', 'pipe'] : 'inherit',
-    encoding: saveFailureOutput ? 'utf8' : undefined,
-    maxBuffer: saveFailureOutput ? 8 * 1024 * 1024 : undefined,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8',
+    maxBuffer: 8 * 1024 * 1024,
     timeout: scenarioTimeoutMs
   });
-  const capturedOutput = saveFailureOutput ? `${res.stdout || ''}${res.stderr || ''}` : '';
-  if (saveFailureOutput && capturedOutput) {
+  const capturedOutput = diagnosticText(`${res.stdout || ''}\n${res.stderr || ''}`).trim();
+  if (capturedOutput) {
     const maxConsoleBytes = 64 * 1024;
-    process.stdout.write(
+    console.log(
       capturedOutput.length > maxConsoleBytes
-        ? `[E2E output truncated to last ${maxConsoleBytes} characters; full bounded log saved below]\n${capturedOutput.slice(-maxConsoleBytes)}`
+        ? `[E2E output truncated to last ${maxConsoleBytes} characters]\n${capturedOutput.slice(-maxConsoleBytes)}`
         : capturedOutput
     );
   }
@@ -97,12 +90,9 @@ for (const name of names) {
   console.log(line);
   if (!result.passed) {
     failed++;
-    const redactedOutput = capturedOutput
-      .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
-      .replace(/("(?:token|accessToken|refreshToken|password)"\s*:\s*")[^"]*(")/gi, '$1[REDACTED]$2');
     fs.writeFileSync(
       path.join(logs, `${name}.log`),
-      `exit=${res.status} signal=${res.signal || ''}\n${redactedOutput.slice(-300_000)}`
+      `exit=${res.status} signal=${res.signal || ''}\n${capturedOutput.slice(-300_000)}`
     );
   }
 }

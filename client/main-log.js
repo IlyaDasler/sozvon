@@ -1,13 +1,14 @@
 const fs = require('node:fs');
+const { diagnosticText } = require('./diagnostic-text');
 const guardedWrite = Symbol.for('sozvon.mainLog.guardedWrite');
 const guardedStreamState = Symbol.for('sozvon.mainLog.guardedStreamState');
 const guardedConsoleMethods = Symbol.for('sozvon.mainLog.guardedConsoleMethods');
 const guardedUncaughtState = Symbol.for('sozvon.mainLog.guardedUncaughtState');
 
 function writeMainError(logPath, context, error) {
-  const detail = error instanceof Error ? error.stack || error.message : String(error);
   let descriptor;
   try {
+    const detail = diagnosticText(error instanceof Error ? error.stack || error.message : error);
     let before = null;
     try {
       before = fs.lstatSync(logPath);
@@ -25,7 +26,7 @@ function writeMainError(logPath, context, error) {
         opened.dev !== current.dev || opened.ino !== current.ino ||
         (before && (before.dev !== opened.dev || before.ino !== opened.ino))) return false;
     if (process.platform !== 'win32') fs.fchmodSync(descriptor, 0o600);
-    fs.writeSync(descriptor, `${new Date().toISOString()} [${context}] ${detail}\n`, null, 'utf8');
+    fs.writeSync(descriptor, `${new Date().toISOString()} [${diagnosticText(context)}] ${detail}\n`, null, 'utf8');
     return true;
   } catch {
     return false;

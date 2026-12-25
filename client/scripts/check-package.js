@@ -74,47 +74,8 @@ if (missing.length) {
 }
 console.log(`✔ В установщике все нужные файлы (${required.size})`);
 
-// Verify every packaged renderer file so a freshly edited runtime module
-// cannot be omitted from this guard and leave stale code in the installer.
-// Vendor bundles and license/readme files are excluded: electron-builder's
-// ASAR listing includes virtual vendor entries that extractFile cannot read.
-function collectFiles(dir, prefix = '') {
-  return fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((entry) => {
-    const relative = path.posix.join(prefix, entry.name);
-    return entry.isDirectory() ? collectFiles(path.posix.join(dir, entry.name), relative) : [relative];
-  });
-}
-
-const rendererFiles = collectFiles('renderer')
-  .map((file) => `renderer/${file}`)
-  .filter(
-    (file) =>
-      packed.has(file) &&
-      !file.startsWith('renderer/vendor/') &&
-      !/(?:^|\/)(?:LICENSE|README|COPYING)(?:[-.]|$)/i.test(file)
-  );
-
-// Catch stale app.asar contents even when every expected filename is present.
-for (const file of [
-  'main.js',
-  'main-log.js',
-  'webcontents-send.js',
-  'preload.js',
-  'startup.js',
-  'link-preview.js',
-  'vault.js',
-  'update-signature.js',
-  'safe-storage.js',
-  ...rendererFiles
-]) {
-  const source = fs.readFileSync(path.join(root, file));
-  const bundled = asar.extractFile(archive, file);
-  if (!source.equals(bundled)) {
-    console.error(`✖ В app.asar устарел файл ${file}`);
-    process.exit(1);
-  }
-}
-console.log('✔ Критические файлы app.asar совпадают с исходниками');
+const count = require('./verify-app-sources')(archive, root);
+console.log(`✔ Файлы app.asar совпадают с исходниками (${count})`);
 
 // The generated update manifest must describe this exact installer, not a
 // previous build that happened to remain in dist/.
