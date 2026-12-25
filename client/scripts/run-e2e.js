@@ -26,7 +26,7 @@ if (!names.length) {
   process.exit(2);
 }
 
-const helperScripts = new Set(['e2e-device-child']);
+const helperScripts = new Set(['e2e-device-child', 'e2e-entry']);
 for (const name of names) {
   const script = path.join(client, 'scripts', `${name}.js`);
   if (!/^e2e-[a-z0-9-]+$/.test(name) || !fs.existsSync(script)) {
@@ -65,9 +65,16 @@ for (const name of names) {
   const sessionData = fs.mkdtempSync(path.join(profileRoot, `session-${name}-`));
   const resultFile = path.join(userData, 'result.json');
   const gpu = process.env.E2E_NO_GPU ? ['--disable-gpu'] : [];
-  const res = spawnSync(electron, ['--no-sandbox', ...gpu, `scripts/${name}.js`], {
+  const res = spawnSync(electron, ['--no-sandbox', ...gpu, 'scripts/e2e-entry.js'], {
     cwd: client,
-    env: { ...env, SOZVON_E2E_USER_DATA: userData, SOZVON_E2E_SESSION_DATA: sessionData, E2E_RESULT_FILE: resultFile },
+    windowsHide: true,
+    env: {
+      ...env,
+      SOZVON_E2E_SCENARIO: name,
+      SOZVON_E2E_USER_DATA: userData,
+      SOZVON_E2E_SESSION_DATA: sessionData,
+      E2E_RESULT_FILE: resultFile
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf8',
     maxBuffer: 8 * 1024 * 1024,

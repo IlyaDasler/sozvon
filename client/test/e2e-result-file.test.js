@@ -38,3 +38,41 @@ test('E2E runner does not accept a zero exit code when a runTest scenario report
   assert.deepEqual(classifyE2ERun(1, false, null), { passed: false, reason: 'process exit 1' });
   assert.deepEqual(classifyE2ERun(0, false, null), { passed: true, reason: '' });
 });
+
+test('a broken Electron test exits once and records a redacted failure instead of waiting for a dialog', () => {
+  const script = fs.readFileSync(require.resolve('../scripts/e2e-entry.js'), 'utf8');
+  for (const event of ['require', 'uncaughtException', 'unhandledRejection']) {
+    const proc = new (require('node:events').EventEmitter)();
+    proc.env = { SOZVON_E2E_SCENARIO: 'e2e-demo', E2E_RESULT_FILE: 'result' };
+    const error = Error('test failed: Bearer secret-value');
+    const exits = [];
+    let output;
+    let result;
+    const modules = {
+      electron: { app: { exit: (code) => exits.push(code) } },
+      'node:fs': {
+        writeSync: (_, message) => {
+          output = message;
+        }
+      },
+      '../diagnostic-text': require('../diagnostic-text'),
+      './e2e-result-file': {
+        writeE2EResult: (_, data) => {
+          result = data;
+        }
+      }
+    };
+    require('node:vm').runInNewContext(script, {
+      process: proc,
+      require(name) {
+        if (name !== './e2e-demo.js') return modules[name];
+        if (event === 'require') throw error;
+      }
+    });
+    if (event !== 'require') proc.emit(event, error);
+    assert.deepEqual(exits, [1]);
+    assert.equal(result.status, 'failed');
+    assert.match(result.error, /test failed/);
+    assert.doesNotMatch(result.error + output, /secret-value/);
+  }
+});

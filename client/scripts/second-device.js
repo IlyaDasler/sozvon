@@ -15,10 +15,12 @@ async function openSecondDevice(username, password = 'test-pass-1', { waitForKey
   const sessionData = path.join(dir, 'session');
   fs.mkdirSync(userData, { recursive: true });
   fs.mkdirSync(sessionData, { recursive: true });
-  const child = spawn(process.execPath, [path.join(__dirname, 'e2e-device-child.js'), SERVER], {
+  const child = spawn(process.execPath, [path.join(__dirname, 'e2e-entry.js'), SERVER], {
+    windowsHide: true,
     env: {
       ...process.env,
       SOZVON_E2E: '1',
+      SOZVON_E2E_SCENARIO: 'e2e-device-child',
       SOZVON_E2E_DEVICE_KEY: DEVICE2_KEY,
       SOZVON_E2E_USER_DATA: userData,
       SOZVON_E2E_SESSION_DATA: sessionData,

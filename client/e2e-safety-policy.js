@@ -85,6 +85,15 @@ function e2eScenarioPreflight(scenario, source, { env = process.env, helperScrip
   ) {
     return { ok: false, reason: 'script is not a runnable E2E scenario' };
   }
+  try {
+    // Parse as CommonJS without executing any scenario code or opening Electron.
+    require('node:vm').compileFunction(source, ['exports', 'require', 'module', '__filename', '__dirname'], {
+      filename: `${scenario}.js`
+    });
+  } catch (error) {
+    const location = error.stack?.split('\n')[0] || scenario;
+    return { ok: false, reason: `${location}: ${error.name}: ${error.message}` };
+  }
   const hazards = e2eSafetyHazards(source, { scenario, env });
   if (hazards.length && env.E2E_ALLOW_UNSAFE_DESKTOP_TESTS !== '1') {
     return { ok: false, reason: `requires explicit opt-in for: ${hazards.join(', ')}`, hazards };

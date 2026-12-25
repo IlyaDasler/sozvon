@@ -50,7 +50,7 @@ test('web screen-stop mock is allowed without media capture; real capture remain
   const source = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'e2e-screen-web-stop.js'), 'utf8');
   assert.deepEqual(e2eSafetyHazards(source, { scenario: 'e2e-screen-web-stop', env: {} }), []);
   assert.deepEqual(
-    e2eSafetyHazards(source + '\nawait navigator.mediaDevices.getDisplayMedia({ video: true });', {
+    e2eSafetyHazards(`${source}\nawait navigator.mediaDevices.getDisplayMedia({ video: true });`, {
       scenario: 'e2e-screen-web-stop',
       env: {}
     }),
@@ -113,5 +113,21 @@ test('E2E API helpers stay on loopback and log to files without opening a Window
       `${name} must not pipe server logs through a blocked E2E runner`
     );
     assert.match(source, /windowsHide:\s*true/, `${name} must not show a backend console window on Windows`);
+  }
+});
+
+test('syntax errors fail before Electron starts, even with desktop tests enabled', () => {
+  const malformed = 'runTest(async () => {\n  const value = await js(win, `broken` syntax);\n});';
+  const result = e2eScenarioPreflight('e2e-sessions', malformed, { env: { E2E_ALLOW_UNSAFE_DESKTOP_TESTS: '1' } });
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /e2e-sessions\.js:2: SyntaxError/);
+  assert.equal(e2eScenarioPreflight('e2e-demo', 'throw Error("must not execute"); runTest(() => {});').ok, true);
+});
+
+test('all E2E scripts parse before a desktop run', () => {
+  const scripts = path.join(__dirname, '..', 'scripts');
+  for (const name of fs.readdirSync(scripts).filter((name) => /^e2e-.*\.js$/.test(name))) {
+    const source = fs.readFileSync(path.join(scripts, name), 'utf8');
+    assert.doesNotThrow(() => require('node:vm').compileFunction(source, [], { filename: name }), name);
   }
 });
