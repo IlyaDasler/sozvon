@@ -1,4 +1,4 @@
-// Starts a disposable loopback Go API and runs named Electron E2E scenarios
+// Starts a disposable loopback Go API and runs browser or Electron scenarios
 // against it (defaults to multi-device history). All signing keys, database
 // files, and Electron profiles live in a unique OS temp directory.
 const crypto = require('node:crypto');
@@ -17,7 +17,9 @@ const electron =
     ? path.join(clientDir, 'node_modules', 'electron', 'dist', 'electron.exe')
     : path.join(clientDir, 'node_modules', 'electron', 'dist', 'electron');
 const scenarios = process.argv.slice(2);
-if (!scenarios.length) scenarios.push('e2e-multidevice');
+const webHistory = scenarios.length === 1 && scenarios[0] === '--web-history';
+if (webHistory) scenarios.pop();
+else if (!scenarios.length) scenarios.push('e2e-multidevice');
 const helperScripts = new Set(['e2e-device-child']);
 
 function reservePort() {
@@ -80,7 +82,7 @@ async function main() {
   if (upgrade && (!process.env.E2E_OLD || scenarios.length !== 1)) {
     throw new Error('Запустите e2e-upgrade-history отдельно, указав E2E_OLD на client из тега v3.9.5 рядом с server-go');
   }
-  if (!fs.existsSync(electron)) throw new Error(`Нет Electron: ${electron}`);
+  if (!webHistory && !fs.existsSync(electron)) throw new Error(`Нет Electron: ${electron}`);
   for (const scenario of scenarios) {
     const script = path.join(clientDir, 'scripts', `${scenario}.js`);
     if (!/^e2e-[a-z0-9-]+$/.test(scenario) || !fs.existsSync(script)) {
@@ -236,6 +238,12 @@ async function main() {
     }
     server = startServer(env);
     await waitForServer();
+
+    if (webHistory) {
+      const { checkWebHistory } = require('./check-web-history');
+      await checkWebHistory(base, env.SOZVON_UPDATE_PUBLIC_KEY, env.E2E_INVITE, postApi);
+      return;
+    }
 
     let e2eEnv = { ...env, SOZVON_E2E_SERVER: base, E2E_ARTIFACT_DIR: path.join(clientDir, 'e2e-logs', 'railplate') };
     if (scenarios.includes('e2e-moderation-notifications')) {
