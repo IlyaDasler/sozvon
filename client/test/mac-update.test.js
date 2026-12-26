@@ -232,6 +232,56 @@ test('отмена запроса прав macOS возвращает ошибк
   assert.equal(errors, 1);
 });
 
+function preparedUpdater(files, spawn) {
+  const context = {
+    module: {}, Buffer, process: { pid: 123 },
+    require(name) {
+      if (name === 'node:fs') return { ...files, constants: fs.constants };
+      if (name === 'node:child_process') return { spawn };
+      return require('node:module').createRequire(require.resolve('../mac-update'))(name);
+    }
+  };
+  const source = fs.readFileSync(require.resolve('../mac-update'), 'utf8');
+  const prepared = require('node:vm').runInNewContext(source + '\npreparedUpdates', context);
+  const newApp = '/tmp/prepared/Sozvon.app';
+  prepared.set(newApp, { dir: '/tmp/prepared', zip: '/tmp/prepared/archive.zip', sha512: 'expected', size: 1234, version: '4.0.0' });
+  return { updater: context.module.exports, prepared, newApp };
+}
+
+test('обычная установка ждёт подтверждения проверки до закрытия клиента', () => {
+  for (const result of ['verified', 'empty', 'incomplete', 'failed', 'pipe error']) {
+    const child = authorizationChild();
+    const events = [];
+    child.unref = () => events.push('detach');
+    const { updater, newApp, prepared } = preparedUpdater({
+      accessSync() {}, mkdirSync() {}, writeFileSync() {},
+      lstatSync() { return { isDirectory: () => true }; },
+      readFileSync() { return '<key>CFBundleShortVersionString</key><string>4.0.0</string>'; },
+      rmSync() { events.push('cleanup'); },
+    }, (command, args, options) => {
+      assert.equal(command, '/bin/sh');
+      assert.equal(options.stdio[1], 'pipe');
+      return child;
+    });
+    const request = updater.apply({
+      newApp, app: '/Applications/Sozvon.app',
+      onQuit: () => events.push('quit'), onError: () => events.push('error')
+    });
+    assert.ok(request.pendingLaunch);
+    child.emit('spawn');
+    if (result !== 'empty') child.stdout.emit('data', 'SOZVON_SWAP_');
+    assert.deepEqual(events, []);
+    if (result === 'failed') child.emit('error', Error('spawn failed'));
+    if (result === 'pipe error') child.stdout.emit('error', Error('pipe closed'));
+    if (result === 'verified') child.stdout.emit('data', 'READY\n');
+    child.stdout.emit('end');
+    assert.deepEqual(events, result === 'verified' ? ['detach', 'quit'] : ['cleanup', 'error']);
+    child.emit('close', 1);
+    assert.equal(events.length, 2);
+    assert.equal(prepared.size, 0);
+  }
+});
+
 test('после отмены установка повторяется только с доступным архивом', () => {
   for (const action of ['retry', 'exit', 'missing', 'short', 'symlink', 'missing bundle', 'wrong version']) {
     const newApp = '/tmp/prepared/Sozvon.app';
@@ -252,23 +302,12 @@ test('после отмены установка повторяется толь
       readFileSync() { return '<key>CFBundleShortVersionString</key><string>3.9.5</string>'; },
       rmSync(dir) { removed.push(dir); }
     };
-    const context = {
-      module: {}, Buffer, process: { pid: 123 },
-      require(name) {
-        if (name === 'node:fs') return { ...files, constants: fs.constants };
-        if (name === 'node:child_process') return { spawn(command, args) {
-          assert.equal(command, '/usr/bin/osascript');
-          const child = authorizationChild();
-          requests.push({ child, args });
-          return child;
-        } };
-        return require('node:module').createRequire(require.resolve('../mac-update'))(name);
-      }
-    };
-    const source = fs.readFileSync(require.resolve('../mac-update'), 'utf8');
-    const prepared = require('node:vm').runInNewContext(source + '\npreparedUpdates', context);
-    prepared.set(newApp, { dir: '/tmp/prepared', zip: '/tmp/prepared/archive.zip', sha512: 'expected', size: 1234, version: '4.0.0' });
-    const updater = context.module.exports;
+    const { updater, prepared } = preparedUpdater(files, (command, args) => {
+      assert.equal(command, '/usr/bin/osascript');
+      const child = authorizationChild();
+      requests.push({ child, args });
+      return child;
+    });
     let exits = 0;
     let cancelled = 0;
     const options = { app, newApp, onQuit() { exits++; }, onAuthorizationDenied() { cancelled++; } };
@@ -353,7 +392,7 @@ test('macOS installers use a private rollback directory and reject ambiguous bun
   assert.match(script, /sudo -u "#\$CONSOLE_UID" \/usr\/bin\/open/);
 });
 
-for (const outcome of ['success', 'open rejected', 'no process', 'early exit', 'wrong bundle']) {
+for (const outcome of ['success', 'invalid signature', 'open rejected', 'no process', 'early exit', 'wrong bundle']) {
   test(`macOS file swap — ${outcome}`, (t) => {
     const failLaunch = outcome !== 'success';
     const { spawnSync } = require('node:child_process');
@@ -377,7 +416,8 @@ for (const outcome of ['success', 'open rejected', 'no process', 'early exit', '
       'early exit': '[ -f first ] || { touch first; echo "   543  $EXECUTABLE"; }',
       'wrong bundle': 'echo "   543  /Other.app/Contents/MacOS/Sozvon"'
     };
-    const fixture = script.replace(/verify_release_signature\(\) \{[\s\S]*?\n\}/, 'verify_release_signature() { return 0; }')
+    const invalid = outcome === 'invalid signature';
+    const fixture = script.replace(/verify_release_signature\(\) \{[\s\S]*?\n\}/, `verify_release_signature() { return ${invalid ? 1 : 0}; }`)
       .replace(/launch_app\(\) \{[\s\S]*?\n\}/, 'launch_app() { cat "$APP/version" >> launches; echo "$*" >> args; ' +
         (outcome === 'open rejected' ? 'grep -q previous "$APP/version";' : 'return 0;') + ' }')
       .replace('/bin/ps -axww -o pid=,comm=', () => '( ' + processList[outcome] + ' )')
@@ -389,6 +429,12 @@ for (const outcome of ['success', 'open rejected', 'no process', 'early exit', '
     assert.equal(result.status, failLaunch ? 1 : 0, log);
     assert.equal(fs.readFileSync(path.join(root, app, 'version'), 'utf8'), failLaunch ? 'previous' : 'new');
     assert.equal(fs.readFileSync(path.join(root, app + '.old', 'version'), 'utf8'), 'unrelated');
+    assert.equal(result.stdout, invalid ? '' : 'SOZVON_SWAP_READY\n');
+    if (invalid) {
+      assert.equal(fs.existsSync(path.join(root, 'launches')), false);
+      assert.equal(fs.existsSync(path.join(root, 'stage')), false);
+      return;
+    }
     assert.equal(fs.readFileSync(path.join(root, 'launches'), 'utf8'), failLaunch ? 'newprevious' : 'new');
     assert.equal(fs.readFileSync(path.join(root, 'args'), 'utf8').trim(), failLaunch ? '--args --sozvon-update-recovered' : '');
     assert.equal(fs.existsSync(path.join(root, 'stage')), false);

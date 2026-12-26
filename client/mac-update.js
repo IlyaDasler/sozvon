@@ -311,7 +311,6 @@ finish_swap() {
   cleanup_stage
   exit "$status"
 }
-trap finish_swap EXIT
 ${macReleaseSignatureFunction()}
 `;
 }
@@ -352,6 +351,7 @@ function swapScript({ pid, appDir, newApp, log, archive, workDir }) {
   const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
   return `#!/bin/sh
 set -eu
+exec 3>&1
 exec >> ${q(log)} 2>&1
 PID=${Number(pid)}
 APP=${q(appDir)}
@@ -363,7 +363,13 @@ cleanup_stage() {
   if [ -n "$WORK" ]; then /bin/rm -rf "$WORK"; fi
 }
 ${swapSteps()}
+trap cleanup_stage EXIT
 ${verifyPreparedApp()}
+# Signal the parent only after verification. Until then the original app
+# is still running, so a failed preflight must not try to relaunch it.
+echo SOZVON_SWAP_READY >&3
+exec 3>&-
+trap finish_swap EXIT
 ${installSteps()}`;
 }
 
@@ -677,22 +683,28 @@ function apply({ newApp, app, onQuit, onError = () => {}, onAuthorizationDenied 
       discard(newApp);
       return { ok: false, reason: `Не удалось подготовить установку: ${error.message}` };
     }
-    const child = spawn('/bin/sh', [script], { detached: true, stdio: 'ignore' });
+    const child = spawn('/bin/sh', [script], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    // The helper waits for our PID to exit. Its dedicated pipe closes before
+    // that wait, whereas waiting for the whole child would deadlock.
+    let response = '';
     let settled = false;
-    child.once('error', (err) => {
+    function finish(ready) {
       if (settled) return;
       settled = true;
-      preparedUpdates.delete(newApp);
-      try { fs.rmSync(prepared.dir, { recursive: true, force: true }); } catch {}
-      onError(`Не удалось запустить установку обновления: ${err.message}. Приложение осталось открытым.`);
-    });
-    child.once('spawn', () => {
-      if (settled) return;
-      settled = true;
+      if (!ready) {
+        discard(newApp);
+        onError('Не удалось подготовить обновление. Приложение осталось открытым. Повторите загрузку.');
+        return;
+      }
       child.unref();
       preparedUpdates.delete(newApp);
       onQuit?.();
-    });
+    }
+    child.once('error', () => finish(false));
+    child.stdout.once('error', () => finish(false));
+    child.stdout.on('data', chunk => { response += chunk; });
+    child.stdout.once('end', () => finish(response.trim() === 'SOZVON_SWAP_READY'));
+    child.once('close', () => finish(false));
     return { ok: true, log, needsAdmin, pendingLaunch: true };
   }
 }
