@@ -460,6 +460,23 @@ test('macOS E2E child verifies the prepared bundle and returns the actual log pa
   };
   const args = ['4.0.0', 'http://127.0.0.1:8080', '/tmp/previous.app'];
   assert.equal(await run(updater, args), '/tmp/test.log');
+  // 3.9.2 did not export bundleVersion and requested quit before returning the log path.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-mac-driver-'));
+  const legacy = {
+    prepare: () => path.join(root, 'Sozvon.app'),
+    apply: ({ onQuit }) => {
+      onQuit();
+      return { ok: true, log: '/tmp/legacy.log' };
+    }
+  };
+  try {
+    const contents = path.join(root, 'Sozvon.app', 'Contents');
+    fs.mkdirSync(contents, { recursive: true });
+    fs.writeFileSync(path.join(contents, 'Info.plist'), '<key>CFBundleShortVersionString</key><string>4.0.0</string>');
+    assert.equal(await run(legacy, args), '/tmp/legacy.log');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
   updater.bundleVersion = () => '3.9.5';
   await assert.rejects(run(updater, args), /version mismatch/);
 });

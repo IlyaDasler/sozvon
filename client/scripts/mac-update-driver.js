@@ -4,13 +4,15 @@ async function applyUpdate(mac, [version, base, app]) {
   // Only the loopback download needs test mode. Older releases also
   // selected different bundle verification rules if this flag stayed set.
   if (require.main === module) delete process.env.SOZVON_UPDATE_TEST;
-  const actual = mac.bundleVersion(newApp);
+  const readVersion = mac.bundleVersion || require('../mac-update').bundleVersion;
+  const actual = readVersion(newApp);
   if (actual !== version) throw new Error('prepared version mismatch: ' + actual);
   return new Promise((resolve, reject) => {
     const result = mac.apply({
       newApp,
       app,
-      onQuit: () => resolve(result.log),
+      // Older updaters call onQuit synchronously, before returning the log path.
+      onQuit: () => queueMicrotask(() => resolve(result.log)),
       onError: (message) => reject(new Error(message)),
     });
     if (!result.ok) reject(new Error(result.reason || 'apply rejected'));

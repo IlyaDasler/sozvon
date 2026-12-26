@@ -222,6 +222,15 @@ jobs:
           CSC_NAME: '-'
       # Реальный e2e: локальный фид → prepare → sha512 → ditto → swap .app.
       # Падает — релиз и артефакты не уходят.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 0398421a8be585e657084eede7d13205920e67de # v3.9.2
+          path: .mac-392
+          sparse-checkout: |
+            client/mac-update.js
+            client/update-signature.js
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: E2E автообновления macOS
         run: node scripts/e2e-mac-update.js
         env:
@@ -282,6 +291,15 @@ jobs:
           path: client/dist
           digest-mismatch: error
       - run: node scripts/check-package-mac.js
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 0398421a8be585e657084eede7d13205920e67de # v3.9.2
+          path: .mac-392
+          sparse-checkout: |
+            client/mac-update.js
+            client/update-signature.js
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - run: node scripts/e2e-mac-update.js
         env:
           EXPECTED_MAC_ARCH: x64

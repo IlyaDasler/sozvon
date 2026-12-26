@@ -157,6 +157,13 @@ test('Intel and Apple Silicon both exercise the updater before feed publication'
   const intel = jobs['mac-intel-update'];
   assert.equal(updater(builder).env.EXPECTED_MAC_ARCH, 'arm64');
   assert.equal(updater(intel).env.EXPECTED_MAC_ARCH, 'x64');
+  for (const job of [build, builder, intel]) {
+    const legacy = job.steps.find(step => step.with?.path === '.mac-392');
+    assert.ok(legacy && job.steps.indexOf(legacy) < job.steps.indexOf(updater(job)));
+    assert.equal(legacy.with.ref, '0398421a8be585e657084eede7d13205920e67de');
+    assert.equal(legacy.with['persist-credentials'], false);
+    assert.deepEqual(legacy.with['sparse-checkout'].trim().split(/\s+/), ['client/mac-update.js', 'client/update-signature.js']);
+  }
   assert.match(intel['runs-on'], /-intel$/);
   assert.ok(intel.needs.includes('mac-builder'));
   const upload = builder.steps.find(s => s.uses?.startsWith('actions/upload-artifact@'));

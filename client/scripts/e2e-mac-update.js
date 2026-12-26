@@ -77,6 +77,7 @@ function runDriver(driver, args, env) {
   try {
     await mac.downloadVerified(previousZipUrl, previousZip, previousAsset);
     await testUpgrade(root, previousZip, previousVersion, 'installed');
+    if (process.env.EXPECTED_MAC_ARCH) await testUpgrade(root, previousZip, previousVersion, 'updater-3.9.2');
     await testUpgrade(root, previousZip, previousVersion, 'current');
     await testUpgrade(root, previousZip, previousVersion, 'staged');
   } finally {
@@ -123,6 +124,9 @@ async function testUpgrade(root, previousZip, previousVersion, source) {
       fs.writeFileSync(path.join(root, file), asar.extractFile(archive, file), { flag: 'wx' });
     }
     args.push(path.join(root, 'mac-update.js'));
+  } else if (source === 'updater-3.9.2') {
+    // Same disposable app, but use the updater and manifest parser from the pinned 3.9.2 tag.
+    args.push(path.resolve(client, '../.mac-392/client/mac-update.js'));
   } else if (source === 'staged') {
     args.push('--test-staging', zipPath, manifestPath, path.join(previousDir, 'staged.log'));
   }
@@ -151,6 +155,7 @@ async function testUpgrade(root, previousZip, previousVersion, source) {
     args[1] = base;
     const applied = await runDriver(driver, args, {
       ...process.env,
+      TMPDIR: previousDir,
       SOZVON_UPDATE_TEST: '1'
     });
     assert.equal(applied.status, 0, `prepare/apply упал: ${applied.stderr || applied.stdout}`);
