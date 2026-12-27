@@ -4,6 +4,21 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { musicPageUrl, createMusicPage } = require('../music-window');
 
+test('RUTUBE clips share a public canonical link and only render the embedded player',()=>{
+  const links=require('../renderer/music-links');
+  const id='7716bd3e665725c3c008ae7ab4ff02e2',url='https://rutube.ru/video/'+id+'/';
+  for (const raw of [url,'https://rutube.ru/shorts/'+id+'/?utm_source=test','https://m.rutube.ru/play/embed/'+id]) {
+    const item=links.parse(raw);
+    assert.equal(item.url,url);
+    assert.equal(item.playerUrl,'https://rutube.ru/play/embed/'+id);
+    assert.deepEqual(links.fromResource(item.resource),item);
+  }
+  for(const raw of [url+'?p=private',url+'secret',url.replace('/video/','/video/private/'),url.replace(id,'bad')]) {
+    assert.equal(links.parse(raw),undefined);
+    assert.equal(links.publicPage(raw),undefined);
+  }
+});
+
 test('Shared website links require plain public paths and reconstruct without credentials',()=>{
   const links=require('../renderer/music-links');
   const url='https://media.example.org/episodes/1/';

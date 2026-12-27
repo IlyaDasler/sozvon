@@ -354,3 +354,38 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 @keyframes companion-fall { from {opacity:0;transform:translateY(-120%) rotate(0)} 30%,60% {opacity:1} to {opacity:0;transform:translateY(320%) rotate(225deg)} }
 @keyframes companion-surprise { 18% {transform:translateY(-11%) rotate(-5deg)} 42% {transform:rotate(5deg)} 62% {transform:translateY(-3%)} }
 @keyframes companion-peek { 35% {transform:translateX(2%) rotate(-9deg)} 68% {transform:rotate(2deg)} }
+
+.owl-surface.owl-music { height:auto; container-type:inline-size }
+.owl-deck { display:grid; grid-template-columns:minmax(265px,2fr) minmax(240px,3fr); gap:18px; padding:16px; background:linear-gradient(115deg,#322a46,#1a1b30 58%); border-radius:14px; color:#f8f6ff; text-align:left }
+.owl-playing { display:flex; flex-direction:column; justify-content:center; min-width:0; gap:12px }
+.owl-record,.owl-progress,.owl-transport,.owl-transport label { display:flex; align-items:center; gap:10px }
+.owl-record>div:last-child { min-width:0 }
+.owl-record b,.owl-record span,.owl-tracks :is(span,b) { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.owl-record b { font-size:16px }
+.owl-record span,.owl-tracks span,.owl-time,.owl-transport label { color:#cbc7de; font-size:12px }
+.owl-time { white-space:nowrap; font-variant-numeric:tabular-nums }
+.owl-disc { width:52px; aspect-ratio:1; flex:none; border-radius:50%; background:radial-gradient(circle,#262137 6%,#ffbba4 7% 26%,transparent 27%),repeating-radial-gradient(circle,transparent 0 3px,#ffffff14 4px),conic-gradient(#101221,#706493,#141322,#161626,#387173,#101221); box-shadow:0 3px 8px #0005 }
+.owl-deck.is-playing .owl-disc { animation:owl-disc-turn 6s linear infinite }
+@keyframes owl-disc-turn { to {transform:rotate(360deg)} }
+@media (prefers-reduced-motion:reduce) { .owl-deck.is-playing .owl-disc {animation:none} }
+.owl-deck input[type=range] { margin:0; padding:0; min-width:0; flex:1; width:100%; height:16px; accent-color:#88ead5; cursor:pointer }
+.owl-deck input:disabled { cursor:default }
+.owl-transport { gap:6px; flex-wrap:wrap }
+.owl-transport label { margin-left:auto; flex:1 1 120px; max-width:160px; min-width:108px; gap:6px }
+.owl-transport .btn { padding:0; min-height:32px; width:32px; border-radius:50%; font-size:11px; background:#ffffff12 }
+.owl-transport .owl-toggle { width:40px; height:40px; background:#8be8d5; color:#151529; font-size:15px }
+.owl-transport :is(.owl-previous,.owl-next)::after {content:""; display:inline-block; width:2px; height:10px; background:currentColor}
+.owl-transport .owl-previous {flex-direction:row-reverse}
+.owl-transport :is(.owl-previous,.owl-next) {display:inline-flex; align-items:center; justify-content:center; gap:0}
+.owl-playing .owl-access { align-self:flex-start; background:transparent; min-height:24px; padding:2px; font-size:12px; color:#b5eee5 }
+.owl-tracks { position:relative; overflow:auto; max-height:184px; overscroll-behavior:contain; scrollbar-width:thin }
+.owl-tracks>span { white-space:normal; padding:12px }
+.owl-tracks>[role=listitem]>* { display:grid; grid-template-columns:20px minmax(0,1.2fr) minmax(0,1fr); gap:8px; align-items:center; color:inherit; width:100%; padding:11px 10px; border:0; background:none; border-radius:9px; font:inherit; font-size:13px; text-align:left }
+.owl-tracks button:hover,.owl-transport button:hover { cursor:pointer; box-shadow:inset 0 0 0 1px #ffffff38 }
+.owl-tracks>[role=listitem]>[aria-current] { background:#7ce6cc1c; color:#8cebd9 }
+@container (max-width:560px) {
+  .owl-deck { grid-template-columns:minmax(0,1fr); gap:10px; padding:12px }
+  .owl-tracks { max-height:122px }
+  .owl-disc { width:40px }
+  .owl-playing { gap:6px }
+}

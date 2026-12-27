@@ -119,6 +119,7 @@ window.OwlPlaylist = (() => {
     for (const key of url.searchParams.keys()) if (/^(token|access_token|auth|key|password|code|signature|access_key|hash|secret|oauth_token)$/i.test(key)) return;
     const page = window.MusicLinks.parse(candidate);
     if (page) return page;
+    if (/(^|\.)rutube\.ru$/.test(host)) return;
     if (host==='mover.uz') {
       const mover=window.MusicLinks.publicPage(safe);
       if (mover?.playerUrl) return mover;
@@ -204,7 +205,7 @@ window.OwlPlaylist = (() => {
     if (voice && item.website && window.desktop?.screen) {
       const page=window.MusicLinks.publicPage(item.url);
       if (page) {
-        box.querySelector('.owl-meta small').textContent='СТРАНИЦА С ВИДЕО';
+        box.querySelector('.owl-meta small').textContent=page.playerUrl?'ВИДЕО':'СТРАНИЦА С ВИДЕО';
         box.classList.add('owl-catalogue');
         const hint=box.querySelector('.owl-meta span');
         hint.textContent=page.playerUrl?explain(page):'Общая пауза доступна для открытого плеера на самой странице. Для вложенных или защищённых плееров она может не работать.';
@@ -214,6 +215,7 @@ window.OwlPlaylist = (() => {
         });
         box.append(start);
       }
+      if (page?.playerUrl) return box;
       box.append(link(item.url,'Открыть сайт ↗'),smallButton('Выбрать окно для показа','owl-window',()=>{
         if (state.room!==session || !session?.joined || activeSession()!==session.session ||
             !window.ChannelOwl.allowed(session,'playlists') || noVideoRight()) return;
@@ -243,7 +245,8 @@ window.OwlPlaylist = (() => {
         const hint=box.querySelector('.owl-meta span');
         const text=hint.textContent;
         const opened=window.desktop.openMusicPage(item.url,{id,personal:true}).catch(()=>false);
-        const surface=window.OwlSurface.mount(box,id,{url:item.url,website:!!privatePage,
+        const surface=window.OwlSurface.mount(box,id,{url:item.url,website:!!privatePage,catalogue:!!item.service,
+          control:(action,details)=>window.desktop.musicPageClock(id,{...details,action}),
           toggle:()=>window.desktop.musicPageClock(id,{action:'toggle'}).catch(()=>{})});
         let timer,busy=false;
         inVoice=voice;
@@ -271,12 +274,12 @@ window.OwlPlaylist = (() => {
           if (busy) return;
           busy=true;
           let sample;
-          try {sample=await window.desktop.musicPageClock(id,{});} catch {}
+          try {sample=await window.desktop.musicPageClock(id,{volume:surface.volume});} catch {}
           busy=false;
           if (closeEmbed!==stop) return;
           if (!sample) return stop();
           surface.update(sample);
-          hint.textContent=sample.challenge?'Пройди проверку сайта в плеере. Если она зависла, нажми «Повторить».':sample.auth?'Заверши вход у сервиса.':sample.waiting?'Выбери запись на странице. Если сервис запросит вход, войди у него.':'Личный плеер · Слышишь только ты';
+          hint.textContent=item.service && sample.waiting ? (sample.auth || sample.challenge?'Открой «Вход и проверка».':'Выбери трек в очереди.') : sample.challenge?'Пройди проверку сайта в плеере. Если она зависла, нажми «Повторить».':sample.auth?'Заверши вход у сервиса.':sample.waiting?'Выбери запись на странице. Если сервис запросит вход, войди у него.':'Личный плеер · Слышишь только ты';
         }
         timer=setInterval(tick,600);
         tick();
@@ -459,7 +462,7 @@ window.OwlPlaylist = (() => {
     if (!item) {toast(linkError(url));return false;}
     if (!v.owlInvited) await $('owl-invite').onclick();
     if (state.room!==v || !v.owlInvited || state.selectedRoomId!==roomId || !window.ChannelOwl.allowed(v,'playlists')) return false;
-    if (current || !(item.embed || item.service || item.film)) return chooseLink(url);
+    if (current || !(item.embed || item.service || item.film || item.playerUrl)) return chooseLink(url);
     show(v,item);
     return true;
   }

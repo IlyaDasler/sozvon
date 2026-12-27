@@ -27,7 +27,7 @@ function fixture(service,viewer) {
   return '<!doctype html><audio preload="auto" src="'+silentWav()+'"></audio><ul>'+rows.join('')+'</ul>'+
     '<script>const a=document.querySelector("audio");for(const b of document.querySelectorAll("button"))b.onclick=()=>{document.querySelector("[data-playing]")?.removeAttribute("data-playing");b.parentNode.dataset.playing="true";a.currentTime=0;a.play()};</script>';
 }
-async function create(parent,resource,viewer) {
+async function create(parent,resource,viewer,personal=false) {
   let view;
   class LocalView extends WebContentsView {constructor(opts){super(opts);view=this;}}
   const instance=createMusicPage({session:{fromPartition(id,options){
@@ -36,8 +36,8 @@ async function create(parent,resource,viewer) {
     return s;
   }},WebContentsView:LocalView});
   const id=randomUUID();
-  assert.ok(await instance.open(fromResource(resource).url,parent,{id,viewer,resource}));
-  instance.place(id,{x:40,y:100,width:550,height:250});
+  assert.ok(await instance.open(fromResource(resource).url,parent,personal?{id,personal}:{id,viewer,resource}));
+  assert.ok(!view.getVisible());
   const run=code=>view.webContents.executeJavaScript(code,true);
   for(let i=0;i<60&&!await run('a.readyState>=3');i++) await delay(50);
   assert.ok(await run('a.readyState>=3 && !window.desktop && !window.require'));
@@ -46,7 +46,15 @@ async function create(parent,resource,viewer) {
 async function verify(parent,resource) {
   const host=await create(parent,resource,false),viewer=await create(parent,resource,true);
   const number=n=>resource.startsWith('vk:')?'-10_'+n:String(n);
-  await host.run('document.querySelector("button").click();a.currentTime=10');
+  const before=await host.clock({});
+  assert.equal(before.queue[0].title,'Song 1');
+  assert.equal(before.duration,30000);
+  assert.ok(!JSON.stringify(before).includes('private'));
+  assert.equal(await host.clock({action:'pick',track:'invalid'}),null);
+  assert.equal(await viewer.clock({action:'pick',track:number(1)}),null);
+  assert.ok((await host.clock({action:'pick',track:number(1)})).changed);
+  await host.clock({action:'seek',position:10000,volume:0.4});
+  assert.equal(await host.run('a.volume'),0.4);
   await delay(100);
   let sample=await host.clock({});
   assert.equal(sample.track,number(1));
@@ -88,16 +96,16 @@ async function verify(parent,resource) {
   host.close();viewer.close();
   console.log(resource.slice(0,2)+' OK');
 }
-async function verifyVideo(parent) {
+async function verifyVideo(parent,url='https://mover.uz/watch/Mcjx7eaI',expected='https://mover.uz/video/embed/Mcjx7eaI/') {
   let view, loads=0;
   const dns=require('node:dns').promises;
   const lookup=dns.lookup;
-  dns.lookup=async host=>{assert.equal(host,'mover.uz');return [{address:'93.184.216.34',family:4}];};
+  dns.lookup=async host=>{assert.equal(host,new URL(url).hostname);return [{address:'93.184.216.34',family:4}];};
   class LocalView extends WebContentsView {constructor(opts){super(opts);view=this;}}
   const instance=createMusicPage({session:{fromPartition(id,options){
     const s=session.fromPartition(id,options);
     s.protocol.handle('https',req=>{
-      assert.equal(req.url,'https://mover.uz/video/embed/Mcjx7eaI/');
+      assert.equal(req.url,expected);
       loads++;
       const html=loads===1?'<div id="captcha">Проверка</div><script>sessionStorage.setItem("challenge","manual")</script>':
         '<button onclick="document.documentElement.requestFullscreen()">Full</button><video controls></video>';
@@ -105,7 +113,7 @@ async function verifyVideo(parent) {
     });
     return s;
   }},WebContentsView:LocalView});
-  const id=randomUUID(),url='https://mover.uz/watch/Mcjx7eaI';
+  const id=randomUUID();
   assert.ok(await instance.open(url,parent,{id,viewer:false,resource:'web:'+url}));
   instance.place(id,{x:40,y:90,width:540,height:230});
   const wc=view.webContents;
@@ -133,6 +141,14 @@ app.whenReady().then(async()=>{
   setTimeout(()=>{console.error('Timed out');app.exit(1);},18000).unref();
   const parent=new BrowserWindow({show:false});
   for (const resource of ['ya:playlists/123','vk:music/playlist/-10_6','zv:artist/77/tracks']) await verify(parent,resource);
+  const personal=await create(parent,'vk:music/playlist/-10_6',false,true);
+  assert.equal((await personal.clock({})).queue.length,3);
+  assert.ok((await personal.clock({action:'pick',track:'-10_2'})).changed);
+  await delay(100);
+  assert.equal((await personal.clock({})).track,'-10_2');
+  personal.close();
   await verifyVideo(parent);
+  const clip='7716bd3e665725c3c008ae7ab4ff02e2';
+  await verifyVideo(parent,'https://rutube.ru/video/'+clip+'/','https://rutube.ru/play/embed/'+clip);
   parent.destroy();app.exit(0);
 }).catch(error=>{console.error(error);app.exit(1);});

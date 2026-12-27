@@ -44,11 +44,11 @@ window.OwlOnline = (() => {
     button.disabled=true;
     const opened=window.desktop.openMusicPage(item.url,{id,viewer,resource:item.resource || item.publicCopy}).catch(()=>false);
     p.surface=window.OwlSurface.mount(button.parentElement,id,{url:item.url,viewer,website:!!item.website,
-      move:!viewer && catalogue ? async action=>{
-        if (p!==shared || !voice.joined || voice.reconnecting || !window.ChannelOwl.allowed(voice,'playlists')) return;
-        const result=await window.desktop.musicPageClock(id,{action,muted}).catch(()=>null);
-        if (p===shared && !result?.changed) toast('Выбери трек в списке сервиса.');
-      }:null,
+      catalogue,control:async(action,details)=>{
+        if (p!==shared || viewer || !voice.joined || voice.reconnecting || !voice.owlInvited ||
+            !window.ChannelOwl.allowed(voice,'playlists')) return;
+        return window.desktop.musicPageClock(id,{...details,action,muted});
+      },
       toggle:()=>window.desktop.musicPageClock(id,{action:'toggle',muted}).catch(()=>{})});
     const ok=await opened;
     if (shared!==p) return;
@@ -73,14 +73,15 @@ window.OwlOnline = (() => {
       }
       const cmd=viewer?{muted,track:incoming.track,playing:incoming.playing,position:Math.min(86500000,Math.round(incoming.position+(incoming.playing?now-incoming.at:0)))}:{muted};
       let sample;
+      if (catalogue) cmd.volume=p.surface.volume;
       p.busy=now;
       try {sample=await window.desktop.musicPageClock(id,cmd);} catch {}
       p.busy=false;
       if (p!==shared) return;
       if (!sample) return endShared();
       p.surface.update(sample);
-      if (viewer && catalogue && sample.waiting && !sample.auth) {
-        hint.textContent=sample.unmatched?'Жду выбора трека у ведущего.':sample.selecting?'Переключаю трек…':'Ищу трек ведущего. Открой полный список или проверь доступ к записи.';
+      if (viewer && catalogue && sample.waiting && !sample.auth && !sample.challenge) {
+        hint.textContent=sample.unmatched?'Жду выбора трека у ведущего.':sample.selecting?'Переключаю трек…':'Ищу трек ведущего. Проверь доступ к записи.';
         return;
       }
       if (item.playerUrl && !viewer && !sample.auth && !sample.challenge && sample.waiting && !p.sent) {
@@ -101,7 +102,7 @@ window.OwlOnline = (() => {
         }
       } else p.gap=null;
       if (sample.waiting) {
-        hint.textContent=sample.challenge?'Пройди проверку сайта в плеере. Если она зависла, нажми «Повторить».':sample.auth?'Заверши вход на странице сервиса.':now-p.start<8000?'Выбери трек или видео и нажми ▶ в плеере.':'Плеер не найден. Запусти запись на странице. Если она защищена или не поддерживается, общий режим недоступен.';
+        hint.textContent=catalogue ? (sample.auth || sample.challenge?'Открой «Вход и проверка».':'Выбери доступный трек в очереди.') : sample.challenge?'Пройди проверку сайта в плеере. Если она зависла, нажми «Повторить».':sample.auth?'Заверши вход на странице сервиса.':now-p.start<8000?'Выбери трек или видео и нажми ▶ в плеере.':'Плеер не найден. Запусти запись на странице. Если она защищена или не поддерживается, общий режим недоступен.';
         if (p.sent && !viewer) {
           socket?.send({type:'room:online',roomId:voice.roomId,stop:true});
           p.sent=p.ack=p.last=0;
@@ -109,7 +110,7 @@ window.OwlOnline = (() => {
         return;
       }
       if (viewer) {
-        hint.textContent=sample.blocked?'Нажми ▶ в плеере, чтобы разрешить звук.':incoming.playing?'Общий плеер · Управляет ведущий':'Общий плеер · Пауза у ведущего';
+        hint.textContent=sample.blocked?(catalogue?'Для запуска открой «Вход и проверка».':'Нажми ▶ в плеере, чтобы разрешить звук.'):incoming.playing?'Общий плеер · Управляет ведущий':'Общий плеер · Пауза у ведущего';
         return;
       }
       hint.textContent=!p.ack?'Подключаю комнату…':sample.playing?'Идёт эфир · Пауза и перемотка у тебя':'Общая пауза · Нажми ▶ в плеере';
@@ -141,7 +142,7 @@ window.OwlOnline = (() => {
     if (!incoming || incoming.host!==next.host || incoming.resource!==next.resource) {
       clearIncoming();
       incoming={voice,host:next.host,resource:next.resource};
-      const hint=el('span',{textContent:item.playerUrl?'Mover · Совместный просмотр':item.website?'Открыть '+item.url+' в плеере? Сайт увидит подключение.':item.site+(item.vkVideo?' · Общая пауза':' · Треки переключает ведущий')});
+      const hint=el('span',{textContent:item.playerUrl?(item.site==='RUTUBE'?'RUTUBE':'Mover')+' · Совместный просмотр':item.website?'Открыть '+item.url+' в плеере? Сайт увидит подключение.':item.site+(item.vkVideo?' · Общая пауза':' · Треки переключает ведущий')});
       const join=smallButton(item.playerUrl?'Смотреть вместе':'Подключиться','owl-sync-join',()=>together(voice,item,join,hint,true));
       inviteBar.replaceChildren(hint,join,smallButton('Скрыть','',()=>{
         if (shared?.viewer) endShared();

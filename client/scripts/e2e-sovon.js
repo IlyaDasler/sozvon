@@ -139,14 +139,18 @@ runTest(async () => {
     return true;
   });
   ipcMain.on('music-page:bounds',(_event,id,bounds)=>{ if(id===personalID)rect=bounds; });
-  ipcMain.handle('music-page:clock',()=>({playing:true,position:13000}));
+  ipcMain.handle('music-page:clock',()=>({playing:true,position:13000,duration:185000,track:'-500_1',queue:[{id:'-500_1',title:'Личная запись'}]}));
   await run("$('sovon-music').click();document.querySelector('.personal-link').click();true");
   await wait("document.querySelector('.ask-text-input')");
   await run("document.querySelector('.ask-text-input').value='https://vk.ru/music/playlist/-500_12_personal';document.querySelector('.ask-text-card [data-ok]').click();true");
   await wait("document.querySelector('#personal-online .owl-toggle')?.disabled===false");
-  for (let i=0;!rect && i<40;i++) await sleep(100);
+  assert.ok(!rect && await run("document.querySelector('#personal-online .owl-deck').textContent.includes('Личная запись')"));
   await screenshot(win,'personal-inline-99');
+  await run("document.querySelector('#personal-online .owl-access').click();true");
+  for (let i=0;!rect && i<40;i++) await sleep(100);
   assert.ok(rect?.width>100 && rect.height>70,'native view positioned inside personal chat');
+  await run("document.querySelector('#personal-online .owl-return').click();true");
+  await wait("document.querySelector('#personal-online .owl-deck').offsetHeight>80");
   await run("window.OwlPlaylist.closePersonal();true");
   assert.ok(!await run("$('sovon-feed').textContent.includes('_personal')"));
   ipcMain.removeHandler('music-page:open');
@@ -538,7 +542,10 @@ runTest(async () => {
     const binding=bindings.get(ev.sender.id);
     if(!binding || binding.id!==id)return null;
     if(binding.viewer) {observed=cmd;return cmd;}
-    return sample;
+    if (!sample.track) return sample;
+    const queue=['Северный ветер','Тёплый вечер','После дождя'].map((title,i)=>({
+      id:(sample.track.includes('_')?'-21_':'')+(72+i),title,artist:'Студия Созвона'}));
+    return {...sample,queue,duration:192000};
   });
   ipcMain.on('music-page:close',(ev,id)=>{if(bindings.get(ev.sender.id)?.id===id)bindings.delete(ev.sender.id);});
   for (const [i,[link,label,resource]] of [
@@ -548,6 +555,7 @@ runTest(async () => {
     ['https://zvuk.com/playlist/12345','Звук','zv:playlist/12345'],
     ['https://zvuk.com/artist/1975841/tracks?utm_source=private','Треки','zv:artist/1975841/tracks'],
     ['https://vkvideo.ru/live-219125124_456240269','VK Видео','vkv:live-219125124_456240269'],
+    ['https://rutube.ru/video/7716bd3e665725c3c008ae7ab4ff02e2/','RUTUBE','web:https://rutube.ru/video/7716bd3e665725c3c008ae7ab4ff02e2/'],
     ['https://mover.uz/watch/Mcjx7eaI','mover.uz','web:https://mover.uz/watch/Mcjx7eaI'],
   ].entries()) {
     if (i===0) {
@@ -572,8 +580,12 @@ runTest(async () => {
       }
       await waitFor(second,"!!document.querySelector('.owl-sync-join')",'Общий плеер',5000);
       assert.equal(bindings.size,1);
-      assert.ok(await run("document.querySelector('#owl-listen .owl-screen').offsetHeight>80"));
-      assert.ok(await js(second,`window.qaOnline.some(m=>m.playback?.resource==='sync:${resource}') && !/utm_source|testPrivateKey/.test(JSON.stringify(window.qaOnline))`));
+      if (track) {
+        assert.ok(await run("document.querySelector('#owl-listen .owl-deck').offsetHeight>80 && !document.querySelector('#owl-listen .owl-screen').offsetHeight"));
+        assert.ok(await run("document.querySelectorAll('#owl-listen .owl-tracks button').length===3"));
+        if (!i) await screenshot(win,'owl-queue-103');
+      } else assert.ok(await run("document.querySelector('#owl-listen .owl-screen').offsetHeight>80"));
+      assert.ok(await js(second,`window.qaOnline.some(m=>m.playback?.resource==='sync:${resource}') && !/utm_source|testPrivateKey|Северный ветер/.test(JSON.stringify(window.qaOnline))`));
       assert.ok(await js(third,"!$('owl-offer').children.length"));
       await js(second,"document.querySelector('.owl-sync-join').click();true");
       await waitFor(second,"$('owl-offer').textContent.includes('Управляет ведущий')",'Управление ведущего',5000);

@@ -17,6 +17,11 @@
     const host=u.hostname;
     let path=u.pathname.slice(1).replace(/\/$/,'');
     if (!path || path.length>380) return;
+    if (/^(?:(?:www|m)\.)?rutube\.ru$/.test(host)) {
+      const clip=/^(?:video|shorts|play\/embed)\/([a-f0-9]{32})$/i.exec(path);
+      if (!clip || [...u.searchParams.keys()].some(k=>!/^(?:utm_\w+|t|start|r|from|ref|autoplay)$/i.test(k))) return;
+      return publicPage('https://rutube.ru/video/'+clip[1].toLowerCase()+'/');
+    }
     function page(code,kind,share=true,extra={}) {
       const service=names[code];
       const section=kind==='artist' && sections[path.split('/').at(-1)];
@@ -84,6 +89,11 @@
     if (/(?:^|\.)(?:localhost|local|lan|home\.arpa|internal|onion|invalid|test|example|vk\.com|vk\.ru|vkvideo\.ru|yandex\.ru|zvuk\.com|spotify\.com|youtube\.com|youtu\.be)$/.test(host) ||
         /\/(?:oauth|auth|login|logout|reset|invite|token|key|password|admin|api)(?:\/|$)/i.test(url) ||
         /(?:^|\/)[\w-]{40,}(?:\/|$)/.test(url)) return;
+    if (/(^|\.)rutube\.ru$/.test(host)) {
+      const clip=/^https:\/\/rutube\.ru\/video\/([a-f0-9]{32})\/$/.exec(url);
+      if (!clip) return;
+      return {website:true,site:'RUTUBE',url,resource:'web:'+url,playerUrl:'https://rutube.ru/play/embed/'+clip[1]};
+    }
     const mover=host==='mover.uz' && /^\/(?:watch|video\/embed)\/([\w-]{4,64})\/?$/.exec(new URL(url).pathname);
     return {website:true,site:host,url,resource:'web:'+url,
       ...(mover?{playerUrl:'https://mover.uz/video/embed/'+mover[1]+'/'}:{})};
