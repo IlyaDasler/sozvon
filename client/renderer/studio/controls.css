@@ -28,6 +28,7 @@
 }
 .privacy-card h4 { padding-top:16px }
 .privacy-card p { padding-bottom:16px }
+.privacy-card > .btn { margin-bottom:16px }
 .privacy-card :is(h4:not(:first-child), .privacy-row + .privacy-row, .privacy-state + .privacy-state) {
   border-top:1px solid var(--line);
 }
