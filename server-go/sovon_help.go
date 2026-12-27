@@ -136,6 +136,8 @@ func sovonTopicID(answer, source string) string {
 	switch {
 	case answer == "Я Совон":
 		return "identity"
+	case answer == sovonBasicHelp || answer == sovonDialogHelp || answer == sovonModesHelp:
+		return "modes"
 	case answer == sovonAbilitiesHelp:
 		return "abilities"
 	case answer == sovonMusicHelp || strings.HasPrefix(answer, "Файловый эфир"):
@@ -158,10 +160,20 @@ func sovonFollowup(q, previous string, role *store.AssistantRole) string {
 	if previous == "identity" && sovonIdentityFollowup.MatchString(words) {
 		return "Я Совон"
 	}
+	if previous == "modes" {
+		switch words {
+		case "а базовый", "базовый", "а в базовом", "а без него", "а что бесплатно":
+			return sovonBasicHelp
+		case "а свободный", "свободный", "а в свободном", "а как включить", "как включить":
+			return sovonDialogHelp
+		}
+	}
 	if !sovonDetail.MatchString(words) {
 		return ""
 	}
 	switch previous {
+	case "modes":
+		return sovonModesHelp
 	case "commands", "abilities":
 		return sovonCommandsHelp(role)
 	case "music", "Плейлисты":
@@ -255,10 +267,39 @@ func sovonOffline(words, previous string) (string, string) {
 	return "", ""
 }
 
+const sovonBasicHelp = "В базовом режиме я подскажу, как настроить звук, создать комнату, добавить стикеры или включить музыку. В личном чате могу собрать черновик идеи, пошутить или поддержать простой разговор по готовым сценариям. Попробуй спросить «Как настроить микрофон?». Справка работает даже при нулевом остатке и не расходует лимит свободного диалога."
+const sovonDialogHelp = "В свободном диалоге я могу обсудить тему, помочь с текстом или планом и учесть предыдущие реплики диалога. В личном чате включи «Свободный диалог» под перепиской. Для ответов нужен бесплатный доступ к внешнему ИИ. Справка о Созвоне доступна и без него."
+const sovonModesHelp = "В базовом режиме я даю справку о Созвоне и отвечаю по готовым сценариям. В свободном диалоге могу обсудить произвольную тему, пока есть бесплатный доступ. Вопросы о режимах, командах и лимитах ничего не расходуют. Спроси «Что включает базовый режим?» или «Как включить свободный диалог?»."
+
+var sovonBasicMode = regexp.MustCompile(`(?:^| )базов[а-яё]* режим[а-яё]*(?: |$)`)
+var sovonFreeMode = regexp.MustCompile(`(?:^| )свободн[а-яё]* (?:диалог|общени)[а-яё]*(?: |$)`)
+var sovonModeQuestion = regexp.MustCompile(`(?:^| )(?:что|чем|зачем|какая разница|в ч[её]м разница|какие|какой|как|расскажи|объясни|опиши|поясни|почему|умеешь|можешь|доступно|функции|функционал|возможности|справка|помоги|включи|отключи|входит|отличия)(?: |$)`)
+var sovonFunctionality = regexp.MustCompile(`^(?:совон |а |и |привет |пожалуйста |расскажи |объясни |про |о |об |мне |какой |какие |у тебя |есть |опиши |покажи |весь |свой |своём |твой |твоём |твоем |твои |свои |все )*(?:функционал[ае]?|возможности|функции|справка)(?: совона| у тебя| в созвоне| есть| доступны| пожалуйста)*$`)
+var sovonModes = regexp.MustCompile(`^(?:а |совон |расскажи |про |о |об |какие |есть |у тебя |твои |покажи |все |доступны )*режим(?:ы|ах|ов)(?: работы| совона| у тебя| есть| доступны| в чате| общения)*$`)
+
+func sovonModeHelp(words string) string {
+	basic, free := sovonBasicMode.MatchString(words), sovonFreeMode.MatchString(words)
+	if sovonModes.MatchString(words) || (basic && free) || (basic || free) && strings.Contains(words, "отлича") {
+		return sovonModesHelp
+	}
+	if sovonModeQuestion.MatchString(words) || words == "базовый режим" || words == "свободный диалог" || words == "а в свободном диалоге" || words == "а в базовом режиме" {
+		if basic {
+			return sovonBasicHelp
+		}
+		if free {
+			return sovonDialogHelp
+		}
+	}
+	return ""
+}
+
 func sovonLocal(q string, role *store.AssistantRole) string {
 	words := strings.Join(sovonWords(q), " ")
 	if sovonSelf(q) {
 		return "Я Совон"
+	}
+	if help := sovonModeHelp(words); help != "" {
+		return help
 	}
 	if sovonLimitQuestion.MatchString(words) {
 		return fmt.Sprintf("Мой ответ может занимать до %d токенов. В одном сообщении можно отправить до %d символов.", sovonResponseLimit, sovonInputLimit)
@@ -283,7 +324,7 @@ func sovonLocal(q string, role *store.AssistantRole) string {
 		}
 		return sovonMusicHelp
 	}
-	if sovonAbilities.MatchString(words) || sovonHelpAbility.MatchString(words) || sovonCapabilityQuestion(q) {
+	if sovonFunctionality.MatchString(words) || sovonAbilities.MatchString(words) || sovonHelpAbility.MatchString(words) || sovonCapabilityQuestion(q) {
 		if role != nil {
 			return sovonCommandsHelp(role)
 		}

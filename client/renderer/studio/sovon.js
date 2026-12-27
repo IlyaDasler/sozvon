@@ -33,7 +33,7 @@ window.SovonChat = (() => {
   window.addEventListener('resize',placeTip);
   $('sovon-form').addEventListener('scroll',hideTip);
   function meter(percent,reset,empty=false) {
-    counter.querySelector('.perch-caption').textContent=empty?'Бесплатные ответы':'Запросы за минуту';
+    counter.querySelector('.perch-caption').textContent=empty || percent==null?'Свободный диалог':'Темп общения';
     counter.classList.toggle('empty',percent===0);
     box.dataset.energy=percent==null?'unknown':percent===0?'asleep':percent<=20?'dozing':percent<=45?'tired':percent<=70?'relaxed':'awake';
     $('sovon-percent').textContent=percent==null?'—':percent+'%';
@@ -48,17 +48,17 @@ window.SovonChat = (() => {
     const seconds=Math.max(0,Math.ceil((reset-Date.now())/1000));
     const time=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
     const empty=free==='empty';
-    if (empty) meter(0,'Бесплатные ответы закончились. Время пополнения неизвестно.',true);
-    else meter(Math.round(100*remaining/limit),seconds?'Сброс через '+time+' · запросы за минуту':'Лимит полный. Отсчёт начнётся с первого запроса.');
+    if (empty) meter(0,'Бесплатные ответы закончились. Время пополнения неизвестно. Справка работает.',true);
+    else if (free==='unknown' || free==='basic') meter(null,free==='basic'?'Доступна бесплатная справка. Свободный диалог сейчас недоступен.':'Не удалось подтвердить остаток бесплатных ответов. Справка работает.');
+    else meter(Math.round(100*remaining/limit),seconds?'Сброс через '+time+' · защита от спама':'Весь минутный лимит доступен. Точное число бесплатных ответов неизвестно.');
     $('sovon-free-empty').classList.toggle('hidden',!empty || !cloud.checked || !quotaInfo.classList.contains('hidden'));
-    $('sovon-quota-used').textContent='На эту минуту осталось '+remaining+' из '+limit+' запросов. '+
-      (seconds?'До сброса '+time+'.':'Отсчёт начнётся с первого запроса.');
+    $('sovon-quota-used').textContent='Защита от спама · '+(seconds?'осталось '+remaining+' из '+limit+' запросов. Сброс через '+time+'.':'до '+limit+' запросов свободного диалога в минуту.');
     $('sovon-quota-access').textContent=({
       basic:'Сейчас доступен базовый режим. Дата включения свободного диалога неизвестна.',
       empty:'Осталось 0 бесплатных ответов в свободном диалоге. Срок пополнения неизвестен. Базовый режим работает.',
       available:'При последней проверке свободный диалог был доступен. Точный остаток ответов неизвестен.',
       local:'Свободный диалог работает на сервере Созвона.',
-      unknown:'Запас ответов свободного диалога проверяется при обращении. Точный остаток неизвестен.'
+      unknown:'Бесплатный доступ пока не подтверждён. Справка работает.'
     })[free] || 'Нет данных о свободном диалоге.';
   }
   async function refreshQuota() {
@@ -378,6 +378,7 @@ window.SovonChat = (() => {
       if (chat!==session) return;
       session.configured=prefs.configured;
       consent(prefs.cloud===true);
+      refreshQuota();
     } catch {
       if(chat===session) {
         consent(false);

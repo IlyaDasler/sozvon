@@ -115,7 +115,7 @@ runTest(async () => {
   await wait("$('sovon-dialog').dataset.pose==='hello'");
   await sleep(350);
   await screenshot(win,'sovon-chat-98');
-  await run("window.qaQuotaGet=Api.get;window.qaLeft=20;Api.get=function(u,...args){return u==='/sovon/limits'?Promise.resolve({limit:20,remaining:window.qaLeft,resetSeconds:window.qaLeft===20?0:38,free:window.qaFree||'unknown'}):window.qaQuotaGet.call(this,u,...args)};true");
+  await run("window.qaQuotaGet=Api.get;window.qaLeft=20;Api.get=function(u,...args){return u==='/sovon/limits'?Promise.resolve({limit:20,remaining:window.qaLeft,resetSeconds:window.qaLeft===20?0:38,free:window.qaFree||'available'}):window.qaQuotaGet.call(this,u,...args)};true");
   for (const [left,energy] of [[20,'awake'],[12,'relaxed'],[7,'tired'],[2,'dozing'],[0,'asleep']]) {
     await run(`window.qaLeft=${left};window.dispatchEvent(new Event('online'));true`);
     await wait(`$('sovon-dialog').dataset.energy==='${energy}' && $('sovon-percent').textContent==='${left*5}%'`);
@@ -124,9 +124,14 @@ runTest(async () => {
     if (!left) assert.equal(await run("document.querySelector('.companion-side .owl-zzz').textContent"),'ZZZZZ');
     await screenshot(win,'sovon-104-'+energy);
   }
+  await run("$('sovon-quota').dispatchEvent(new PointerEvent('pointerenter'));true");
+  const firstTime=await run("$('sovon-reset').textContent");
+  assert.ok(firstTime.includes('Сброс через'));
+  await wait(`$('sovon-reset').textContent!==${JSON.stringify(firstTime)}`);
+  await run("$('sovon-quota').dispatchEvent(new PointerEvent('pointerleave'));true");
   await run("window.qaFree='empty';window.qaLeft=20;window.dispatchEvent(new Event('online'));true");
   await wait("$('sovon-reset').textContent.includes('Время пополнения неизвестно')");
-  assert.ok(await run("$('sovon-dialog').dataset.energy==='asleep' && $('sovon-percent').textContent==='0%' && $('sovon-quota-used').textContent.includes('20 из 20')"));
+  assert.ok(await run("$('sovon-dialog').dataset.energy==='asleep' && $('sovon-percent').textContent==='0%' && $('sovon-quota-used').textContent.includes('до 20 запросов')"));
   await run("Api.get=window.qaQuotaGet;window.dispatchEvent(new Event('online'));true");
   for (const [line,pose] of [['Спасибо!','thanks'],['Мне грустно','comfort'],['Спасибо, но не получилось','comfort'],['Ахаха','joy'],['Слушаем музыку','music']]) {
     assert.equal(await run(`SovonCompanion.begin(${JSON.stringify(line)},false);SovonCompanion.finish(true);$('sovon-dialog').dataset.pose`),pose);
@@ -842,7 +847,9 @@ runTest(async () => {
   await waitFor(third,"$('sovon-cloud').checked && !$('sovon-input').disabled","Режим диалога");
   for (const [question,expected] of [
     ['Давай поговорим о погоде?', 'погода'],
-    ['Сколько у нас лимитов*?', 'Сброс через'],
+    ['А что включает в себя базовый режим?', 'настроить звук'],
+    ['А в свободном?', 'предыдущие реплики'],
+    ['Сколько у нас лимитов*?', 'Отсчёт начнётся'],
     ['А что ты можешь тут сделать?', 'оформить идею'],
     ['У меня есть идея для твоего приложения, послушаешь?', 'черновик'],
     ['Добавить закладки в форум', 'Кому это пригодится'],
@@ -856,19 +863,18 @@ runTest(async () => {
   await sleep(350);
   await screenshot(third,'sovon-idea-102');
   await js(third,"$('sovon-quota').click();true");
-  await waitFor(third,"$('sovon-percent').textContent.includes('%') && $('sovon-reset').textContent.includes('Сброс')",'Остаток Совона',5000);
+  await waitFor(third,"$('sovon-percent').textContent==='—' && $('sovon-reset').textContent.includes('справка')",'Остаток Совона',5000);
   assert.ok(await js(third,`(async()=>{
     const {remaining,limit}=await Api.get('/sovon/limits');
-    return $('sovon-percent').textContent===Math.round(100*remaining/limit)+'%' &&
-      $('sovon-quota-used').textContent.includes(remaining+' из '+limit) &&
+    return remaining===limit && limit===60 &&
+      $('sovon-quota-used').textContent.includes('до 60 запросов') &&
       !$('sovon-quota-info').classList.contains('hidden');
   })()`));
   await screenshot(third,'sovon-quota-104');
   await js(third,"$('sovon-quota').dispatchEvent(new PointerEvent('pointerenter'));true");
   assert.ok(await js(third,"$('sovon-reset').matches(':popover-open') && $('sovon-reset').getBoundingClientRect().bottom<$('sovon-meter').getBoundingClientRect().top"));
   await screenshot(third,'sovon-tip-104');
-  const firstTime=await js(third,"$('sovon-reset').textContent");
-  await waitFor(third,`$('sovon-reset').textContent!==${JSON.stringify(firstTime)}`,'Отсчёт',3500);
+  assert.ok(await js(third,"$('sovon-reset').textContent.includes('справка')"));
   await js(third,"$('sovon-quota').dispatchEvent(new PointerEvent('pointerleave'));true");
   assert.ok(await js(third,"!$('sovon-reset').matches(':popover-open')"));
   console.log('Совон · справка, защищённая история, навигация, ошибка, сброс — OK');

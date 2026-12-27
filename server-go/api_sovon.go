@@ -107,13 +107,16 @@ func (a *server) sovonPreferences(w http.ResponseWriter, r *http.Request) {
 
 const sovonInputLimit = 2000
 const sovonResponseLimit = 800
-const sovonPerMinute = 20
+
+// Count model calls separately from the request flood guard (including malformed input).
+const sovonPerMinute = 60
+const sovonRequestsPerMinute = 180
 
 func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	user := r.Context().Value(userKey).(*store.User)
-	if !a.userLimit(user.ID, "sovon", sovonPerMinute, time.Minute) {
-		fail(429, "Достигнут лимит за минуту. "+a.sovonQuota(user.ID, false)).write(w)
+	if !a.userLimit(user.ID, "sovon-http", sovonRequestsPerMinute, time.Minute) {
+		fail(429, "Слишком много обращений подряд. Подожди минуту и попробуй снова.").write(w)
 		return
 	}
 	var q sovonQuery
@@ -264,6 +267,16 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	route = "dialog"
+	throttled := func() {
+		status = http.StatusTooManyRequests
+		fail(status, "Слишком много запросов свободного диалога. Справка работает. "+a.sovonQuota(user.ID, false)).write(w)
+	}
+	if left, _ := a.minuteLeft(user.ID); left == 0 {
+		if !offline() {
+			throttled()
+		}
+		return
+	}
 	select {
 	case a.sovon.slots <- struct{}{}:
 		defer func() { <-a.sovon.slots }()
@@ -288,6 +301,11 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 		} else {
 			reply("Свободный диалог сейчас недоступен. Можно задать вопрос о функциях канала.", "Созвон")
 		}
+		return
+	}
+	// Only an actual model request consumes a slot. Recheck atomically after the balance lookup.
+	if !a.userLimit(user.ID, "sovon", sovonPerMinute, time.Minute) {
+		throttled()
 		return
 	}
 	answer, err := provider.ask(r.Context(), q, topics)

@@ -68,7 +68,7 @@ func (p *sovonProvider) freeAccess(ctx context.Context) (reason string) {
 	paid, e1 := strconv.ParseFloat(item.Paid, 64)
 	grant, e2 := strconv.ParseFloat(item.Granted, 64)
 	total, e3 := strconv.ParseFloat(item.Total, 64)
-	if floor == 0 || e1 != nil || e2 != nil || e3 != nil || grant < 0 || grant > 1e9 {
+	if floor == 0 || e1 != nil || e2 != nil || e3 != nil || !(grant >= 0 && grant <= 1e9) {
 		return unknown
 	}
 	if grant == 0 {
@@ -90,8 +90,33 @@ var sovonResetQuestion = regexp.MustCompile(`^(?:(?:а|и|скажи|пожал�
 // Display only. Never reuse this observation to authorize a request.
 type sovonAccess struct {
 	sync.Mutex
-	checked time.Time
-	status  string
+	checked  time.Time
+	status   string
+	checking bool
+}
+
+// Only the account status is checked, never user text. Coalesce UI refreshes across users.
+// Every actual completion still requires its own live authorization in freeAccess.
+func (p *sovonProvider) displayAccess(ctx context.Context, enabled bool) string {
+	s := p.access
+	if s == nil {
+		return "unknown"
+	}
+	s.Lock()
+	stale := time.Since(s.checked) >= 5*time.Minute
+	if enabled && stale && !s.checking {
+		s.checking = true
+		s.Unlock()
+		p.freeAccess(ctx)
+		s.Lock()
+		s.checking = false
+		stale = false
+	}
+	defer s.Unlock()
+	if s.status == "" || stale && s.status != "empty" {
+		return "unknown"
+	}
+	return s.status
 }
 
 func (a *server) minuteLeft(id int64) (remaining, seconds int) {
@@ -115,27 +140,25 @@ func (a *server) sovonLimits(w http.ResponseWriter, r *http.Request) {
 		if p.local {
 			status = "local"
 		} else if p.key != "" {
-			status = "unknown"
-			if p.access != nil {
-				p.access.Lock()
-				// Exhaustion has no scheduled refill. Only the next balance check can lift it.
-				if p.access.status == "empty" || time.Since(p.access.checked) < 5*time.Minute {
-					status = p.access.status
-				}
-				p.access.Unlock()
+			enabled := false
+			if a.store != nil {
+				enabled, _ = a.store.SovonCloud(user.ID)
 			}
+			status = p.displayAccess(r.Context(), enabled)
 		}
 	}
 	writeJSON(w, 200, map[string]any{"limit": sovonPerMinute, "remaining": left, "resetSeconds": seconds, "free": status})
 }
 
 func (a *server) sovonQuota(id int64, room bool) string {
-	msg := fmt.Sprintf("У меня нет суточного лимита на сообщения. Защита от спама допускает %d запросов в минуту.", sovonPerMinute)
+	msg := fmt.Sprintf("У меня нет суточного лимита на сообщения. Справка, команды и вопросы о лимитах бесплатны. Защита от спама допускает до %d запросов свободного диалога в минуту.", sovonPerMinute)
 	if room {
 		return msg
 	}
 	if left, seconds := a.minuteLeft(id); seconds > 0 {
-		msg += fmt.Sprintf(" На эту минуту осталось %d из %d. Сброс через %d сек. Он обновляет только минутный лимит.", left, sovonPerMinute, seconds)
+		msg += fmt.Sprintf(" На эту минуту осталось %d из %d. Сброс через %d сек. Это не пополняет запас бесплатных ответов.", left, sovonPerMinute, seconds)
+	} else {
+		msg += fmt.Sprintf(" На эту минуту осталось %d из %d. Отсчёт начнётся с первого запроса свободного диалога.", left, sovonPerMinute)
 	}
 	return msg
 }

@@ -93,10 +93,16 @@ func TestSovonBoundaries(t *testing.T) {
 	if calls != 2 {
 		t.Fatal(calls)
 	}
+	if left, _ := app.minuteLeft(user.ID); left != sovonPerMinute-calls {
+		t.Fatal("only completions should count", left)
+	}
 	app.sovon.key = ""
 	run(`{"text":"вопрос","cloud":true}`, 503, "недоступен")
-	for i := 0; i < 5; i++ {
+	for i := app.limits.entries["sovon-http:"+itoa(user.ID)].count; i < sovonRequestsPerMinute; i++ {
 		run(`{"text":"hi"}`, 200, "Привет")
+	}
+	if left, _ := app.minuteLeft(user.ID); left != sovonPerMinute-calls {
+		t.Fatal("local replies used model quota", left)
 	}
 	run(`{"text":"hi"}`, 429, "минуту")
 }
@@ -269,6 +275,10 @@ func TestSovonPublicQuestions(t *testing.T) {
 		{"Как включить треки в голосовой комнате?", sovonMusicHelp},
 		{"Расскажи какая модель сейчас используется для общения со мной", "Я Совон"},
 		{"Какую модель ты используешь?", "Я Совон"},
+		{"Расскажи про свой функционал", "помочь оформить идею"},
+		{"А что включает в себя базовый режим?", "В базовом режиме я подскажу"},
+		{"Какие у тебя режимы работы?", "по готовым сценариям"},
+		{"А что такое свободный диалог?", "В свободном диалоге я могу"},
 		{"Расскажи про свои возможности", "Могу подсказать, как пользоваться Созвоном, и помочь оформить идею"},
 		{"Совон, расскажи о своих функциях", "Могу подсказать, как пользоваться Созвоном, и помочь оформить идею"},
 		{"Что ты можешь рассказать про логин Анны?", sovonRefusal},
@@ -294,7 +304,7 @@ func TestSovonPublicQuestions(t *testing.T) {
 			t.Errorf("%s: %d %v", test.question, w.Code, result)
 		}
 	}
-	for _, question := range []string{"Какая модель используется в прогнозе погоды?", "Придумай песню для канала"} {
+	for _, question := range []string{"Какая модель используется в прогнозе погоды?", "Придумай песню для канала", "Как включить обычный режим на камере?", "Как написать функцию на Go?"} {
 		if sovonLocal(question, nil) != "" {
 			t.Fatal(question)
 		}
@@ -394,12 +404,12 @@ func TestSovonRoomAndPersonalHelp(t *testing.T) {
 	app := server{limits: newLimiter(), sovon: newSovonProvider()}
 	app.userLimit(1, "sovon", sovonPerMinute, time.Minute)
 	for _, id := range []int64{1, 2} {
-		for i, text := range []string{"Сколько у меня лимит?", "Сколько у меня осталось запросов?", "Какой у меня лимит на сегодня?"} {
+		for _, text := range []string{"Сколько у меня лимит?", "Сколько у меня осталось запросов?", "Какой у меня лимит на сегодня?"} {
 			r := httptest.NewRequest("POST", "/api/sovon", strings.NewReader(`{"cloud":true,"text":"`+text+`"}`))
 			r = r.WithContext(context.WithValue(r.Context(), userKey, &store.User{ID: id}))
 			w := httptest.NewRecorder()
 			app.sovonChat(w, r)
-			if w.Code != 200 || !strings.Contains(w.Body.String(), "осталось "+itoa(17+id-int64(i))+" из "+itoa(sovonPerMinute)) {
+			if w.Code != 200 || !strings.Contains(w.Body.String(), "осталось "+itoa(sovonPerMinute-2+id)+" из "+itoa(sovonPerMinute)) {
 				t.Fatal(text, w.Body.String())
 			}
 		}
