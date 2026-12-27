@@ -1,7 +1,7 @@
 window.ChannelOwl = (() => {
   const panel = $('owl-player'), pick = $('owl-pick'), files = $('owl-files'), now = $('owl-now');
   const pause = $('owl-pause'), next = $('owl-next'), end = $('owl-stop');
-  const avatar = () => el('img', { src:'studio/owl.png', width:44, height:44, alt:'' });
+  const avatar = () => el('img', { src:'studio/owl-icon.png', width:44, height:44, alt:'' });
   let player, picking;
   function member(hub) {
     const row = el('button', { type:'button', className:'member-item owl-member',

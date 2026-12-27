@@ -33,7 +33,8 @@ const startupErrorEntry = path.join(__dirname, 'renderer', 'startup-error.html')
 const pipEntry = path.join(__dirname, 'renderer', 'pip.html');
 const isTrustedMainIpc = (event) => isTrustedIpcEvent(event, getLiveWebContents(win), rendererEntry);
 const mainIpc = trustedIpcMain(ipcMain, isTrustedMainIpc);
-const musicPage = require('./music-window').createMusicPage({ WebContentsView, session });
+const musicPage = require('./music-window').createMusicPage({ WebContentsView, session, BrowserWindow });
+mainIpc.handle('music-page:connect', (_event, code) => musicPage.connect(code, win));
 mainIpc.handle('music-page:status', () => musicPage.status());
 mainIpc.handle('music-page:forget', (_event, code) => musicPage.forget(code));
 mainIpc.on('music-page:bounds', (_event,id,rect) => musicPage.place(id,rect));

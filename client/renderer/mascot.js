@@ -3,6 +3,16 @@
 
 function sovonLids(x, y) {
   return `<g transform="translate(${x} ${y}) rotate(7)" clip-path="url(#sovon-eye)">
+    <g class="sovon-iris">
+      <circle r="115" fill="url(#sovon-rim)"/>
+      <circle r="102" fill="url(#sovon-honey)"/>
+      <circle r="90" fill="none" stroke="#ffe8a1" opacity=".27" stroke-width="15" stroke-dasharray="2 7"/>
+      <circle r="80" fill="url(#sovon-pupil)"/>
+      <ellipse cx="-18" cy="-48" rx="68" ry="33" fill="url(#sovon-sky)" transform="rotate(-18)"/>
+      <ellipse cx="-30" cy="-43" rx="23" ry="20" fill="#fffaf0"/>
+      <circle cx="26" cy="-27" r="10" fill="#fff9f4" opacity=".94"/>
+      <path d="M37 78Q62 67 72 43" fill="none" stroke="#fff1b1" stroke-width="8" opacity=".73" stroke-linecap="round"/>
+    </g>
     <path class="sovon-lower" fill="#eedbe7" d="M-131 -13Q0 58 131 -13V160H-131Z"/>
     <g class="sovon-upper">
       <path fill="url(#sovon-lid)" d="M-131 -160H131V-13Q0 58 -131 -13Z"/>
@@ -37,6 +47,19 @@ document.body.insertAdjacentHTML('beforeend', `  <svg class="sovon-defs" aria-hi
       <radialGradient id="sovon-shoulder" cx=".59" cy=".45" r=".7">
         <stop stop-color="#341562"/><stop offset=".76" stop-color="#633a9b"/><stop offset="1" stop-color="#ffc7b8"/>
       </radialGradient>
+      <linearGradient id="sovon-rim" x2="0" y2="1">
+        <stop stop-color="#321c35"/><stop offset="1" stop-color="#693b38"/>
+      </linearGradient>
+      <linearGradient id="sovon-honey" x2=".14" y2="1">
+        <stop stop-color="#713931"/><stop offset=".44" stop-color="#cc702a"/>
+        <stop offset=".8" stop-color="#ffbf50"/><stop offset="1" stop-color="#ffe595"/>
+      </linearGradient>
+      <radialGradient id="sovon-pupil" cx=".59" cy=".2" r=".82">
+        <stop stop-color="#37213d"/><stop offset=".6" stop-color="#21132a"/><stop offset="1" stop-color="#4b2741"/>
+      </radialGradient>
+      <linearGradient id="sovon-sky" x2="0" y2="1">
+        <stop stop-color="#fff5ff" stop-opacity=".45"/><stop offset="1" stop-color="#fff5ff" stop-opacity="0"/>
+      </linearGradient>
       <linearGradient id="sovon-lid" x2="0" y2="1">
         <stop stop-color="#eddaeb"/><stop offset=".75" stop-color="#f8e9eb"/><stop offset="1" stop-color="#d8b8d3"/>
       </linearGradient>

@@ -11,7 +11,6 @@ import (
 	"sozvon/server/internal/store"
 	"strings"
 	"testing"
-	"time"
 )
 
 type sovonTransport func(*http.Request) (*http.Response, error)
@@ -402,14 +401,14 @@ func TestSovonRoomAndPersonalHelp(t *testing.T) {
 		}
 	}
 	app := server{limits: newLimiter(), sovon: newSovonProvider()}
-	app.userLimit(1, "sovon", sovonPerMinute, time.Minute)
+	app.reserveSovonHour(1)
 	for _, id := range []int64{1, 2} {
 		for _, text := range []string{"Сколько у меня лимит?", "Сколько у меня осталось запросов?", "Какой у меня лимит на сегодня?"} {
-			r := httptest.NewRequest("POST", "/api/sovon", strings.NewReader(`{"cloud":true,"text":"`+text+`"}`))
+			r := httptest.NewRequest("POST", "/api/sovon", strings.NewReader(`{"cloud":false,"text":"`+text+`"}`))
 			r = r.WithContext(context.WithValue(r.Context(), userKey, &store.User{ID: id}))
 			w := httptest.NewRecorder()
 			app.sovonChat(w, r)
-			if w.Code != 200 || !strings.Contains(w.Body.String(), "осталось "+itoa(sovonPerMinute-2+id)+" из "+itoa(sovonPerMinute)) {
+			if w.Code != 200 || !strings.Contains(w.Body.String(), "осталось "+itoa(sovonPerHour-2+id)+" из "+itoa(sovonPerHour)) {
 				t.Fatal(text, w.Body.String())
 			}
 		}

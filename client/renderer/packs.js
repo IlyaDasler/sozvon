@@ -9,6 +9,44 @@ window.stickerPacks = (() => {
   let view = null;
 
   // Bundled images are shared. Usage and favourites still belong to the signed-in profile.
+  // Use the mascot's iris layer in the built-in pack. Positions in the
+  // 362px sticker viewBox. Preserve closed lids, glasses and symbolic eyes.
+  const eyes={
+    1:[[155,156,30],[242,177,28]],
+    3:[[137,162,30],[231,165,29,'M199 128H264V202Q230 176 199 192Z']],
+    4:[[140,158,29],[236,176,29]],
+    7:[[127,158,31]],
+    11:[[127,159,28],[220,150,26]],
+    14:[[142,184,30,'M106 159Q135 182 175 191V222H106Z'],[231,184,30,'M199 191Q230 182 266 158V222H199Z']],
+    15:[[153,168,12],[215,166,12]],
+    16:[[128,147,28,'M99 130Q133 125 165 147V184H99Z'],[207,165,25,'M180 151Q207 151 242 166V194H180Z']],
+    19:[[141,136,33,'M106 122Q141 115 175 90V155Q143 182 120 161L106 150Z'],[226,146,33,'M191 98Q221 128 264 139V164Q230 192 191 166Z']],
+    23:[[145,145,26,'M117 149L173 144V175H117Z'],[226,145,26,'M198 144L255 149V176H198Z']],
+    24:[[147,140,27,'M118 114Q149 119 177 136V172H118Z'],[230,143,27,'M201 137Q228 124 259 117V176H201Z']],
+  };
+  async function renderSticker(n,original) {
+    if (!eyes[n]) return original;
+    const source=await createImageBitmap(original);
+    try {
+      const defs=document.querySelector('.sovon-defs defs').outerHTML;
+      const iris=document.querySelector('.sovon-iris').outerHTML;
+      const layers=eyes[n].map(([x,y,r,d],index)=>{
+        const id='lid-'+index;
+        const clip=d?'<clipPath id="'+id+'"><path d="'+d+'"/></clipPath>':'';
+        return clip+'<g'+(d?' clip-path="url(#'+id+')"':'')+'><g transform="translate('+x+' '+y+') scale('+r/115+')">'+iris+'</g></g>';
+      });
+      const svg='<svg xmlns="http://www.w3.org/2000/svg" width="362" height="362">'+defs+layers.join('')+'</svg>';
+      const layer=new Image();
+      layer.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
+      await layer.decode();
+      const canvas=document.createElement('canvas');
+      canvas.width=canvas.height=362;
+      const ctx=canvas.getContext('2d');
+      ctx.drawImage(source,0,0);
+      ctx.drawImage(layer,0,0);
+      return await new Promise(resolve=>canvas.toBlob(resolve,'image/webp',.97)) || original;
+    } finally {source.close();}
+  }
   let owlImages;
   async function sovon(owner) {
     if (!owlImages) {
@@ -16,7 +54,7 @@ window.stickerPacks = (() => {
         const src = 'studio/sovon/' + (i + 1) + '.webp';
         const response = await fetch(src);
         if (!response.ok) throw Error('Не удалось загрузить стикеры Совона');
-        return new Blob([await response.arrayBuffer()], {type:'image/webp'});
+        return renderSticker(i+1,new Blob([await response.arrayBuffer()], {type:'image/webp'}));
       })).catch(err => { owlImages = null; throw err; });
     }
     return { id:'sovon', name:'Совон', type:'sticker', owner, builtin:true,
@@ -339,5 +377,5 @@ window.stickerPacks = (() => {
     await storage(owner,'save',{id,name:pack.name,type:pack.type,items:pack.items,labels:pack.labels});
     return true;
   }
-  return { open, create:(type,opener,changed) => open(type,null,'',{opener,changed}), close, keep, idsFor, usage, favorite, send, list };
+  return { sovon, open, create:(type,opener,changed) => open(type,null,'',{opener,changed}), close, keep, idsFor, usage, favorite, send, list };
 })();

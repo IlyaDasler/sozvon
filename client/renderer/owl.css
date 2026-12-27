@@ -12,9 +12,9 @@
   flex: none;
   background: url(logo-owl.png) center / 100% 100% no-repeat;
 }
-.owl.studio-owl-icon { background-image: url(studio/owl.png); }
+.owl.studio-owl-icon { background-image: url(studio/owl-icon.png); }
 .new-year .owl.studio-owl-icon {
-  background: url(studio/winter.svg) center bottom / 86% auto no-repeat, url(studio/owl.png) center bottom / 86% auto no-repeat;
+  background: url(studio/winter.svg) center bottom / 86% auto no-repeat, url(studio/owl-icon.png) center bottom / 86% auto no-repeat;
 }
 /* Покачивание — только в шапке входа, чтобы в рельсе иконка не дёргалась */
 .owl--float { animation: owl-float 4.2s ease-in-out infinite; }

@@ -115,7 +115,7 @@ runTest(async () => {
   await wait("$('sovon-dialog').dataset.pose==='hello'");
   await sleep(350);
   await screenshot(win,'sovon-chat-98');
-  await run("window.qaQuotaGet=Api.get;window.qaLeft=20;Api.get=function(u,...args){return u==='/sovon/limits'?Promise.resolve({limit:20,remaining:window.qaLeft,resetSeconds:window.qaLeft===20?0:38,free:window.qaFree||'available'}):window.qaQuotaGet.call(this,u,...args)};true");
+  await run("window.qaQuotaGet=Api.get;window.qaLeft=20;Api.get=function(u,...args){return u==='/sovon/limits'?Promise.resolve({windowSeconds:3600,limit:60,remaining:window.qaLeft*3,resetSeconds:window.qaLeft===20?0:1738,free:window.qaFree||'available'}):window.qaQuotaGet.call(this,u,...args)};true");
   for (const [left,energy] of [[20,'awake'],[12,'relaxed'],[7,'tired'],[2,'dozing'],[0,'asleep']]) {
     await run(`window.qaLeft=${left};window.dispatchEvent(new Event('online'));true`);
     await wait(`$('sovon-dialog').dataset.energy==='${energy}' && $('sovon-percent').textContent==='${left*5}%'`);
@@ -126,12 +126,12 @@ runTest(async () => {
   }
   await run("$('sovon-quota').dispatchEvent(new PointerEvent('pointerenter'));true");
   const firstTime=await run("$('sovon-reset').textContent");
-  assert.ok(firstTime.includes('Сброс через'));
+  assert.ok(firstTime.includes('Можно снова написать через'));
   await wait(`$('sovon-reset').textContent!==${JSON.stringify(firstTime)}`);
   await run("$('sovon-quota').dispatchEvent(new PointerEvent('pointerleave'));true");
-  await run("window.qaFree='empty';window.qaLeft=20;window.dispatchEvent(new Event('online'));true");
-  await wait("$('sovon-reset').textContent.includes('Время пополнения неизвестно')");
-  assert.ok(await run("$('sovon-dialog').dataset.energy==='asleep' && $('sovon-percent').textContent==='0%' && $('sovon-quota-used').textContent.includes('до 20 запросов')"));
+  await run("window.qaFree='unavailable';window.qaLeft=20;window.dispatchEvent(new Event('online'));true");
+  await wait("$('sovon-reset').textContent.includes('по техническим причинам')");
+  assert.ok(await run("$('sovon-dialog').dataset.energy==='unknown' && $('sovon-percent').textContent==='—' && !$('sovon-quota-used').textContent"));
   await run("Api.get=window.qaQuotaGet;window.dispatchEvent(new Event('online'));true");
   for (const [line,pose] of [['Спасибо!','thanks'],['Мне грустно','comfort'],['Спасибо, но не получилось','comfort'],['Ахаха','joy'],['Слушаем музыку','music']]) {
     assert.equal(await run(`SovonCompanion.begin(${JSON.stringify(line)},false);SovonCompanion.finish(true);$('sovon-dialog').dataset.pose`),pose);
@@ -149,13 +149,19 @@ runTest(async () => {
   assert.equal(await run("$('sovon-dialog').dataset.pose"),'music');
   await screenshot(win,'sovon-link');
   const {ipcMain}=require('electron');
-  ipcMain.handle('music-page:status',()=>({ya:'guest',vk:'connected',zv:'offline',sp:'saved'}));
+  let connected=false;
+  ipcMain.handle('music-page:connect',(_e,code)=>connected=code==='ya');
+  ipcMain.handle('music-page:status',()=>({ya:connected?'connected':'guest',vk:'connected',zv:'offline',sp:'saved'}));
   await run("openSettings('services');true");
   await wait("document.querySelector('.owl-connection[data-status=connected]') && $('music-services-tab').querySelector('svg')?.clientWidth>0");
   assert.equal(await run("document.querySelectorAll('.owl-forget:not([hidden])').length"),2);
   assert.ok(await run("document.querySelector('.owl-connection[data-status=guest]').closest('.owl-service-row').querySelector('button').hidden"));
   await sleep(450);
-  await screenshot(win,'sovon-services106');
+  await screenshot(win,'sovon-services107');
+  await run("document.querySelector('.owl-connection[data-status=guest]').closest('.owl-service-row').querySelector('.owl-connect').click();true");
+  await wait("document.querySelectorAll('.owl-connection[data-status=connected]').length===2");
+  assert.ok(connected);
+  ipcMain.removeHandler('music-page:connect');
   await run("closeSettings();true");
   ipcMain.removeHandler('music-page:status');
   let personalID,rect,returned=false,challenge=false,failed=false;
@@ -278,7 +284,7 @@ runTest(async () => {
   for (const [question,expected] of [
     ['А как это сделать?', 'Пиши обычными словами'],
     ['Расскажи как мне добавить музыку к себе на канал, чтобы ты ее воспроизводил','Позвать Совона'],
-    ['Сколько у меня лимит?', 'нет суточного лимита'],
+    ['Сколько у меня лимит?', 'Справка'],
     ['Как ты мне можешь помочь, что ты умеешь?', 'Могу подсказать, как пользоваться Созвоном, и помочь оформить идею'],
     ['Какая модель со мной говорит и какой лимит на токены?','Я Совон']
   ]) {
@@ -857,13 +863,16 @@ runTest(async () => {
   await screenshot(win,'forum-101');
   await js(third,"showFriendsTab('all');$('sovon-friend').click();true");
   await waitFor(third,"state.sovonOpen && !$('sovon-input').disabled","Личный чат для предложения");
+  await js(third,"$('sovon-input').value='Какие функции ты можешь делать?';$('sovon-form').requestSubmit();true");
+  await waitFor(third,"!$('sovon-input').disabled && !$('sovon-cloud').checked && ['В базовом режиме','В свободном диалоге'].every(t=>$('sovon-feed').lastChild.textContent.includes(t))","Справка без свободного диалога");
   await js(third,"$('sovon-cloud').click();$('sovon-accept').click();true");
   await waitFor(third,"$('sovon-cloud').checked && !$('sovon-input').disabled","Режим диалога");
   for (const [question,expected] of [
     ['Давай поговорим о погоде?', 'погода'],
     ['А что включает в себя базовый режим?', 'настроить звук'],
     ['А в свободном?', 'предыдущие реплики'],
-    ['Сколько у нас лимитов*?', 'Отсчёт начнётся'],
+    ['Сколько у нас лимитов*?', 'Справка'],
+    ['Какие функции ты можешь делать?', 'настроить звук'],
     ['А что ты можешь тут сделать?', 'оформить идею'],
     ['У меня есть идея для твоего приложения, послушаешь?', 'черновик'],
     ['Добавить закладки в форум', 'Кому это пригодится'],
@@ -881,7 +890,7 @@ runTest(async () => {
   assert.ok(await js(third,`(async()=>{
     const {remaining,limit}=await Api.get('/sovon/limits');
     return remaining===limit && limit===60 &&
-      $('sovon-quota-used').textContent.includes('до 60 запросов') &&
+      $('sovon-quota-used').textContent==='' && $('sovon-quota-access').textContent.includes('справка') &&
       !$('sovon-quota-info').classList.contains('hidden');
   })()`));
   await screenshot(third,'sovon-quota-104');

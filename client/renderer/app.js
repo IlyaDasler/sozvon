@@ -649,7 +649,12 @@ function renderOAuthButtons() {
     button.onclick = () => oauthLogin(p.id);
     box.append(button);
   }
-  $('oauth-block').classList.toggle('hidden', !state.providers.length || state.authMode === 'reset' || Boolean(state.pendingSignup));
+  $('phone-help-label').textContent = state.registerMode ? 'Регистрация через Telegram' : 'Войти через Telegram';
+  $('phone-help-title').textContent = state.registerMode ? 'Регистрация через Telegram' : 'Вход по номеру Telegram';
+  $('phone-help-login').hidden = $('phone-help-signup').hidden = !!state.registerMode;
+  $('phone-help-pop').classList.add('hidden');
+  $('phone-help').setAttribute('aria-expanded','false');
+  $('oauth-block').classList.toggle('hidden', state.authMode === 'reset' || Boolean(state.pendingSignup));
 }
 
 // PKCE: сервис входа вернёт код только тому, кто знает исходную случайную строку
@@ -915,7 +920,17 @@ $('auth-toggle').onclick = (e) => {
     event.stopPropagation();
     setPhoneHelp(phoneHelpPop.classList.contains('hidden'));
   };
-  document.getElementById('phone-help-close').onclick = () => setPhoneHelp(false);
+  function focusPhoneField() {
+    setPhoneHelp(false);
+    const field = $(state.registerMode ? 'auth-email' : 'auth-username');
+    field.focus();
+    field.select();
+  }
+  $('phone-help-close').onclick = focusPhoneField;
+  $('phone-help-signup').onclick = () => {
+    setAuthMode('register');
+    focusPhoneField();
+  };
   document.addEventListener('click', (event) => {
     if (!phoneHelpPop.classList.contains('hidden') && !phoneHelpPop.contains(event.target) && event.target !== phoneHelp) {
       setPhoneHelp(false);

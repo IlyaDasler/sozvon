@@ -19,10 +19,18 @@ window.OwlSurface=(()=>{
     $('music-services-tab').classList.remove('hidden');
     for (const [code,name] of Object.entries({ya:'Яндекс Музыка',vk:'VK Музыка',zv:'Звук',sp:'Spotify'})) {
       const label=el('span',{className:'owl-connection'});
-      const clear=smallButton('Выйти на устройстве','owl-forget',async()=>{
+      const connect=smallButton('Подключить','owl-connect',async()=>{
+        connect.disabled=true;
+        const user=state.me?.id,base=Api.base;
+        const ok=await window.desktop.connectMusicService(code).catch(()=>false);
+        if (!ok && user===state.me?.id && base===Api.base) toast('Не удалось открыть вход в сервис.');
+        connect.disabled=false;
+        refreshServices();
+      });
+      const clear=smallButton('Выйти','owl-forget',async()=>{
         const user=state.me?.id,base=Api.base;
         if (!await ask('Плеер этого сервиса закроется. Для личных записей потребуется войти снова.',
-          {title:'Забыть вход в «'+name+'»?',danger:true,ok:'Выйти'})) return;
+          {title:'Выйти из «'+name+'»?',danger:true,ok:'Выйти'})) return;
         if (!user || user!==state.me?.id || base!==Api.base) return;
         clear.disabled=true;
         const ok=await window.desktop.forgetMusicService(code).catch(()=>false);
@@ -32,14 +40,15 @@ window.OwlSurface=(()=>{
       });
       const render=status=>{
         label.dataset.status=status;
-        label.textContent=({connected:'Подключено',saved:'Сеанс сохранён · вход не проверен',guest:'Гостевой доступ',
-          offline:'Нет подключения',checking:'Проверяю…',auth:'Требуется вход'})[status] || 'Не удалось проверить вход';
+        label.textContent=({connected:'Подключено',saved:'Вход сохранён на устройстве',guest:'Гостевой доступ',
+          offline:'Не подключено',checking:'Проверяю…',auth:'Требуется вход'})[status] || 'Не удалось проверить вход';
         clear.hidden=status!=='connected' && status!=='saved';
-        clear.textContent=status==='saved'?'Забыть вход':'Выйти на устройстве';
+        connect.hidden=status==='connected' || status==='checking' || !window.desktop.connectMusicService;
+        connect.textContent=status==='saved'?'Проверить вход':'Подключить';
       };
       render('checking');
       services.set(code,render);
-      $('music-services-list').append(el('div',{className:'owl-service-row'},el('div',{},el('b',{textContent:name}),label),clear));
+      $('music-services-list').append(el('div',{className:'owl-service-row'},el('div',{},el('b',{textContent:name}),label),clear,connect));
     }
   }
   function musicDeck(options,showService,reload) {
@@ -106,7 +115,7 @@ window.OwlSurface=(()=>{
       const gate=sample.auth || sample.challenge;
       if (sample.loading || sample.restoring || rows.length || gate || sample.playing) emptySince=null;
       else emptySince ??= now;
-      const empty=emptySince && now-emptySince>8000;
+      const empty=sample.denied || sample.cdnError && !rows.length || emptySince && now-emptySince>8000;
       if (pending) {
         const match=pending.track ? sample.track===pending.track :
           pending.action==='toggle' || (sample.track && sample.track!==pending.previous);
@@ -114,15 +123,15 @@ window.OwlSurface=(()=>{
         if (gate || sample.failed || (match && sample.playing===pending.playing)) pending=null;
         else if (now-pending.at>5500) {
           pending=null;
-          notice='Сервис не подтвердил команду. Проверь доступ к треку через «Вход и проверка».';
+          notice='Воспроизведение не началось. Нажми «Открыть сервис» и проверь доступ к записи.';
         }
       }
       if (gate || sample.failed || sample.returned) notice='';
       message.textContent=pending?'Жду подтверждения от сервиса…':notice;
       retry.hidden=!(sample.failed || empty || notice);
-      access.disabled=!!sample.failed || !!sample.loading;
-      access.textContent=sample.guest?'Гостевой доступ · Войти':'Вход и проверка';
-      const prompt=sample.failed?'Сервис не загрузился. Проверь соединение и нажми «Повторить».':
+      access.disabled=!!sample.loading;
+      access.textContent=sample.failed || notice || empty?'Открыть сервис':sample.guest?'Гостевой доступ · Войти':'Вход и проверка';
+      const prompt=sample.denied?'VK ограничил доступ к плейлисту. Проверь аккаунт или вставь полную ссылку через «Заменить ссылку».':sample.cdnError?'Не загрузились компоненты сайта Звука. Нажми «Повторить».':sample.failed?'Сервис не загрузился. Проверь соединение и нажми «Повторить».':
         sample.challenge?'Сервис просит пройти проверку.':sample.auth?'Сервис просит войти в аккаунт.':
           empty?'Сервис не показал доступных треков. Проверь вход или повтори загрузку.':'Загружаю список треков…';
       const key=JSON.stringify([rows.length?'':prompt,rows]);
@@ -248,7 +257,7 @@ window.OwlSurface=(()=>{
       get volume(){return deck?.volume;},
       update(sample) {
         if (sample?.returned) modal.close();
-        if (deck && manual && (sample?.returned || sample?.failed)) {
+        if (deck && manual && sample?.returned) {
           modal.close();
           showService(false);
         }

@@ -21,6 +21,16 @@
     next.textContent = n === pages.length-1 ? 'Готово' : 'Далее';
     back.disabled = n === 0;
     draw(demo,index,n=>'studio/sovon/'+n+'.webp');
+    const icons=[...demo.querySelectorAll('img[alt="Стикер Совона"]')];
+    if (icons.length) window.stickerPacks.sovon(null).then(({items})=>{
+      for (const img of icons) {
+        if (!img.isConnected) continue;
+        const n=Number(img.src.split('/').pop().split('.')[0]);
+        const url=URL.createObjectURL(items[n-1]);
+        img.onload=img.onerror=()=>URL.revokeObjectURL(url);
+        img.src=url;
+      }
+    }).catch(()=>{});
     dialog.scrollTop = 0;
   }
   dialog.onkeydown = e => {

@@ -32,34 +32,35 @@ window.SovonChat = (() => {
   counter.addEventListener('keydown',e=>{if(e.key==='Escape') hideTip();});
   window.addEventListener('resize',placeTip);
   $('sovon-form').addEventListener('scroll',hideTip);
-  function meter(percent,reset,empty=false) {
-    counter.querySelector('.perch-caption').textContent=empty || percent==null?'Свободный диалог':'Темп общения';
+  function meter(percent,reset) {
+    counter.querySelector('.perch-caption').textContent='Свободный диалог';
     counter.classList.toggle('empty',percent===0);
     box.dataset.energy=percent==null?'unknown':percent===0?'asleep':percent<=20?'dozing':percent<=45?'tired':percent<=70?'relaxed':'awake';
     $('sovon-percent').textContent=percent==null?'—':percent+'%';
     $('sovon-fill').style.width=(percent || 0)+'%';
     tip.textContent=reset;
     placeTip();
-    counter.setAttribute('aria-label',empty?'Осталось 0% бесплатных ответов. '+reset:percent==null?'Лимиты · '+reset:'Осталось '+percent+'% запросов за минуту · '+reset+'. Подробнее');
+    counter.setAttribute('aria-label',reset+' Подробнее');
   }
   function showQuota() {
     if (!snapshot) return;
     const {remaining,limit,reset,free}=snapshot;
     const seconds=Math.max(0,Math.ceil((reset-Date.now())/1000));
-    const time=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
-    const empty=free==='empty';
-    if (empty) meter(0,'Бесплатные ответы закончились. Время пополнения неизвестно. Справка работает.',true);
-    else if (free==='unknown' || free==='basic') meter(null,free==='basic'?'Доступна бесплатная справка. Свободный диалог сейчас недоступен.':'Не удалось подтвердить остаток бесплатных ответов. Справка работает.');
-    else meter(Math.round(100*remaining/limit),seconds?'Сброс через '+time+' · защита от спама':'Весь минутный лимит доступен. Точное число бесплатных ответов неизвестно.');
-    $('sovon-free-empty').classList.toggle('hidden',!empty || !cloud.checked || !quotaInfo.classList.contains('hidden'));
-    $('sovon-quota-used').textContent='Защита от спама · '+(seconds?'осталось '+remaining+' из '+limit+' запросов. Сброс через '+time+'.':'до '+limit+' запросов свободного диалога в минуту.');
-    $('sovon-quota-access').textContent=({
-      basic:'Сейчас доступен базовый режим. Дата включения свободного диалога неизвестна.',
-      empty:'Осталось 0 бесплатных ответов в свободном диалоге. Срок пополнения неизвестен. Базовый режим работает.',
-      available:'При последней проверке свободный диалог был доступен. Точный остаток ответов неизвестен.',
-      local:'Свободный диалог работает на сервере Созвона.',
-      unknown:'Бесплатный доступ пока не подтверждён. Справка работает.'
-    })[free] || 'Нет данных о свободном диалоге.';
+    const unavailable=free==='unavailable' || free==='empty';
+    const available=free==='available' || free==='local';
+    const access=unavailable ? 'Свободный диалог временно недоступен по техническим причинам. Справка работает.' :
+      free==='basic'?'Сейчас доступна только справка.':available?'Общение бесплатно.':'Пока не удалось проверить доступ. Справка работает.';
+    const count='На этот час осталось '+remaining+' из '+limit+' сообщений.';
+    const duration=(seconds>=60?Math.floor(seconds/60)+' мин ':'')+seconds%60+' сек.';
+    const timing=seconds?'Лимит обновится через '+duration:'Час начнётся с первого сообщения в свободном диалоге.';
+    const pause='Можно снова написать через '+duration;
+    const showCount=available || (free==='unknown' && !cloud.checked);
+    const tipText=showCount ? (remaining ? count+' '+timing : pause+' Справка доступна.') : access;
+    meter(showCount ? Math.round(100*remaining/limit) : null,tipText);
+    if (showCount) counter.querySelector('.perch-caption').textContent=remaining+' из '+limit+' за час';
+    $('sovon-free-empty').classList.toggle('hidden',!unavailable || !cloud.checked || !quotaInfo.classList.contains('hidden'));
+    $('sovon-quota-used').textContent=showCount ? count+' '+timing+' Учитываются твои сообщения Совону в личном чате и комнатах.' : '';
+    $('sovon-quota-access').textContent=showCount ? (!remaining ? pause : !cloud.checked?'Свободный диалог выключен.':access) : access;
   }
   async function refreshQuota() {
     if (!state.sovonOpen || !chat || !state.me || chat.key!==scope()) return;
@@ -68,7 +69,7 @@ window.SovonChat = (() => {
     if (version!==quotaVersion || !state.sovonOpen || !state.me || chat?.key!==scope()) return;
     if (!Number.isInteger(data?.limit) || data.limit<1 || !Number.isInteger(data.remaining) ||
         data.remaining<0 || data.remaining>data.limit || !Number.isInteger(data.resetSeconds) ||
-        data.resetSeconds<0 || data.resetSeconds>60) {
+        data.resetSeconds<0 || data.resetSeconds>3600 || data.windowSeconds!==3600) {
       snapshot=null;
       meter(null,'Нет данных. Нажми, чтобы обновить.');
       $('sovon-free-empty').classList.add('hidden');
@@ -84,7 +85,7 @@ window.SovonChat = (() => {
     quotaVersion++;
     snapshot=null;
     hideTip();
-    meter(null,'Проверяю лимит…');
+    meter(null,'Проверяю доступ…');
     $('sovon-free-empty').classList.add('hidden');
     counter.classList.remove('empty');
     counter.setAttribute('aria-expanded','false');

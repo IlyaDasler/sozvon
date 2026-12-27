@@ -41,7 +41,7 @@ body:has(#main.hidden) #titlebar :is(#rail,#studio-tools,.titlebar-brand,.nav-bt
 #main{padding:0 var(--gutter) var(--gutter);gap:var(--gap);background:none}
 #net-overlay.boot-wait { background:radial-gradient(ellipse at top,#36465b,#191827 76%) }
 #net-overlay.boot-wait .net-card { border:0; background:none; box-shadow:none }
-#net-overlay.boot-wait #net-icon { width:100px; height:112px; background:url(owl.png) center/contain no-repeat }
+#net-overlay.boot-wait #net-icon { width:100px; height:112px; background:url(owl-icon.png) center/contain no-repeat }
 #net-overlay.boot-wait #net-icon svg {display:none}
 @media(prefers-reduced-motion:no-preference) {
   html:not(.calm) #net-overlay.boot-wait #net-icon {animation:owl-breathe 3s ease-in-out infinite}
@@ -81,13 +81,14 @@ body:has(#main.hidden) #titlebar :is(#rail,#studio-tools,.titlebar-brand,.nav-bt
 #studio-tools>button{margin:0;padding:0;inline-size:32px;block-size:32px}
 #studio-tools>button:not(.avatar) svg{width:18px;height:18px}
 #studio-tools button,#directory button,#all-hubs,.expand-profile{display:grid;place-items:center;cursor:pointer;border:none;background:transparent;color:inherit;min-width:32px;min-height:32px;border-radius:99px}
-#studio-tools button:hover,#directory button:hover,#all-hubs:hover,.expand-profile:hover{background:#ffffff1f}
-#studio-tools .avatar {width:34px;height:34px;background-size:cover}
+#studio-tools button:not(.avatar):hover,#directory button:hover,#all-hubs:hover,.expand-profile:hover{background:#ffffff1f}
+#studio-tools .avatar {width:34px;height:34px;background-size:cover;background-position:center}
+#studio-tools .avatar:is(:hover,:focus-visible){outline:2px solid #ffffff80;outline-offset:2px}
 #rail{position:absolute;left:50%;transform:translateX(-50%);width:max-content;height:56px;padding:0 10px;border-radius:99px;box-shadow:var(--glass-edge),0 12px 30px #17112533;background:#22182573;backdrop-filter:blur(16px);max-width:100%;gap:6px}
 #rail .rail-item{width:40px;height:var(--rail-tile);align-items:center}
 #rail .rail-tile{width:var(--rail-tile);height:var(--rail-tile);border-radius:50%;color:white;font-size:13px;font-weight:700}
-#rail .rail-home{background:url(owl.png) center/contain no-repeat}
-.new-year #rail .rail-home{background:url(winter.svg) center bottom/86% auto no-repeat,url(owl.png) center bottom/86% auto no-repeat}
+#rail .rail-home{background:url(owl-icon.png) center/contain no-repeat}
+.new-year #rail .rail-home{background:url(winter.svg) center bottom/86% auto no-repeat,url(owl-icon.png) center bottom/86% auto no-repeat}
 #rail .owl,#rail .rail-item::before{display:none}
 #rail .rail-item.active .rail-tile {outline:1.6px solid #fff4e7;outline-offset:2px;box-shadow:none}
 #rail .rail-item.unread:after{content:'';position:absolute;top:0;right:0;width:8px;height:8px;border-radius:50%;background:var(--accent)}
@@ -136,8 +137,9 @@ body:has(#main.hidden) #titlebar :is(#rail,#studio-tools,.titlebar-brand,.nav-bt
 .auth-hero strong{font-size:clamp(36px,5vw,72px);letter-spacing:-.055em;font-weight:800}
 .auth-hero p{margin:0;color:#fffe;font-size:18px}
 #auth .auth-panel{border:0;padding:12px}
-#auth .auth-card{max-width:430px;background:var(--pane);backdrop-filter:blur(var(--blur));border:0;box-shadow:var(--glass-edge),0 24px 70px #100f2740;border-radius:30px;padding:30px}
+#auth .auth-card{max-width:430px;background:var(--pane);backdrop-filter:blur(var(--blur));border:0;box-shadow:inset 0 1px 0 #ffffff20;border-radius:30px;padding:30px}
 #auth .auth-title{font-size:27px;letter-spacing:-.8px}
+#auth #auth-submit{box-shadow:inset 0 1px 1px #ffffff65}
 #auth .auth-eyebrow{color:var(--accent)}
 #auth .auth-card .field{margin-bottom:16px}
 #auth input:not([type=checkbox]),.set-body input:not([type=range],[type=checkbox],[type=radio]),.set-body textarea,#find-hub,#local-find{background:#0b0c1e4a;border:1px solid #ffffff26;border-radius:14px;min-height:42px}
@@ -321,7 +323,7 @@ body #main #friend-tabs.glass-tabs button.active,body #settings #settings-form .
 .sovon-defs{position:absolute;width:0;height:0;pointer-events:none}
 .sovon-defs,.sovon-layer{stroke:none;fill:none}
 .studio-owl{clip-path:url(#sovon-body)}
-.sovon-wing{background:url(owl.png) center/contain no-repeat;clip-path:url(#sovon-wing);transform-origin:23% 68%}
+.sovon-wing{background:url(owl-icon.png) center/contain no-repeat;clip-path:url(#sovon-wing);transform-origin:23% 68%}
 .sovon-upper{--lid-open:-157px}
 .sovon-lower{--lid-open:145px}
 .sovon-upper,.sovon-lower{transform:translateY(var(--lid-open))}

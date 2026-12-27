@@ -74,15 +74,13 @@
         <p class="auth-eyebrow" id="auth-eyebrow">С возвращением</p>
         <h1 class="auth-title" id="auth-title">Войдите в Созвон</h1>
         <p class="muted auth-sub hidden" id="auth-subtitle"></p>
-        <button type="button" class="auth-phone-tip" id="phone-help" aria-label="Как зарегистрироваться по телефону" aria-expanded="false" title="Регистрация по телефону">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 11.6 20.4 4.2 14.4 20.4 11.1 13.4Z"/><path d="m11.1 13.4 3.6-3.6"/></svg>
-          <span class="auth-phone-tip__pulse"></span>
-        </button>
         <div class="auth-phone-pop hidden" id="phone-help-pop" role="dialog" aria-labelledby="phone-help-title">
-          <b id="phone-help-title">Хотите по номеру телефона?</b>
+          <b id="phone-help-title">Вход по номеру Telegram</b>
+          <p id="phone-help-login">Если номер уже подтверждён в Telegram, введите его и пароль от Созвона.</p>
           <p>Введите телефон в поле «Почта или телефон», заполните имя и пароль. Нажмите «Создать аккаунт» — откроется Telegram @sozvon_verify_bot. Нажмите там «Отправить номер», и регистрация завершится сама.</p>
           <p class="muted small">SMS не нужны. Номер хранится только как необратимый хеш.</p>
-          <button type="button" class="btn" id="phone-help-close">Понятно</button>
+          <button type="button" class="btn primary" id="phone-help-close">Ввести номер</button>
+          <button type="button" class="btn" id="phone-help-signup">Регистрация</button>
         </div>
 
         <!-- Адрес сервера задан в приложении; поле скрыто и нужно только автотестам -->
@@ -163,6 +161,10 @@
         <div id="oauth-block" class="oauth hidden">
           <div class="divider"><span>или</span></div>
           <div id="oauth-buttons" class="oauth-buttons"></div>
+          <button type="button" class="btn oauth-btn" id="phone-help" aria-controls="phone-help-pop" aria-expanded="false">
+            <span class="provider-badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.4 20.1 4c.9-.4 1.4 0 1.2 1L18.6 19c-.2 1-1 1.2-1.8.6l-6-4.4c-.6-.4-.4-.8 0-1.2l6-5.8c.5-.5.2-.7-.4-.3l-8.1 5.2c-.5.3-1 .4-1.6.2L3 12.2c-.6-.2-.6-.6 0-.8Z"/></svg></span>
+            <span id="phone-help-label">Войти через Telegram</span>
+          </button>
         </div>
 
         <p class="auth-switch">
@@ -183,7 +185,7 @@
     <nav class="rail" id="rail" aria-label="Каналы">
       <div class="rail-item" id="rail-home-item">
         <button type="button" class="rail-tile rail-home" id="rail-home" data-tip="Друзья и личные чаты">
-          <span class="owl" aria-hidden="true"></span>
+          <span class="owl studio-owl-icon" aria-hidden="true"></span>
         </button>
         <span class="rail-badge hidden" id="rail-home-badge"></span>
       </div>
@@ -231,7 +233,7 @@
           <div class="name">Друзья</div>
           <span class="badge hidden" id="friends-nav-badge"></span>
         </button>
-        <button type="button" class="contact home-nav-item" id="sovon-nav"><img src="studio/owl.png" alt="" width="34" height="34"><span class="name">Совон</span><span class="sovon-tag">ИИ</span></button>
+        <button type="button" class="contact home-nav-item" id="sovon-nav"><img src="studio/owl-icon.png" alt="" width="34" height="34"><span class="name">Совон</span><span class="sovon-tag">ИИ</span></button>
         <div class="list-title">Личные чаты — <span id="contact-count">0</span></div>
         <ul id="contact-list" class="contact-list"></ul>
         </div>
@@ -334,13 +336,12 @@
               </button>
               <div id="sovon-reset" role="tooltip" popover="manual">Проверяю лимит…</div>
             </div>
-            <p class="hidden" id="sovon-free-empty">Бесплатные ответы свободного диалога закончились. Срок пополнения неизвестен. Базовый режим работает.</p>
+            <p class="hidden" id="sovon-free-empty">Свободный диалог временно недоступен по техническим причинам. Справка работает.</p>
             <div class="hidden" id="sovon-quota-info">
               <strong>Бесплатное общение</strong>
               <div id="sovon-quota-access"></div>
-              <div>Справка, команды и вопросы о режимах и лимитах ничего не расходуют.</div>
               <div class="muted small" id="sovon-quota-used"></div>
-              <div class="muted small">Суточного лимита в Созвоне нет. Минутный счётчик общий для личного чата и комнат. Его сброс не пополняет бесплатные ответы.</div>
+              <div>Справка, команды и вопросы о лимитах не считаются.</div>
             </div>
             <p class="muted small" id="sovon-info">История синхронизируется на твоих устройствах.</p>
             <div id="sovon-consent" class="hidden"><p>Для ответа Совон передаст внешнему ИИ-сервису твой вопрос и до 6 предыдущих реплик свободного диалога в открытом виде. Другие чаты и плейлисты не передаются. Не отправляй пароли и коды. Выбор сохранится для твоего профиля на всех устройствах.</p><button class="btn primary" type="button" id="sovon-accept">Включить</button> <button class="btn" type="button" id="sovon-cancel">Отмена</button></div>
@@ -376,7 +377,7 @@
           <div id="friends-listing">
             <input id="friend-search" class="friend-search" placeholder="Поиск" spellcheck="false">
             <div class="list-title" id="friends-list-title"></div>
-            <button type="button" class="contact hidden" id="sovon-friend"><img src="studio/owl.png" alt="" width="40" height="40"><b>Совон</b><span class="sovon-tag">ИИ-помощник</span><span>Написать</span></button>
+            <button type="button" class="contact hidden" id="sovon-friend"><img src="studio/owl-icon.png" alt="" width="40" height="40"><b>Совон</b><span class="sovon-tag">ИИ-помощник</span><span>Написать</span></button>
             <div id="friends-list"></div>
             <div class="friends-empty" id="friends-empty"></div>
           </div>
@@ -474,7 +475,7 @@
         <div id="owl-offer" class="hidden" aria-live="polite"></div>
         <div id="owl-resume" class="hidden"><span>Совон · Эфир YouTube</span><button type="button" class="btn">Слушать</button></div>
         <div id="owl-listen" class="hidden"></div>
-        <div id="owl-live" class="hidden"><img src="studio/owl.png" width="36" height="36" alt=""><div><b>Совон · В эфире</b><div class="muted small">Громкость музыки и голоса ведущего</div></div><div id="owl-gains"></div></div>
+        <div id="owl-live" class="hidden"><img src="studio/owl-icon.png" width="36" height="36" alt=""><div><b>Совон · В эфире</b><div class="muted small">Громкость музыки и голоса ведущего</div></div><div id="owl-gains"></div></div>
         <div id="owl-player" class="hidden">
           <div id="owl-deck" class="hidden">
             <img id="owl-art" alt="" src="studio/covers/vinyl.webp">
@@ -489,7 +490,7 @@
             </div>
           </div>
           <div class="owl-actions">
-            <img width="32" height="32" src="studio/owl.png" alt="">
+            <img width="32" height="32" src="studio/owl-icon.png" alt="">
             <span id="owl-intro"></span>
             <input id="owl-volume" type="range" min="0" max="100" value="28" aria-label="Громкость музыки для комнаты" title="Громкость музыки для комнаты">
             <button type="button" class="btn hidden" id="owl-pick" title="До 20 файлов MP3, WAV, OGG, M4A по 25 МБ">＋ Свои треки</button>
@@ -730,9 +731,9 @@
           <div class="set-pane hidden" data-pane="services">
             <div class="set-block">
               <h4>Вход на этом устройстве</h4>
-              <p class="muted small">Публичные записи открываются без входа. Если сервис попросит войти, выбери «Вход и проверка» в плеере. Созвон запомнит сессию для твоего аккаунта, пока это разрешает сервис.</p>
+              <p class="muted small">Чтобы открыть личные плейлисты, нажми «Подключить» и войди на странице сервиса. Для публичных записей вход может не понадобиться.</p>
               <div id="music-services-list"></div>
-              <p class="muted small">Вход проверяется при открытии музыки в Созвоне. Выход на этом устройстве не затронет другие устройства.</p>
+              <p class="muted small">Созвон запоминает вход для твоего профиля на этом устройстве. Статус «Подключено» появляется, когда сервис подтверждает вход.</p>
             </div>
           </div>
           <div class="set-pane" data-pane="notify">
@@ -1634,7 +1635,7 @@
   <script src="moderation-notification-navigation.js"></script>
   <script src="notifications.js"></script>
   <script src="composer.js"></script>
-  <!-- Контуры в координатах studio/owl.png (1254 × 1254). Общие для всех экземпляров. -->
+  <!-- Контуры в координатах studio/owl-icon.png (1254 × 1254). Общие для всех экземпляров. -->
 
   <script src="mascot.js"></script>
   <script src="studio/sovon-companion.js"></script>

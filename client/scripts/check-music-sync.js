@@ -69,10 +69,17 @@ async function verify(parent,resource) {
   let sample=await host.clock({});
   assert.equal(sample.track,number(1));
   assert.ok(sample.playing && sample.position>=10000);
+  await host.clock({action:'return'});
+  await delay(120);
+  const resumed=await host.clock({});
+  assert.equal(resumed.track,sample.track);
+  assert.ok(resumed.playing && resumed.position>=sample.position);
   assert.equal((await viewer.clock(sample)).selecting,true);
   await delay(100);
   await viewer.clock(sample);
   assert.ok(await viewer.run('a.currentTime>=10 && !a.paused'));
+  assert.equal(viewer.muted(),false);
+  await viewer.clock({action:'return'});
   assert.equal(viewer.muted(),false);
   assert.equal(await viewer.clock({action:'next'}),null);
   for (const [action,id] of [['next',2],['previous',1]]) {
@@ -160,7 +167,9 @@ async function verifyAccount(parent) {
   const sessions=new Set();
   let view;
   class LocalView extends WebContentsView {constructor(opts){super(opts);view=this;}}
-  const instance=createMusicPage({WebContentsView:LocalView,session:{fromPartition(name,options){
+  let login;
+  class LocalLogin extends BrowserWindow {constructor(opts){super({...opts,show:false});login=this;}}
+  const instance=createMusicPage({WebContentsView:LocalView,BrowserWindow:LocalLogin,session:{fromPartition(name,options){
     assert.match(name,/^persist:music-v1-[a-f0-9]{64}-(ya|vk|zv|sp)$/);
     const s=session.fromPartition(name,options);
     if (!sessions.has(s)) {
@@ -172,9 +181,9 @@ async function verifyAccount(parent) {
     }
     return s;
   }}});
-  const url='https://music.yandex.ru/artist/431935';
+  const artist='https://music.yandex.ru/artist/431935',url=artist+'/tracks';
   const base='https://app.example.org',id=randomUUID(),config={id,personal:true};
-  const open=async(server,uid,link=url)=>{
+  const open=async(server,uid,link=artist)=>{
     instance.account(server,uid);
     assert.ok(await instance.open(link,parent,config));
     await view.webContents.executeJavaScript('true');
@@ -187,6 +196,17 @@ async function verifyAccount(parent) {
   await first.executeJavaScript("document.body.insertAdjacentHTML('beforeend','<header><button aria-label=Войти>Войти</button></header>')");
   assert.equal((await instance.clock(id,{})).queue.length,3);
   assert.equal((await instance.status()).ya,'guest');
+  assert.equal(first.getURL(),url);
+  assert.equal(instance.connect('invalid',parent),false);
+  assert.ok(instance.connect('ya',parent));
+  assert.equal(login.webContents.session,local);
+  assert.equal((await instance.status()).ya,'checking');
+  await login.webContents.executeJavaScript("document.body.insertAdjacentHTML('beforeend','<header><button aria-label=\"Мой профиль\">profile</button></header>')");
+  for(let i=0;i<60 && !login.isDestroyed();i++) await delay(50);
+  assert.ok(login.isDestroyed());
+  assert.equal((await instance.status()).ya,'connected');
+  await first.executeJavaScript('true');
+  await first.executeJavaScript("document.body.insertAdjacentHTML('beforeend','<header><button>profile</button></header>')");
   await first.executeJavaScript("document.querySelector('header button').setAttribute('aria-label','Мой профиль')");
   await instance.clock(id,{});
   assert.equal((await instance.status()).ya,'connected');
@@ -221,7 +241,32 @@ app.whenReady().then(async()=>{
   assert.ok((await personal.clock({action:'pick',track:'-10_2'})).changed);
   await delay(100);
   assert.equal((await personal.clock({})).track,'-10_2');
+  await personal.clock({action:'toggle'});
+  await personal.clock({action:'seek',position:6000});
+  await personal.clock({action:'return'});
+  await delay(120);
+  const paused=await personal.clock({});
+  assert.equal(paused.track,'-10_2');
+  assert.equal(paused.playing,false);
+  assert.equal(paused.position,6000);
+  await personal.run(`document.body.innerHTML='<div data-testid="MusicPlaylistPage_Fallback_AccessDenied">Нет доступа</div>'`);
+  assert.equal((await personal.clock({})).denied,true);
+  await personal.run(`document.body.innerHTML='<li data-testid="MusicTrackRow"><a href="https://vk.com/music?z=audio-10_9">Label</a><button aria-label="Play"></button></li><li data-owner-id="-11" data-audio-id="12"><button aria-label="Play"></button></li>'`);
+  assert.deepEqual((await personal.clock({})).queue.map(row=>row.id),['-10_9','-11_12']);
   personal.close();
+  const bar=await create(parent,'ya:playlists/123',false,true);
+  await bar.run(`document.querySelector('audio').remove();
+    const footer=document.createElement('footer');
+    footer.innerHTML='<a href="/track/1">Track 1</a><button aria-label="Пауза"></button><input type="range" aria-label="Перемотка" max="190" value="15">';
+    document.body.append(footer);
+    footer.querySelector('button').onclick=e=>{e.target.ariaLabel=e.target.ariaLabel==='Пауза'?'Play':'Пауза'};true`);
+  assert.ok((await bar.clock({})).playing);
+  await bar.clock({action:'toggle'});
+  assert.equal((await bar.clock({})).playing,false);
+  await bar.clock({action:'seek',position:24000});
+  assert.equal((await bar.clock({})).position,24000);
+  bar.close();
+  console.log('service bar + VK rows OK');
   await verifyVideo(parent);
   const clip='7716bd3e665725c3c008ae7ab4ff02e2';
   await verifyVideo(parent,'https://rutube.ru/video/'+clip+'/','https://rutube.ru/play/embed/'+clip);

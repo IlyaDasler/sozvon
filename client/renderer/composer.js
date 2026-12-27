@@ -219,7 +219,7 @@ class Composer {
       const login = document.createElement('span');
       login.className = 'muted';
       login.textContent = `@${u.username}`;
-      item.append(u.id ? makeAvatar(u) : el('img',{src:'studio/owl.png',width:30,height:30,alt:''}), name, login);
+      item.append(u.id ? makeAvatar(u) : el('img',{src:'studio/owl-icon.png',width:30,height:30,alt:''}), name, login);
       item.onmousedown = (e) => e.preventDefault(); // поле не теряет фокус
       item.onclick = () => this.pickMention(u);
       box.append(item);
