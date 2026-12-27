@@ -146,7 +146,7 @@ window.ChannelOwl = (() => {
     panel.classList.toggle('playing',!!player);
     $('owl-deck').classList.toggle('hidden',!player);
     $('owl-intro').classList.toggle('hidden',!!player);
-    $('owl-intro').textContent = !invited ? 'Музыка для этой голосовой' : active ? 'Эфир слышит только голосовая' : 'Онлайн-эфир · в голосовой';
+    $('owl-intro').textContent = !invited ? 'Музыка для этой голосовой' : active ? 'Свои треки слышат все в голосовой' : 'Онлайн-эфир · в голосовой';
     next.disabled = !player?.queue.length;
     pick.textContent = player ? '＋ В очередь' : '＋ Свои треки';
     const tracks = player ? [...player.past,player.file,...player.queue] : [];
@@ -234,7 +234,7 @@ window.ChannelOwl = (() => {
       if (!result.allowed || voice !== state.room || !voice.owlInvited || !allowed(voice) || local.muted || local.closed || player !== previous) return;
       if (!library && !window.ChannelLibrary.canUpload(hubById(hub))) return;
       if (player) { player.localFiles ||= !library; player.queue.push(...queue); refresh(); return; }
-      if ($('owl-listen').querySelector('iframe,video')) window.OwlPlaylist.close();
+      if ($('owl-listen').children.length) window.OwlPlaylist.close();
       window.OwlOnline.cancelInvite();
       ctx = new AudioContext();
       if (state.settings.speakerId && ctx.setSinkId) await ctx.setSinkId(state.settings.speakerId);

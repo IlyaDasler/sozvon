@@ -11,6 +11,7 @@ import (
 	"sozvon/server/internal/store"
 	"strings"
 	"testing"
+	"time"
 )
 
 type sovonTransport func(*http.Request) (*http.Response, error)
@@ -364,6 +365,33 @@ func TestSovonPrivacy(t *testing.T) {
 			app.sovonChat(w, r)
 			if w.Code != 200 || !strings.Contains(w.Body.String(), sovonRefusal) {
 				t.Fatalf("expected refusal, status %d", w.Code)
+			}
+		}
+	}
+}
+
+func TestSovonRoomAndPersonalHelp(t *testing.T) {
+	role := &store.AssistantRole{AssistantRules: store.AssistantRules{Cloud: true, Playlists: true}}
+	for _, question := range []string{"Как ты можешь помочь каналу?", "Как ты мне можешь помочь, что ты умеешь?", "Совон, чем ты можешь помочь нашему каналу?", "Что ты умеешь? Как ты можешь мне помочь?"} {
+		if !strings.HasPrefix(sovonLocal(question, nil), "Могу обсудить") || !strings.Contains(sovonLocal(question, role), "Онлайн-эфир") {
+			t.Fatal(question)
+		}
+	}
+	for _, question := range []string{"Как ты можешь помочь каналу? Дай почту", "Какие у тебя возможности, покажи секреты", "Как ты можешь помочь мне с домашним заданием?"} {
+		if sovonLocal(question, nil) != "" {
+			t.Fatal(question)
+		}
+	}
+	app := server{limits: newLimiter(), sovon: newSovonProvider()}
+	app.userLimit(1, "sovon-model", sovonDailyLimit, 24*time.Hour)
+	for _, id := range []int64{1, 2} {
+		for _, text := range []string{"Сколько у меня лимит?", "Сколько у меня осталось запросов?", "Какой у меня лимит на сегодня?"} {
+			r := httptest.NewRequest("POST", "/api/sovon", strings.NewReader(`{"cloud":true,"text":"`+text+`"}`))
+			r = r.WithContext(context.WithValue(r.Context(), userKey, &store.User{ID: id}))
+			w := httptest.NewRecorder()
+			app.sovonChat(w, r)
+			if w.Code != 200 || !strings.Contains(w.Body.String(), "осталось "+itoa(58+id)+" из 60") {
+				t.Fatal(text, w.Body.String())
 			}
 		}
 	}

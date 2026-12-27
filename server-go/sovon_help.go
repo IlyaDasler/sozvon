@@ -98,9 +98,28 @@ func sovonCommandsHelp(role *store.AssistantRole) string {
 		lines = append(lines, "Для музыки ведущий нажимает «Позвать Совона» в голосовой и выбирает треки через значок ноты.")
 	}
 	if role.Playlists {
-		lines = append(lines, "Через «Онлайн-эфир» можно включить YouTube для комнаты или предложить участникам открыть музыку у себя.")
+		lines = append(lines, "В «Онлайн-эфире» ведущий может синхронизировать YouTube или открытый видеофайл, пригласить на VK Видео или предложить участникам открыть музыку у себя.")
 	}
 	return strings.Join(lines, "\n")
+}
+
+var sovonQuotaQuestion = regexp.MustCompile(`^(?:(?:а|и|скажи|расскажи|подскажи|совон|пожалуйста) )*(?:(?:сколько|какой|каков) (?:у меня |мне |мой |ещ[её] |сейчас |осталось |доступно |на сегодня )*(?:лимит(?:а|ов)?|запросов|сообщений|вопросов|ответов)|(?:мой |какой у меня )?(?:суточный |дневной )?лимит)(?: (?:у меня|в день|в сутки|сегодня|на сегодня|доступно|осталось|ещ[её]|на запросы|запросов|сообщений|в свободном диалоге|пожалуйста))*$`)
+var sovonHelpAbility = regexp.MustCompile(`^(?:(?:привет|хорошо|совон|а|и|ну|скажи|подскажи|расскажи|пожалуйста) )*(?:как|чем) (?:ты |можешь |сможешь |мне |нам |здесь |тут |ещ[её] |вообще )*помочь(?: (?:мне|нам|этому|нашему|моему|нашему каналу|моему каналу|каналу|для канала|в канале|в комнате|здесь|тут|пожалуйста))*$`)
+
+// Treat a compound question as local help only when each clause asks about abilities.
+func sovonCapabilityQuestion(q string) bool {
+	matched := false
+	for _, clause := range strings.FieldsFunc(q, func(r rune) bool { return strings.ContainsRune(",.!?;…\n", r) }) {
+		part := strings.Join(sovonWords(clause), " ")
+		if part == "" || part == "привет" || part == "совон" || part == "пожалуйста" || part == "скажи" || part == "подскажи" {
+			continue
+		}
+		if !sovonHelpAbility.MatchString(part) && !sovonAbilities.MatchString(part) {
+			return false
+		}
+		matched = true
+	}
+	return matched
 }
 
 var sovonAbilities = regexp.MustCompile(`^(?:(?:привет|хорошо|а|ну|и|совон|скажи|расскажи|покажи|пожалуйста|мне|подробнее|давай|тогда) )*(?:(?:что (?:ты )?(?:ещ[её] )?(?:умеешь|можешь)(?: (?:тут|здесь|делать|сделать|вообще|для меня|в чате|в канале|в созвоне))*|чем (?:ты )?можешь (?:мне )?помочь|на что ты способен|(?:про |о |обо )?(?:вс[её] |все )?(?:свои|своих|твои|твоих) (?:возможности|возможностях|функции|функциях|навыки|навыках)|какие (?:у тебя |твои )?(?:есть )?(?:функции|возможности|навыки)(?: у тебя)?|what can you do))(?: пожалуйста)?$`)
@@ -195,7 +214,7 @@ func sovonLocal(q string, role *store.AssistantRole) string {
 		}
 		return sovonMusicHelp
 	}
-	if sovonAbilities.MatchString(words) {
+	if sovonAbilities.MatchString(words) || sovonHelpAbility.MatchString(words) || sovonCapabilityQuestion(q) {
 		if role != nil {
 			return sovonCommandsHelp(role)
 		}

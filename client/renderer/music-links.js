@@ -42,6 +42,19 @@
       if ((m=/^(track|release|playlist|podcast|episode|book|compilation|station)\/\d{1,20}$/.exec(path))) return page('zv',m[1]);
       if (/^(?:release|playlist)\/\d{1,20}\/tracks$/.test(path)) return page('zv',path.split('/')[0]);
     }
+    if (/^(?:(?:www|m)\.)?(?:vkvideo\.ru|vk\.ru|vk\.com)$/.test(host)) {
+      let ref=path;
+      if (path==='video_ext.php') ref='video'+u.searchParams.get('oid')+'_'+u.searchParams.get('id');
+      else if (u.searchParams.get('z') && /^(?:video|videos|feed|wall|clips|public|club)/.test(path))
+        ref=u.searchParams.get('z').split('/')[0];
+      const video=/^(live|video|clip)(-?[1-9]\d{0,18})_([1-9]\d{0,18})$/.exec(ref);
+      if (video) {
+        const [,type,owner,id]=video;
+        return {vkVideo:true,site:type==='live'?'VK Видео · Прямой эфир':'VK Видео',
+          resource:'vkv:'+ref,url:'https://vkvideo.ru/'+ref,
+          embed:'https://vkvideo.ru/video_ext.php?oid='+owner+'&id='+id+'&hd=2'};
+      }
+    }
     if (/^(?:(?:www|m|music)\.)?vk\.(ru|com)$/.test(host)) {
       if (/^(?:audio(?:s-?\d+)?|music)$/.test(path)) {
         const z=u.searchParams.get('z') || u.searchParams.get('w') || '';
@@ -51,7 +64,9 @@
       if (/^audio_playlist-?\d+_/.test(path)) path='music/playlist/'+path.slice(14);
       if ((m=/^(?:music\/(playlist|album|track)\/|audio)(-?\d{1,20}_\d{1,20})(_[\w-]{1,96})?$/.exec(path))) {
         // A VK access suffix belongs to the sender. Never pass it to the room.
-        return page('vk',m[1] || 'track',!m[3]);
+        const item=page('vk',m[1] || 'track',!m[3]);
+        if (m[3]) item.publicCopy='vk:'+path.slice(0,-m[3].length);
+        return item;
       }
       if (/^(?:music\/)?artist\/[\w-]{1,100}(?:\/(?:tracks|albums))?$/.test(path)) return page('vk','artist');
     }
@@ -63,7 +78,12 @@
     }
   }
   function fromResource(value) {
-    if (typeof value!=='string' || value.length>160 || !/^(?:ya|zv|vk|sp):/.test(value)) return;
+    if (typeof value!=='string' || value.length>160) return;
+    if (value.startsWith('vkv:')) {
+      const item=parse('https://vkvideo.ru/'+value.slice(4));
+      return item?.vkVideo && item.resource===value ? item : undefined;
+    }
+    if (!/^(?:ya|zv|vk|sp):/.test(value)) return;
     const result=parse(bases[value.slice(0,2)]+'/'+value.slice(3));
     if (result?.resource===value) return result;
   }

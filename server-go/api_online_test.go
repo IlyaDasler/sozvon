@@ -8,12 +8,12 @@ import (
 )
 
 func TestOnlineResource(t *testing.T) {
-	for _, resource := range []string{"ya:artist/431935", "zv:artist/1975841/tracks", "vk:music/playlist/-500_12", "ya:playlists/12345678-2222-aaaa-bbbb-222222222222"} {
+	for _, resource := range []string{"vkv:live-219125124_456240269", "vkv:video5_2", "ya:artist/431935", "zv:artist/1975841/tracks", "vk:music/playlist/-500_12", "ya:playlists/12345678-2222-aaaa-bbbb-222222222222"} {
 		if !validPlayback("", resource, 0, false) || validPlayback("synthetic01", resource, 0, false) || validPlayback("", resource, 0, true) || validPlayback("", resource, 1, false) {
 			t.Fatal(resource)
 		}
 	}
-	for _, bad := range []string{"https://example.org", "ya:users/secret/playlists/3", "vk:music/playlist/-5_1_key", "zv:track/1?auth=x", "ya:artist/42/../tracks", "vk:artist/name#secret", "ya:playlists/lk.123", ""} {
+	for _, bad := range []string{"vkv:video-1_2?hash=secret", "vkv:live01_2", "https://example.org", "ya:users/secret/playlists/3", "vk:music/playlist/-5_1_key", "zv:track/1?auth=x", "ya:artist/42/../tracks", "vk:artist/name#secret", "ya:playlists/lk.123", ""} {
 		if validPlayback("", bad, 0, false) {
 			t.Fatal(bad)
 		}

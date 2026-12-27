@@ -22,6 +22,7 @@ type onlinePlayback struct {
 var publicVideo = regexp.MustCompile(`^[a-zA-Z0-9_-]{11}$`)
 
 var publicResource = regexp.MustCompile(`^(?:` +
+	`vkv:(?:live|video|clip)-?[1-9][0-9]{0,18}_[1-9][0-9]{0,18}|` +
 	`ya:(?:album/[0-9]{1,20}/track/[0-9]{1,20}|(?:album|track|podcast|episode|book)/[0-9]{1,20}|playlists/(?:[0-9]{1,20}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}))|` +
 	`zv:(?:(?:track|release|playlist|podcast|episode|book|compilation|station)/[0-9]{1,20}|(?:release|playlist)/[0-9]{1,20}/tracks)|` +
 	`(?:zv|ya):artist/[0-9]{1,20}(?:/(?:tracks|albums|popular|singles|similar|compilations|videos|also))?|zv:artist/[0-9]{1,20}/releases|` +

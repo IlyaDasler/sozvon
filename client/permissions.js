@@ -55,9 +55,11 @@ function playerFullscreen(webContents, permission, details, origin) {
       !isTrustedPermissionAppUrl(webContents?.getURL?.())) return false;
   try {
     const url = new URL(details.requestingUrl || origin);
-    return url.origin === 'https://www.youtube-nocookie.com' && !url.username && !url.password &&
-      (!origin || new URL(origin).origin === url.origin) &&
-      (/^\/embed\/(?:[\w-]{11}|videoseries)$/.test(url.pathname) || (!details.requestingUrl && url.pathname === '/'));
+    if (url.username || url.password || (origin && new URL(origin).origin !== url.origin)) return false;
+    const originOnly=!details.requestingUrl && url.pathname === '/';
+    if (url.origin === 'https://vkvideo.ru') return originOnly || url.pathname === '/video_ext.php';
+    return url.origin === 'https://www.youtube-nocookie.com' &&
+      (/^\/embed\/(?:[\w-]{11}|videoseries)$/.test(url.pathname) || originOnly);
   } catch { return false; }
 }
 

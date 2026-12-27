@@ -60,6 +60,11 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
   filter({resourceType:'mainFrame',url:'https://example.org/'},r=>assert.ok(r.cancel));
   player.close();
   assert.ok(win.isDestroyed() && cleared);
+  assert.ok(await player.open('https://vk.com/music/playlist/-15_4_private',parent));
+  for (const [url,cancel] of [['https://vk.ru/music',false],['https://vk.ru.attacker.example',true],['https://a@vk.ru/',true],['http://vk.com',true]]) {
+    filter({resourceType:'mainFrame',url},r=>assert.equal(r.cancel,cancel));
+  }
+  player.close();
 });
 
 test('Public music links round trip without keys or tracking data', () => {
@@ -76,7 +81,21 @@ test('Public music links round trip without keys or tracking data', () => {
     assert.equal(links.fromResource(resource).url,item.url);
     assert.ok(!item.url.includes('?'));
   }
-  assert.ok(!links.parse('https://vk.com/music/playlist/-15_4_personal')?.resource);
+  const keyed=links.parse('https://vk.com/music/playlist/-15_4_personal');
+  assert.ok(!keyed.resource);
+  assert.equal(links.fromResource(keyed.publicCopy).url,'https://vk.com/music/playlist/-15_4');
+  for(const [url,key] of [
+    ['vkvideo.ru/live-219125124_456240269','live-219125124_456240269'],
+    ['vk.com/video-1_2','video-1_2'],['vk.ru/clip12_5','clip12_5'],
+    ['vkvideo.ru/video_ext.php?oid=-2&id=4','video-2_4'],
+    ['vk.com/feed?z=video-5_8%2Fabc','video-5_8']
+  ]) {
+    const item=links.parse('https://'+url);
+    assert.ok(item.vkVideo);
+    assert.equal(item.resource,'vkv:'+key);
+    assert.deepEqual(links.fromResource(item.resource),item);
+  }
+  for(const ref of ['vkv:video-1_2?hash=key','vkv:video-1_2#bad','vkv:video-1_2/abc','vkv:live-1_2_private']) assert.ok(!links.fromResource(ref));
   for (const url of ['vk.com/music/playlist/-1_2?access_key=x','music.yandex.ru.invalid/artist/1','user@zvuk.com/track/1','zvuk.com/artist/12/../1']) {
     assert.ok(!links.parse('https://'+url));
   }

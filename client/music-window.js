@@ -23,6 +23,12 @@ function createMusicPage({ BrowserWindow, session }) {
     }
     close();
     const origin=new URL(url).origin;
+    // The VK music site redirects between its regional hosts. Keep sign-in and
+    // external redirect targets outside this temporary, unprivileged session.
+    const allowedOrigins=new Set([origin]);
+    if (origin==='https://vk.com') {
+      for (const host of ['vk.ru','www.vk.ru','m.vk.ru','www.vk.com','m.vk.com']) allowedOrigins.add('https://'+host);
+    }
     const isolated = session.fromPartition('music-' + require('node:crypto').randomUUID(), { cache: false });
     isolated.setPermissionCheckHandler(() => false);
     isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -30,7 +36,10 @@ function createMusicPage({ BrowserWindow, session }) {
     isolated.webRequest.onBeforeRequest((request, done) => {
       if (request.resourceType !== 'mainFrame') return done({});
       let allowed = false;
-      try { allowed = new URL(request.url).origin === origin; } catch {}
+      try {
+        const target=new URL(request.url);
+        allowed=target.protocol==='https:' && !target.username && !target.password && allowedOrigins.has(target.origin);
+      } catch {}
       done({cancel: !allowed});
     });
     const child = new BrowserWindow({
@@ -52,7 +61,13 @@ function createMusicPage({ BrowserWindow, session }) {
     child.webContents.once('render-process-gone', () => { if (player === child) close(); });
     try {
       const timer=setTimeout(()=>{if(player===child) close();},20000);
-      try { await child.loadURL(url); } finally { clearTimeout(timer); }
+      try {
+        await child.loadURL(url);
+      } catch (error) {
+        // A same-service redirect can replace the pending navigation.
+        if (error.code!=='ERR_ABORTED' || player!==child || child.isDestroyed() ||
+            !allowedOrigins.has(new URL(child.webContents.getURL()).origin)) throw error;
+      } finally { clearTimeout(timer); }
       if (player !== child || child.isDestroyed()) return false;
       child.show();
       return true;

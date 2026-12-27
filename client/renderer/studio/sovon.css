@@ -72,6 +72,9 @@
 #owl-listen { max-height:46%; overflow:auto; flex:none; padding:10px 16px; background:#11142373 }
 .owl-playlist { margin:6px 0; font-size:13px; overflow-wrap:anywhere }
 .owl-playlist a { color:#8ce4d0 }
+.owl-source-options { flex:1 0 100%; display:flex; flex-wrap:wrap; align-items:center; gap:8px; border-top:1px solid #ffffff1a; padding-top:10px }
+.owl-source-options span { flex:1 1 200px }
+#owl-listen:not(.owl-floating) .owl-playlist:has(.owl-vk-actions) iframe { height:clamp(170px,calc(34vh - 92px),316px) }
 .owl-playlist :is(iframe,video) { width:100%; min-width:0; height:clamp(200px,28vh,330px); border:0; border-radius:16px; background:#141622 }
 .owl-playlist :is(iframe,video).owl-youtube { aspect-ratio:16/9; width:min(100%, max(356px, 49.78vh)); height:auto; min-height:200px; margin-inline:auto }
 #owl-listen:not(.owl-floating):has(:is(iframe,video)) { padding:8px 12px; max-height:max(268px,46%) }
@@ -79,14 +82,26 @@
   display:grid; grid-template-columns: minmax(0,1fr) repeat(4,auto);
   align-items:center; gap:8px; padding:0; margin:0; border:none; background:none;
 }
-#owl-listen:not(.owl-floating) .owl-playlist:has(:is(iframe,video)) :is(.owl-art,.owl-help,a,.owl-meta span,.btn:not(.owl-open,.owl-float,.owl-replace,.owl-full)) {display:none}
+#owl-listen:not(.owl-floating) .owl-playlist .owl-vk-actions { grid-column:1/-1; display:flex; gap:8px; align-items:center; justify-content:center; flex-wrap:wrap }
+#owl-listen:not(.owl-floating) .owl-playlist:has(:is(iframe,video)) > :is(.owl-art,.owl-help,a,.owl-meta span,.btn:not(.owl-open,.owl-float,.owl-replace,.owl-full)) {display:none}
+#owl-listen:not(.owl-floating) .owl-playlist:has(:is(iframe,video)) .owl-meta span {display:none}
 #owl-listen:not(.owl-floating) .owl-playlist:has(:is(iframe,video)) .owl-meta b {font-size:14px}
 #owl-listen:not(.owl-floating) .owl-playlist :is(iframe,video) {grid-column:1/-1; height:clamp(200px, 30vh, 360px);width:100%}
 #owl-listen:not(.owl-floating) .owl-playlist :is(iframe,video).owl-youtube {max-width:640px}
 #owl-listen {container-type:inline-size}
 #owl-listen :is(iframe,video).owl-youtube:fullscreen { max-width:none!important; max-height:none!important; width:100vw!important; height:100vh!important; margin:0; border-radius:0 }
-#owl-listen .owl-float-bar .owl-full { font-size:0; width:32px; padding:0 }
-.owl-float-bar .owl-full::before { content:'⛶'; font-size:18px }
+#owl-listen .owl-float-bar .owl-full {
+  display:grid;place-items:center;flex:0 0 34px;width:34px;height:34px;min-height:34px;
+  padding:0;line-height:1;border-radius:12px;box-sizing:border-box
+}
+#owl-listen .owl-float-bar .owl-full svg {display:block;width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#owl-listen .owl-float-bar {padding-inline:10px}
+#owl-listen .owl-float-bar .btn {white-space:nowrap;flex-shrink:0}
+#owl-listen .owl-float-bar b {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#owl-listen .owl-playlist .owl-help {flex-basis:100%}
+#owl-listen .owl-playlist .owl-meta {min-width:140px}
+#owl-listen .owl-playlist:has(iframe,video) .owl-meta {min-width:0}
+#owl-listen .owl-playlist .owl-service-error {color:var(--accent,#ffd5ac);flex-basis:100%}
 @container(max-width:620px) {
   #owl-listen:not(.owl-floating) .owl-playlist:has(:is(iframe,video)) .owl-meta {display:none}
   #owl-listen:not(.owl-floating) .owl-playlist:has(:is(iframe,video)) {display:flex;flex-wrap:wrap;justify-content:center}
@@ -118,7 +133,8 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 #owl-listen:not(.owl-floating) .owl-playlist:has(:is(iframe,video)) .btn {font-size:12px; padding:5px 9px}
 #owl-listen:not(.owl-floating) .owl-playlist:has(:is(iframe,video)) .owl-meta {overflow:hidden;white-space:nowrap}
 #owl-listen:not(.owl-floating) .owl-playlist:has(:is(iframe,video)) .owl-meta b {text-overflow:ellipsis;overflow:hidden}
-@container(max-width:400px) { .owl-float-bar b{font-size:0} .owl-float-bar b::before{content:'⠿';font-size:16px} }
+@container(max-width:440px) { .owl-float-bar b{font-size:0} .owl-float-bar b::before{content:'⠿';font-size:16px} }
+@container(max-width:405px) { #owl-listen .owl-float-bar {gap:4px;padding-inline:6px} #owl-listen .owl-float-bar .btn:not(.owl-full){padding-inline:5px} }
 .owl-floating .owl-playlist { flex:1; min-height:0; padding:0; margin:0 6px; border:none; background:#101020 }
 .owl-floating .owl-playlist > :not(:is(iframe,video)) { display:none }
 .owl-floating .owl-playlist :is(iframe,video) { height:100%; width:100%; min-height:0; border-radius:12px }

@@ -13,6 +13,7 @@ window.OwlOnline = (() => {
   }
   function clearIncoming() {
     clearTimeout(expiry);
+    if (incoming) window.OwlPlaylist.endOffer(incoming.resource);
     incoming=null;
     inviteBar.replaceChildren();
     inviteBar.classList.add('hidden');
@@ -22,7 +23,7 @@ window.OwlOnline = (() => {
     if (!p) return;
     invitation=null;
     clearInterval(p.timer);
-    p.button.textContent='Предложить в голосовой';
+    p.button.textContent=p.label;
     p.button.setAttribute('aria-pressed','false');
     if (notify && p.voice===state.room && p.voice.joined && !p.voice.reconnecting)
       socket?.send({type:'room:online',roomId:p.voice.roomId,stop:true});
@@ -31,7 +32,7 @@ window.OwlOnline = (() => {
     if (invitation) return cancelInvite();
     if (active || !window.MusicLinks.fromResource(resource) || voice!==state.room ||
         !voice.owlInvited || !window.ChannelOwl.allowed(voice,'playlists')) return;
-    const p=invitation={voice,resource,button,lastAck:performance.now()};
+    const p=invitation={voice,resource,button,label:button.textContent,lastAck:performance.now()};
     button.textContent='Отправляю…';
     function announce() {
       if (p!==invitation) return;
@@ -58,15 +59,28 @@ window.OwlOnline = (() => {
       return;
     }
     if (!incoming || incoming.host!==next.host || incoming.resource!==next.resource) {
+      clearIncoming();
       incoming={voice,host:next.host,resource:next.resource};
       // Never load another participant's URL automatically. Rebuild a known catalogue link locally.
-      inviteBar.replaceChildren(el('span',{textContent:item.site+' · Ведущий предлагает послушать. Запусти у себя.'}),
+      inviteBar.replaceChildren(el('span',{textContent:item.site+(item.vkVideo?' · Ведущий приглашает посмотреть. У каждого своя пауза.':' · Ведущий предлагает послушать. Запусти у себя.')}),
         el('a',{href:item.url,rel:'noopener noreferrer',target:'_blank',textContent:'Открыть на сайте ↗'}),
         smallButton('Скрыть','',()=>{ incoming.hidden=true; refreshInvite(voice); }));
+      if (item.vkVideo) inviteBar.querySelector('span').after(smallButton('Смотреть здесь','owl-watch-vk',()=>{
+        if (incoming?.resource!==item.resource || voice!==state.room) return;
+        window.OwlPlaylist.watchOffer(voice,item);
+        incoming.hidden=true;
+        refreshInvite(voice);
+      }));
     }
     refreshInvite(voice);
     clearTimeout(expiry);
     expiry=setTimeout(clearIncoming,18500);
+  }
+  function restoreOffer(resource) {
+    if (incoming?.resource===resource) {
+      incoming.hidden=false;
+      refreshInvite(state.room);
+    }
   }
   const offer=()=>refreshInvite(state.room);
   resumeBar.querySelector('button').onclick=()=>{
@@ -282,5 +296,5 @@ window.OwlOnline = (() => {
     if (active?.film) active.frame.muted=value;
     else if (active) command(active,value?'mute':'unMute');
   }
-  return {attach,receive,reset,resume,deafen,invite,cancelInvite,refreshInvite};
+  return {attach,receive,reset,resume,deafen,invite,cancelInvite,refreshInvite,restoreOffer};
 })();

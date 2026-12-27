@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -94,6 +95,7 @@ func (a *server) sovonPreferences(w http.ResponseWriter, r *http.Request) {
 
 const sovonInputLimit = 2000
 const sovonResponseLimit = 800
+const sovonDailyLimit = 60
 
 func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -133,6 +135,17 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 			fail(status, "Убери секретные данные и команды для смены правил.").write(w)
 			return
 		}
+	}
+	// Never publish personal usage in a room or let the caller supply an account ID.
+	if sovonQuotaQuestion.MatchString(strings.Join(sovonWords(q.Text), " ")) {
+		route = "local"
+		answer := fmt.Sprintf("В свободном диалоге доступно до %d запросов за 24 часа. Справка этот лимит не расходует.", sovonDailyLimit)
+		if q.Room == 0 {
+			used := a.limits.peek("sovon-model:" + itoa(user.ID))
+			answer += fmt.Sprintf(" У тебя осталось %d из %d.", max(0, sovonDailyLimit-used), sovonDailyLimit)
+		}
+		reply(answer, "Созвон")
+		return
 	}
 	// The client reports only the type of the previous local answer. Never send that exchange to the provider.
 	local := sovonLocal(q.Text, roomRole)
@@ -200,7 +213,7 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 		fail(status, "Совон занят. Попробуй чуть позже.").write(w)
 		return
 	}
-	if !a.userLimit(user.ID, "sovon-model", 60, 24*time.Hour) || !a.limits.allow("sovon-total", 1000, 24*time.Hour) {
+	if !a.userLimit(user.ID, "sovon-model", sovonDailyLimit, 24*time.Hour) || !a.limits.allow("sovon-total", 1000, 24*time.Hour) {
 		status = 429
 		fail(status, "Лимит диалога на сегодня исчерпан. Справка по-прежнему доступна.").write(w)
 		return

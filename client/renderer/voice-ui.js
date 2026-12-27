@@ -761,7 +761,7 @@ let screenStartRequest = null;
 let sharingSource = null; // что показываем сейчас — в окне смены уже выбрано
 
 /** change — показ уже идёт: можно сменить окно и качество или остановить */
-async function openScreenPicker({ change = false } = {}) {
+async function openScreenPicker({ change = false, initialTab } = {}) {
   // В браузере экран выбирают в системном окне браузера
   if (!window.desktop?.screen) {
     try {
@@ -791,7 +791,7 @@ async function openScreenPicker({ change = false } = {}) {
   if (typeof picker.showModal === 'function' && !picker.open) {
     try { picker.showModal(); } catch { /* уже открыт */ }
   }
-  await loadScreenSources(store.get('screenTab', 'screen'));
+  await loadScreenSources(initialTab || store.get('screenTab', 'screen'));
 }
 
 // Две вкладки: «Весь экран» (мониторы) и «Окно приложения» (игра, браузер, любая программа)

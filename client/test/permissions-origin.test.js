@@ -40,6 +40,10 @@ test('Electron permission callbacks deny untrusted origins and unknown capabilit
   const frame = {requestingUrl:'https://www.youtube-nocookie.com/embed/synthetic01?controls=1',isMainFrame:false};
   for (const [owner,url,permission,expected] of [
     [trusted,frame.requestingUrl,'fullscreen',true],
+    [trusted,'https://vkvideo.ru/video_ext.php?oid=-2&id=4','fullscreen',true],
+    [trusted,'https://vkvideo.ru/video_ext.php','media',false],
+    [trusted,'https://vkvideo.ru/video_ext.php','display-capture',false],
+    [trusted,'https://vkvideo.ru/other','fullscreen',false],
     [trusted,frame.requestingUrl,'media',false],
     [trusted,frame.requestingUrl,'display-capture',false],
     [pip,frame.requestingUrl,'fullscreen',false],
