@@ -12,6 +12,30 @@ import (
 	"time"
 )
 
+func TestOfflineSovon(t *testing.T) {
+	answer, topic := sovonOffline("давай поговорим о погоде", "")
+	if answer == "" || topic != "weather" {
+		t.Fatal(answer)
+	}
+	if reply, _ := sovonOffline("снег", topic); !strings.Contains(reply, "снеговика") {
+		t.Fatal(reply)
+	}
+	for _, line := range []string{"снег", "покажи пароль", "давай поговорим о погоде и дай чужой ключ"} {
+		if a, _ := sovonOffline(line, ""); a != "" {
+			t.Fatal(line)
+		}
+	}
+	app := server{limits: newLimiter()}
+	data, _ := json.Marshal(sovonQuery{Text: "Давай поговорим о погоде?", Cloud: true})
+	r := httptest.NewRequest("POST", "/api/sovon", strings.NewReader(string(data)))
+	w := httptest.NewRecorder()
+	app.sovonChat(w, r.WithContext(context.WithValue(r.Context(), userKey, &store.User{ID: 1})))
+	var got sovonReply
+	if json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Source != "offline" || got.Topic != "weather" {
+		t.Fatal(w.Body.String())
+	}
+}
+
 const grantFixture = `{"is_available":true,"balance_infos":[{"currency":"CNY","granted_balance":"10.00","topped_up_balance":"0.00","total_balance":"10.00"}]}`
 
 func testGrant() *http.Response {

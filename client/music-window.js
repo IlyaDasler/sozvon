@@ -21,6 +21,8 @@ function createMusicPage({ WebContentsView, session }) {
     if (!p || (typeof id==='string' && id!==p.id)) return;
     player=null;
     p.parent.removeListener('closed',p.dispose);
+    if (p.resize) p.parent.removeListener('resize',p.resize);
+    if (p.full && !p.wasFull && !p.parent.isDestroyed()) p.parent.setFullScreen(false);
     if (p.popup && !p.popup.isDestroyed()) p.popup.destroy();
     if (!p.parent.isDestroyed()) p.parent.contentView.removeChildView(p.view);
     if (!p.wc.isDestroyed()) p.wc.close({waitForBeforeUnload:false});
@@ -35,6 +37,12 @@ function createMusicPage({ WebContentsView, session }) {
     const p=player;
     if (!p || p.id!==id || p.parent.isDestroyed() || p.wc.isDestroyed()) return;
     const [maxW,maxH]=p.parent.getContentSize();
+    if (p.full) {
+      p.view.setBounds({x:0,y:0,width:maxW,height:maxH});
+      p.view.setVisible(true);
+      return;
+    }
+    p.rect=rect;
     const zoom=p.parent.webContents.getZoomFactor();
     if (rect && [rect.x,rect.y,rect.width,rect.height].every(Number.isFinite)) {
       const [x,y,width,height]=[rect.x,rect.y,rect.width,rect.height].map(v=>Math.round(v*zoom));
@@ -65,12 +73,24 @@ function createMusicPage({ WebContentsView, session }) {
     }
     const isolated=session.fromPartition('music-'+require('node:crypto').randomUUID(),{cache:false});
     const bucket={session:isolated,origins,auth};
-    isolated.setPermissionCheckHandler(()=>false);
-    isolated.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
+    // Chromium still requires a user gesture. Never grant automatic-fullscreen,
+    // popup/login permissions or access to the user's camera, mic or desktop.
+    function fullscreen(contents,permission,requester,details) {
+      if (permission!=='fullscreen' || !player || player.wc!==contents || player.bucket!==bucket ||
+          !player.view.getVisible() || details?.isMainFrame===false) return false;
+      try {
+        const top=new URL(contents.getURL()).origin;
+        return origins.has(top) && (!requester || new URL(requester).origin===top);
+      } catch {return false;}
+    }
+    isolated.setPermissionCheckHandler((wc,perm,requester,details)=>fullscreen(wc,perm,requester,details));
+    isolated.setPermissionRequestHandler((wc,perm,callback,details)=>callback(fullscreen(wc,perm,details?.requestingUrl,details)));
     isolated.on('will-download',event=>event.preventDefault());
     isolated.webRequest.onBeforeRequest((request,done)=>{
       let target;
       try {target=new URL(request.url);} catch {return done({cancel:true});}
+      if (info.website && request.resourceType!=='mainFrame' && (target.protocol==='data:' ||
+          (target.protocol==='blob:' && target.origin===origin))) return done({cancel:false});
       if (target.protocol!=='https:' || target.port || target.username || target.password) return done({cancel:true});
       const main=request.resourceType==='mainFrame';
       if (info.website) {
@@ -92,7 +112,7 @@ function createMusicPage({ WebContentsView, session }) {
     if (sync && (typeof config.viewer!=='boolean' || !config.resource ||
         config.resource!==(info.resource || (!config.viewer && info.publicCopy)) ||
         !/^(?:ya|zv|vk|vkv|web):/.test(config.resource))) return false;
-    const url=info.vkVideo ? info.embed : info.website && info.url===raw ? info.url : musicPageUrl(raw);
+    const url=info.vkVideo ? info.embed : info.website && info.url===raw ? (info.playerUrl || info.url) : musicPageUrl(raw);
     if (!url) return false;
     close();
     const bucket=bucketFor(info,url);
@@ -100,11 +120,39 @@ function createMusicPage({ WebContentsView, session }) {
       webSecurity:true,webviewTag:false,devTools:false,backgroundThrottling:false};
     const view=new WebContentsView({webPreferences});
     const wc=view.webContents;
-    const p=player={id,parent,view,wc,bucket,viewer:!!config.viewer,ephemeral:!!info.website,dispose:()=>close(id)};
+    const catalogueResource=sync && /^(ya|zv|vk):/.test(config.resource) ? config.resource : null;
+    if (catalogueResource && config.viewer) wc.setAudioMuted(true);
+    const p=player={id,catalogueResource,parent,view,wc,bucket,viewer:!!config.viewer,ephemeral:!!info.website,dispose:()=>close(id)};
     parent.once('closed',p.dispose);
     view.setVisible(false);
     view.setBorderRadius?.(12);
     parent.contentView.addChildView(view);
+    p.wasFull=!!parent.isFullScreen?.();
+    p.resize=()=>{if (p.full && p===player) place(id,p.rect);};
+    parent.on('resize',p.resize);
+    wc.on('enter-html-full-screen',()=>{
+      if (p!==player || !view.getVisible()) return;
+      p.full=true;
+      view.setBorderRadius?.(0);
+      if (!parent.isFullScreen()) parent.setFullScreen(true);
+      p.resize();
+    });
+    wc.on('leave-html-full-screen',()=>{
+      if (p!==player || !p.full) return;
+      p.full=false;
+      view.setBorderRadius?.(12);
+      if (!p.wasFull && parent.isFullScreen()) parent.setFullScreen(false);
+      place(id,p.rect);
+    });
+    wc.on('before-input-event',(event,input)=>{
+      if (p.full && input.type==='keyDown' && input.key==='Escape') {
+        event.preventDefault();
+        wc.executeJavaScriptInIsolatedWorld(997,[{code:'document.fullscreenElement && document.exitFullscreen()'}]).catch(()=>{});
+      }
+    });
+    wc.on('did-start-navigation',(_event,details)=>{
+      if (p.viewer && p.catalogueResource && details?.isMainFrame!==false) wc.setAudioMuted(true);
+    });
     wc.on('will-navigate',(event,target)=>{
       let origin;
       try {origin=new URL(typeof target==='string'?target:event.url).origin;} catch {}
@@ -129,7 +177,9 @@ function createMusicPage({ WebContentsView, session }) {
     wc.once('destroyed',p.dispose);
     const timer=setTimeout(()=>{if (p===player && !wc.getURL()) close(id);},25000);
     try {
-      await wc.loadURL(url);
+      // A slow analytics frame must not keep the controls locked after DOM ready.
+      const ready=new Promise(resolve=>wc.once('dom-ready',resolve));
+      await Promise.race([wc.loadURL(url),ready]);
     } catch (error) {
       if (p!==player || error.code!=='ERR_ABORTED' || !wc.getURL()) {close(id);return false;}
     } finally {clearTimeout(timer);}
@@ -140,31 +190,75 @@ function createMusicPage({ WebContentsView, session }) {
     if (!p || p.id!==id || p.wc.isDestroyed()) return null;
     const {wc,bucket}=p;
     try {
-      wc.setAudioMuted(command?.muted===true);
-      if (!bucket.origins.has(new URL(wc.getURL()).origin)) return {waiting:true,auth:true};
+      const resource=p.catalogueResource;
+      const follow=resource && p.viewer;
+      const muted=command?.muted===true;
+      if (!follow || muted || p.audible!==command?.track) wc.setAudioMuted(!!follow || muted);
+      if (p.ephemeral && command?.action==='reload') {
+        wc.reload();
+        return {waiting:true};
+      }
+      if (!bucket.origins.has(new URL(wc.getURL()).origin)) {
+        if (follow) wc.setAudioMuted(true);
+        return {waiting:true,auth:true};
+      }
       let target=null;
       if (p.viewer) {
         if (typeof command?.playing!=='boolean' || !Number.isSafeInteger(command.position) ||
             command.position<0 || command.position>86500000) return null;
-        target={playing:command.playing,position:command.position};
+        if (follow && command.track && !musicLinks.validTrack(resource,command.track)) return null;
+        target={playing:command.playing,position:command.position,track:command.track || ''};
       } else if (command?.action==='toggle') target={toggle:true};
-      const code='('+pageClock.toString()+')('+JSON.stringify(target)+')';
+      else if (resource && ['previous','next'].includes(command?.action)) target={move:command.action};
+      const code='('+pageClock.toString()+')('+JSON.stringify(target)+','+
+        (resource ? JSON.stringify(resource.slice(0,2))+',('+catalogue.toString()+')' : 'null,null')+')';
       const value=await wc.executeJavaScriptInIsolatedWorld(997,[{code}]);
       if (player!==p) return null;
+      if (target?.move) return {changed:value?.changed===true};
+      if (follow) {
+        p.audible=value?.track && value.track===target.track && !value.waiting ? target.track : '';
+        wc.setAudioMuted(muted || !p.audible || !target.playing);
+      }
+      if (value?.waiting) return {waiting:true,challenge:!!value.challenge,selecting:!!value.selecting,unmatched:!!value.unmatched};
       if (!value || typeof value.playing!=='boolean' || !Number.isSafeInteger(value.position) ||
           value.position<0 || value.position>86400000) return {waiting:true};
-      return {playing:value.playing,position:value.position,blocked:value.blocked===true};
-    } catch {return player===p?{waiting:true}:null;}
+      const track=resource && musicLinks.validTrack(resource,value.track) ? value.track : '';
+      return {playing:value.playing,position:value.position,blocked:value.blocked===true,...(track?{track}:{})};
+    } catch {
+      if (p===player && p.viewer && p.catalogueResource && !wc.isDestroyed()) wc.setAudioMuted(true);
+      return player===p?{waiting:true}:null;
+    }
   }
   return {open,close,reset,clock,place};
 }
 
 // Evaluated only in a dedicated isolated world, without a bridge or user activation.
-function pageClock(target) {
-  const candidates=Array.from(document.querySelectorAll('audio,video')).filter(m=>m.readyState>=1 && !m.error && !m.mediaKeys);
-  const media=candidates.find(m=>!m.paused && !m.ended) || candidates.find(m=>!m.ended);
+function pageClock(target,service,identify) {
+  const documents=[document];
+  if (!service) for (const frame of document.querySelectorAll('iframe')) {
+    if (frame.contentDocument && frame.clientWidth>=200 && frame.clientHeight>=100) documents.push(frame.contentDocument);
+  }
+  const candidates=documents.flatMap(doc=>Array.from(doc.querySelectorAll('audio,video'))).filter(m=>m.readyState>=1 && !m.error && !m.mediaKeys);
+  if (!candidates.length && !service && (document.querySelector('iframe[src*="captcha"],[class*="captcha"],[id*="captcha"]') ||
+      /я не робот|подтвердите,? что вы человек|verify you are human/i.test(document.body?.innerText?.slice(0,1200)))) {
+    return {waiting:true,challenge:true};
+  }
+  const available=service && candidates.some(m=>m.tagName==='AUDIO') ? candidates.filter(m=>m.tagName==='AUDIO') : candidates;
+  const media=available.find(m=>!m.paused && !m.ended) || available.find(m=>!m.ended);
+  let track;
+  if (service) {
+    const following=typeof target?.playing==='boolean';
+    if (following && !target.track) return {waiting:true,unmatched:true};
+    const result=identify(service,media,target?.track,target?.move);
+    if (target?.move || result.waiting) return result;
+    track=result.track;
+  }
   if (!media) return null;
   let blocked=false;
+  if (service && target?.track && Number.isFinite(media.duration) && target.position>=media.duration*1000) {
+    if (!media.paused) media.pause();
+    return {waiting:true};
+  }
   if (target?.toggle) {
     if (media.paused) media.play().catch(()=>{});
     else media.pause();
@@ -172,7 +266,7 @@ function pageClock(target) {
     if (!target.playing && !media.paused) media.pause();
     const t=target.position/1000;
     if (!media.seeking && Number.isFinite(media.duration) && t<media.duration &&
-        Math.abs(media.currentTime-t)>1.2 && media.seekable.length &&
+        Math.abs(media.currentTime-t)>(service?(target.playing?0.65:0.12):1.2) && media.seekable.length &&
         t>=media.seekable.start(0) && t<=media.seekable.end(media.seekable.length-1)) media.currentTime=t;
     if (target.playing && media.paused) {
       if (!globalThis.pendingPlay) {
@@ -182,8 +276,107 @@ function pageClock(target) {
       blocked=media.paused;
     }
   }
-  return {position:Number.isFinite(media.duration)?Math.round(media.currentTime*1000):0,
+  return {track,position:Number.isFinite(media.duration)?Math.round(media.currentTime*1000):0,
     playing:!media.paused && !media.ended && media.readyState>=3,blocked};
+}
+
+// Runs in the same isolated world as pageClock. Read only catalogue IDs from
+// visible player/row markup. Never send text, media URLs or playlist keys.
+function catalogue(service, media, wanted, action) {
+  const vk=service==='vk';
+  const pattern=vk ? /^-?\d{1,20}_\d{1,20}$/ : /^\d{1,20}$/;
+  function number(node) {
+    for (const attr of ['data-track-id','data-audio-id','data-full-id']) {
+      const id=node.getAttribute(attr);
+      if (id && pattern.test(id)) return id;
+    }
+    const href=node.getAttribute('href');
+    if (!href || href.length>2048) return;
+    let u;
+    try { u=new URL(href,location.href); } catch { return; }
+    if (u.origin!==location.origin) return;
+    const match=vk ? /^\/(?:audio|music\/track\/)(-?\d{1,20}_\d{1,20})(?:_[\w-]+)?\/?$/.exec(u.pathname)
+      : /^\/(?:album\/\d{1,20}\/)?track\/(\d{1,20})\/?$/.exec(u.pathname);
+    return match?.[1];
+  }
+  const ids='[data-track-id],[data-audio-id],[data-full-id],a[href*="/track/"],a[href^="/audio"]';
+  function inside(node) {
+    if (!node) return;
+    const direct=number(node);
+    if (direct) return direct;
+    const records=new Set(Array.from(node.querySelectorAll(ids),number).filter(Boolean));
+    if (records.size===1) return records.values().next().value;
+  }
+  const row='[data-track-id],[data-audio-id],.audio_row,[data-full-id],[data-testid="track"],[data-test-id="track"],[class*="HorizontalCardContainer"],[class*="TrackCard_root"],[class*="TrackCardContainer"],[class*="TrackRow_root"],[class*="PlaylistTrack"],[class*="Track_root"],[class*="TrackRow"],[class*="TrackItem"],[class*="track-row"],[role="row"],li';
+  const current='[aria-current="true"],[data-playing="true"],[data-active="true"],.audio_row_current,.audio_row_playing,.audio_row__playing,.audio_row__current_playing,[class*="TrackCard_playing"],[class*="HorizontalCardContainer_playing"],[class*="TrackCard_active"],[class*="HorizontalCardContainer_active"],.audio_row__current,[class*="Track_playing"],[class*="Track_active"]';
+  const bar='[data-testid="player"],[data-test-id="player"],[class*="PlayerBar"],[class*="PlayerBarDesktop"],[class*="PlayerControls_root"],[class*="PlayerTrackMeta"],[class*="PlayerDesktop"],[class*="PlayerTrack"],.top_audio_player,.audio_page_player,footer';
+  const play='button[aria-label*="лушать"],button[aria-label*="оспроизвести"],button[aria-label="Play" i],button[title="Play" i],button[title*="лушать"],[data-testid="play"],[data-test-id="play"],.audio_row__play_btn,.audio_row__play,[class*="PlayButton"],button[aria-label*="грать"],button[aria-label*="ключить трек"],button[aria-label="Включить"],button[aria-label^="Воспроизведение"],button[aria-label^="Play " i],button[title*="оспроизвести"]';
+  function control(node, selector) {
+    if (!node) return;
+    return Array.from(node.querySelectorAll(selector)).find(b=>!b.disabled && b.getAttribute('aria-disabled')!=='true' &&
+      !b.closest('a,form,[inert]') && b.getClientRects().length && getComputedStyle(b).visibility==='visible');
+  }
+  const player=Array.from(document.querySelectorAll(bar));
+  const move=dir=>player.map(b=>control(b,dir==='next'
+    ? 'button[aria-label*="Следующ" i],button[title*="Следующ" i],button[aria-label*="next" i],.top_audio_player_next,[data-testid="next"]'
+    : 'button[aria-label*="Предыдущ" i],button[title*="Предыдущ" i],button[aria-label*="prev" i],.top_audio_player_prev,[data-testid="previous"]')).find(Boolean);
+  let id=media && number(media);
+  if (!id) id=player.map(inside).find(Boolean);
+  if (!id) for (const mark of document.querySelectorAll(current)) {
+    id=inside(mark) || inside(mark.closest(row));
+    if (id) break;
+  }
+  let entries;
+  const rows=()=>{
+    if (entries) return entries;
+    entries=new Map();
+    for (const n of document.querySelectorAll(ids)) {
+      const key=number(n);
+      if (!key || entries.has(key) || n.closest(bar)) continue;
+      let container=n.closest(row) || n.parentElement?.closest('[class*="Track"],[class*="track"]');
+      // A title link can sit inside a nested component, with Play on a sibling.
+      for (let depth=0;container && depth<4;depth++,container=container.parentElement) {
+        if (inside(container)!==key) break;
+        if (container.querySelector(play)) {entries.set(key,container);break;}
+      }
+    }
+    return entries;
+  };
+  // Match a media-session title only locally, and only if a unique row matches.
+  if (!id) {
+    const meta=navigator.mediaSession?.metadata;
+    const clean=t=>t?.trim().toLowerCase().replace(/\s+/g,' ');
+    if (meta?.title) {
+      const matches=[];
+      for (const [key,node] of rows()) {
+        const label=node.querySelector('a[href*="/track/"],.audio_row__title,[data-testid="track-title"],[class*="Track_title"]');
+        if (clean(label?.textContent)===clean(meta.title) && (!meta.artist || clean(node.textContent).includes(clean(meta.artist)))) matches.push(key);
+      }
+      if (matches.length===1) id=matches[0];
+    }
+  }
+  const button=key=>control(rows().get(key),play);
+  if (action) {
+    let b=move(action);
+    if (!b && id) {
+      const list=Array.from(rows().keys()),index=list.indexOf(id);
+      if (index!==-1) b=button(list[index+(action==='next'?1:-1)]);
+    }
+    if (b) b.click();
+    return {changed:!!b};
+  }
+  if (wanted && (id!==wanted || !media)) {
+    if (media && !media.paused) media.pause();
+    const b=button(wanted);
+    const now=performance.now(), prev=globalThis.lastSelection;
+    if (b && (prev?.id!==wanted || (now-prev.time>3000 && prev.tries<2))) {
+      globalThis.lastSelection={id:wanted,time:now,tries:prev?.id===wanted?prev.tries+1:1};
+      b.click();
+    }
+    return {waiting:true,selecting:!!b && now-globalThis.lastSelection.time<2800};
+  }
+  if (wanted) globalThis.lastSelection=null;
+  return {track:id};
 }
 
 module.exports = { createMusicPage, musicPageUrl };

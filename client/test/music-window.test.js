@@ -15,6 +15,16 @@ test('Shared website links require plain public paths and reconstruct without cr
     'https://user@media.example.org/x','https://yandex.ru/account','file:///c:/']) assert.equal(links.fromResource('web:'+bad),undefined);
 });
 
+test('Mover uses its same-origin player only for validated public IDs',()=>{
+  const links=require('../renderer/music-links');
+  const source='https://mover.uz/watch/Mcjx7eaI';
+  const page=links.publicPage(source);
+  assert.equal(page.playerUrl,'https://mover.uz/video/embed/Mcjx7eaI/');
+  assert.deepEqual(links.fromResource(page.resource),page);
+  assert.equal(links.publicPage(source+'?token=private'),undefined);
+  assert.equal(links.publicPage(source.replace('mover.uz','mover.uz.example.org')).playerUrl,undefined);
+});
+
 test('Only canonical public MusicPage resources can open a player', () => {
   for (const path of ['playlists/12345678-2222-aaaa-bbbb-222222222222','playlists/lk.123','users/demo/playlists/12','album/123/track/32']) {
     const url='https://music.yandex.ru/'+path;
@@ -66,6 +76,11 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
   player.place(config.id,{x:10,y:15,width:930,height:400});
   assert.equal(win.visible,false);
   player.place(config.id,{x:10,y:190,width:930,height:400});
+  win.getVisible=()=>win.visible;
+  assert.equal(check(win.webContents,'fullscreen','https://zvuk.com',{isMainFrame:true}),true);
+  assert.equal(check(win.webContents,'fullscreen','https://example.org',{isMainFrame:true}),false);
+  assert.equal(check(win.webContents,'fullscreen','https://zvuk.com',{isMainFrame:false}),false);
+  assert.equal(check(win.webContents,'automatic-fullscreen','https://zvuk.com'),false);
   assert.ok(win.visible && win.prefs.sandbox && win.prefs.contextIsolation && win.prefs.webSecurity);
   assert.equal(win.prefs.session,isolated);
   assert.ok(!win.prefs.nodeIntegration && !win.prefs.preload);

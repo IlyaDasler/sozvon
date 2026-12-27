@@ -119,6 +119,10 @@ window.OwlPlaylist = (() => {
     for (const key of url.searchParams.keys()) if (/^(token|access_token|auth|key|password|code|signature|access_key|hash|secret|oauth_token)$/i.test(key)) return;
     const page = window.MusicLinks.parse(candidate);
     if (page) return page;
+    if (host==='mover.uz') {
+      const mover=window.MusicLinks.publicPage(safe);
+      if (mover?.playerUrl) return mover;
+    }
     const id = url.searchParams.get('list');
     if (['www.youtube.com','youtube.com','m.youtube.com','music.youtube.com','youtu.be'].includes(host)) {
       const video = host === 'youtu.be' ? path.slice(1) : url.searchParams.get('v') || path.match(/^\/(?:shorts|embed|live)\/([\w-]{11})\/?$/)?.[1];
@@ -140,18 +144,19 @@ window.OwlPlaylist = (() => {
   }
   function explain(item) {
     if (item?.vkVideo) return 'Открой общий плеер и запусти видео. Для прямого эфира позиция зависит от сервиса.';
+    if (item?.playerUrl) return 'Открой плеер в комнате и запусти видео. Каждый участник может развернуть его на весь экран.';
     if (item?.website) return 'Встроенное видео не найдено. Открой страницу в плеере. Для общей паузы нужна совместимая запись.';
     if (item?.publicCopy) return 'В комнату попадёт только публичный адрес без ключа. Закрытые подборки могут быть недоступны.';
     if (item?.film) return 'По кнопке «В эфир» адрес файла увидят участники голосовой. Используй только публичные записи.';
     if (item?.music) return 'YouTube синхронизируется в голосовой после запуска. Участники увидят текущее видео.';
-    if (item?.service && item.resource) return 'Для общей паузы открой плеер и запусти запись. Участникам нужен доступ к той же записи.';
+    if (item?.service && item.resource) return 'Открой общий плеер и выбери трек. Ты управляешь очередью и паузой. Каждому нужен доступ к записи.';
     if (item?.resource) return 'Для этой ссылки доступен личный плеер.';
     if (item?.service) return 'Личная ссылка. Откроется только у тебя, без отправки в комнату.';
     return '';
   }
   function linkError(value) {
     const item=parse(value);
-    if (item?.service || item?.embed || item?.film) return '';
+    if (item?.service || item?.embed || item?.film || item?.playerUrl) return '';
     if (item && ['vk.cc','spoti.fi','spotify.link','share.zvuk.com','vk.me','ya.cc','yandex.ru'].includes(item.site))
       return 'Открой короткую ссылку в браузере и скопируй полный адрес музыкальной страницы.';
     return 'Нужна публичная HTTPS-ссылка на видео или музыку. Убери пароли, токены и параметры доступа.';
@@ -202,7 +207,7 @@ window.OwlPlaylist = (() => {
         box.querySelector('.owl-meta small').textContent='СТРАНИЦА С ВИДЕО';
         box.classList.add('owl-catalogue');
         const hint=box.querySelector('.owl-meta span');
-        hint.textContent='Общая пауза доступна для открытого плеера на самой странице. Для вложенных или защищённых плееров она может не работать.';
+        hint.textContent=page.playerUrl?explain(page):'Общая пауза доступна для открытого плеера на самой странице. Для вложенных или защищённых плееров она может не работать.';
         const start=smallButton('Общий плеер','owl-sync',async()=>{
           if (start.textContent!=='Завершить' && !await ask('Участники голосовой увидят адрес '+page.url+' и смогут открыть его у себя. Используй только общедоступные страницы, которыми можно делиться.',{title:'Открыть страницу вместе?',ok:'Открыть'})) return;
           if (session===state.room && item===current) window.OwlOnline.together(session,page,start,hint);
@@ -238,7 +243,7 @@ window.OwlPlaylist = (() => {
         const hint=box.querySelector('.owl-meta span');
         const text=hint.textContent;
         const opened=window.desktop.openMusicPage(item.url,{id,personal:true}).catch(()=>false);
-        const surface=window.OwlSurface.mount(box,id,{url:item.url,
+        const surface=window.OwlSurface.mount(box,id,{url:item.url,website:!!privatePage,
           toggle:()=>window.desktop.musicPageClock(id,{action:'toggle'}).catch(()=>{})});
         let timer,busy=false;
         inVoice=voice;
@@ -271,7 +276,7 @@ window.OwlPlaylist = (() => {
           if (closeEmbed!==stop) return;
           if (!sample) return stop();
           surface.update(sample);
-          hint.textContent=sample.auth?'Заверши вход у сервиса.':sample.waiting?'Выбери запись на странице. Если сервис запросит вход, войди у него.':'Личный плеер · Слышишь только ты';
+          hint.textContent=sample.challenge?'Пройди проверку сайта в плеере. Если она зависла, нажми «Повторить».':sample.auth?'Заверши вход у сервиса.':sample.waiting?'Выбери запись на странице. Если сервис запросит вход, войди у него.':'Личный плеер · Слышишь только ты';
         }
         timer=setInterval(tick,600);
         tick();
@@ -484,7 +489,7 @@ window.OwlPlaylist = (() => {
     const item=resolved || parse(value.trim());
     if (!item || (!item.embed && !item.service && !item.film && !item.website)) return;
     if (item.url===previous?.url) return true;
-    if (item.website && previous && !await ask('На странице нет прямой ссылки на видео. Открыть страницу в плеере вместо текущей записи?',{title:'Открыть страницу вместо плеера?',ok:'Заменить'})) return;
+    if (item.website && !item.playerUrl && previous && !await ask('На странице нет прямой ссылки на видео. Открыть страницу в плеере вместо текущей записи?',{title:'Открыть страницу вместо плеера?',ok:'Заменить'})) return;
     if (state.room===v && v.owlInvited && current===previous && window.ChannelOwl.allowed(v,'playlists')) {
       show(v,item);
       return true;

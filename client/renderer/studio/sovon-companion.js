@@ -12,13 +12,19 @@ window.SovonCompanion = (() => {
     <span class="owl-dream">Z<span>z</span></span>
     <span class="owl-wonder">?</span><span class="owl-wow">!</span>
     <span class="owl-confetti"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+    <span class="owl-weather">☀</span>
     <span class="owl-keys"><i></i><i></i><i></i><i></i><i></i></span>`;
   for (const stage of box.querySelectorAll('.sovon-companion')) stage.innerHTML = SOVON_SVG + accents;
 
   let active = false, pending = false, reaction = 'nod', timer;
+  const subtitle=box.querySelector('.chat-head .muted');
+  const moods={idle:'ИИ-помощник',listen:'Слушаю',think:'Думаю…',typing:'Печатаю…',read:'Читаю',hello:'Привет!',thanks:'Рад помочь',joy:'Ура!',music:'Ловлю ритм',comfort:'Я рядом',wink:'Подмигиваю',wow:'Вот это да!',curious:'Мне интересно',sleep:'Сладких снов',weather:'О погоде',party:'Празднуем!',nod:'Понял'};
   function pose(name, duration, next) {
     clearTimeout(timer);
-    box.dataset.pose = name;
+    if (box.dataset.pose!==name) {
+      box.dataset.pose = name;
+      if (subtitle) subtitle.textContent=moods[name] || moods.idle;
+    }
     if (duration) timer = setTimeout(next || (() => pose('idle')), duration);
   }
   function toggle(value, waiting) {
@@ -43,6 +49,9 @@ window.SovonCompanion = (() => {
     if (/(?:^|\s)(?:ха[ -]?ха|ахах|ура(?:[!\s]|$)|получилось|смешно)|😂|🤣|😄|🥳/u.test(line)) return 'joy';
     if (/^(привет|здравств|хай|доброе утро|добрый (день|вечер)|hello|hi\b)|👋/u.test(line)) return 'hello';
     if (/музык|плейлист|песн|🎵|🎧/u.test(line)) return 'music';
+    if (/погод|солнц|снег|дожд|☀|🌦|🌧/u.test(line)) return 'weather';
+    if (/шутк|анекдот|пошути|отлично|круто|классно|здорово|радуюсь|😊|😆/u.test(line)) return 'joy';
+    if (/^(как |что |давай |зачем |расскажи |почему |сколько |объясни )/u.test(line)) return 'curious';
     if (/[?？]$|🤔/u.test(line)) return 'curious';
     return 'nod';
   }
@@ -54,7 +63,7 @@ window.SovonCompanion = (() => {
   }
   function finish(ok) {
     pending = false;
-    if (active) pose(ok ? reaction : 'comfort', ok ? 2200 : 1400);
+    if (active) pose(ok ? reaction : 'comfort', ok ? 4400 : 3200);
     reaction = 'nod';
   }
   input.addEventListener('input', () => {
@@ -62,7 +71,7 @@ window.SovonCompanion = (() => {
     const draft=input.value.trim();
     if (!draft) return pose('idle');
     const mood=choose(draft.slice(-180),false);
-    pose(mood==='nod' ? 'listen' : mood, 1800);
+    pose(mood==='nod' ? 'listen' : mood, 3200);
   });
   input.addEventListener('focus',()=>{
     if (active && !pending && box.dataset.pose==='idle') pose('listen',1200);

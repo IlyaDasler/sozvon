@@ -106,6 +106,8 @@ runTest(async () => {
   for (const [draft,pose] of [['Почему?','curious'],['Подмигни','wink'],['Ого!','wow'],['С Новым годом','party'],['Спокойной ночи','sleep']]) {
     assert.equal(await run(`$('sovon-input').value=${JSON.stringify(draft)};$('sovon-input').dispatchEvent(new Event('input'));$('sovon-dialog').dataset.pose`),pose);
   }
+  await run("$('sovon-input').value='Давай поговорим о погоде?';$('sovon-input').dispatchEvent(new Event('input'));true");
+  await wait("$('sovon-dialog').dataset.pose==='weather' && document.querySelector('.companion-side .owl-weather').offsetWidth>0 && $('sovon-dialog').querySelector('.chat-head .muted').textContent==='О погоде'");
   await run("SovonCompanion.begin('Привет!',false);true");
   await wait("$('sovon-dialog').dataset.pose==='think'");
   await wait("$('sovon-dialog').dataset.pose==='typing'");
@@ -383,7 +385,10 @@ runTest(async () => {
   };
   await wait("!!document.querySelector('#room-messages .msg:last-child .msg-react')");
   await sleep(350);
-  await hover('#room-messages .msg:last-child');
+  for (let attempt=0;attempt<4;attempt++) {
+    await hover('#room-messages .msg:last-child');
+    if (await run("document.querySelector('#room-messages .msg:last-child').matches(':hover')")) break;
+  }
   await wait("document.querySelector('#room-messages .msg:last-child').matches(':hover')");
   await hover('#room-messages .msg:last-child .msg-react');
   await wait("!!document.querySelector('.reaction-pop button')");
@@ -543,6 +548,7 @@ runTest(async () => {
     ['https://zvuk.com/playlist/12345','Звук','zv:playlist/12345'],
     ['https://zvuk.com/artist/1975841/tracks?utm_source=private','Треки','zv:artist/1975841/tracks'],
     ['https://vkvideo.ru/live-219125124_456240269','VK Видео','vkv:live-219125124_456240269'],
+    ['https://mover.uz/watch/Mcjx7eaI','mover.uz','web:https://mover.uz/watch/Mcjx7eaI'],
   ].entries()) {
     if (i===0) {
       await run(`$('room-message-input').value='@Совон включи ${link}';$('room-message-form').requestSubmit();true`);
@@ -557,8 +563,13 @@ runTest(async () => {
     assert.ok(await run("!document.querySelector('.owl-share')"));
     {
       observed=null;
-      sample={playing:true,position:13000};
+      let track=/^(vkv|web):/.test(resource)?'':resource.startsWith('vk:')?'-21_72':'72';
+      sample={playing:true,position:13000,track};
       await run("document.querySelector('#owl-listen .owl-sync').click();true");
+      if (resource.startsWith('web:')) {
+        await wait("!$('dialog').classList.contains('hidden')");
+        await run("$('dialog-ok').click();true");
+      }
       await waitFor(second,"!!document.querySelector('.owl-sync-join')",'Общий плеер',5000);
       assert.equal(bindings.size,1);
       assert.ok(await run("document.querySelector('#owl-listen .owl-screen').offsetHeight>80"));
@@ -567,11 +578,37 @@ runTest(async () => {
       await js(second,"document.querySelector('.owl-sync-join').click();true");
       await waitFor(second,"$('owl-offer').textContent.includes('Управляет ведущий')",'Управление ведущего',5000);
       assert.ok(observed.playing && observed.position>=13000);
-      sample={playing:false,position:24000};
+      if (resource.startsWith('web:')) {
+        for (const w of [win,second]) {
+          await w.webContents.executeJavaScript("document.querySelector('.owl-theater').click();true",true);
+          await waitFor(w,"document.fullscreenElement?.classList.contains('owl-surface')",'Плеер на весь экран',4500);
+          await js(w,"document.exitFullscreen()");
+          await waitFor(w,"!document.fullscreenElement",'Возврат к просмотру',4500);
+        }
+      }
+      if (track) {
+        assert.equal(observed.track,track);
+        assert.ok(await run("!!document.querySelector('#owl-listen .owl-next')"));
+        assert.ok(await js(second,"!document.querySelector('#owl-offer :is(.owl-next,.owl-previous,.owl-toggle)')"));
+        // A new track must be sent even when both clocks have the same position.
+        track=resource.startsWith('vk:')?'-21_73':'73';
+        sample={...sample,track};
+        await waitFor(second,`window.qaOnline.some(m=>m.playback?.resource==='sync:${resource}' && m.playback.track==='${track}')`,'Смена записи',3200);
+        for(let retry=0;observed.track!==track && retry<20;retry++)await sleep(100);
+        assert.equal(observed.track,track);
+        if (i===2) {
+          sample={waiting:true};
+          await waitFor(second,"$('owl-offer').textContent.includes('Пауза у ведущего')",'Загрузка без выхода',4500);
+          assert.equal(bindings.size,2);
+          assert.equal(observed.track,track);
+        }
+      }
+      sample={playing:false,position:24000,track};
+      for(let retry=0;observed.position!==24000 && retry<25;retry++)await sleep(100);
       await waitFor(second,"$('owl-offer').textContent.includes('Пауза у ведущего')",'Общая пауза',5000);
       assert.ok(!observed.playing && observed.position===24000);
       if (i===2) await screenshot(win,'owl-shared-97');
-      sample={playing:true,position:24000};
+      sample={playing:true,position:24000,track};
       await waitFor(second,"$('owl-offer').textContent.includes('Управляет ведущий')",'Возобновление эфира',5000);
       assert.ok(observed.playing && observed.position>=24000);
       assert.ok(await js(second,"!JSON.stringify(window.qaOnline).includes('testPrivateKey')"));

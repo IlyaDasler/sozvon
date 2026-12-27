@@ -2,6 +2,7 @@ package main
 
 import (
 	"regexp"
+	"strings"
 	"time"
 
 	"sozvon/server/internal/realtime"
@@ -13,6 +14,7 @@ type onlinePlayback struct {
 	Host     int64  `json:"host"`
 	Resource string `json:"resource,omitempty"`
 	Video    string `json:"video"`
+	Track    string `json:"track,omitempty"`
 	Position int64  `json:"position"`
 	Playing  bool   `json:"playing"`
 	hub      int64
@@ -34,6 +36,24 @@ var publicFilm = regexp.MustCompile(`^film:https://(?:[a-z0-9](?:[a-z0-9-]{0,61}
 
 var publicPagePath = regexp.MustCompile(`^sync:web:https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}/(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]*/)*[A-Za-z0-9_~-][A-Za-z0-9._~-]*/?$`)
 var privatePagePath = regexp.MustCompile(`(?i)(?:\.(?:localhost|local|lan|home\.arpa|internal|onion|invalid|test|example)/|/(?:oauth|auth|login|logout|reset|invite|token|key|password|admin|api|[\w-]{40,})(?:/|$))`)
+
+// A track is a public catalogue number inside the active service, never a
+// URL, access key, page title, or index in somebody else's playlist.
+var musicTrack = regexp.MustCompile("^[0-9]{1,20}$")
+var vkTrack = regexp.MustCompile("^-?[0-9]{1,20}_[0-9]{1,20}$")
+
+func validOnlineTrack(resource, track string) bool {
+	if track == "" {
+		return true // Legacy clients and non-music playback.
+	}
+	switch {
+	case strings.HasPrefix(resource, "sync:ya:"), strings.HasPrefix(resource, "sync:zv:"):
+		return musicTrack.MatchString(track)
+	case strings.HasPrefix(resource, "sync:vk:"):
+		return vkTrack.MatchString(track)
+	}
+	return false
+}
 
 func validPlayback(video, resource string, position int64, playing bool) bool {
 	if len(resource) <= 768 && publicFilm.MatchString(resource) {
@@ -63,6 +83,10 @@ func (a *server) controlOnline(c *realtime.Conn, u *store.User, m map[string]any
 		hub, ok := number(m["hub"])
 		video, hasVideo := m["video"].(string)
 		resource, hasResource := m["resource"].(string)
+		track, hasTrack := m["track"].(string)
+		if (!hasTrack && m["track"] != nil) || !validOnlineTrack(resource, track) {
+			return
+		}
 		pos, valid := number(m["position"])
 		playing, flag := m["playing"].(bool)
 		if !ok || !valid || !flag || !hasVideo || (!hasResource && m["resource"] != nil) || !validPlayback(video, resource, pos, playing) {
@@ -72,7 +96,7 @@ func (a *server) controlOnline(c *realtime.Conn, u *store.User, m map[string]any
 			c.Send(map[string]any{"type": "room:online:denied", "roomId": id})
 			return
 		}
-		next = &onlinePlayback{Host: u.ID, Video: video, Resource: resource, Position: pos, Playing: playing, hub: hub, updated: time.Now()}
+		next = &onlinePlayback{Host: u.ID, Video: video, Track: track, Resource: resource, Position: pos, Playing: playing, hub: hub, updated: time.Now()}
 	}
 	if !a.voice.setOnline(id, u.ID, c, next) && !stop {
 		c.Send(map[string]any{"type": "room:online:denied", "roomId": id})

@@ -224,6 +224,17 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .music-perms label { padding:8px 0 }
 #music-library [role=status] button { margin-left:12px }
 
+#sovon-dialog[data-pose=weather] .sovon-companion:not(.companion-avatar) .owl-weather {
+  display:block; top:0; right:0; color:#ffe494; font:clamp(28px,4cqw,52px)/1 "Segoe UI Symbol",sans-serif;
+  text-shadow:0 0 16px #f7bd4c8c
+}
+#sovon-dialog:not([data-pose=idle]) .chat-head .muted { color:var(--ok) }
+@media (prefers-reduced-motion:no-preference) {
+  html:not(.calm) #sovon-dialog[data-pose=weather] .owl-weather { animation:companion-sun 2.1s ease-in-out 2 }
+  html:not(.calm) #sovon-dialog[data-pose=weather] .sovon { animation:companion-peek 2s ease-in-out 2 }
+  html:not(.calm) #sovon-dialog[data-pose=listen] .sovon { animation:companion-peek 1.6s ease-in-out infinite }
+}
+@keyframes companion-sun { 0%,100% { transform:rotate(0) scale(.8) } 50% { transform:rotate(50deg) scale(1.12) translateY(-10%) } }
 /* Keep the companion outside the 800px message column and out of scroll flow. */
 #sovon-dialog { position:relative; container:sovon-chat / inline-size }
 .sovon-companion { display:block; pointer-events:none; position:relative; flex:none; user-select:none }

@@ -200,6 +200,18 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 	}
 	subject := sovonAddress.ReplaceAllString(q.Text, "")
 	topics := sovonSearch(subject)
+	offline := func() bool {
+		if q.Room != 0 {
+			return false
+		}
+		text, topic := sovonOffline(words, q.Previous)
+		if text == "" {
+			return false
+		}
+		route = "local"
+		writeJSON(w, 200, sovonReply{text, "offline", topic})
+		return true
+	}
 	provider := a.sovon.configured()
 	cloud := provider != nil && (provider.local || provider.key != "")
 	if !q.Cloud || !cloud || sovonProduct.MatchString(subject) || len(topics) > 0 && sovonHelpQuestion.MatchString(strings.Join(sovonWords(q.Text), " ")) {
@@ -210,6 +222,9 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 		}
 		if sovonProduct.MatchString(subject) {
 			reply("Могу подсказать, как пользоваться функциями Созвона. Уточни, какой раздел тебя интересует.", "help")
+			return
+		}
+		if offline() {
 			return
 		}
 		if !q.Cloud && cloud {
@@ -243,12 +258,18 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 			fail(403, "Доступ изменился.").write(w)
 			return
 		}
+		if offline() {
+			return
+		}
 		reply(reason, "Созвон")
 		return
 	}
 	answer, err := provider.ask(r.Context(), q, topics)
 	if err != nil {
 		if errors.Is(err, errSovonEmpty) {
+			if offline() {
+				return
+			}
 			reply("Сейчас мне недоступен бесплатный ответ. Платные запросы выключены. Когда доступ вернётся, пока не знаю.", "Созвон")
 			return
 		}

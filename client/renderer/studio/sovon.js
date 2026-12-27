@@ -20,7 +20,7 @@ window.SovonChat = (() => {
       row.dataset.line = item.id;
       row.className = item.mine ? 'sovon-mine' : 'sovon-reply';
       const source = document.createElement('small');
-      source.textContent = item.mine ? 'Вы' : 'Совон';
+      source.textContent = item.mine ? 'Вы' : item.offline ? 'Совон · Базовый режим' : 'Совон';
       const text = document.createElement('div');
       text.textContent = item.text;
       row.append(source, text);
@@ -168,7 +168,7 @@ window.SovonChat = (() => {
       const shared = response.source === 'dialog';
       if (response.source === 'privacy') { status.textContent = response.answer; input.value = ''; return; }
       const lines = playlist ? [{mine:true,text:playlist.url},{text:response.answer,playlist:playlist.url}] :
-        [{mine:true,text,shared},{text:response.answer,shared,topic:response.topic}];
+        [{mine:true,text,shared},{text:response.answer,shared,topic:response.topic,...(response.source==='offline'?{offline:true}:{})}];
       try {
         await session.history.append(lines,generation);
         delivered = true;

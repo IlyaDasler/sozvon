@@ -15,6 +15,24 @@ window.OwlSurface=(()=>{
       } catch {toast('Не удалось развернуть плеер.');}
     });
     controls.append(el('b',{textContent:new URL(options.url).hostname}),options.viewer?el('span',{textContent:'Ведёт участник комнаты'}):toggle,full);
+    const retry=smallButton('Повторить','owl-retry',async()=>{
+      retry.disabled=true;
+      try { await window.desktop.musicPageClock(id,{action:'reload'}); }
+      finally { retry.disabled=false; }
+    });
+    retry.hidden=true;
+    if (options.website) full.before(retry);
+    if (options.move) {
+      const skip=(label,action)=>{
+        const button=smallButton(label,'owl-'+action,async()=>{
+          button.disabled=true;
+          try {await options.move(action);} finally {button.disabled=false;}
+        });
+        return button;
+      };
+      toggle.before(skip('Назад','previous'));
+      toggle.after(skip('Далее','next'));
+    }
     slot.onfullscreenchange=()=>{full.textContent=document.fullscreenElement===slot?'Выйти из полноэкранного режима':'На весь экран';};
     slot.append(controls,screen);
     parent.append(slot);
@@ -28,7 +46,7 @@ window.OwlSurface=(()=>{
       let rect=null;
       const {top,left,width,height,right,bottom}=screen.getBoundingClientRect();
       if (width>120 && height>72 && top>=28 && bottom<=innerHeight+1 && left>=0 && right<=innerWidth+1 &&
-          !document.querySelector('dialog[open],.ask-backdrop:not(.hidden)') &&
+          !document.querySelector('dialog[open],#dialog:not(.hidden),.ask-backdrop:not(.hidden)') &&
           (document.fullscreenElement===slot || !settingsOpen()) &&
           [left+12,right-12,left+width/2].every(x=>[top+12,bottom-12,top+height/2].every(y=>document.elementFromPoint(x,y)===screen))) {
         rect={x:left,y:top,width,height};
@@ -39,6 +57,7 @@ window.OwlSurface=(()=>{
     const api=current={
       update(sample) {
         if (screen.textContent) screen.textContent='';
+        retry.hidden=!sample?.waiting;
         toggle.disabled=!sample || !!sample.waiting;
         toggle.textContent=sample?.playing?'Пауза':'Продолжить';
         toggle.hidden=!!sample?.waiting;

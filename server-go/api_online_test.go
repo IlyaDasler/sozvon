@@ -32,6 +32,28 @@ func TestSharedPlayers(t *testing.T) {
 		}
 	}
 }
+func TestOnlineTrackIsScopedToService(t *testing.T) {
+	for _, resource := range []string{"sync:ya:album/1", "sync:zv:playlist/8", "sync:vk:music/playlist/-1_5"} {
+		id, other := "123", "-17_456"
+		if resource == "sync:vk:music/playlist/-1_5" {
+			id, other = other, id
+		}
+		if !validOnlineTrack(resource, id) || !validOnlineTrack(resource, "") {
+			t.Fatal(resource)
+		}
+		for _, bad := range []string{other, id + "_key", id + "?token=1", "https://example.org/", "123456789012345678901", "1\n"} {
+			if validOnlineTrack(resource, bad) {
+				t.Fatal(resource, bad)
+			}
+		}
+	}
+	for _, resource := range []string{"", "sync:web:https://example.org/page", "sync:vkv:clip1_2", "ya:track/1", "film:https://example.org/video.mp4"} {
+		if validOnlineTrack(resource, "1") {
+			t.Fatal(resource)
+		}
+	}
+}
+
 func TestOnlineVoiceSession(t *testing.T) {
 	v := newVoiceManager()
 	host := realtime.NewConn(1, "a", nil)

@@ -84,7 +84,9 @@
     if (/(?:^|\.)(?:localhost|local|lan|home\.arpa|internal|onion|invalid|test|example|vk\.com|vk\.ru|vkvideo\.ru|yandex\.ru|zvuk\.com|spotify\.com|youtube\.com|youtu\.be)$/.test(host) ||
         /\/(?:oauth|auth|login|logout|reset|invite|token|key|password|admin|api)(?:\/|$)/i.test(url) ||
         /(?:^|\/)[\w-]{40,}(?:\/|$)/.test(url)) return;
-    return {website:true,site:host,url,resource:'web:'+url};
+    const mover=host==='mover.uz' && /^\/(?:watch|video\/embed)\/([\w-]{4,64})\/?$/.exec(new URL(url).pathname);
+    return {website:true,site:host,url,resource:'web:'+url,
+      ...(mover?{playerUrl:'https://mover.uz/video/embed/'+mover[1]+'/'}:{})};
   }
   function fromResource(value) {
     if (typeof value==='string' && value.startsWith('web:')) return publicPage(value.slice(4));
@@ -97,7 +99,12 @@
     const result=parse(bases[value.slice(0,2)]+'/'+value.slice(3));
     if (result?.resource===value) return result;
   }
-  const api=Object.freeze({parse,fromResource,publicPage});
+  function validTrack(resource,id) {
+    if (typeof id!=='string' || typeof resource!=='string') return false;
+    if (resource.startsWith('vk:')) return /^-?\d{1,20}_\d{1,20}$/.test(id);
+    return /^(ya|zv):/.test(resource) && /^\d{1,20}$/.test(id);
+  }
+  const api=Object.freeze({parse,fromResource,publicPage,validTrack});
   if (typeof module!=='undefined' && module.exports) module.exports=api;
   else window.MusicLinks=api;
 })();
