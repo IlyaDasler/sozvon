@@ -28,14 +28,8 @@ func TestUpgrade395PreservesHistoryAfterInterruptedMigration(t *testing.T) {
 	// Seed using the 3.9.5 schema. CreateHub reads the latest columns after insert.
 	hubID := write(`INSERT INTO hubs (name,owner_id,icon_color,created_at,default_perms) VALUES ('Чат',?,'#0090ff',100,511)`, a.ID)
 	write(`INSERT INTO hub_members (hub_id,user_id,manager,created_at) VALUES (?,?,0,100)`, hubID, a.ID)
-	if _, err := old.CreateRoom(hubID, a.ID, "Общий чат", "text", false); err != nil {
-		t.Fatal(err)
-	}
-	rooms, err := old.RoomsOf(a.ID)
-	if err != nil || len(rooms) == 0 {
-		t.Fatal("no room for migration fixture", err)
-	}
-	room := rooms[0].ID
+	room := write(`INSERT INTO rooms (name,kind,owner_id,created_at,hub_id,position,private,default_perms,privacy) VALUES ('Общий чат','text',?,100,?,1,0,511,'public')`, a.ID, hubID)
+	write(`INSERT INTO room_members (room_id,user_id,created_at) VALUES (?,?,100)`, room, a.ID)
 	const files = `[{"id":"photo395"}]`
 	const envelope = `{"v":1,"epoch":1,"ct":"sealed-395"}`
 	write(`INSERT INTO key_backups(user_id,salt,iv,ct,legacy_ct) VALUES (?,'salt','iv','backup','legacy')`, a.ID)
@@ -75,6 +69,9 @@ func TestUpgrade395PreservesHistoryAfterInterruptedMigration(t *testing.T) {
 	hub, err := st.HubByID(hubID)
 	if err != nil || hub.Name != "Чат" || hub.Cover != "" {
 		t.Fatal("legacy channel after cover migration", hub, err)
+	}
+	if r, err := st.RoomByID(room); err != nil || r.Kind != "text" || len(r.Members) != 1 {
+		t.Fatal("legacy room changed during migration", r, err)
 	}
 	key, err := st.KeyBackup(a.ID)
 	if err != nil || key == nil || key.NeedsRewrap || key.CT != "backup" || key.LegacyCT != "legacy" {

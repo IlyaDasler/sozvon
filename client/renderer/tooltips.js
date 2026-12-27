@@ -36,8 +36,15 @@
     box.textContent = text;
     box.classList.remove('hidden');
     const r = el.getBoundingClientRect();
+    // A native media surface can cover anything outside the sidebar.
+    const side = el.closest('.sidebar')?.getBoundingClientRect();
+    const start = Math.max(0, side?.left ?? 0) + 8;
+    const end = Math.min(innerWidth, side?.right ?? innerWidth) - 8;
+    box.style.maxWidth = side ? Math.max(0, end - start) + 'px' : '';
+    box.style.whiteSpace = side ? 'normal' : '';
+    box.style.overflowWrap = side ? 'anywhere' : '';
     const t = box.getBoundingClientRect();
-    const left = Math.max(8, Math.min(r.left + r.width / 2 - t.width / 2, innerWidth - t.width - 8));
+    const left = Math.max(start, Math.min(r.left + r.width / 2 - t.width / 2, end - t.width));
     const below = r.bottom + 8;
     const top = below + t.height > innerHeight - 8 ? Math.max(8, r.top - t.height - 8) : below;
     box.style.left = `${left}px`;

@@ -675,13 +675,18 @@ func (a *server) createRoom(w http.ResponseWriter, r *http.Request) {
 		Kind      string  `json:"kind"`
 		Private   bool    `json:"private"`
 		MemberIDs []int64 `json:"memberIds"`
+		RoleIDs   []int64 `json:"roleIds"`
 	}
 	if err := decode(r, &request); err != nil {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
 	}
-	if request.Kind != "voice" && request.Kind != "text" {
-		fail(http.StatusBadRequest, "Комната бывает голосовой или текстовой").write(w)
+	if len(request.RoleIDs) > 0 && (request.HubID <= 0 || !request.Private || len(request.RoleIDs) > 256) {
+		fail(http.StatusBadRequest, "Проверьте роли приватной комнаты").write(w)
+		return
+	}
+	if request.Kind != "voice" && request.Kind != "text" && !(request.Kind == "forum" && request.HubID > 0) {
+		fail(http.StatusBadRequest, "Выберите текстовую комнату, голосовую комнату или форум").write(w)
 		return
 	}
 	name := strings.TrimSpace(request.Name)
@@ -760,7 +765,11 @@ func (a *server) createRoom(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	room, err := a.store.CreateRoomWithMembers(request.HubID, user.ID, name, request.Kind, request.Private, !request.Private, request.GroupID, request.MemberIDs)
+	room, err := a.store.CreateChannelRoom(request.HubID, user.ID, name, request.Kind, request.Private, request.GroupID, request.MemberIDs, request.RoleIDs)
+	if errors.Is(err, store.ErrNotFound) {
+		fail(http.StatusBadRequest, "Участник или роль больше не доступны в канале").write(w)
+		return
+	}
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return

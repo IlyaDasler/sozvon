@@ -100,7 +100,7 @@ func (a *server) hubRoomsOrder(w http.ResponseWriter, r *http.Request) {
 	kind := byID[unique[0]].Kind
 	for _, id := range unique {
 		if byID[id].Kind != kind {
-			fail(http.StatusBadRequest, "Голосовые и текстовые комнаты сортируются по отдельности").write(w)
+			fail(http.StatusBadRequest, "Комнаты разных типов сортируются по отдельности").write(w)
 			return
 		}
 	}
@@ -123,6 +123,23 @@ func (a *server) hubRoomsOrder(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------- приглашения в канал ----------
+
+func (a *server) changeRoomRoles(hubID, userID, roleID int64, change func() error) error {
+	before, err := a.store.RoleGrants(hubID, userID, roleID)
+	if err != nil {
+		return err
+	}
+	if err = change(); err != nil {
+		return err
+	}
+	for _, pair := range before {
+		if ok, err := a.store.IsRoomMember(pair[0], pair[1]); err == nil && !ok {
+			a.disconnectVoice(pair[0], pair[1], "kicked")
+			a.hub.Send(pair[1], map[string]any{"type": "room:removed", "roomId": pair[0]})
+		}
+	}
+	return nil
+}
 
 // broadcastHubRooms — свежие комнаты канала всем участникам (как notifyRoom в Node)
 func (a *server) broadcastHubRooms(hubID int64) {
@@ -479,7 +496,7 @@ func (a *server) hubMemberRole(w http.ResponseWriter, r *http.Request) {
 		fail(403, "Назначать администраторов может только создатель").write(w)
 		return
 	}
-	if err := a.store.AssignHubRole(hubID, memberID, request.RoleID); err != nil {
+	if err := a.changeRoomRoles(hubID, memberID, 0, func() error { return a.store.AssignHubRole(hubID, memberID, request.RoleID) }); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
@@ -594,7 +611,7 @@ func (a *server) hubRole(w http.ResponseWriter, r *http.Request) {
 				fail(403, "Управлять правами администратора может только создатель").write(w)
 				return
 			}
-			if err := a.store.DeleteHubRole(hubID, roleID); err != nil {
+			if err := a.changeRoomRoles(hubID, 0, roleID, func() error { return a.store.DeleteHubRole(hubID, roleID) }); err != nil {
 				if errors.Is(err, store.ErrNotFound) {
 					fail(http.StatusNotFound, "Роль канала не найдена").write(w)
 				} else {
@@ -837,7 +854,7 @@ func (a *server) roomAdminAction(w http.ResponseWriter, r *http.Request, action 
 				fail(403, "Назначать администраторов может только создатель").write(w)
 				return
 			}
-			if err := a.store.AssignHubRole(*room.HubID, userID, request.RoleID); err != nil {
+			if err := a.changeRoomRoles(*room.HubID, userID, 0, func() error { return a.store.AssignHubRole(*room.HubID, userID, request.RoleID) }); err != nil {
 				fail(http.StatusInternalServerError, "Не удалось назначить роль").write(w)
 				return
 			}
@@ -1052,7 +1069,7 @@ func (a *server) hubRoomRoles(r *http.Request, roomID, hubID int64, user *store.
 		if !a.mayEditHubRole(hubID, user.ID, roleID, nil) {
 			return fail(403, "Управлять правами администратора может только создатель")
 		}
-		if err := a.store.DeleteHubRole(hubID, roleID); err != nil {
+		if err := a.changeRoomRoles(hubID, 0, roleID, func() error { return a.store.DeleteHubRole(hubID, roleID) }); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return &apiError{status: http.StatusNotFound, body: map[string]any{"error": "Роль канала не найдена"}}
 			}

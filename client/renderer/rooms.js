@@ -21,7 +21,7 @@ const VOICE_LEFT = {
   moderated: 'Доступ к комнате ограничен',
 };
 
-const roomIcon = (room) => (room.kind === 'voice' ? ICONS.speaker : ICONS.hash);
+const roomIcon = (room) => (room.kind === 'voice' ? ICONS.speaker : room.kind === 'forum' ? '<svg viewBox="0 0 24 24"><path d="M16 12H8l-5 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v5a2 2 0 0 1-1 2zM9 16v1a1 1 0 0 0 1 1h7l4 3V9"/></svg>' : ICONS.hash);
 const roomById = (id) => state.rooms.get(id);
 const ROOM_TOOLS = {
   chat: '<svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/></svg>', voice: '<svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4M8 21h8"/></svg>', settings: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>', invite: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M19 8v6M16 11h6"/></svg>' };
@@ -292,9 +292,9 @@ function renderRooms() {
   const inGroup = (r) => groupIds.has(r.groupId);
 
   // Разделы «Голосовые» и «Текстовые»; кто управляет каналом, создаёт комнаты прямо отсюда
-  for (const [kind, title] of [['voice', 'Голосовые'], ['text', 'Текстовые']]) {
+  for (const [kind, title] of [['voice', 'Голосовые'], ['text', 'Текстовые'], ['forum', 'Форумы']]) {
     const loose = sorted.filter(r => r.kind === kind && !inGroup(r));
-    if (term && !loose.length) continue;
+    if ((term || kind === 'forum') && !loose.length) continue;
     const head = document.createElement('li');
     head.className = 'list-title with-action room-section';
     head.dataset.section = kind;
@@ -303,7 +303,7 @@ function renderRooms() {
       const add = document.createElement('button');
       add.type = 'button';
       add.className = 'icon-btn';
-      add.title = kind === 'voice' ? 'Создать голосовую комнату' : 'Создать текстовую комнату';
+      add.title = kind === 'voice' ? 'Создать голосовую комнату' : kind === 'forum' ? 'Создать форум' : 'Создать текстовую комнату';
       add.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>';
       add.onclick = () => openRoomCreate(kind);
       head.append(add);
@@ -654,7 +654,7 @@ function renderRoomView() {
   $('room-view').style.setProperty('--room-bg', room.backgroundUrl ? `url("${Api.base}${room.backgroundUrl}")` : 'none');
   $('room-title').textContent = room.name;
   const count = room.members.length;
-  $('room-sub').textContent = `${room.kind === 'voice' ? 'Голосовая' : 'Текстовая'} комната · ${count} ${plural(count, 'участник', 'участника', 'участников')}`;
+  $('room-sub').textContent = `${room.kind === 'voice' ? 'Голосовая комната' : room.kind === 'forum' ? 'Форум' : 'Текстовая комната'} · ${count} ${plural(count, 'участник', 'участника', 'участников')}`;
   renderRoomEventsBadge();
 
   const isVoice = room.kind === 'voice';
@@ -665,7 +665,7 @@ function renderRoomView() {
   const kickedUntil = timeoutOf(room);
   roomComposer.setDisabled(
     !canWrite,
-    canWrite ? 'Написать в комнату'
+    canWrite ? (room.kind === 'forum' ? 'Начать новую тему…' : 'Написать в комнату')
     : kickedUntil ? `Вас кикнули до ${timeText(kickedUntil)} — пока можно только читать`
     : 'Вам нельзя писать в этой комнате'
   );
@@ -716,7 +716,10 @@ function renderRoomView() {
 function renderRoomMessages() {
   const id = state.selectedRoomId;
   const room = roomById(id);
+  const forum = room?.kind === 'forum';
+  $('room-messages').classList.toggle('forum-feed', forum);
   state.roomActions = {
+    forum,
     chat: { kind: 'room', roomId: id },
     canDelete: (m) => m.fromId === state.me.id || (can(room, PERMS.manage) && outranks(room, m.fromId)),
     remove: (m) => Api.del(`/rooms/${id}/messages/${m.id}`),
@@ -725,7 +728,7 @@ function renderRoomMessages() {
     $('room-messages'),
     state.roomHistory.get(id) || [],
     state.roomHistory.has(id),
-    'Сообщений пока нет. Напишите первым!',
+    forum ? 'Начните первую тему. Ответы появятся в её обсуждении.' : 'Сообщений пока нет. Напишите первым!',
     { ...state.roomActions, history: id ? roomHistory(id) : null }
   );
   refreshPinned(state.roomActions.chat);
@@ -1170,12 +1173,74 @@ function openRoomCreate(kind = 'voice', hubId = state.view, groupId = null) {
   createGroupId = groupId;
   $('room-name').value = '';
   $('room-create-error').textContent = '';
-  $('room-create-hint').textContent = `Комната появится в «${hub.name}» у всех участников канала.`;
   $('room-private').checked = false;
+  $('rc-search').value = '';
+  $('rc-options').replaceChildren();
+  $('rc-symbols').classList.add('hidden');
+  $('rc-emoji').setAttribute('aria-expanded', 'false');
   document.querySelector(`input[name="room-kind"][value="${kind}"]`).checked = true;
+  updateRoomKind();
+  updateRoomAccess();
+  $('room-create-form').scrollTop = 0;
   $('room-create').classList.remove('hidden');
   $('room-name').focus();
 }
+
+function updateRoomKind() {
+  const radio = document.querySelector('input[name="room-kind"]:checked');
+  $('rc-symbol').replaceChildren(radio.nextElementSibling.cloneNode(true));
+  $('room-name').placeholder = { voice: 'Например, Киноклуб', text: 'Например, Общий чат', forum: 'Например, Идеи и предложения' }[radio.value];
+}
+
+function updateRoomAccess() {
+  const hub = hubById(createHubId);
+  const privateRoom = $('room-private').checked;
+  $('rc-access').classList.toggle('hidden', !privateRoom);
+  $('room-create-hint').textContent = privateRoom
+    ? 'Комнату увидите вы, выбранные участники и обладатели выбранных ролей.'
+    : 'Комнату увидят все участники канала «' + hub.name + '».';
+  if (!privateRoom || $('rc-options').children.length) return;
+  const list = $('rc-options');
+  function addGroup(title, name, entries) {
+    if (!entries.length) return;
+    const group = el('div', {}, el('b', { textContent: title }));
+    for (const [id, label] of entries) {
+      group.append(el('label', {}, el('input', { type: 'checkbox', name, value: id }), el('span', { textContent: label })));
+    }
+    list.append(group);
+  }
+  addGroup('Роли', 'roleIds', (hub.roles || []).map(role => [role.id, role.name]));
+  addGroup('Участники', 'memberIds', hub.members.filter(m => m.id !== state.me.id)
+    .map(m => [m.id, [m.displayName, m.username && '@' + m.username].filter(Boolean).join(' · ')]));
+  list.append(el('small', { textContent: list.children.length ? 'Ничего не найдено' : 'Пока нет других участников и ролей.' }));
+  $('rc-search').oninput();
+}
+
+$('rc-search').oninput = () => {
+  const term = $('rc-search').value.trim().toLowerCase();
+  const list = $('rc-options');
+  for (const label of list.querySelectorAll('label')) label.hidden = !label.textContent.toLowerCase().includes(term);
+  for (const group of list.querySelectorAll('div')) group.hidden = !group.querySelector('label:not([hidden])');
+  list.lastElementChild.hidden = !!list.querySelector('div:not([hidden])');
+};
+$('room-private').onchange = updateRoomAccess;
+for (const radio of document.querySelectorAll('[name="room-kind"]')) radio.onchange = updateRoomKind;
+$('rc-emoji').onclick = () => {
+  const symbols = $('rc-symbols');
+  if (!symbols.children.length) {
+    for (const textContent of ['💬','🎙️','🎧','🎵','🎮','🎬','💡','✨','🔥','🌙','🌲','🦉']) {
+      symbols.append(el('button', { type: 'button', textContent, onclick() {
+        const input = $('room-name');
+        if (input.value.length + textContent.length - (input.selectionEnd - input.selectionStart) <= input.maxLength) {
+          input.setRangeText(textContent, input.selectionStart, input.selectionEnd, 'end');
+        }
+        $('rc-emoji').click();
+        input.focus();
+      } }));
+    }
+  }
+  $('rc-emoji').setAttribute('aria-expanded', String(!symbols.classList.toggle('hidden')));
+};
 
 $('room-create-cancel').onclick = () => $('room-create').classList.add('hidden');
 $('room-create-x').onclick = () => $('room-create').classList.add('hidden');
@@ -1188,7 +1253,9 @@ $('room-create-form').onsubmit = async (e) => {
   button.disabled = true;
   try {
     const isPrivate = $('room-private').checked;
-    const room = await Api.post('/rooms', { hubId: createHubId, groupId: createGroupId, name, kind, private: isPrivate });
+    const selected = field => Array.from($('rc-options').querySelectorAll('input[name="' + field + '"]:checked'), input => Number(input.value));
+    const access = isPrivate ? { roleIds: selected('roleIds'), memberIds: selected('memberIds') } : {};
+    const room = await Api.post('/rooms', { hubId: createHubId, groupId: createGroupId, name, kind, private: isPrivate, ...access });
     rememberRoom(room);
     $('room-create').classList.add('hidden');
     selectRoom(room.id);

@@ -46,7 +46,7 @@ window.OwlSurface=(()=>{
       let rect=null;
       const {top,left,width,height,right,bottom}=screen.getBoundingClientRect();
       if (width>120 && height>72 && top>=28 && bottom<=innerHeight+1 && left>=0 && right<=innerWidth+1 &&
-          !document.querySelector('dialog[open],#dialog:not(.hidden),.ask-backdrop:not(.hidden)') &&
+          !document.querySelector('dialog[open],#dialog:not(.hidden),#room-create:not(.hidden),.ask-backdrop:not(.hidden)') &&
           (document.fullscreenElement===slot || !settingsOpen()) &&
           [left+12,right-12,left+width/2].every(x=>[top+12,bottom-12,top+height/2].every(y=>document.elementFromPoint(x,y)===screen))) {
         rect={x:left,y:top,width,height};

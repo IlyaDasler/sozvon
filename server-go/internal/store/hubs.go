@@ -137,6 +137,17 @@ func (s *Store) CreateRoom(hubID, ownerID int64, name, kind string, private bool
 // CreateRoomWithMembers persists the room, optional group, and invited members
 // together so callers never report success for a partially-created room.
 func (s *Store) CreateRoomWithMembers(hubID, ownerID int64, name, kind string, private, everyone bool, groupID *int64, memberIDs []int64) (*RoomRow, error) {
+	return s.createRoomWithAccess(hubID, ownerID, name, kind, private, everyone, groupID, memberIDs, nil, false)
+}
+
+func (s *Store) CreateChannelRoom(hubID, ownerID int64, name, kind string, private bool, groupID *int64, memberIDs, roleIDs []int64) (*RoomRow, error) {
+	return s.createRoomWithAccess(hubID, ownerID, name, kind, private, !private, groupID, memberIDs, roleIDs, true)
+}
+
+func (s *Store) createRoomWithAccess(hubID, ownerID int64, name, kind string, private, everyone bool, groupID *int64, memberIDs, roleIDs []int64, checkHub bool) (*RoomRow, error) {
+	if !private && len(roleIDs) > 0 {
+		return nil, ErrNotFound
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -164,7 +175,38 @@ func (s *Store) CreateRoomWithMembers(hubID, ownerID int64, name, kind string, p
 			continue
 		}
 		seen[memberID] = struct{}{}
+		if checkHub {
+			var count int
+			if err := tx.QueryRow("SELECT COUNT(*) FROM hub_members WHERE hub_id=? AND user_id=?", hubID, memberID).Scan(&count); err != nil {
+				return nil, err
+			}
+			if count == 0 {
+				return nil, ErrNotFound
+			}
+		}
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO room_members (room_id, user_id, created_at) VALUES (?, ?, ?)`, id, memberID, time.Now().UnixMilli()); err != nil {
+			return nil, err
+		}
+	}
+	if len(roleIDs) > 0 {
+		roles := map[int64]bool{}
+		for _, roleID := range roleIDs {
+			if roles[roleID] {
+				continue
+			}
+			roles[roleID] = true
+			result, err := tx.Exec("INSERT INTO room_access_roles(room_id,role_id) SELECT ?,id FROM hub_roles WHERE id=? AND hub_id=?", id, roleID, hubID)
+			if err != nil {
+				return nil, err
+			}
+			if n, err := result.RowsAffected(); err != nil {
+				return nil, err
+			} else if n != 1 {
+				return nil, ErrNotFound
+			}
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO room_members(room_id,user_id,created_at,via_role)
+ SELECT ?,hm.user_id,?,1 FROM hub_members hm JOIN room_access_roles ar ON ar.role_id=hm.role_id AND ar.room_id=? WHERE hm.hub_id=?`, id, time.Now().UnixMilli(), id, hubID); err != nil {
 			return nil, err
 		}
 	}
@@ -185,6 +227,10 @@ func createRoomTx(tx *sql.Tx, hubID, ownerID int64, name, kind string, private b
 	if err := tx.QueryRow(`SELECT COALESCE(MAX(position), 0) + 1 FROM rooms WHERE hub_id = ?`, hubID).Scan(&position); err != nil {
 		return 0, err
 	}
+	forum := kind == "forum"
+	if forum {
+		kind = "text"
+	}
 	privateValue := 0
 	if private {
 		privateValue = 1
@@ -195,8 +241,8 @@ func createRoomTx(tx *sql.Tx, hubID, ownerID int64, name, kind string, private b
 		perms = 31
 	}
 	result, err := tx.Exec(
-		`INSERT INTO rooms (name, kind, owner_id, created_at, hub_id, position, private, default_perms, privacy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		name, kind, ownerID, now, hubID, position, privateValue, perms, "public",
+		`INSERT INTO rooms (name, kind, owner_id, created_at, hub_id, position, private, default_perms, privacy, forum) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		name, kind, ownerID, now, hubID, position, privateValue, perms, "public", forum,
 	)
 	if err != nil {
 		return 0, err
@@ -464,7 +510,7 @@ func (s *Store) RoomByID(id int64) (*RoomRow, error) {
 	var hubID, groupID sql.NullInt64
 	var background sql.NullString
 	err := s.db.QueryRow(`
-		SELECT id, name, kind, hub_id, group_id, private, COALESCE(position, 0), owner_id, created_at, default_perms, background, privacy
+		SELECT id, name, CASE WHEN forum = 1 THEN 'forum' ELSE kind END, hub_id, group_id, private, COALESCE(position, 0), owner_id, created_at, default_perms, background, privacy
 		FROM rooms r WHERE id = ? AND `+roomAvailable, id,
 	).Scan(&room.ID, &room.Name, &room.Kind, &hubID, &groupID, &room.Private, &room.Position, &room.OwnerID, &room.CreatedAt, &room.DefaultPerms, &background, &room.Privacy)
 	if err != nil {
@@ -783,8 +829,28 @@ func (s *Store) UpdateRoomDefaultPerms(roomID, perms int64) error {
 	return err
 }
 
+// RoleGrants returns the affected room and user pairs for live revocation.
+func (s *Store) RoleGrants(hubID, userID, roleID int64) ([][2]int64, error) {
+	rows, err := s.db.Query(`SELECT rm.room_id,rm.user_id FROM room_members rm JOIN rooms r ON r.id=rm.room_id
+ JOIN hub_members hm ON hm.hub_id=r.hub_id AND hm.user_id=rm.user_id
+ WHERE r.hub_id=? AND rm.via_role=1 AND (?=0 OR rm.user_id=?) AND (?=0 OR hm.role_id=?)`, hubID, userID, userID, roleID, roleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var grants [][2]int64
+	for rows.Next() {
+		var pair [2]int64
+		if err := rows.Scan(&pair[0], &pair[1]); err != nil {
+			return nil, err
+		}
+		grants = append(grants, pair)
+	}
+	return grants, rows.Err()
+}
+
 func (s *Store) AddRoomMember(roomID, userID int64) error {
-	_, err := s.db.Exec(`INSERT OR IGNORE INTO room_members (room_id, user_id, created_at) VALUES (?, ?, ?)`, roomID, userID, time.Now().UnixMilli())
+	_, err := s.db.Exec(`INSERT INTO room_members (room_id, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT(room_id, user_id) DO UPDATE SET via_role=0`, roomID, userID, time.Now().UnixMilli())
 	return err
 }
 func (s *Store) RoomRoleByID(roomID, roleID int64) (*RoleRow, error) {

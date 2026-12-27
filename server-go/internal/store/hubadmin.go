@@ -62,7 +62,7 @@ func (s *Store) AddHubMemberWithRooms(hubID, userID, extraRoomID int64) error {
 		if belongs == 0 {
 			return ErrNotFound
 		}
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO room_members (room_id, user_id, created_at) VALUES (?, ?, ?)`, extraRoomID, userID, now); err != nil {
+		if _, err := tx.Exec(`INSERT INTO room_members (room_id, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT(room_id, user_id) DO UPDATE SET via_role=0`, extraRoomID, userID, now); err != nil {
 			return err
 		}
 	}

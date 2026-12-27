@@ -417,3 +417,33 @@ body #main #friend-tabs.glass-tabs button.active,body #settings #settings-form .
 @media(prefers-reduced-motion:reduce){
  *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 }
+
+/* Room creation */
+#room-create #room-create-form { width:min(484px,calc(100% - 24px)); max-height:calc(100dvh - 40px); overflow:auto; display:block; padding:22px; }
+#room-create-form :is(legend,label[for="room-name"],.rc-private) { font-size:14px; font-weight:700; }
+#room-create-form svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; }
+#room-create-form .rc-types { margin:0 0 16px; padding:0; border:0; min-width:0; }
+#room-create-form .rc-types label { display:grid; grid-template-columns:18px 22px 1fr; align-items:center; gap:10px; padding:8px 12px; margin-top:5px; border:1px solid var(--line); border-radius:14px; cursor:pointer; }
+#room-create-form .rc-types label:has(:checked) { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 10%,transparent); }
+#room-create-form small { display:block; font-size:12px; color:var(--muted); line-height:1.4; margin-top:2px; }
+#room-create-form :is(input[type=radio],#rc-options input) { appearance:auto; width:17px; height:17px; min-width:17px; margin:0; padding:0; accent-color:var(--accent); cursor:pointer; }
+#room-create-form .rc-name { position:relative; margin:6px 0 14px; }
+#room-create-form #room-name { padding-inline:40px 48px; width:100%; min-height:42px; }
+#rc-symbol,#rc-emoji { position:absolute; top:50%; transform:translateY(-50%); display:grid; place-items:center; color:var(--muted); }
+#rc-symbol { left:12px; pointer-events:none; }
+#rc-emoji { right:6px; width:32px; height:32px; }
+#rc-symbols { display:flex; flex-wrap:wrap; gap:3px; margin-bottom:12px; }
+#rc-symbols button { width:32px; height:32px; font-size:18px; border-radius:9px; background:transparent; }
+#rc-symbols button:hover,#rc-options label:hover,#room-create-form .rc-types label:hover { background:var(--line); }
+#room-create-form .rc-private { display:flex; align-items:center; gap:6px; cursor:pointer; }
+#room-create-form #room-private { margin:0 0 0 auto; padding:0; width:40px; height:22px; flex:none; appearance:none; border:1px solid var(--line-strong); border-radius:20px; background:var(--bg-deep); cursor:pointer; }
+#room-create-form #room-private::before { content:""; display:block; background:var(--text); width:16px; height:16px; margin:2px; border-radius:50%; }
+#room-create-form #room-private:checked { background:var(--accent); }
+#room-create-form #room-private:checked::before { transform:translateX(18px); background:var(--bg-deep); }
+#room-create-hint { margin:4px 0 0; overflow-wrap:anywhere; }
+#rc-search { width:100%; margin-top:10px; min-height:36px; }
+#rc-options { max-height:clamp(90px,18vh,182px); overflow:auto; }
+#rc-options b { display:block; color:var(--muted); font-size:12px; margin:8px 4px 2px; }
+#rc-options label { display:flex; gap:10px; align-items:center; padding:6px; font-size:14px; overflow-wrap:anywhere; cursor:pointer; border-radius:9px; }
+#rc-options [hidden],#room-create-error:empty { display:none; }
+#room-messages.forum-feed .msg { padding-block:16px; border:1px solid var(--line); border-radius:16px; background:color-mix(in srgb,var(--text) 4%,transparent); }

@@ -2119,10 +2119,11 @@ function messageRow(m, prev, list, actions, shown, fresh) {
   const author = nick ? { ...base, displayName: nick } : base;
   const reply = replyOf(m, list);
   // У ответа своя дуга к аватарке, поэтому он всегда начинает новую группу
-  const continued = !reply && !newDay && prev.fromId === m.fromId && m.createdAt - prev.createdAt < 5 * 60_000;
+  const forum = actions?.forum && !m.threadRoot && actions.scope !== 'thread';
+  const continued = !forum && !reply && !newDay && prev.fromId === m.fromId && m.createdAt - prev.createdAt < 5 * 60_000;
 
   const look = JSON.stringify([
-    continued,
+    continued, forum,
     m.createdAt,
     m.editedAt,
     m.reactions,
@@ -2192,8 +2193,8 @@ function messageRow(m, prev, list, actions, shown, fresh) {
   const chips = reactionsView(m, actions.chat);
   if (chips) body.append(chips);
   row.append(body);
-  if (actions?.chat?.kind === 'room' && (Number(m.replies || 0) > 0 || m.threadUsers?.length)) {
-    ensureThreadUsers(m, actions.chat);
+  if (actions?.chat?.kind === 'room' && (forum || Number(m.replies || 0) > 0 || m.threadUsers?.length)) {
+    if (m.replies) ensureThreadUsers(m, actions.chat);
     const rowEl = document.createElement('div');
     rowEl.className = 'msg-thread-row';
     if (m.threadUsers?.length) {
@@ -2212,11 +2213,11 @@ function messageRow(m, prev, list, actions, shown, fresh) {
       rowEl.append(strip);
     }
     // Внутри обсуждения ссылки «Обсуждение · N» быть не должно: второго треда не существует
-    if (Number(m.replies || 0) > 0 && actions.scope !== 'thread') {
+    if ((forum || Number(m.replies || 0) > 0) && actions.scope !== 'thread') {
       const link = document.createElement('button');
       link.type = 'button';
       link.className = 'msg-thread-link';
-      link.textContent = '\u041e\u0431\u0441\u0443\u0436\u0434\u0435\u043d\u0438\u0435 \u00b7 ' + m.replies;
+      link.textContent = forum ? (m.replies ? 'Ответы · ' + m.replies : 'Обсудить тему') : 'Обсуждение · ' + m.replies;
       link.onclick = (e) => {
         e.stopPropagation();
         openThread(m, actions.chat);
@@ -2245,10 +2246,11 @@ function messageRow(m, prev, list, actions, shown, fresh) {
         window.replyInThread(row.message, actions.chat);
         return;
       }
+      if (forum) return openThread(row.message, actions.chat);
       startReply(row.message, actions.chat);
     });
     // Внутри обсуждения нельзя завести ещё одно обсуждение
-    if (actions.chat.kind === 'room' && !inThread)
+    if (actions.chat.kind === 'room' && !inThread && !forum)
       tool('Обсудить сообщение', '<svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>', (e) => {
         e.stopPropagation();
         openThread(row.message, actions.chat);

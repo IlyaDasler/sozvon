@@ -114,7 +114,7 @@ function overviewPane(room) {
 
   const facts = el('div', { className: 'rs-facts' });
   const fact = (label, value) => facts.append(el('div', {}, el('span', { className: 'muted small', textContent: label }), el('b', { textContent: value })));
-  fact('Тип', room.kind === 'voice' ? 'Голосовая — разговор и чат' : 'Текстовая — только чат');
+  fact('Тип', room.kind === 'voice' ? 'Голосовая — разговор и чат' : room.kind === 'forum' ? 'Форум — темы и обсуждения' : 'Текстовая — только чат');
   fact('Создатель', owner?.displayName || '—');
   fact('Участники', `${room.members.length} из 50`);
   fact('Ролей', String(room.roles?.length || 0));
