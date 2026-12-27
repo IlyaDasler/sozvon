@@ -11,10 +11,11 @@ const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
 const path = require('node:path');
-const { listenForOAuth } = require('../oauth-loopback');
-const { registerVault } = require('../vault');
-const { registerDeviceKey } = require('../device-key');
-const { registerIdentityVault } = require('../identity-vault');
+const { clientRoot } = require('./e2e-client-root');
+const { listenForOAuth } = require(path.join(clientRoot, 'oauth-loopback'));
+const { registerVault } = require(path.join(clientRoot, 'vault'));
+const { registerDeviceKey } = require(path.join(clientRoot, 'device-key'));
+const { registerIdentityVault } = require(path.join(clientRoot, 'identity-vault'));
 
 const serverDir = path.join(__dirname, '..', '..', 'server-go');
 const workspace = path.join(__dirname, '..');
@@ -276,7 +277,7 @@ async function run(mailFile, serverUrl, telegram) {
     height: 720,
     webPreferences: {
       session: ses,
-      preload: path.join(__dirname, '..', 'preload.js'),
+      preload: path.join(clientRoot, 'preload.js'),
       additionalArguments: [`--sozvon-app-version=${require('../package.json').version}`],
       contextIsolation: true,
     },
@@ -284,7 +285,7 @@ async function run(mailFile, serverUrl, telegram) {
   win.webContents.on('console-message', (event) => {
     if (event.level === 'error') console.error(`[renderer] ${event.message}`);
   });
-  await win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  await win.loadFile(path.join(clientRoot, 'renderer', 'index.html'));
   await win.webContents.executeJavaScript(
     `localStorage.clear(); document.getElementById('server-url').value = '${serverUrl}';
      document.getElementById('server-url').dispatchEvent(new Event('change')); true`
@@ -481,7 +482,7 @@ app.whenReady().then(async () => {
       YANDEX_CLIENT_SECRET: 'e2e-secret',
       TEMP: dataDir,
       TMP: dataDir,
-      GOCACHE: path.join(dataDir, 'go-cache'),
+      ...(process.env.RUNNER_ENVIRONMENT === 'github-hosted' ? {} : { GOCACHE: path.join(dataDir, 'go-cache') }),
     };
     const serverExe = path.join(dataDir, 'sozvon-e2e-server.exe');
     // A cold Go build can take longer than Chromium's network service watchdog.

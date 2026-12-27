@@ -261,7 +261,7 @@ jobs:
           TURN_EMBEDDED: 'false'
         run: |
           $env:E2E_PACKAGED_ROOT = (Resolve-Path ./dist/win-unpacked/resources/app.asar).Path
-          node scripts/e2e-room-backfill-runner.js e2e-packaged-renderer e2e-update e2e-journey e2e-history-window e2e-moderation-notifications e2e-sticker-chain e2e-pack-transition e2e-popup-layers e2e-settings-media e2e-call e2e-call-multi-device e2e-ptt e2e-screen-stream e2e-noise e2e-sessions e2e-key-backup e2e-web-identity e2e-feed e2e-threads e2e-unread e2e-reconnect-access e2e-large-account
+          node scripts/e2e-room-backfill-runner.js e2e-packaged-renderer e2e-oauth e2e-update e2e-journey e2e-history-window e2e-moderation-notifications e2e-sticker-chain e2e-pack-transition e2e-popup-layers e2e-settings-media e2e-call e2e-call-multi-device e2e-ptt e2e-screen-stream e2e-noise e2e-sessions e2e-key-backup e2e-web-identity e2e-feed e2e-threads e2e-unread e2e-reconnect-access e2e-large-account
       - uses: ./.github/actions/upgrade-history
         env:
           E2E_PACKAGED_ROOT: ${{ steps.upgrade.outcome == 'skipped' && format('{0}/client/dist/win-unpacked/resources/app.asar', github.workspace) || steps.upgrade.outputs.installed }}

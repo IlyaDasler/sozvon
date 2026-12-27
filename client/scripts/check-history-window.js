@@ -4,9 +4,13 @@ module.exports = async function checkHistory({ kind, id, first, web }) {
   const data = kind === 'dm' ? dmHistory(id) : roomHistory(id);
   const target = first + 49999;
   const get = Api.get;
-  let pages = 0;
+  const pages = [];
   Api.get = (url, ...args) => {
-    if (url.startsWith(data.url + '?')) pages++;
+    if (url.startsWith(data.url + '?')) {
+      const query = url.slice(data.url.length + 1);
+      // Room key recovery reads replies in parallel with navigation.
+      if (kind !== 'room' || new URLSearchParams(query).get('includeThreads') !== '1') pages.push(query);
+    }
     return get(url, ...args);
   };
   const rows = () => [...box.querySelectorAll('[data-msg-id]')];
@@ -37,7 +41,8 @@ module.exports = async function checkHistory({ kind, id, first, web }) {
   };
   try {
     check(await seekMessage(box, target), 'seek failed');
-    check(pages === 2, 'expected two requests, got ' + pages);
+    check(pages.length === 2 && pages.includes('before=' + target) && pages.includes('after=' + (target - 1)),
+      'expected two pages around ' + target + ', got ' + pages.join(', '));
     check(row(target)?.textContent.includes(kind + '-50000'), 'wrong row');
     check(row(target).classList.contains('msg-flash'), 'no highlight');
     const y = row(target).getBoundingClientRect().top;

@@ -220,7 +220,7 @@ test('macOS checks the extracted release signature without re-signing the test f
   assert.doesNotMatch(runner, /codesign', \['--force', '--deep', '--sign', '-', newApp\]/);
   assert.doesNotMatch(runner, /process\.env\.SOZVON_UPDATE_TEST\s*=/);
   const installed = runner.slice(runner.indexOf('function checkInstalledClient('), runner.indexOf('function appPid('));
-  for (const scenario of ['e2e-packaged-renderer', 'e2e-update', 'e2e-multidevice', 'e2e-call-multi-device', 'e2e-reconnect-access', 'e2e-settings-media', 'e2e-screen-stream', 'e2e-noise', 'e2e-compat', 'e2e-upgrade-history']) {
+  for (const scenario of ['e2e-packaged-renderer', 'e2e-oauth', 'e2e-update', 'e2e-multidevice', 'e2e-call-multi-device', 'e2e-reconnect-access', 'e2e-settings-media', 'e2e-screen-stream', 'e2e-noise', 'e2e-compat', 'e2e-upgrade-history']) {
     assert.ok(installed.includes(`'${scenario}'`), scenario);
   }
   assert.match(installed, /E2E_REAL_DEVICES: '0'/);

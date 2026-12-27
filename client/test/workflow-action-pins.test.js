@@ -109,7 +109,7 @@ test('both pipelines check the packaged Windows renderer before uploading the in
     assert.match(steps[check].run, /E2E_PACKAGED_ROOT = \(Resolve-Path \.\/dist\/win-unpacked\/resources\/app\.asar\)\.Path/);
     const command = steps[check].run.trim().split('\n').at(-1).split(/\s+/);
     assert.deepEqual(command.slice(0, 2), ['node', 'scripts/e2e-room-backfill-runner.js']);
-    for (const scenario of ['e2e-update', 'e2e-journey', 'e2e-history-window', 'e2e-moderation-notifications', 'e2e-sticker-chain', 'e2e-pack-transition', 'e2e-popup-layers', 'e2e-settings-media', 'e2e-call', 'e2e-call-multi-device', 'e2e-ptt', 'e2e-screen-stream', 'e2e-noise', 'e2e-sessions', 'e2e-key-backup', 'e2e-web-identity', 'e2e-feed', 'e2e-threads', 'e2e-unread', 'e2e-reconnect-access', 'e2e-large-account']) {
+    for (const scenario of ['e2e-oauth', 'e2e-update', 'e2e-journey', 'e2e-history-window', 'e2e-moderation-notifications', 'e2e-sticker-chain', 'e2e-pack-transition', 'e2e-popup-layers', 'e2e-settings-media', 'e2e-call', 'e2e-call-multi-device', 'e2e-ptt', 'e2e-screen-stream', 'e2e-noise', 'e2e-sessions', 'e2e-key-backup', 'e2e-web-identity', 'e2e-feed', 'e2e-threads', 'e2e-unread', 'e2e-reconnect-access', 'e2e-large-account']) {
       assert.ok(command.includes(scenario), scenario);
     }
   }

@@ -137,7 +137,8 @@ async function main() {
       UPDATE_SIGNING_KEY: signingPath,
       SOZVON_UPDATE_PUBLIC_KEY: keys.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
       SOZVON_E2E_SERVER: base,
-      GOCACHE: path.join(tempDir, 'go-cache'),
+      // Reuse compiled dependencies across repeated builds on the disposable CI runner.
+      ...(process.env.RUNNER_ENVIRONMENT === 'github-hosted' ? {} : { GOCACHE: path.join(tempDir, 'go-cache') }),
       TEMP: tempDir,
       TMP: tempDir
     };

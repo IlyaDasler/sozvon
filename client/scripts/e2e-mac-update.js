@@ -153,6 +153,7 @@ function checkInstalledClient(app, legacyArchive) {
   };
   check([
     'e2e-packaged-renderer',
+    'e2e-oauth',
     'e2e-update',
     'e2e-multidevice',
     'e2e-call-multi-device',
