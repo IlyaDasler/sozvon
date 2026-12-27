@@ -776,8 +776,8 @@ dmComposer.acceptDrops($('chat'));
 
 const roomComposer = new Composer($('room-message-form'), $('room-message-input'), async (payload, key, sendId) => {
   const roomId = Number(key.slice(5));
-  const sovonAnswer = await window.RoomAssistant?.answer(roomId, payload.text || '');
-  const { body, plain } = await encryptOutgoing(roomConvOf(roomId), {...payload,sovonAnswer});
+  const sovonReply = await window.RoomAssistant?.answer(roomId, payload.text || '');
+  const { body, plain } = await encryptOutgoing(roomConvOf(roomId), {...payload,...sovonReply});
   // @all: текст зашифрован, поэтому серверу передаём отдельный флаг
   if (/@all\b/i.test(payload.text || '')) body.mentionAll = true;
   addRoomMessage({ ...(await postChatMessage(`/rooms/${roomId}/messages`, { ...body, sendId })), plain });

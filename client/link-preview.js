@@ -172,7 +172,9 @@ async function fetchPreviewAsset(value, kind, range, fetchImpl = safeFetch, host
         Accept: kind === 'image' ? 'image/avif,image/webp,image/png,image/jpeg,image/gif' : 'video/mp4,video/webm,video/ogg,video/quicktime',
       };
       if (rangeHeader) headers.Range = rangeHeader;
-      const upstream = await fetchImpl(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
+      // A playable range can take longer than a metadata lookup. safeFetch still enforces the socket idle timeout.
+      const timeout = kind === 'video' && rangeHeader ? 90000 : TIMEOUT_MS;
+      const upstream = await fetchImpl(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(timeout) });
       if (upstream.status >= 300 && upstream.status < 400) {
         const location = upstream.headers.get('location');
         cancelResponseBody(upstream);

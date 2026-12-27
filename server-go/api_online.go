@@ -8,9 +8,10 @@ import (
 	"sozvon/server/internal/store"
 )
 
-// Only the current public video is shared. Never accept a URL, playlist or raw player messages.
+// Catalogue IDs and public film paths are validated here. The server never fetches media.
 type onlinePlayback struct {
 	Host     int64  `json:"host"`
+	Resource string `json:"resource,omitempty"`
 	Video    string `json:"video"`
 	Position int64  `json:"position"`
 	Playing  bool   `json:"playing"`
@@ -19,6 +20,26 @@ type onlinePlayback struct {
 }
 
 var publicVideo = regexp.MustCompile(`^[a-zA-Z0-9_-]{11}$`)
+
+var publicResource = regexp.MustCompile(`^(?:` +
+	`ya:(?:album/[0-9]{1,20}/track/[0-9]{1,20}|(?:album|track|podcast|episode|book)/[0-9]{1,20}|playlists/(?:[0-9]{1,20}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}))|` +
+	`zv:(?:(?:track|release|playlist|podcast|episode|book|compilation|station)/[0-9]{1,20}|(?:release|playlist)/[0-9]{1,20}/tracks)|` +
+	`(?:zv|ya):artist/[0-9]{1,20}(?:/(?:tracks|albums|popular|singles|similar|compilations|videos|also))?|zv:artist/[0-9]{1,20}/releases|` +
+	`vk:(?:(?:music/(?:playlist|album|track)/|audio)-?[0-9]{1,20}_[0-9]{1,20}|(?:music/)?artist/[a-zA-Z0-9_-]{1,100}(?:/(?:tracks|albums))?)|` +
+	`sp:(?:playlist|album|track|artist|episode|show)/[a-zA-Z0-9]{22})$`)
+
+// Only plain public HTTPS paths. No query credentials, IP literals, ports or fragments.
+var publicFilm = regexp.MustCompile(`^film:https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}/(?:[a-zA-Z0-9_~-][a-zA-Z0-9._~-]*/)*[a-zA-Z0-9_~-][a-zA-Z0-9._~-]*\.(?i:mp4|webm|mov|ogv|m4v)$`)
+
+func validPlayback(video, resource string, position int64, playing bool) bool {
+	if len(resource) <= 768 && publicFilm.MatchString(resource) {
+		return video == "" && position >= 0 && position <= 86400000
+	}
+	if resource != "" {
+		return video == "" && !playing && position == 0 && publicResource.MatchString(resource)
+	}
+	return publicVideo.MatchString(video) && position >= 0 && position <= 86400000
+}
 
 func (a *server) controlOnline(c *realtime.Conn, u *store.User, m map[string]any) {
 	id, ok := number(m["roomId"])
@@ -32,17 +53,18 @@ func (a *server) controlOnline(c *realtime.Conn, u *store.User, m map[string]any
 			return
 		}
 		hub, ok := number(m["hub"])
-		video, _ := m["video"].(string)
+		video, hasVideo := m["video"].(string)
+		resource, hasResource := m["resource"].(string)
 		pos, valid := number(m["position"])
 		playing, flag := m["playing"].(bool)
-		if !ok || !valid || !flag || pos < 0 || pos > 86400000 || !publicVideo.MatchString(video) {
+		if !ok || !valid || !flag || !hasVideo || (!hasResource && m["resource"] != nil) || !validPlayback(video, resource, pos, playing) {
 			return
 		}
 		if !a.canPlayMusic(u.ID, c.SID, hub, id, true) {
 			c.Send(map[string]any{"type": "room:online:denied", "roomId": id})
 			return
 		}
-		next = &onlinePlayback{Host: u.ID, Video: video, Position: pos, Playing: playing, hub: hub, updated: time.Now()}
+		next = &onlinePlayback{Host: u.ID, Video: video, Resource: resource, Position: pos, Playing: playing, hub: hub, updated: time.Now()}
 	}
 	if !a.voice.setOnline(id, u.ID, c, next) && !stop {
 		c.Send(map[string]any{"type": "room:online:denied", "roomId": id})

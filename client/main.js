@@ -182,8 +182,13 @@ function createWindow({ show = true } = {}) {
       }, 3000).unref();
     }
   }
+  // Do not reveal an intermediate resized login layout while restoring the session.
+  if (!show) win.startupScreen = new Promise(resolve => {
+    win.once('startup-screen',resolve);
+  });
   mainIpc.on('window:started', () => {
     interactive = true;
+    win.emit('startup-screen');
     confirmStartup();
   });
   win.on('show', confirmStartup);
@@ -649,14 +654,15 @@ let splash = null;
 let splashStatus = null;
 
 function openSplash() {
+  if (splash && !splash.isDestroyed()) return;
   const splashWindow = new BrowserWindow({
     icon: path.join(__dirname, 'renderer', 'app-icon.png'),
-    width: 300, height: 340, frame: false, resizable: false, maximizable: false, center: true, show: false,
-    title: 'Созвон', backgroundColor: '#14151c',
+    width: 344, height: 388, frame: false, resizable: false, maximizable: false, center: true, show: false,
+    title: 'Созвон', backgroundColor: '#191827',
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   splash = splashWindow;
-  splashWindow.loadFile(path.join(__dirname, 'renderer', 'splash.html'), { query: { v: app.getVersion() } });
+  splashWindow.loadFile(path.join(__dirname, 'renderer', 'splash.html'), { query: { v: app.getVersion() } }).catch(error=>reportMainError('splash',error));
   splashWindow.once('ready-to-show', () => {
     if (!splashWindow.isDestroyed()) splashWindow.show();
   });

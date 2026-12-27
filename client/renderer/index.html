@@ -443,6 +443,7 @@
           </button>
           <button class="icon-btn members-toggle" title="Скрыть участников"><svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg></button>
         </header>
+        <div id="owl-offer" class="hidden" aria-live="polite"></div>
         <div id="owl-resume" class="hidden"><span>Совон · Эфир YouTube</span><button type="button" class="btn">Слушать</button></div>
         <div id="owl-listen" class="hidden"></div>
         <div id="owl-live" class="hidden"><img src="studio/owl.png" width="36" height="36" alt=""><div><b>Совон · В эфире</b><div class="muted small">Громкость музыки и голоса ведущего</div></div><div id="owl-gains"></div></div>
@@ -831,7 +832,12 @@
           <div class="set-pane" data-pane="privacy">
             <section class="privacy-page" data-privacy-page="data">
               <h3>Как Созвон использует мои данные</h3>
-              <p class="privacy-lead">Коротко: Созвон не собирает аналитику, не продаёт данные и не отправляет их сторонним сервисам. Всё, что нужно для работы, хранится на сервере, который вы выбрали.</p>
+              <p class="privacy-lead">Основные данные хранятся на выбранном сервере. Для свободного диалога с Совоном текст обрабатывает внешний ИИ-сервис.</p>
+              <div class="privacy-card">
+                <h4>Вопросы Совону в комнатах</h4>
+                <p>Если вы выбрали «Больше не спрашивать», можно вернуть предупреждения во всех комнатах для этого профиля на устройстве.</p>
+                <button type="button" class="btn" id="owl-confirm-reset">Вернуть подтверждения</button>
+              </div>
               <div class="privacy-card">
                 <h4>Что хранится на сервере</h4>
                 <p>Профиль, сообщения, вложения и список ваших каналов. Это нужно, чтобы история была на всех ваших устройствах. Личные сообщения и файлы дополнительно шифруются на устройстве — сервер видит только зашифрованный конверт.</p>
@@ -1567,6 +1573,7 @@
   <script src="studio/sovon.js"></script>
   <script src="studio/deck.js"></script>
   <script src="studio/personal-player.js"></script>
+  <script src="music-links.js"></script>
   <script src="studio/online.js"></script>
   <script src="studio/playlist.js"></script>
   <script src="studio/room-assistant.js"></script>
@@ -1577,23 +1584,7 @@
   <script src="notifications.js"></script>
   <script src="composer.js"></script>
   <!-- Контуры в координатах studio/owl.png (1254 × 1254). Общие для всех экземпляров. -->
-  <svg class="sovon-defs" aria-hidden="true" focusable="false">
-    <defs>
-      <clipPath id="sovon-body" clipPathUnits="objectBoundingBox">
-        <path transform="scale(.000797448)" d="M0 0H1254V1254H0V965H217Q306 946 331 809Q309 719 197 660Q147 634 99 652H0Z"/>
-      </clipPath>
-      <clipPath id="sovon-wing" clipPathUnits="objectBoundingBox">
-        <path transform="scale(.000797448)" d="M53 678Q106 619 200 662Q315 721 340 810C337 866 281 962 229 957Q115 952 103 884L50 882Z"/>
-      </clipPath>
-      <clipPath id="sovon-eye"><ellipse rx="120" ry="122"/></clipPath>
-      <radialGradient id="sovon-shoulder" cx=".59" cy=".45" r=".7">
-        <stop stop-color="#341562"/><stop offset=".76" stop-color="#633a9b"/><stop offset="1" stop-color="#ffc7b8"/>
-      </radialGradient>
-      <linearGradient id="sovon-lid" x2="0" y2="1">
-        <stop stop-color="#eddaeb"/><stop offset=".75" stop-color="#f8e9eb"/><stop offset="1" stop-color="#d8b8d3"/>
-      </linearGradient>
-    </defs>
-  </svg>
+
   <script src="mascot.js"></script>
   <script src="sounds.js"></script>
   <script src="gifs.js"></script>

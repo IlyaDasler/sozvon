@@ -1,0 +1,73 @@
+// One allowlist for the renderer and the isolated service window. Never follow redirects here.
+(() => {
+  const bases = {ya:'https://music.yandex.ru', zv:'https://zvuk.com', vk:'https://vk.com', sp:'https://open.spotify.com'};
+  const names = {ya:'Яндекс Музыка', zv:'Звук', vk:'VK Музыка', sp:'Spotify'};
+  const labels = {artist:'Исполнитель', track:'Трек', playlist:'Плейлист', playlists:'Плейлист',
+    release:'Альбом', album:'Альбом', podcast:'Подкаст', episode:'Эпизод', show:'Подкаст',
+    station:'Станция', book:'Аудиокнига', compilation:'Подборка'};
+  const sections = {tracks:'Треки',albums:'Альбомы',releases:'Релизы',popular:'Популярное',
+    singles:'Синглы',similar:'Похожие исполнители',compilations:'Сборники',videos:'Клипы',also:'Участие'};
+  const opaque = /^(?:token|access_token|auth|key|password|code|signature|access_key|hash|secret|oauth_token)$/i;
+  function parse(raw) {
+    if (typeof raw!=='string' || raw.length>2048 || !/^https:\/\//i.test(raw) ||
+        /[\\#\s\u0000-\u001f]|\/\.{1,2}(?:[/?]|$)|%2e/i.test(raw)) return;
+    let u;
+    try { u=new URL(raw); } catch { return; }
+    if (u.username || u.password || u.port || [...u.searchParams.keys()].some(k=>opaque.test(k))) return;
+    const host=u.hostname;
+    let path=u.pathname.slice(1).replace(/\/$/,'');
+    if (!path || path.length>380) return;
+    function page(code,kind,share=true,extra={}) {
+      const service=names[code];
+      const section=kind==='artist' && sections[path.split('/').at(-1)];
+      return {site:service+' · '+(section || labels[kind]),service,
+        url:(code==='ya'?u.origin:bases[code])+'/'+path,
+        ...(share?{resource:code+':'+path}:{}),...extra};
+    }
+    let m;
+    if (/^music\.yandex\.(ru|by|kz|com|uz)$/.test(host)) {
+      if (/^album\/\d{1,20}\/track\/\d{1,20}$/.test(path)) return page('ya','track');
+      if (/^artist\/\d{1,20}(?:\/(?:tracks|albums|popular|singles|similar|compilations|videos|also))?$/.test(path)) return page('ya','artist');
+      if ((m=/^(album|track|podcast|episode|book)\/\d{1,20}$/.exec(path))) return page('ya',m[1]);
+      if ((m=/^users\/([\w.-]{1,128})\/playlists\/(\d{1,20})$/.exec(path))) {
+        return page('ya','playlist',false,{embed:'https://music.yandex.ru/iframe/#playlist/'+m[1]+'/'+m[2]});
+      }
+      if (/^playlists\/[\w.-]{1,128}$/.test(path)) {
+        return page('ya','playlist',/^playlists\/(?:\d{1,20}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(path));
+      }
+      if (/^playlists?\/[\w.-]{1,128}\/track\/\d{1,20}$/.test(path)) return page('ya','track',false);
+    }
+    if (/^(?:www\.|m\.)?zvuk\.com$/.test(host)) {
+      if (/^artist\/\d{1,20}(?:\/(?:tracks|albums|releases|popular|singles|similar|compilations|videos|also))?$/.test(path)) return page('zv','artist');
+      if ((m=/^(track|release|playlist|podcast|episode|book|compilation|station)\/\d{1,20}$/.exec(path))) return page('zv',m[1]);
+      if (/^(?:release|playlist)\/\d{1,20}\/tracks$/.test(path)) return page('zv',path.split('/')[0]);
+    }
+    if (/^(?:(?:www|m|music)\.)?vk\.(ru|com)$/.test(host)) {
+      if (/^(?:audio(?:s-?\d+)?|music)$/.test(path)) {
+        const z=u.searchParams.get('z') || u.searchParams.get('w') || '';
+        const playlist=u.searchParams.get('playlist');
+        path=z ? z.split('/')[0] : playlist ? 'audio_playlist'+playlist : '';
+      }
+      if (/^audio_playlist-?\d+_/.test(path)) path='music/playlist/'+path.slice(14);
+      if ((m=/^(?:music\/(playlist|album|track)\/|audio)(-?\d{1,20}_\d{1,20})(_[\w-]{1,96})?$/.exec(path))) {
+        // A VK access suffix belongs to the sender. Never pass it to the room.
+        return page('vk',m[1] || 'track',!m[3]);
+      }
+      if (/^(?:music\/)?artist\/[\w-]{1,100}(?:\/(?:tracks|albums))?$/.test(path)) return page('vk','artist');
+    }
+    if (host==='open.spotify.com') {
+      path=path.replace(/^(?:intl-[a-zA-Z-]+|embed)\//,'');
+      if ((m=/^(playlist|album|track|artist|episode|show)\/[a-zA-Z0-9]{22}$/.exec(path))) {
+        return page('sp',m[1],true,{embed:bases.sp+'/embed/'+path,service:undefined});
+      }
+    }
+  }
+  function fromResource(value) {
+    if (typeof value!=='string' || value.length>160 || !/^(?:ya|zv|vk|sp):/.test(value)) return;
+    const result=parse(bases[value.slice(0,2)]+'/'+value.slice(3));
+    if (result?.resource===value) return result;
+  }
+  const api=Object.freeze({parse,fromResource});
+  if (typeof module!=='undefined' && module.exports) module.exports=api;
+  else window.MusicLinks=api;
+})();

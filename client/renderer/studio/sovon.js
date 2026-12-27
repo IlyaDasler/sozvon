@@ -141,19 +141,31 @@ window.SovonChat = (() => {
     const playlist = url && window.OwlPlaylist.parse(url);
     if (url && !playlist) { status.textContent = 'Для плейлиста нужна публичная HTTPS-ссылка без пароля и токена.'; return; }
     const controller = session.request = new AbortController();
-    const context = cloud.checked ? session.lines.filter(l => l.shared === true && !l.playlist).slice(-6)
-      .map(l => (l.mine ? 'Я: ' : 'Совон: ') + l.text.slice(0, 800)) : [];
+    // Respect the consent boundary. A local help exchange contributes a topic only.
+    const context = [];
+    if (cloud.checked) {
+      for (let i=session.lines.length-1;i>=0 && context.length<6;i--) {
+        const line=session.lines[i];
+        if (line.playlist) break;
+        if (line.shared !== true) continue;
+        const chars=[...line.text];
+        const excerpt=chars.length<=1000 ? line.text : chars.slice(0,480).join('')+' … '+chars.slice(-510).join('');
+        context.unshift((line.mine ? 'Я: ' : 'Совон: ') + excerpt);
+      }
+    }
     const timeout = setTimeout(() => controller.abort(), 28000);
     busy(true);
     disarm();
     status.textContent = 'Совон отвечает…';
     try {
-      const response = playlist ? {answer:'Сохранил ссылку в нашей переписке. В каналы она не попадёт.'} : await Api.post('/sovon', { text, cloud: cloud.checked, context }, controller.signal);
+      const last = session.lines.at(-1);
+      const previous = !last?.mine && (last?.topic || (last?.text==='Я Совон' ? 'identity' : ''));
+      const response = playlist ? {answer:'Сохранил ссылку в нашей переписке. В каналы она не попадёт.'} : await Api.post('/sovon', { text, cloud: cloud.checked, context, ...(previous ? { previous } : {}) }, controller.signal);
       if (chat !== session || session.key !== scope()) return;
       const shared = response.source === 'dialog';
       if (response.source === 'privacy') { status.textContent = response.answer; input.value = ''; return; }
       const lines = playlist ? [{mine:true,text:playlist.url},{text:response.answer,playlist:playlist.url}] :
-        [{mine:true,text,shared},{text:response.answer,shared}];
+        [{mine:true,text,shared},{text:response.answer,shared,topic:response.topic}];
       try {
         await session.history.append(lines,generation);
       } catch (error) {

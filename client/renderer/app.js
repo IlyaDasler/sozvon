@@ -212,7 +212,8 @@ function showScreen(name) {
   $('recovery').classList.toggle('hidden', name !== 'recovery');
   // 'boot' — пока проверяем связь, не показываем ни вход, ни приложение
   // На экране входа окно фиксированное, после входа — свободное
-  window.desktop?.window?.authMode?.(name !== 'main');
+  // Keep the saved dimensions during boot. Only a real login/recovery screen needs a compact window.
+  if (name !== 'boot') window.desktop?.window?.authMode?.(name !== 'main');
   document.documentElement.classList.toggle('auth-screen', name === 'auth' || name === 'boot' || name === 'recovery');
   renderNetOverlay();
 }
@@ -4589,6 +4590,7 @@ function renderNetOverlay() {
     ? 'Проверяем соединение…'
     : 'Проверьте интернет — подключимся автоматически.';
   $('net-icon').classList.toggle('waiting', checking);
+  overlay.classList.toggle('boot-wait',checking && !hasScreen);
   $('net-spinner').classList.toggle('hidden', !checking);
   $('net-retry').classList.toggle('hidden', checking);
   if (net.reachable === false || (net.reachable === true && hasScreen)) reportStartup();

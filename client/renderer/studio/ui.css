@@ -39,6 +39,13 @@ html.is-win[data-theme=studio]{--bar:82px}
 body:has(#main.hidden) #titlebar{height:34px}
 body:has(#main.hidden) #titlebar :is(#rail,#studio-tools,.titlebar-brand,.nav-btn){display:none}
 #main{padding:0 var(--gutter) var(--gutter);gap:var(--gap);background:none}
+#net-overlay.boot-wait { background:radial-gradient(ellipse at top,#36465b,#191827 76%) }
+#net-overlay.boot-wait .net-card { border:0; background:none; box-shadow:none }
+#net-overlay.boot-wait #net-icon { width:100px; height:112px; background:url(owl.png) center/contain no-repeat }
+#net-overlay.boot-wait #net-icon svg {display:none}
+@media(prefers-reduced-motion:no-preference) {
+  html:not(.calm) #net-overlay.boot-wait #net-icon {animation:owl-breathe 3s ease-in-out infinite}
+}
 #main .main-divider{display:none!important}
 #main :is(.sidebar,.content,.members-panel),#settings-form>:is(.rs-main,.rs-nav) {
   background:linear-gradient(175deg,transparent 12%,#11142299),var(--pane);
@@ -250,14 +257,13 @@ body:has(#settings:not(.hidden)) #main{visibility:hidden}
 #thread-panel .msg{width:100%}
 #main:has(#thread-panel:not(.hidden)) #members-panel{display:none}
 #main:has(#thread-panel:not(.hidden)) .content{container-type:normal}
-#room-view:has(>#thread-panel:not(.hidden,.thread-full))>:is(.messages,.typing-bar,.composer,.reply-bar,.pinned-bar,#call-panel,#owl-listen,#owl-live,#owl-player,#owl-resume){margin-right:calc(min(var(--discussion-width,342px),50%) + 12px)}
+#room-view:has(>#thread-panel:not(.hidden,.thread-full))>:is(.messages,.typing-bar,.composer,.reply-bar,.pinned-bar,#call-panel,#owl-listen,#owl-live,#owl-player,#owl-resume,#owl-offer){margin-right:calc(min(var(--discussion-width,342px),50%) + 12px)}
 #thread-panel:not(.thread-full){max-width:50%}
 #main .room-row{position:relative;padding-inline:12px}
 #main .room-tools{position:absolute;right:5px;order:5;opacity:0;pointer-events:none;background:var(--bg-3);border-radius:12px;padding:3px;z-index:1}
 #main .room-row:is(:hover,:focus-within) .room-tools{opacity:1;pointer-events:auto}
 #main .room-row .name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #main .room-row:is(:hover,:focus-within) .name{mask-image:linear-gradient(90deg,black 35%,transparent 65%)}
-#main .room-row:is(:hover,:focus-within) .room-activity{visibility:hidden}
 #main .friend-tabs button{white-space:nowrap}
 #main .friend-tabs .add-tab:not(.active){color:#14272a}
 #main .friends-head{height:auto;padding-block:10px;flex-shrink:0}
@@ -288,7 +294,7 @@ body:has(#settings:not(.hidden)) #main{visibility:hidden}
 body #main #friend-tabs.glass-tabs button.active,body #settings #settings-form .glass-tabs>button.active{background:transparent;box-shadow:none;border-color:transparent;color:#fff4e5}
 #settings-form #admin-tabs.glass-tabs{isolation:isolate}
 @media(max-width:1040px){
- #room-view:has(>#thread-panel:not(.hidden))>:is(.messages,.typing-bar,.composer,.reply-bar,.pinned-bar,#call-panel,#owl-listen,#owl-live,#owl-player,#owl-resume){margin-right:0}
+ #room-view:has(>#thread-panel:not(.hidden))>:is(.messages,.typing-bar,.composer,.reply-bar,.pinned-bar,#call-panel,#owl-listen,#owl-live,#owl-player,#owl-resume,#owl-offer){margin-right:0}
  #room-view #thread-panel:not(.thread-full){width:100%!important;max-width:none;inset:var(--head-h) 0 0;position:absolute}
  #thread-panel .thread-resize{display:none}
 }

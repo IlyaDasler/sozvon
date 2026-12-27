@@ -178,6 +178,22 @@ test('после запуска события обновления больше
   assert.equal(shown.length, 2);
 });
 
+test('заставка ждёт готовности интерфейса после загрузки HTML и не блокирует окно при задержке', async () => {
+  for (const slow of [false,true]) {
+    const webContents=new EventEmitter();
+    webContents.isLoading=()=>false;
+    let ready;
+    const events=[];
+    const win={webContents,show:()=>events.push('show'),startupScreen:new Promise(resolve=>{ready=resolve;})};
+    const pending=revealWindowWithWatchdog(win,{close:()=>events.push('close')},{timeoutMs:30});
+    assert.deepEqual(events,[]);
+    if (!slow) ready();
+    assert.equal(await pending,'loaded');
+    ready();
+    assert.deepEqual(events,['show','close']);
+  }
+});
+
 test('заставка закрывается по watchdog даже если renderer не заканчивает загрузку', async () => {
   const webContents = new EventEmitter();
   webContents.isLoading = () => true;

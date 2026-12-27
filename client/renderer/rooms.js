@@ -489,16 +489,6 @@ function roomItem(room) {
     timer.textContent = formatVoiceTime(serverNow() - room.voiceSince);
     row.append(timer);
   }
-  // Активность: свежие сообщения или разговор — зелёная точка, в подсказке сколько прошло
-  const lastActive = Number(room.lastActivity || 0);
-  const idle = lastActive ? serverNow() - lastActive : Infinity;
-  if (idle < 10 * 60_000 && !unread) {
-    const dot = document.createElement('span');
-    dot.className = 'room-activity';
-    const minutes = Math.max(0, Math.round(idle / 60_000));
-    dot.title = minutes < 1 ? 'Активность только что' : `Активность ${minutes} мин назад`;
-    row.append(dot);
-  }
   // Голосовая комната: щелчок открывает переписку, в голос — кнопкой с микрофоном
   row.onclick = () => (room.kind === 'voice' ? openRoom(room.id) : openRoomChat(room.id));
   row.title = `Подключиться к каналу «${room.name}»`;

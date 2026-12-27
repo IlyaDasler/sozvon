@@ -70,8 +70,8 @@ window.ChannelOwl = (() => {
         ...(role.replies ? [['cloud','Разрешить внешний ИИ для свободного диалога']] : [])
       ]);
       if (role.replies) delegate(questions,'guestRole','Кто может спрашивать');
-      const audio = group('Голосовые комнаты','Ведущему нужно право говорить. Файлы звучат до выхода или отключения микрофона. В онлайн-эфире YouTube синхронизируется у участников голосовой.',[
-        ['music','Проигрывать файлы ведущего'],['playlists','Разрешить онлайн-эфир YouTube']
+      const audio = group('Голосовые комнаты','Ведущему нужно право говорить. Файлы звучат до выхода или отключения микрофона. Ведущий синхронизирует YouTube или предлагает открыть музыку на сайте сервиса. Каждый слушает со своего аккаунта.',[
+        ['music','Проигрывать файлы ведущего'],['playlists','Разрешить онлайн-эфир и музыкальные приглашения']
       ]);
       if (role.music || role.playlists) delegate(audio,'djRole','Кто может вести эфир');
       const filter = group('Модерация','Клиент сворачивает подозрительные сообщения после расшифровки. Их можно раскрыть. Удалять чужие сообщения могут только модераторы с нужными правами.',[
@@ -234,7 +234,8 @@ window.ChannelOwl = (() => {
       if (!result.allowed || voice !== state.room || !voice.owlInvited || !allowed(voice) || local.muted || local.closed || player !== previous) return;
       if (!library && !window.ChannelLibrary.canUpload(hubById(hub))) return;
       if (player) { player.localFiles ||= !library; player.queue.push(...queue); refresh(); return; }
-      if ($('owl-listen').querySelector('iframe')) window.OwlPlaylist.close();
+      if ($('owl-listen').querySelector('iframe,video')) window.OwlPlaylist.close();
+      window.OwlOnline.cancelInvite();
       ctx = new AudioContext();
       if (state.settings.speakerId && ctx.setSinkId) await ctx.setSinkId(state.settings.speakerId);
       await ctx.resume();

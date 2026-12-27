@@ -61,3 +61,23 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
   player.close();
   assert.ok(win.isDestroyed() && cleared);
 });
+
+test('Public music links round trip without keys or tracking data', () => {
+  const links=require('../renderer/music-links');
+  for (const [url,resource] of [
+    ['vk.ru/audio_playlist-15_4','vk:music/playlist/-15_4'],
+    ['vk.com/music?z=audio_playlist-15_4%2Fowner','vk:music/playlist/-15_4'],
+    ['vk.com/music?z=audio-15_4','vk:audio-15_4'],
+    ['music.yandex.ru/artist/431935','ya:artist/431935'],
+    ['zvuk.com/artist/1975841/tracks?utm_source=abc','zv:artist/1975841/tracks'],
+  ]) {
+    const item=links.parse('https://'+url);
+    assert.equal(item?.resource,resource,url);
+    assert.equal(links.fromResource(resource).url,item.url);
+    assert.ok(!item.url.includes('?'));
+  }
+  assert.ok(!links.parse('https://vk.com/music/playlist/-15_4_personal')?.resource);
+  for (const url of ['vk.com/music/playlist/-1_2?access_key=x','music.yandex.ru.invalid/artist/1','user@zvuk.com/track/1','zvuk.com/artist/12/../1']) {
+    assert.ok(!links.parse('https://'+url));
+  }
+});

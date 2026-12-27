@@ -46,7 +46,10 @@ test('macOS reports a rollback once when the restored window becomes interactive
   const context = {
     process: { platform: 'darwin', argv: ['--sozvon-update-recovered'] },
     mainIpc: { on(event, handler) { assert.equal(event, 'window:started'); ready = handler; } },
-    win: { on(event, handler) { assert.equal(event, 'show'); show = handler; },
+    show: false,
+    win: { once(event, handler) { assert.equal(event, 'startup-screen'); this.startupHandler = handler; },
+      emit(event) { assert.equal(event, 'startup-screen'); this.startupHandler(); },
+      on(event, handler) { assert.equal(event, 'show'); show = handler; },
       isDestroyed: () => false, isVisible: () => visible },
     app: { getPath: () => '/test', getVersion: () => '4.0.0' },
     path, mainRendererLoadFailed: false, writeStartupReady: () => true,

@@ -25,6 +25,23 @@ const SOVON_SVG = `
       <span class="sovon-wing"></span>
     </span>
   </span>`;
+document.body.insertAdjacentHTML('beforeend', `  <svg class="sovon-defs" aria-hidden="true" focusable="false">
+    <defs>
+      <clipPath id="sovon-body" clipPathUnits="objectBoundingBox">
+        <path transform="scale(.000797448)" d="M0 0H1254V1254H0V965H217Q306 946 331 809Q309 719 197 660Q147 634 99 652H0Z"/>
+      </clipPath>
+      <clipPath id="sovon-wing" clipPathUnits="objectBoundingBox">
+        <path transform="scale(.000797448)" d="M53 678Q106 619 200 662Q315 721 340 810C337 866 281 962 229 957Q115 952 103 884L50 882Z"/>
+      </clipPath>
+      <clipPath id="sovon-eye"><ellipse rx="120" ry="122"/></clipPath>
+      <radialGradient id="sovon-shoulder" cx=".59" cy=".45" r=".7">
+        <stop stop-color="#341562"/><stop offset=".76" stop-color="#633a9b"/><stop offset="1" stop-color="#ffc7b8"/>
+      </radialGradient>
+      <linearGradient id="sovon-lid" x2="0" y2="1">
+        <stop stop-color="#eddaeb"/><stop offset=".75" stop-color="#f8e9eb"/><stop offset="1" stop-color="#d8b8d3"/>
+      </linearGradient>
+    </defs>
+  </svg>`);
 document.getElementById('auth-mascot').innerHTML = SOVON_SVG;
 
 /** Пустое место с Совоном: картинка, заголовок и подсказка (small — для узких мест) */

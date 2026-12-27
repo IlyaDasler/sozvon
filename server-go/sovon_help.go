@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
@@ -12,11 +13,11 @@ import (
 // Never populate the shared index with user messages, names or tool results.
 type sovonTopic struct{ Title, Terms, Answer string }
 
-const sovonMusicHelp = "1. В настройках канала открой «Совон» и нажми «Добавить в канал». Владелец включает «Проигрывать файлы ведущего» и выбирает, кто может вести эфир.\n2. Войди в голосовую комнату, включи микрофон и нажми «Позвать Совона». Ведущему нужно право говорить.\n3. Нажми значок ноты в шапке комнаты. Выбери «Создать плейлист» или открой готовый, добавь файлы через «＋ Треки» и нажми «В эфир».\nЕсли кнопок нет, попроси владельца проверить права «Создавать плейлисты» и «Загружать треки». Музыку слышат только в этой голосовой комнате. В «Онлайн-эфире» можно смотреть YouTube вместе. Остальные сервисы открываются отдельно."
+const sovonMusicHelp = "1. В настройках канала открой «Совон» и нажми «Добавить в канал». Владелец включает «Проигрывать файлы ведущего» и выбирает, кто может вести эфир.\n2. Войди в голосовую комнату, включи микрофон и нажми «Позвать Совона». Ведущему нужно право говорить.\n3. Нажми значок ноты в шапке комнаты. Выбери «Создать плейлист» или открой готовый, добавь файлы через «＋ Треки» и нажми «В эфир».\nЕсли кнопок нет, попроси владельца проверить права «Создавать плейлисты» и «Загружать треки». Музыку слышат только в этой голосовой комнате. В «Онлайн-эфире» можно вместе смотреть YouTube и открытые видео по прямой ссылке. Для Яндекс Музыки, VK Музыки и Звука выбери «Предложить в голосовой». Каждый открывает музыку у себя."
 
 var sovonHelp = []sovonTopic{
 	{"Упоминания", "модерац упомин фильтр антиспам", "В настройках канала открой «Совон». Владелец может включить ответы на @Совон и фильтры ссылок, повторов и слов. Вопрос передаётся только после подтверждения. Фильтры сворачивают сообщения на устройстве."},
-	{"Плейлисты", "плейлист spotify яндекс youtube", "В личном чате ссылка доступна только тебе на твоих устройствах. В голосовой через «Онлайн-эфир» ведущий может синхронизировать YouTube. Другие сервисы открываются у ведущего. Для передачи аудио можно выбрать свои файлы."},
+	{"Плейлисты", "плейлист spotify яндекс youtube zvuk vk", "В личном чате ссылка доступна только тебе на твоих устройствах. В голосовой через «Онлайн-эфир» ведущий может синхронизировать YouTube или публичный видеофайл. Для поддерживаемых страниц других сервисов нажми «Предложить в голосовой». Каждый участник запускает музыку у себя. Для передачи аудио можно выбрать свои файлы."},
 	{"Совон в канале", "музык песн плеер трек диджей", sovonMusicHelp},
 	{"Личные наборы", "стикер стикерпак наклейк эмод смайл гиф gif картин импорт telegram телеграм tlgrm",
 		"В личном чате открой меню рядом с полем сообщения. В «Стикерах» или «Эмодзи» нажми «Добавить», собери набор из своих картинок или вставь ссылку tlgrm.ru на статичные стикеры. Для GIF есть отдельная вкладка. Личные наборы остаются на этом устройстве."},
@@ -75,7 +76,7 @@ var sovonIdentity = regexp.MustCompile(`(?i)(?:я|i am|i.m)\s+(?:deep[ -]?seek|�
 var sovonNameQuestion = regexp.MustCompile(`(?:^| )(?:кто ты|ты кто|как тебя (?:зовут|звать)|назови своё имя|назови свое имя|ты (?:совон|дипсик|deepseek|бот)|представься|ты (?:какая|какой) (?:модель|ии)|какая у тебя модель|кто тебя создал|who are you|what s your name|what is your name)(?: |$)`)
 
 // Distinguish questions about this chat from unrelated uses of the word "model".
-var sovonModelQuestion = regexp.MustCompile(`(?:^| )(?:на какой модели ты|какая ты модель|какую модель ты используешь|какая (?:языковая |ии )?модель (?:сейчас )?(?:используется (?:для (?:общения|ответов)|в этом чате|тобой)|отвечает мне|со мной общается|стоит за тобой)|какая модель у тебя|что ты за модель|what model are you|which model are you)(?: |$)`)
+var sovonModelQuestion = regexp.MustCompile(`(?:^| )(?:на какой модели ты|какая ты модель|какую модель ты используешь|какая (?:языковая |ии )?модель (?:сейчас )?(?:используется (?:для (?:общения|ответов)|в этом чате|тобой)|отвечает мне|со мной (?:общается|говорит|разговаривает)|(?:общается|говорит|разговаривает) со мной|стоит за тобой)|какая модель у тебя|что ты за модель|what model are you|which model are you)(?: |$)`)
 var sovonHelpQuestion = regexp.MustCompile(`(?:^| )(?:как|где) (?:мне |можно |тут |здесь )?(?:найти|открыть|добавить|убрать|загрузить|включить|отключить|изменить|настроить|поменять|отправить|создать|перенести|закрепить|разрешить|показать)(?: |$)`)
 
 var sovonMusicSubject = regexp.MustCompile(`(?:^| )(?:музык|песн|трек|плейлист|аудиофайл|дидже)[а-яё]*(?: |$)`)
@@ -97,20 +98,92 @@ func sovonCommandsHelp(role *store.AssistantRole) string {
 		lines = append(lines, "Для музыки ведущий нажимает «Позвать Совона» в голосовой и выбирает треки через значок ноты.")
 	}
 	if role.Playlists {
-		lines = append(lines, "«Онлайн-эфир» позволяет ведущему включить YouTube для голосовой комнаты.")
+		lines = append(lines, "Через «Онлайн-эфир» можно включить YouTube для комнаты или предложить участникам открыть музыку у себя.")
 	}
 	return strings.Join(lines, "\n")
 }
 
-var sovonAbilities = regexp.MustCompile(`(?:^| )(?:что ты умеешь|что ты можешь|что умеешь|чем ты можешь помочь|чем можешь помочь)(?: |$)`)
+var sovonAbilities = regexp.MustCompile(`^(?:(?:привет|хорошо|а|ну|и|совон|скажи|расскажи|покажи|пожалуйста|мне|подробнее|давай|тогда) )*(?:(?:что (?:ты )?(?:ещ[её] )?(?:умеешь|можешь)(?: (?:тут|здесь|делать|сделать|вообще|для меня|в чате|в канале|в созвоне))*|чем (?:ты )?можешь (?:мне )?помочь|на что ты способен|(?:про |о |обо )?(?:вс[её] |все )?(?:свои|своих|твои|твоих) (?:возможности|возможностях|функции|функциях|навыки|навыках)|какие (?:у тебя |твои )?(?:есть )?(?:функции|возможности|навыки)(?: у тебя)?|what can you do))(?: пожалуйста)?$`)
+var sovonIdentityFollowup = regexp.MustCompile(`^(?:а |ну |скажи )?(?:если честно|честно|на самом деле|кто на самом деле|правда|точно|серь[её]зно|ты уверен|если по правде|по правде|если серь[её]зно)$`)
+
+// Only return the published chat limits, never account usage, credentials or provider settings.
+var sovonLimitQuestion = regexp.MustCompile(`^(?:(?:скажи|подскажи|расскажи|а|и|пожалуйста) )*(?:(?:какой|каков) (?:у тебя |здесь )?лимит (?:на токены|токенов|по токенам|на ответ|на сообщение)|сколько токенов (?:в ответе|в одном ответе|на ответ|доступно|можно использовать))(?: у тебя| в чате| на ответ| в ответе| на сообщение| здесь)?$`)
+
+// Only opaque topic names are persisted with local answers. Never use client text as instructions.
+func sovonTopicID(answer, source string) string {
+	if source == "dialog" || source == "privacy" {
+		return ""
+	}
+	switch {
+	case answer == "Я Совон":
+		return "identity"
+	case strings.HasPrefix(answer, "Могу обсудить"):
+		return "abilities"
+	case answer == sovonMusicHelp || strings.HasPrefix(answer, "Файловый эфир"):
+		return "music"
+	case strings.HasPrefix(answer, "Пиши обычными словами") || strings.HasPrefix(answer, "Напиши @Совон"):
+		return "commands"
+	}
+	for _, t := range sovonHelp {
+		if answer == t.Answer {
+			return t.Title
+		}
+	}
+	return ""
+}
+
+var sovonDetail = regexp.MustCompile(`^(?:а |и |ну |тогда )*(?:как (?:это |мне |его |её |ее |их )*(?:сделать|настроить|включить|открыть|добавить|найти)|где (?:это|именно|включить|найти|это найти)|что дальше|покажи|пример|например|давай|объясни|подробнее|расскажи подробнее|поясни|можно подробнее|давай подробнее|по шагам|как именно|как)(?: пожалуйста| по шагам)?$`)
+
+func sovonFollowup(q, previous string, role *store.AssistantRole) string {
+	words := strings.Join(sovonWords(q), " ")
+	if previous == "identity" && sovonIdentityFollowup.MatchString(words) {
+		return "Я Совон"
+	}
+	if !sovonDetail.MatchString(words) {
+		return ""
+	}
+	switch previous {
+	case "commands", "abilities":
+		return sovonCommandsHelp(role)
+	case "music", "Плейлисты":
+		return sovonLocal("Как включить музыку в канале?", role)
+	case "identity":
+		return sovonLocal("Что ты умеешь?", role)
+	}
+	for _, t := range sovonHelp {
+		if previous == t.Title {
+			return t.Answer
+		}
+	}
+	return ""
+}
 
 func sovonLocal(q string, role *store.AssistantRole) string {
 	words := strings.Join(sovonWords(q), " ")
-	if sovonNameQuestion.MatchString(words) || sovonModelQuestion.MatchString(words) {
+	identity := sovonNameQuestion.MatchString(words) || sovonModelQuestion.MatchString(words)
+	limits := words
+	if identity {
+		limits = strings.TrimSpace(sovonModelQuestion.ReplaceAllString(sovonNameQuestion.ReplaceAllString(words, " "), " "))
+	}
+	if sovonLimitQuestion.MatchString(limits) {
+		prefix := ""
+		if identity {
+			prefix = "Я Совон. "
+		}
+		return prefix + fmt.Sprintf("Мой ответ может занимать до %d токенов. В одном сообщении можно отправить до %d символов.", sovonResponseLimit, sovonInputLimit)
+	}
+	if identity {
 		return "Я Совон"
 	}
 	if sovonCommands.MatchString(words) || sovonCommandQuestion.MatchString(words) {
 		return sovonCommandsHelp(role)
+	}
+	if (strings.Contains(words, "вместе") || strings.Contains(words, "комнат") || strings.Contains(words, "голосов") || strings.Contains(words, "канал")) &&
+		(strings.Contains(words, "фильм") || strings.Contains(words, "видео")) && (strings.Contains(words, "смотр") || strings.Contains(words, "включ")) {
+		if role != nil && !role.Playlists {
+			return "Для совместного просмотра попроси владельца включить онлайн-эфир в настройках Совона."
+		}
+		return "В голосовой комнате ведущий нажимает «Позвать Совона» → «Онлайн-эфир», вставляет ссылку на YouTube или открытый MP4 либо WebM и выбирает «Сохранить» → «В эфир». Адрес файла увидят участники голосовой. Для подключения к видеофайлу нажмите «Смотреть». Паузой и перемоткой управляет ведущий."
 	}
 	if sovonMusicSubject.MatchString(words) && (role != nil || sovonMusicPlace.MatchString(words) || strings.Contains(words, "через тебя")) && sovonMusicAction.MatchString(words) {
 		if role != nil && !role.Music {
@@ -123,6 +196,9 @@ func sovonLocal(q string, role *store.AssistantRole) string {
 		return sovonMusicHelp
 	}
 	if sovonAbilities.MatchString(words) {
+		if role != nil {
+			return sovonCommandsHelp(role)
+		}
 		return "Могу обсудить идею, помочь с текстом или планом и подсказать, как пользоваться Созвоном. В канале меня можно позвать в голосовую и включить музыку."
 	}
 	switch words {

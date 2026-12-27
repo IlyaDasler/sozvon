@@ -1,11 +1,10 @@
 'use strict';
 
+const musicLinks = require('./renderer/music-links');
+
 function musicPageUrl(raw) {
-  if (typeof raw !== 'string' || raw.length>512) return null;
-  if (/^https:\/\/zvuk\.com\/(track|playlist|release|artist)\/[0-9]{1,20}$/.test(raw)) return raw;
-  if (/^https:\/\/music\.yandex\.(ru|by|kz|com)\/(?:playlists\/[a-zA-Z0-9._-]{1,128}|users\/[\w.-]+\/playlists\/[0-9]+|(?:album\/[0-9]+\/)?track\/[0-9]+)$/.test(raw) &&
-      new URL(raw).href===raw) return raw;
-  return null;
+  const page = musicLinks.parse(raw);
+  return page?.service && page.url === raw ? raw : null;
 }
 
 // Only the service's own page plays audio. No preload, shared cookies or access to the voice stream.
@@ -35,7 +34,7 @@ function createMusicPage({ BrowserWindow, session }) {
       done({cancel: !allowed});
     });
     const child = new BrowserWindow({
-      parent, width: 900, height: 660, show: false, title: (origin==='https://zvuk.com'?'Звук':'Яндекс Музыка')+' · Только у тебя',
+      parent, width: 900, height: 660, show: false, title: musicLinks.parse(url).service+' · Только у тебя',
       backgroundColor: '#171622', autoHideMenuBar: true,
       webPreferences: {
         session: isolated, nodeIntegration: false, sandbox: true, contextIsolation: true,

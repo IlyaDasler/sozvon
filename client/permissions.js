@@ -49,13 +49,25 @@ function isTrustedRequest(webContents, requestingUrl, isMainFrame) {
   return isTrustedRequester(requestingUrl);
 }
 
+// Only the embedded video player may request fullscreen. Never extend media or capture grants to frames.
+function playerFullscreen(webContents, permission, details, origin) {
+  if (permission !== 'fullscreen' || details.isMainFrame !== false ||
+      !isTrustedPermissionAppUrl(webContents?.getURL?.())) return false;
+  try {
+    const url = new URL(details.requestingUrl || origin);
+    return url.origin === 'https://www.youtube-nocookie.com' && !url.username && !url.password &&
+      (!origin || new URL(origin).origin === url.origin) &&
+      (/^\/embed\/(?:[\w-]{11}|videoseries)$/.test(url.pathname) || (!details.requestingUrl && url.pathname === '/'));
+  } catch { return false; }
+}
+
 function applyPermissions(ses) {
   ses.setPermissionRequestHandler((webContents, permission, callback, details = {}) => {
-    callback(ALLOWED_PERMISSIONS.includes(permission) &&
+    callback(playerFullscreen(webContents, permission, details) || ALLOWED_PERMISSIONS.includes(permission) &&
       isTrustedRequest(webContents, details.requestingUrl, details.isMainFrame));
   });
   ses.setPermissionCheckHandler((webContents, permission, requestingOrigin, details = {}) =>
-    ALLOWED_PERMISSIONS.includes(permission) &&
+    playerFullscreen(webContents, permission, details, requestingOrigin) || ALLOWED_PERMISSIONS.includes(permission) &&
     isTrustedRequest(webContents, details.requestingUrl || requestingOrigin, details.isMainFrame));
 }
 

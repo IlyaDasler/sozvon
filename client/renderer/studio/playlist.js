@@ -2,8 +2,21 @@ window.OwlPlaylist = (() => {
   const panel = $('owl-listen');
   const room = panel.parentElement;
   let session, closeEmbed, inVoice = false, detached = false;
-  let current, watching = false;
+  let current, watching = false, docked = false;
   const replace = () => smallButton('Заменить ссылку','owl-replace',chooseLink);
+  function fullButton() {
+    const button=smallButton('На весь экран','owl-full',async ()=>{
+      const frame=panel.querySelector('iframe,video');
+      if (!frame) return;
+      try {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await frame.requestFullscreen();
+      } catch { toast('Не удалось развернуть видео. Попробуй ещё раз.'); }
+    });
+    button.title='На весь экран';
+    button.setAttribute('aria-label',button.title);
+    return button;
+  }
   const frameBar = el('div',{className:'owl-float-bar'},
     el('b',{textContent:'Плеер · Только у тебя'}),
     smallButton('В комнату','',() => requestAnimationFrame(() => {
@@ -13,14 +26,34 @@ window.OwlPlaylist = (() => {
       if (state.selectedRoomId !== session.roomId) openRoomChat(session.roomId);
       refresh(state.room);
     })),
-    replace(), smallButton('Закрыть','',()=>requestAnimationFrame(close)));
+    fullButton(),replace(), smallButton('Свернуть','owl-collapse',()=>{
+      detached=false;
+      docked=true;
+      refresh(state.room);
+    }));
+  const restore = smallButton('Развернуть','owl-restore',()=>{
+    docked=false;
+    detached=true;
+    refresh(state.room);
+  });
+  const dockBar=el('div',{className:'owl-dock-bar'},el('b',{textContent:'Эфир'}),restore);
+  function dock(value) {
+    panel.classList.toggle('owl-docked',value);
+    if (value) {
+      if (!dockBar.isConnected) panel.prepend(dockBar);
+      panel.style.cssText='';
+    } else {
+      dockBar.remove();
+    }
+  }
   const sizeGrip = el('button',{type:'button',className:'owl-resize',ariaLabel:'Размер плеера',title:'Потяни за угол или используй стрелки'});
   function place(floating) {
+    if (!floating) dock(false);
     if (!room.moveBefore || panel.parentElement === (floating ? document.body : room)) return;
     if (floating) {
       // Keep the embedded player and its browsing context alive across navigation.
       document.body.moveBefore(panel,null);
-      frameBar.querySelector('b').textContent = current?.music ? (watching?'В эфире':'Ведущий') : 'Личный';
+      frameBar.querySelector('b').textContent = (current?.music || current?.film) ? (watching?'В эфире':'Ведущий') : 'Личный';
       frameBar.querySelector('.owl-replace').hidden=watching;
       panel.prepend(frameBar);
       panel.append(sizeGrip);
@@ -36,7 +69,7 @@ window.OwlPlaylist = (() => {
   }
   let bounds;
   function fit(rect=bounds) {
-    if (!panel.classList.contains('owl-floating')) return;
+    if (!panel.classList.contains('owl-floating') || panel.classList.contains('owl-docked')) return;
     const top = Math.ceil($('titlebar').getBoundingClientRect().bottom)+8;
     const maxW = innerWidth-24, maxH = innerHeight-top-12;
     const width = Math.min(maxW,Math.max(400,rect?.width ?? 460));
@@ -77,14 +110,17 @@ window.OwlPlaylist = (() => {
   // No network access while parsing, announcing or restoring a link from history.
   function parse(raw) {
     if (typeof raw !== 'string' || raw.length > 2048 || /[\\#\s]/.test(raw)) return;
-    const safe = window.sozvonUrlPolicy.safeHttpUrl(raw);
+    const candidate = /^https?:\/\//i.test(raw) ? raw : 'https://'+raw;
+    const safe = window.sozvonUrlPolicy.safeHttpUrl(candidate);
     if (!safe || !safe.startsWith('https://') || safe.length > 2048) return;
     const url = new URL(safe), host = url.hostname, path = url.pathname;
     if (url.port || !host.includes('.') || /^\d+\./.test(host) || path === '/') return;
-    for (const key of url.searchParams.keys()) if (/^(token|access_token|auth|key|password|code|signature)$/i.test(key)) return;
+    for (const key of url.searchParams.keys()) if (/^(token|access_token|auth|key|password|code|signature|access_key|hash|secret|oauth_token)$/i.test(key)) return;
+    const page = window.MusicLinks.parse(candidate);
+    if (page) return page;
     const id = url.searchParams.get('list');
     if (['www.youtube.com','youtube.com','m.youtube.com','music.youtube.com','youtu.be'].includes(host)) {
-      const video = host === 'youtu.be' ? path.slice(1) : url.searchParams.get('v') || path.match(/^\/shorts\/([\w-]{11})/)?.[1];
+      const video = host === 'youtu.be' ? path.slice(1) : url.searchParams.get('v') || path.match(/^\/(?:shorts|embed|live)\/([\w-]{11})\/?$/)?.[1];
       if (id && /^[\w-]{5,128}$/.test(id)) {
         const mix = /^RD/.test(id);
         const seed = /^RD([\w-]{11})$/.exec(id)?.[1];
@@ -94,35 +130,34 @@ window.OwlPlaylist = (() => {
       if (!/^[\w-]{11}$/.test(video || '')) return;
       return {site:'Клип YouTube',url:'https://www.youtube.com/watch?v='+video,music:'https://music.youtube.com/watch?v='+video,embed:youtube(video)};
     }
-    const spotify = path.match(/^\/(?:intl-[a-z]+\/)?playlist\/([a-zA-Z0-9]{22})\/?$/);
-    if (host === 'open.spotify.com' && spotify) {
-      return {site:'Spotify',url:'https://open.spotify.com/playlist/'+spotify[1],embed:'https://open.spotify.com/embed/playlist/'+spotify[1]};
-    }
-    if (['music.yandex.ru','music.yandex.com','music.yandex.kz','music.yandex.by'].includes(host)) {
-      const match = path.match(/^\/users\/([\w.-]+)\/playlists\/(\d+)\/?$/);
-      const modern=/^\/playlists\/[a-zA-Z0-9._-]{1,128}\/?$/.test(path);
-      const track=/^\/(?:album\/\d+\/)?track\/\d+\/?$/.test(path);
-      if (modern || match || track) return {site:track?'Яндекс Музыка · Трек':'Яндекс Музыка · Плейлист',
-        url:url.origin+path.replace(/\/$/,''),service:'Яндекс Музыка',
-        embed:match ? 'https://music.yandex.ru/iframe/#playlist/'+match[1]+'/'+match[2] : null};
-      return {site:'Яндекс Музыка',url:url.origin+path};
-    }
-    if (host === 'zvuk.com' || host === 'www.zvuk.com') {
-      const match = /^\/(track|playlist|release|artist)\/([0-9]{1,20})\/?$/.exec(path);
-      if (match) {
-        const type = {track:'Трек',playlist:'Плейлист',release:'Альбом',artist:'Исполнитель'}[match[1]];
-        return {site:'Звук · '+type,url:'https://zvuk.com/'+match[1]+'/'+match[2],service:'Звук'};
-      }
+    if (safe.length<=763 && /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\/(?:[\w~-][\w.~/-]*\/)?[\w~-][\w.~-]*\.(mp4|webm|mov|ogv|m4v)$/i.test(safe) &&
+        path.split('/').slice(1).every(part=>/^[\w~-]/.test(part))) {
+      return {site:'Видео · '+host,url:safe,film:true,video:'film:'+safe};
     }
     return {site:host,url:safe};
   }
+  function explain(item) {
+    if (item?.film) return 'По кнопке «В эфир» адрес файла станет доступен участникам голосовой. Используй только публичное видео.';
+    if (item?.music) return 'YouTube синхронизируется в голосовой после запуска. Участники увидят текущее видео.';
+    if (item?.resource) return 'Можно предложить эту страницу участникам голосовой. Каждый запускает музыку у себя, без общей перемотки.';
+    if (item?.service) return 'Личная ссылка. Откроется только у тебя, без отправки в комнату.';
+    return '';
+  }
+  function linkError(value) {
+    const item=parse(value);
+    if (item?.service || item?.embed || item?.film) return '';
+    if (item && ['vk.cc','spoti.fi','spotify.link','share.zvuk.com','vk.me','ya.cc','yandex.ru'].includes(item.site))
+      return 'Открой короткую ссылку в браузере и скопируй полный адрес музыкальной страницы.';
+    return 'Нужна публичная HTTPS-ссылка на видео или музыку. Убери пароли, токены и параметры доступа.';
+  }
   function card(item, voice = false, viewer = false) {
-    const share = voice && !!item.music;
+    const share = voice && !!(item.music || item.film);
     const link = (url,text) => el('a',{href:url,rel:'noopener noreferrer',target:'_blank',textContent:text,title:url});
     const box = el('div',{className:'owl-playlist'},
       el('div',{className:'owl-art'},el('span',{textContent:'♫'})),
       el('div',{className:'owl-meta'},el('small',{textContent:share ? (viewer?'В ГОЛОСОВОЙ':'ВЫ ВЕДУЩИЙ') : 'ТОЛЬКО У ТЕБЯ'}),el('b',{textContent:item.site}),
-      el('span',{textContent:item.service ? 'Откроется окно сервиса. Может потребоваться вход. Звук в комнату не передаётся.' :
+      el('span',{textContent:voice && !share ? explain(item) : item.service ? 'Откроется окно сервиса. Может потребоваться вход. Звук в комнату не передаётся.' :
+        item.film ? (voice ? explain(item) : 'Видео откроется только у тебя') :
         share ? 'Запусти видео, чтобы участники голосовой подключились к эфиру.' :
         item.music ? 'Видео откроется только по нажатию' : item.embed ? 'Звук не передаётся в комнату' : 'Прослушивание доступно на сайте сервиса'})));
     if (item.service && window.desktop?.openMusicPage) {
@@ -149,29 +184,45 @@ window.OwlPlaylist = (() => {
       });
       box.append(play);
     }
+    if (voice && !viewer && item.resource) {
+      const offer = smallButton('Предложить в голосовой','owl-share',()=>{
+        if (session && item===current) window.OwlOnline.invite(session,item.resource,offer);
+      });
+      box.append(offer);
+    }
     if (item.music && !share) {
       box.append(el('div',{className:'owl-help',textContent:item.mix ?
         'YouTube может ограничить воспроизведение микса. Для режима «Трек» открой YouTube Music.' :
         'Для прослушивания без видео выбери «Трек» в YouTube Music, если доступно по подписке.'}));
     }
-    if (item.embed) {
+    if (item.embed || item.film) {
       const play = smallButton(share ? 'В эфир' : item.music ? 'Плеер YouTube' : 'Открыть плеер','owl-open',() => {
-        if (box.querySelector('iframe')) { if (viewer) close(); else closeEmbed?.(); return; }
+        if (box.querySelector('iframe,video')) { if (viewer) close(); else closeEmbed?.(); return; }
         closeEmbed?.();
         window.PersonalPlayer.close();
-        const src = new URL(item.embed);
+        const src = new URL(item.embed || item.url);
         if (share) {
           src.searchParams.set('enablejsapi','1');
           if (!viewer) window.ChannelOwl.stop();
         }
-        const frame = el('iframe',{title:item.site,allow:'autoplay; encrypted-media; fullscreen; picture-in-picture',
+        const frame = item.film ? el('video',{controls:true,playsInline:true,preload:'metadata',title:item.site}) : el('iframe',{title:item.site,allow:'autoplay; encrypted-media; fullscreen; picture-in-picture',
           referrerPolicy:'strict-origin-when-cross-origin',src:src.href});
-        frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-presentation');
+        if (item.film) {
+          frame.className='owl-youtube';
+          frame.setAttribute('controlslist','noplaybackrate nodownload');
+          frame.src=window.sozvonUrlPolicy.previewMediaUrl(item.url,'video');
+          frame.onerror=()=>{
+            if (!frame.isConnected) return;
+            closeEmbed?.();
+            toast('Видео недоступно. Проверь доступ без входа, формат файла и поддержку загрузки по частям.');
+          };
+        } else frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-presentation');
         const label = play.textContent;
-        play.textContent = viewer ? 'Не слушать' : share ? 'Завершить' : 'Закрыть плеер';
+        play.textContent = viewer ? (item.film?'Отключиться':'Не слушать') : share ? 'Завершить' : 'Закрыть плеер';
         play.setAttribute('aria-expanded','true');
         if (item.music) {
           frame.className='owl-youtube';
+          frame.allowFullscreen=true;
           // Release pointer focus after leaving. The provider owns its controls and timing.
           let release;
           frame.onpointerenter = () => clearTimeout(release);
@@ -186,18 +237,28 @@ window.OwlPlaylist = (() => {
         inVoice = voice;
         box.append(frame);
         const release = share && window.OwlOnline.attach(frame,session,viewer,item.video);
-        let floatButton;
+        let floatButton,full;
         if (voice && room.moveBefore) {
           floatButton = smallButton('Плавающее окно','owl-float',()=>{
             detached = true;
             refresh(state.room);
           });
           play.after(floatButton);
+          if (item.music || item.film) {
+            full=fullButton();
+            floatButton.after(full);
+          }
         }
         closeEmbed = () => {
           if (release) release();
           floatButton?.remove();
+          full?.remove();
           if (voice) { detached=false; place(false); }
+          if (item.film) {
+            frame.onerror=null;
+            frame.removeAttribute('src');
+            frame.load();
+          }
           frame.remove();
           play.textContent = label;
           play.setAttribute('aria-expanded','false');
@@ -214,9 +275,10 @@ window.OwlPlaylist = (() => {
     return box;
   }
   function close() {
+    window.OwlOnline.cancelInvite();
     if (inVoice) closeEmbed?.();
     session = current = null;
-    watching = false;
+    watching = docked = false;
     $('owl-link').classList.toggle('hidden',!state.room?.owlInvited || !window.ChannelOwl.allowed(state.room,'playlists'));
     detached = false;
     place(false);
@@ -224,44 +286,73 @@ window.OwlPlaylist = (() => {
     panel.classList.add('hidden');
   }
   function refresh(voice) {
+    window.OwlOnline.refreshInvite(voice);
     if (!session) return;
     if (voice !== session || !voice.joined || voice.reconnecting ||
         (!watching && (!voice.owlInvited || !window.ChannelOwl.allowed(voice,'playlists')))) return close();
     $('owl-link').classList.add('hidden');
     const here = state.selectedRoomId === voice.roomId && !state.sovonOpen && !settingsOpen();
-    const floating = !!panel.querySelector('iframe') && (detached || !here);
+    if (here) docked=false;
+    const floating = !!panel.querySelector('iframe,video') && (detached || !here);
     place(floating);
+    if (floating && room.moveBefore) {
+      dock(docked);
+      if (!docked) fit();
+      frameBar.querySelector('.owl-collapse').textContent=here?'Закрепить':'Свернуть';
+    }
     panel.classList.toggle('hidden', !here && !(floating && room.moveBefore));
   }
   function show(v,item,viewer=false) {
+    window.OwlOnline.cancelInvite();
     closeEmbed?.();
     place(false);
     session=v;
     current=item;
     watching=viewer;
-    detached=false;
+    docked=detached=false;
     const row=card(item,true,viewer);
     if (!viewer) row.append(replace(),smallButton('Закрыть','',close));
     $('owl-link').classList.add('hidden');
     panel.replaceChildren(row);
     panel.classList.remove('hidden');
-    if (viewer) row.querySelector('.owl-open').click();
+    if (viewer && (item.music || item.film)) row.querySelector('.owl-open').click();
     refresh(v);
   }
   function watch(v,video) {
-    if (v!==state.room || !v.joined || !/^[\w-]{11}$/.test(video)) return;
+    if (v!==state.room || !v.joined) return;
+    if (video.startsWith('film:')) {
+      const item=parse(video.slice(5));
+      if (item?.film && item.video===video) show(v,item,true);
+      return;
+    }
+    if (!/^[\w-]{11}$/.test(video)) return;
     show(v,{...parse('https://www.youtube.com/watch?v='+video),video},true);
   }
   async function chooseLink() {
     const v = state.room;
     if (!v?.owlInvited || watching || !window.ChannelOwl.allowed(v,'playlists')) return;
     const previous=current;
+    let resolved;
+    const canCheck=item=>item && !item.resource && !item.embed && !item.service && !item.film &&
+      !/[?#]/.test(item.url) && !/\.(?:m3u8|mpd|mp4|webm|ogv|mov|m4v)$/i.test(item.url) &&
+      !/(^|\.)(vk\.cc|vk\.me|ya\.cc|yandex\.ru|spoti\.fi|spotify\.link|zvuk\.com|vk\.com|vk\.ru)$/.test(item.site);
+    async function validate(raw) {
+      const item=parse(raw);
+      resolved=null;
+      if (!canCheck(item)) return linkError(raw);
+      const preview=await window.desktop?.preview(item.url);
+      const source=parse(preview?.video);
+      if (!source?.film) return 'Страница не указала открытый видеофайл. Попробуй прямую ссылку на MP4 или WebM без параметров доступа.';
+      resolved=source;
+      return '';
+    }
     const value=await askText(previous?'Заменить ссылку':'Онлайн-эфир',previous?.url||'',{
-      hint:'YouTube синхронизируется у участников голосовой. Они увидят текущее видео. Яндекс Музыка, Звук и Spotify открываются отдельно у тебя.',
-      maxlength:2048,label:'Ссылка на трек или плейлист'});
+      hint:'YouTube и открытые видео — вместе. VK Музыка, Яндекс Музыка, Звук и Spotify — у каждого отдельно.',
+      validate, describe:value=>canCheck(parse(value))?'При сохранении проверим, есть ли на странице открытое видео. Сайт увидит запрос с твоего устройства.':explain(parse(value)),
+      maxlength:2048,label:'Видео, трек, альбом, исполнитель или плейлист'});
     if (!value || state.room!==v || !v.owlInvited || current!==previous || !window.ChannelOwl.allowed(v,'playlists')) return;
-    const item=parse(value.trim());
-    if (!item || (!item.embed && !item.service)) return toast('Вставь ссылку на трек или плейлист YouTube, Яндекс Музыки, Звука или Spotify.');
+    const item=resolved || parse(value.trim());
+    if (!item || (!item.embed && !item.service && !item.film)) return;
     if (item.url===previous?.url) return;
     show(v,item);
   }

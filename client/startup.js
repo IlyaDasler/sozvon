@@ -57,7 +57,16 @@ function revealWindowWithWatchdog(win, splash, { timeoutMs = WINDOW_LOAD_TIMEOUT
       }
       resolve(reason);
     };
-    const onLoaded = () => finish('loaded');
+    let waitingForScreen = false;
+    const onLoaded = () => {
+      if (!win.startupScreen) return finish('loaded');
+      if (waitingForScreen) return;
+      waitingForScreen = true;
+      // An offline or slow login must still expose the retry UI.
+      clearTimeout(timer);
+      timer = setTimeout(()=>finish('loaded'), Math.min(timeoutMs,4500));
+      win.startupScreen.then(()=>finish('loaded'),()=>finish('failed'));
+    };
     const onFailed = (_event, errorCode, _description, _url, isMainFrame) => {
       if (isMainFrame === false || errorCode === -3) return;
       finish('failed');
@@ -75,7 +84,7 @@ function revealWindowWithWatchdog(win, splash, { timeoutMs = WINDOW_LOAD_TIMEOUT
     contents.on('destroyed', onDestroyed);
     try {
       if (win.isDestroyed?.() || contents.isDestroyed?.()) finish('destroyed');
-      else if (!contents.isLoading()) finish('loaded');
+      else if (!contents.isLoading()) onLoaded();
     } catch (error) {
       if (error?.message === 'Object has been destroyed' || contents.isDestroyed?.()) finish('destroyed');
       else finish('failed');

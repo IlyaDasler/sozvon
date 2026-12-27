@@ -4,15 +4,16 @@
 
 let dialogDone = null;
 
-function ask(text, { title = 'Вы уверены?', ok = 'Да', danger = false } = {}) {
+function ask(text, { title = 'Вы уверены?', ok = 'Да', danger = false, option } = {}) {
   closeDialog(false);
   $('dialog-title').textContent = title;
   $('dialog-text').textContent = text;
+  if (option) $('dialog-text').after(option);
   $('dialog-ok').textContent = ok;
   $('dialog-ok').className = `btn ${danger ? 'danger' : 'primary'}`;
   $('dialog').classList.remove('hidden');
   $(danger ? 'dialog-cancel' : 'dialog-ok').focus();
-  return new Promise((resolve) => (dialogDone = resolve));
+  return new Promise((resolve) => (dialogDone = answer => { option?.remove(); resolve(answer); }));
 }
 
 function closeDialog(answer) {
@@ -25,11 +26,11 @@ function closeDialog(answer) {
 
 $('dialog-ok').onclick = () => closeDialog(true);
 $('dialog-cancel').onclick = () => closeDialog(false);
-$('dialog').onclick = (e) => e.target === $('dialog') && closeDialog(false);
+$('dialog').onclick = (e) => { if (e.target === $('dialog')) closeDialog(false); };
 
 // Вопрос с полем ввода: Promise<string|null> — текст или отмена.
 // Ввод однострочный и в том же оформлении, что остальные окна приложения
-function askText(title, value = '', { hint = '', maxlength = 120, type = 'text', autocomplete = 'off', label = 'Название' } = {}) {
+function askText(title, value = '', { hint = '', maxlength = 120, type = 'text', autocomplete = 'off', label = 'Название', validate, describe } = {}) {
   return new Promise((resolve) => {
     const wrap = document.createElement('dialog');
     wrap.className = 'modal';
@@ -54,8 +55,34 @@ function askText(title, value = '', { hint = '', maxlength = 120, type = 'text',
     input.autocomplete = autocomplete;
     input.maxLength = maxlength;
     input.value = value;
-    wrap.querySelector('.ask-text-hint').textContent = hint || 'Enter — сохранить, Esc — отмена';
-    const finish = (result) => {
+    const note = wrap.querySelector('.ask-text-hint');
+    const explain = () => {
+      input.removeAttribute('aria-invalid');
+      note.textContent = describe?.(input.value.trim()) || hint || 'Enter — сохранить, Esc — отмена';
+    };
+    if (validate || describe) {
+      note.setAttribute('aria-live','polite');
+      input.oninput = explain;
+    }
+    explain();
+    const save=wrap.querySelector('[data-ok]');
+    const finish = async (result) => {
+      let error;
+      if (result !== null && validate) {
+        if (save.disabled) return;
+        save.disabled=input.disabled=true;
+        note.textContent='Проверяю ссылку…';
+        try { error=await validate(result.trim()); }
+        catch { error='Не удалось проверить ссылку. Попробуй ещё раз.'; }
+        if (!wrap.isConnected) return;
+        save.disabled=input.disabled=false;
+      }
+      if (error) {
+        note.textContent = error;
+        input.setAttribute('aria-invalid','true');
+        input.focus();
+        return;
+      }
       wrap.close();
       wrap.remove();
       resolve(result === null || type === 'password' ? result : result.trim());

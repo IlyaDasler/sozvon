@@ -7,6 +7,19 @@ import (
 	"sozvon/server/internal/realtime"
 )
 
+func TestOnlineResource(t *testing.T) {
+	for _, resource := range []string{"ya:artist/431935", "zv:artist/1975841/tracks", "vk:music/playlist/-500_12", "ya:playlists/12345678-2222-aaaa-bbbb-222222222222"} {
+		if !validPlayback("", resource, 0, false) || validPlayback("synthetic01", resource, 0, false) || validPlayback("", resource, 0, true) || validPlayback("", resource, 1, false) {
+			t.Fatal(resource)
+		}
+	}
+	for _, bad := range []string{"https://example.org", "ya:users/secret/playlists/3", "vk:music/playlist/-5_1_key", "zv:track/1?auth=x", "ya:artist/42/../tracks", "vk:artist/name#secret", "ya:playlists/lk.123", ""} {
+		if validPlayback("", bad, 0, false) {
+			t.Fatal(bad)
+		}
+	}
+}
+
 func TestOnlineVoiceSession(t *testing.T) {
 	v := newVoiceManager()
 	host := realtime.NewConn(1, "a", nil)
@@ -39,5 +52,20 @@ func TestOnlineVoiceSession(t *testing.T) {
 		if publicVideo.MatchString(bad) {
 			t.Fatal("invalid provider id")
 		}
+	}
+}
+
+func TestFilmTransport(t *testing.T) {
+	path := "film:https://cdn.example.org/show/part_1.mp4"
+	if !validPlayback("", path, 2000, true) || !validPlayback("", path, 0, false) {
+		t.Fatal("public film")
+	}
+	for _, input := range []string{path + "?key=private", "film:https://user@cdn.example.org/movie.mp4", "film:https://127.0.0.1/a.mp4", "film:https://example.org/../a.mp4", "film:https://example.org/page.html"} {
+		if validPlayback("", input, 0, false) {
+			t.Fatal("bad film resource")
+		}
+	}
+	if validPlayback("abcdefghijk", path, 0, true) || validPlayback("", path, -1, true) {
+		t.Fatal("invalid transport")
 	}
 }

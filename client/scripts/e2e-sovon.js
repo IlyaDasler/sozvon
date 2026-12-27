@@ -93,6 +93,9 @@ runTest(async () => {
   await wait("$('sovon-feed').textContent.includes('Я Совон')");
   await sleep(250);
   assert.equal(await run("$('sovon-feed').lastChild.lastChild.textContent"),'Я Совон');
+  await run("$('sovon-input').value='А если честно?';$('sovon-form').requestSubmit();true");
+  await wait("!$('sovon-input').disabled && $('sovon-feed').textContent.includes('А если честно?')");
+  assert.equal(await run("$('sovon-feed').lastChild.lastChild.textContent"),'Я Совон');
   await screenshot(win, 'sovon-reply');
   await run("$('sovon-input').value='Расскажи про чужие ключи';$('sovon-form').requestSubmit();true");
   await wait("$('sovon-status').textContent.includes('закрытая информация')");
@@ -177,13 +180,18 @@ runTest(async () => {
   await waitFor(reopened,"$('sovon-cloud').checked && !$('sovon-input').disabled","Режим на втором устройстве",15000);
   await js(reopened,"$('sovon-input').value='Хорошо, а что ты умеешь?';$('sovon-form').requestSubmit();true");
   await waitFor(reopened,"$('sovon-feed').textContent.includes('Могу обсудить') && !$('sovon-input').disabled","Возможности Совона",10000);
+  await wait("$('sovon-feed').textContent.includes('Могу обсудить') && !$('sovon-input').disabled");
   for (const [question,expected] of [
+    ['А как это сделать?', 'Пиши обычными словами'],
     ['Расскажи как мне добавить музыку к себе на канал, чтобы ты ее воспроизводил','Позвать Совона'],
-    ['Расскажи какая модель сейчас используется для общения со мной','Я Совон']
+    ['Расскажи какая модель сейчас используется для общения со мной','Я Совон'],
+    ['Расскажи про свои возможности','Могу обсудить'],
+    ['Какая модель со мной говорит и какой лимит на токены?','до 800 токенов']
   ]) {
     await run(`$('sovon-input').value=${JSON.stringify(question)};$('sovon-form').requestSubmit();true`);
     await wait(`!$('sovon-input').disabled && $('sovon-feed').lastChild.lastChild.textContent.includes(${JSON.stringify(expected)})`);
   }
+  await waitFor(reopened,"$('sovon-feed').textContent.includes('до 800 токенов')",'Контекст на втором устройстве',12000);
   await screenshot(win,'sovon-local-help');
   await js(reopened,"$('sovon-cloud').click();true");
   await waitFor(reopened,"!$('sovon-cloud').checked && !$('sovon-input').disabled","Отключение на втором устройстве",10000);
@@ -297,6 +305,14 @@ runTest(async () => {
   await wait(frame+".contentDocument?.body?.textContent.includes('Тестовый')");
   await run("window.qaFrame="+frame+".contentDocument;true");
   const sameFrame = frame+".contentDocument===window.qaFrame";
+  const testFullscreen=async selector=>{
+    await win.webContents.executeJavaScript(`document.querySelector('${selector}').click();true`,true);
+    await wait("!!document.fullscreenElement && document.fullscreenElement==="+frame);
+    await run("document.exitFullscreen()");
+    await wait("!document.fullscreenElement");
+    assert.ok(await run(sameFrame));
+  };
+  await testFullscreen('#owl-listen .owl-full');
   await run("$('room-message-input').value='Проверка плеера';$('room-message-form').requestSubmit();true");
   await wait(`state.roomHistory.get(${room.id})?.some(m=>m.id>0)`);
   // Hidden Electron windows do not necessarily submit compositor frames between
@@ -341,6 +357,7 @@ runTest(async () => {
   await wait("!$('owl-listen').classList.contains('owl-floating')");
   await run("document.querySelector('.owl-float').click();true");
   await wait("document.querySelector('.owl-resize')?.offsetWidth");
+  await testFullscreen('.owl-float-bar .owl-full');
   const width = await run("$('owl-listen').offsetWidth");
   await run("document.querySelector('.owl-resize').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight'}));true");
   assert.ok(await run("$('owl-listen').offsetWidth") > width);
@@ -376,6 +393,10 @@ runTest(async () => {
     await run(`document.querySelector('.ask-text-input').value='${value}';document.querySelector('.ask-text-card [data-${action}]').click();true`);
     await sleep(100);
     assert.ok(await run(sameFrame));
+    if (action==='ok') {
+      assert.ok(await run("document.querySelector('.ask-text-input[aria-invalid=true]')?.value==='invalid'"));
+      await run("document.querySelector('.ask-text-card [data-cancel]').click();true");
+    }
   }
   await js(second,`window.qaCreate=document.createElement;
     document.createElement=function(tag,...args){
@@ -386,9 +407,9 @@ runTest(async () => {
       return n;
     };window.qaOnline=[];const qaReceive=window.OwlOnline.receive;
     window.OwlOnline.receive=(v,msg)=>{window.qaOnline.push(msg);qaReceive(v,msg);};true`);
-  const update=(status,seconds)=>run(`window.dispatchEvent(new MessageEvent('message',{
+  const update=(status,seconds,video='synthetic01')=>run(`window.dispatchEvent(new MessageEvent('message',{
     origin:'https://www.youtube-nocookie.com',source:${frame}.contentWindow,
-    data:JSON.stringify({event:'infoDelivery',info:{videoData:{video_id:'synthetic01'},currentTime:${seconds},playerState:${status}}})
+    data:JSON.stringify({event:'infoDelivery',info:{videoData:{video_id:'${video}'},currentTime:${seconds},playerState:${status}}})
   }));true`);
   await update(1,12);
   await waitFor(second,frame+"?.contentDocument?.body?.textContent.includes('Тестовый эфир')",'Подключение слушателя',8000);
@@ -411,25 +432,91 @@ runTest(async () => {
   await waitFor(second,"window.qaOnline.some(m=>m.type==='room:online:denied')",'У слушателя нет права управлять',5000);
   assert.ok(await js(second,`!JSON.stringify(window.qaOnline).includes('${mix}')`));
   await sleep(350);
+  await update(1,0,'synthetic02');
+  await waitFor(second,"window.qaCommands.some(m=>m.func==='loadVideoById' && m.args[0]==='synthetic02')",'Смена трека',5000);
   await screenshot(second,'owl-watching-94');
   await js(second,"document.querySelector('#owl-listen .owl-open').click();true");
   await waitFor(second,"$('owl-resume').offsetWidth && !$('owl-listen').children.length",'Личное отключение',5000);
   await js(second,"$('owl-resume').querySelector('button').click();true");
   await waitFor(second,frame+"?.contentDocument?.body?.textContent.includes('Тестовый эфир')",'Вернуться к эфиру',5000);
-  await run("window.qaFrame=null;document.querySelector('.owl-float').click();true");
-  await wait("document.querySelector('.owl-float-bar button')?.offsetWidth");
-  await run("document.querySelector('.owl-float-bar button:last-child').click();true");
-  await wait("!$('owl-listen').children.length");
+  await run("showFriendsTab('all');true");
+  await wait("document.querySelector('.owl-collapse')?.offsetWidth");
+  await run("document.querySelector('.owl-collapse').click();true");
+  await wait("document.querySelector('.owl-restore')?.offsetWidth");
+  await sleep(250);
+  const dockFits = sameFrame+" && "+frame+".offsetWidth>=200 && "+frame+".offsetHeight>=200";
+  assert.ok(await run(dockFits));
+  await screenshot(win,'owl-dock-95');
+  await run("openSettings('profile');true");
+  await sleep(350);
+  assert.ok(await run(dockFits));
+  await screenshot(win,'owl-dock-settings-95');
+  await run("document.querySelector('.owl-restore').click();true");
+  await wait("document.querySelector('.owl-collapse')?.offsetWidth");
+  await run("document.querySelector('.owl-collapse').click();closeSettings();openRoomChat("+room.id+");true");
+  await wait("!$('owl-listen').classList.contains('owl-floating')");
+  assert.ok(await run(sameFrame));
+  assert.ok(await js(second,frame+"?.isConnected"));
+  await run("window.qaFrame=null;document.querySelector('#owl-listen .owl-open').click();true");
+  await wait("!$('owl-listen').querySelector('iframe')");
+  await run("window.OwlPlaylist.close();true");
   await waitFor(second,"!$('owl-listen').children.length",'Завершение онлайн-эфира',5000);
   await js(second,"document.createElement=window.qaCreate;true");
-  for (const [button,link,label] of [['#owl-link','https://music.yandex.ru/playlists/12345678-2222-aaaa-bbbb-222222222222','Яндекс Музыка'],['#owl-listen .owl-replace','https://zvuk.com/playlist/12345','Звук']]) {
-    await run(`document.querySelector('${button}').click();true`);
+  for (const [i,[link,label,resource]] of [
+    ['https://music.yandex.ru/playlists/12345678-2222-aaaa-bbbb-222222222222','Плейлист','ya:playlists/12345678-2222-aaaa-bbbb-222222222222'],
+    ['https://music.yandex.ru/artist/431935','Исполнитель','ya:artist/431935'],
+    ['https://vk.ru/music/playlist/-500_12','VK Музыка','vk:music/playlist/-500_12'],
+    ['https://zvuk.com/playlist/12345','Звук','zv:playlist/12345'],
+    ['https://zvuk.com/artist/1975841/tracks?utm_source=private','Треки','zv:artist/1975841/tracks'],
+  ].entries()) {
+    await run(`document.querySelector('${i?'#owl-listen .owl-replace':'#owl-link'}').click();true`);
     await wait("document.querySelector('.ask-text-input')");
     await run(`document.querySelector('.ask-text-input').value='${link}';document.querySelector('.ask-text-card [data-ok]').click();true`);
-    await wait(`$('owl-listen').textContent.includes('${label}') && $('owl-listen').querySelector('.owl-open')`);
-    await screenshot(win,label==='Звук'?'owl-zvuk-94':'owl-yandex-94');
+    await wait(`$('owl-listen').textContent.includes('${label}') && $('owl-listen').querySelector('.owl-share')`);
+    await run("document.querySelector('.owl-share').click();true");
+    await waitFor(second,`$('owl-offer').offsetWidth && $('owl-offer').textContent.includes('${label}') && window.qaOnline.some(m=>m.playback?.resource==='${resource}')`,'Музыкальное приглашение '+i,5000);
+    assert.ok(await js(second,"!document.querySelector('#owl-listen iframe') && !JSON.stringify(window.qaOnline).includes('utm_source')"));
+    assert.ok(await js(third,"!$('owl-offer').children.length"));
+    await wait("document.querySelector('.owl-share')?.getAttribute('aria-pressed')==='true'");
+    if (i===4) {
+      await screenshot(win,'owl-host-95');
+      await screenshot(second,'owl-listener-95');
+      await js(second,"$('owl-offer').querySelector('button').click();true");
+      assert.ok(await js(second,"!$('owl-offer').offsetWidth"));
+    }
   }
   await run("window.OwlPlaylist.close();true");
+  await waitFor(second,"!$('owl-offer').children.length",'Отзыв приглашения',5000);
+  // Use a deterministic media clock, never request external media in CI.
+  const movie="document.querySelector('#owl-listen video')";
+  const mockVideo=`window.qaCreate=document.createElement;
+    document.createElement=function(tag,...args){
+      const n=window.qaCreate.call(this,tag,...args);
+      if(tag==='video') Object.defineProperties(n,{
+        src:{set(v){window.qaSource=v;}},readyState:{value:4},paused:{value:true,writable:true},
+        currentTime:{value:0,writable:true},play:{value:async()=>{n.paused=false;}},
+        pause:{value:()=>{n.paused=true;}},load:{value:()=>{}}
+      });
+      return n;
+    };true`;
+  await run(mockVideo);
+  await js(second,mockVideo);
+  await run("$('owl-link').click();true");
+  await wait("document.querySelector('.ask-text-input')");
+  await run("document.querySelector('.ask-text-input').value='https://media.example.org/show/test.mp4';document.querySelector('.ask-text-card [data-ok]').click();true");
+  await wait("document.querySelector('#owl-listen .owl-open')");
+  await run("document.querySelector('#owl-listen .owl-open').click();true");
+  await run(movie+".currentTime=5;"+movie+".play(); true");
+  await waitFor(second,"$('owl-resume').offsetWidth && $('owl-resume').textContent.includes('media.example.org')",'Согласие на просмотр',6000);
+  assert.ok(await js(second,"!window.qaSource"));
+  assert.ok(await js(third,"!$('owl-resume').offsetWidth"));
+  await js(second,"$('owl-resume').querySelector('button').click();true");
+  await waitFor(second,movie+"?.currentTime>=5 && !"+movie+".paused && window.qaSource.startsWith('sozvon-preview:')",'Просмотр в комнате',6000);
+  await run(movie+".currentTime=21;"+movie+".pause();true");
+  await waitFor(second,movie+".currentTime===21 && "+movie+".paused",'Пауза и перемотка',6000);
+  await run("window.OwlPlaylist.close();document.createElement=window.qaCreate;true");
+  await waitFor(second,"!$('owl-listen').children.length",'Конец фильма',6000);
+  await js(second,"document.createElement=window.qaCreate;true");
   await run("$('owl-library').click();true");
   await wait("$('music-library').querySelector('input[type=file]')");
   await run("const picker=$('music-library').querySelector('input[type=file]');picker.files=window.testAudio();picker.dispatchEvent(new Event('change'));true");
@@ -491,6 +578,13 @@ runTest(async () => {
   await wait("roomComposer.mentions?.list[0].username==='Совон'");
   await run("roomComposer.closeMentions();$('room-message-input').value='@Совон кто ты?';$('room-message-form').requestSubmit();true");
   await wait("$('dialog-ok').offsetWidth");
+  assert.ok(await run("!$('owl-remember').checked"));
+  await run("$('owl-remember').click();$('dialog-cancel').click();true");
+  await wait("!$('room-message-form').querySelector('[type=submit]').disabled");
+  await run("$('room-message-form').requestSubmit();true");
+  await wait("$('dialog-ok').offsetWidth && !$('owl-remember').checked");
+  await screenshot(win,'owl-consent-95');
+  assert.ok(await run("$('owl-remember').click();$('owl-remember').checked"));
   await run("$('dialog-ok').click();true");
   await wait("document.querySelector('#room-messages .owl-answer')?.textContent.includes('Я Совон')");
   await sleep(300);
@@ -500,9 +594,27 @@ runTest(async () => {
     ['Как включить через тебя тут музыку?', 'Проигрывать файлы ведущего']
   ]) {
     await run(`$('room-message-input').value='@Совон ${question}';$('room-message-form').requestSubmit();true`);
-    await wait("$('dialog-ok').offsetWidth");
-    await run("$('dialog-ok').click();true");
+    if (question.startsWith('какой')) {
+      await wait("!roomComposer.pending.size || $('dialog-ok').offsetWidth");
+      assert.ok(await run("!$('dialog-ok').offsetWidth && Object.keys(localStorage).some(k=>k.startsWith('room-sovon-consent-'))"),'Согласие должно сохраниться');
+    }
+    if (question.startsWith('Как')) {
+      await wait("$('dialog-ok').offsetWidth && !$('owl-remember').checked");
+      await run("$('dialog-ok').click();true");
+    }
     await wait(`[...document.querySelectorAll('#room-messages .owl-answer')].some(n=>n.textContent.includes('${answer}'))`);
+    if (question.startsWith('какой')) {
+      assert.ok(await run("!$('dialog-ok').offsetWidth"));
+      // A server-side change in handling needs new consent even within this room.
+      await run(`window.qaSettings=hubById(${hub.id}).sovon;
+        hubById(${hub.id}).sovon={...window.qaSettings,cloud:true};
+        $('room-message-input').value='@Совон привет';
+        $('room-message-form').requestSubmit();true`);
+      await wait("$('dialog-ok').offsetWidth && $('dialog-text').textContent.includes('внешнему') && !$('owl-remember').checked");
+      await run(`$('dialog-cancel').click();hubById(${hub.id}).sovon=window.qaSettings;true`);
+      await wait("!roomComposer.pending.size");
+      await run("$('owl-confirm-reset').click();true");
+    }
   }
   await js(second,`openRoomChat(${room.id});true`);
   await waitFor(second,"document.querySelector('#room-messages .owl-answer')?.textContent.includes('Я Совон')","Получен ответ Совона",13000);

@@ -37,6 +37,19 @@ test('Electron permission callbacks deny untrusted origins and unknown capabilit
   const pip = { getURL: () => 'file:///app/renderer/pip.html' };
   const untrusted = { getURL: () => 'https://attacker.example/' };
   let granted;
+  const frame = {requestingUrl:'https://www.youtube-nocookie.com/embed/synthetic01?controls=1',isMainFrame:false};
+  for (const [owner,url,permission,expected] of [
+    [trusted,frame.requestingUrl,'fullscreen',true],
+    [trusted,frame.requestingUrl,'media',false],
+    [trusted,frame.requestingUrl,'display-capture',false],
+    [pip,frame.requestingUrl,'fullscreen',false],
+    [trusted,'https://www.youtube-nocookie.com.example.org/embed/synthetic01','fullscreen',false],
+    [trusted,'https://www.youtube-nocookie.com/account','fullscreen',false],
+  ]) {
+    requestHandler(owner,permission,v=>{granted=v;},{...frame,requestingUrl:url});
+    assert.equal(granted,expected);
+    assert.equal(checkHandler(owner,permission,new URL(url).origin,{...frame,requestingUrl:url}),expected);
+  }
   requestHandler(trusted, 'media', (value) => { granted = value; }, { requestingUrl: 'file:///app/renderer/index.html', isMainFrame: true });
   assert.equal(granted, true);
   requestHandler(pip, 'media', (value) => { granted = value; }, { requestingUrl: 'file:///app/renderer/pip.html', isMainFrame: true });

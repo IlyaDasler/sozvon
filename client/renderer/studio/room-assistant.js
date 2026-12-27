@@ -12,6 +12,21 @@ window.RoomAssistant = (() => {
   function candidates(room) {
     return role(room) ? [assistant] : [];
   }
+  // Consent is bound to the profile, room and disclosure. Never reuse help-only consent for cloud questions.
+  const consentKey=()=> 'room-sovon-consent-v1:'+JSON.stringify([Api.base,state.me.id]);
+  function remembered() {
+    try {
+      const entries=JSON.parse(localStorage.getItem(consentKey()));
+      if (Array.isArray(entries)) return entries.filter(v=>typeof v==='string');
+    } catch {}
+    return [];
+  }
+  $('owl-confirm-reset').onclick=()=>{
+    try {
+      localStorage.removeItem(consentKey());
+      toast('Совон снова спросит перед отправкой вопроса в комнате.');
+    } catch { toast('Не удалось вернуть подтверждения.'); }
+  };
   async function answer(roomId,text) {
     if (!tag.test(text)) return null;
     const settings = role(roomById(roomId));
@@ -21,7 +36,10 @@ window.RoomAssistant = (() => {
     if (/https?:\/\//i.test(question)) throw new Error('Убери ссылку из вопроса. Плейлист можно отправить Совону в личный чат.');
     const current = currentIdentitySession();
     const info = settings.cloud ? 'Сервер Созвона может передать текст вопроса внешнему ИИ-сервису в открытом виде.' : 'Вопрос получит сервер Созвона. Сейчас доступна встроенная справка.';
-    if (!await ask(info+' История комнаты, цитаты и вложения не передаются. Вопрос и ответ увидит вся комната. Не отправляй пароли и коды.',{title:'Спросить Совона в комнате?', ok:'Спросить'})) {
+    const scope=roomId+':'+(settings.cloud?'cloud':'help');
+    const remember=el('input',{type:'checkbox',id:'owl-remember'});
+    const option=el('label',{className:'owl-remember'},remember,el('span',{textContent:'Больше не спрашивать в этой комнате'}));
+    if (!remembered().includes(scope) && !await ask(info+' История комнаты, цитаты и вложения не передаются. Вопрос и ответ увидит вся комната. Не отправляй пароли и коды.',{title:'Спросить Совона в комнате?', ok:'Спросить',option})) {
       throw new Error('Вопрос остался в черновике.');
     }
     function check() {
@@ -29,14 +47,21 @@ window.RoomAssistant = (() => {
           $('room-message-input').value.trim() !== text) throw new Error('Комната, запрос или права изменились. Отправка отменена.');
     }
     check();
+    if (remember.checked) {
+      try { localStorage.setItem(consentKey(),JSON.stringify([...new Set([...remembered(),scope])])); }
+      catch { toast('Не удалось запомнить выбор на устройстве.'); }
+    }
     const button = $('room-message-form').querySelector('[type=submit]');
     const status = el('span',{className:'owl-pending',role:'status',textContent:'Совон отвечает…'});
     button?.before(status);
     try {
-      const result = await Api.post('/sovon',{room:roomId,text:question,cloud:settings.cloud});
+      // Only a public help topic from this author's latest mention in this room.
+      const last = state.roomHistory.get(roomId)?.findLast(m=>m.fromId===state.me.id && m.enc && m.plain?.sovonAnswer && tag.test(m.plain.text));
+      const previous=last?.plain.sovonTopic || (last?.plain.sovonAnswer==='Я Совон'?'identity':'');
+      const result = await Api.post('/sovon',{room:roomId,text:question,cloud:settings.cloud,...(previous?{previous}:{})});
       check();
       if (result.source === 'privacy') throw new Error(result.answer);
-      return result.answer;
+      return {sovonAnswer:result.answer,sovonTopic:result.topic};
     } finally {status.remove();}
   }
   const normalized = text => text.normalize('NFKC').toLowerCase().replace(/[\u200B-\u200F\uFEFF]/g,'').trim().replace(/\s+/g,' ');
