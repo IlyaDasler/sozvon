@@ -109,8 +109,10 @@ async function main() {
       );
     }
   }
-  const tempPrefix = path.join(os.tmpdir(), 'sozvon-room-backfill-');
-  const tempDir = fs.mkdtempSync(tempPrefix);
+  // macOS exposes TMPDIR via /var -> /private/var. The backup tool rejects
+  // symlinks in both roots, so create the fixture under the physical path.
+  const tempRoot = fs.realpathSync.native(os.tmpdir());
+  const tempDir = fs.mkdtempSync(path.join(tempRoot, 'sozvon-room-backfill-'));
   let server;
   try {
     const dataDir = path.join(tempDir, 'data');
@@ -347,13 +349,8 @@ async function main() {
       server.kill();
       await Promise.race([new Promise((resolve) => server.once('exit', resolve)), wait(2000)]);
     }
-    const resolvedTemp = path.resolve(os.tmpdir());
-    const resolvedTarget = path.resolve(tempDir);
-    if (
-      resolvedTarget.startsWith(`${resolvedTemp}${path.sep}`) &&
-      path.basename(resolvedTarget).startsWith('sozvon-room-backfill-')
-    ) {
-      fs.rmSync(resolvedTarget, { recursive: true, force: true, maxRetries: 5 });
+    if (path.dirname(tempDir) === tempRoot && /^sozvon-room-backfill-[a-zA-Z0-9]+$/.test(path.basename(tempDir))) {
+      fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5 });
     }
   }
 }
