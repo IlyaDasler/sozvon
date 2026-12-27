@@ -14,6 +14,7 @@ import (
 // Only the isolated Windows preview reads this per-user DPAPI blob.
 // A local key change takes effect on the next request, without a restart.
 func init() {
+	previewWeather = true
 	localSovonKey = func() string {
 		data := os.Getenv("DATA_DIR")
 		if os.Getenv("LISTEN_ADDR") != "127.0.0.1:47681" || !filepath.IsAbs(data) {

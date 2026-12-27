@@ -131,7 +131,7 @@ window.OwlSurface=(()=>{
       retry.hidden=!(sample.failed || empty || notice);
       access.disabled=!!sample.loading;
       access.textContent=sample.failed || notice || empty?'Открыть сервис':sample.guest?'Гостевой доступ · Войти':'Вход и проверка';
-      const prompt=sample.denied?'VK ограничил доступ к плейлисту. Проверь аккаунт или вставь полную ссылку через «Заменить ссылку».':sample.cdnError?'Не загрузились компоненты сайта Звука. Нажми «Повторить».':sample.failed?'Сервис не загрузился. Проверь соединение и нажми «Повторить».':
+      const prompt=sample.denied?'VK ограничил доступ к плейлисту. Проверь аккаунт или вставь полную ссылку через «Заменить ссылку».':sample.cdnError?'Не удалось загрузить плеер с cdn-new.zvuk.com. Проверь доступ к сайту Звука и нажми «Повторить».':sample.failed?'Сервис не загрузился. Проверь соединение и нажми «Повторить».':
         sample.challenge?'Сервис просит пройти проверку.':sample.auth?'Сервис просит войти в аккаунт.':
           empty?'Сервис не показал доступных треков. Проверь вход или повтори загрузку.':'Загружаю список треков…';
       const key=JSON.stringify([rows.length?'':prompt,rows]);

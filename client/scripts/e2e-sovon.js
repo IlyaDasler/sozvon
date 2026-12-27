@@ -52,6 +52,18 @@ runTest(async () => {
   const mix = process.env.E2E_OWL_MIX || 'RDaBcDeFgHiJk';
   assert.match(mix,/^RD[\w-]{11}$/);
   await run("showFriendsTab('all');true");
+  await run("openProfileCard(state.me.id, document.querySelector('#studio-tools .avatar')); true");
+  for (const expanded of [true,false]) {
+    await sleep(250);
+    const pos=await run(`(() => {
+      const b=document.querySelector('#profile-card .expand-profile'), r=b.getBoundingClientRect();
+      return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),region:getComputedStyle(b).getPropertyValue('app-region') || getComputedStyle(b).getPropertyValue('-webkit-app-region')};
+    })()`);
+    assert.equal(pos.region,'no-drag');
+    for (const type of ['mouseDown','mouseUp']) win.webContents.sendInputEvent({type,button:'left',clickCount:1,x:pos.x,y:pos.y});
+    await wait(`document.querySelector('#profile-card:not(.hidden) .expand-profile')?.ariaExpanded==='${expanded}' && ($('profile-card').offsetWidth>400)===${expanded}`);
+  }
+  await run("closeProfileCard();true");
   const checkSidebar = async () => {
     const aligned = await run(`(() => {
       const row = $('sovon-nav'), friends = $('friends-nav');

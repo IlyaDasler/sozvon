@@ -60,6 +60,8 @@ type server struct {
 	keySigningKey ed25519.PrivateKey
 	limits        *limiter
 	sovon         *sovonProvider
+
+	weatherTransport http.RoundTripper
 	// Фиктивный хеш для выравнивания времени входа: не даёт отличить
 	// несуществующий логин от неверного пароля по скорости ответа.
 	dummyHash string

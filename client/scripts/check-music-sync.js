@@ -25,7 +25,7 @@ function fixture(service,viewer) {
     return '<li '+ref+'><a href="'+link+'">Song '+id+'</a><button aria-label="Play">'+id+'</button></li>';
   });
   return '<!doctype html><audio preload="auto" src="'+silentWav()+'"></audio><ul>'+rows.join('')+'</ul>'+
-    '<script>const a=document.querySelector("audio");for(const b of document.querySelectorAll("button"))b.onclick=()=>{document.querySelector("[data-playing]")?.removeAttribute("data-playing");b.parentNode.dataset.playing="true";a.currentTime=0;a.play()};</script>';
+    '<script>const a=document.querySelector("audio");for(const b of document.querySelectorAll("button"))b.onclick=()=>{document.querySelector("[data-playing]")?.removeAttribute("data-playing");b.closest("li").dataset.playing="true";a.currentTime=0;a.play()};</script>';
 }
 async function create(parent,resource,viewer,personal=false) {
   let view;
@@ -54,6 +54,8 @@ async function verify(parent,resource) {
     }`);
   }
   if (resource.startsWith('ya:')) await host.run(`for(const b of document.querySelectorAll('button')){
+    const wrap=document.createElement('div');wrap.className='PlayButtonWithCover_root__xyz';
+    b.before(wrap);wrap.append(b);
     b.style.visibility='hidden';b.setAttribute('aria-label','Воспроизведение трека');
   }`);
   const before=await host.clock({});
@@ -181,7 +183,7 @@ async function verifyAccount(parent) {
     }
     return s;
   }}});
-  const artist='https://music.yandex.ru/artist/431935',url=artist+'/tracks';
+  const artist='https://music.yandex.ru/artist/431935',url=artist;
   const base='https://app.example.org',id=randomUUID(),config={id,personal:true};
   const open=async(server,uid,link=artist)=>{
     instance.account(server,uid);
@@ -253,6 +255,11 @@ app.whenReady().then(async()=>{
   assert.equal((await personal.clock({})).denied,true);
   await personal.run(`document.body.innerHTML='<li data-testid="MusicTrackRow"><a href="https://vk.com/music?z=audio-10_9">Label</a><button aria-label="Play"></button></li><li data-owner-id="-11" data-audio-id="12"><button aria-label="Play"></button></li>'`);
   assert.deepEqual((await personal.clock({})).queue.map(row=>row.id),['-10_9','-11_12']);
+  await personal.run(`document.body.insertAdjacentHTML('beforeend','<div role="button" data-testid="audiolistitems-expandbutton">Показать все</div>');
+    document.querySelector('[role=button]').onclick=()=>document.body.dataset.count=String(Number(document.body.dataset.count||0)+1);true`);
+  await personal.clock({});
+  await personal.clock({});
+  assert.equal(await personal.run("document.body.dataset.count"),'1');
   personal.close();
   const bar=await create(parent,'ya:playlists/123',false,true);
   await bar.run(`document.querySelector('audio').remove();
@@ -265,6 +272,10 @@ app.whenReady().then(async()=>{
   assert.equal((await bar.clock({})).playing,false);
   await bar.clock({action:'seek',position:24000});
   assert.equal((await bar.clock({})).position,24000);
+  await bar.run(`const seek=document.querySelector('footer input');seek.ariaLabel='Управление таймкодом';seek.max='55';true`);
+  await bar.clock({action:'seek',position:17000});
+  assert.equal((await bar.clock({})).position,17000);
+  assert.equal((await bar.clock({})).duration,55000);
   bar.close();
   console.log('service bar + VK rows OK');
   await verifyVideo(parent);

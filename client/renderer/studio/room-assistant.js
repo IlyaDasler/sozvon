@@ -35,8 +35,8 @@ window.RoomAssistant = (() => {
     if (!question || [...question].length > 2000) throw new Error('Добавь к @Совон вопрос до 2 000 символов.');
     if (/https?:\/\//i.test(question)) throw new Error('Убери ссылку из вопроса. Плейлист можно отправить Совону в личный чат.');
     const current = currentIdentitySession();
-    const info = settings.cloud ? 'Сервер Созвона может передать текст вопроса внешнему ИИ-сервису в открытом виде.' : 'Вопрос получит сервер Созвона. Сейчас доступна встроенная справка.';
-    const scope=roomId+':'+(settings.cloud?'cloud':'help');
+    const info = settings.cloud ? 'Сервер Созвона может передать текст вопроса внешнему ИИ-сервису в открытом виде. Для прогноза погоды город получит Open-Meteo.' : 'Вопрос получит сервер Созвона. Сейчас доступна встроенная справка.';
+    const scope=roomId+':'+(settings.cloud?'cloud-weather':'help');
     const remember=el('input',{type:'checkbox',id:'owl-remember'});
     const option=el('label',{className:'owl-remember'},remember,el('span',{textContent:'Больше не спрашивать в этой комнате'}));
     if (!remembered().includes(scope) && !await ask(info+' История комнаты, цитаты и вложения не передаются. Вопрос и ответ увидит вся комната. Не отправляй пароли и коды.',{title:'Спросить Совона в комнате?', ok:'Спросить',option})) {

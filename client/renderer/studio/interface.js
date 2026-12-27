@@ -146,13 +146,15 @@
   function profileCard(card, user) {
     card.classList.remove('full-profile');
     cover(card, card.querySelector('.pc-banner'), user.bannerUrl, user.bannerColor || user.avatarColor);
-    const expand = button('⤢', () => {
+    const expand = button('Развернуть', () => {
       const expanded = card.classList.toggle('full-profile');
-      expand.title = expanded ? 'Свернуть' : 'Развернуть профиль';
-      expand.textContent = expanded ? '⤡' : '⤢';
+      expand.title = expanded ? 'Свернуть профиль' : 'Развернуть профиль';
+      expand.textContent = expanded ? 'Свернуть' : 'Развернуть';
+      expand.setAttribute('aria-expanded', String(expanded));
       if (!expanded) placeCard(card);
     }, 'Развернуть профиль');
     expand.className = 'expand-profile';
+    expand.setAttribute('aria-expanded', 'false');
     card.append(expand);
     return expand;
   }

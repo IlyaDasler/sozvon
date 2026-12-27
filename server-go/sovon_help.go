@@ -106,20 +106,36 @@ func sovonCommandsHelp(role *store.AssistantRole) string {
 var sovonQuotaQuestion = regexp.MustCompile(`^(?:(?:а|и|скажи|расскажи|подскажи|совон|пожалуйста) )*(?:(?:сколько|какой|каков|какие) (?:у нас |у меня |у тебя |бесплатных |нам |мне |мой |ещ[её] |сейчас |осталось |доступно |на сегодня )*(?:лимит(?:а|ов|ы)?|запросов|сообщений|вопросов|ответов)|(?:мой |какой у меня )?(?:суточный |дневной |часовой )?лимит)(?: (?:у нас|у меня|у тебя|в день|в сутки|в минуту|в час|за час|на час|сегодня|на сегодня|доступно|осталось|ещ[её]|на запросы|запросов|сообщений|в свободном диалоге|пожалуйста))*$`)
 var sovonHelpAbility = regexp.MustCompile(`^(?:(?:привет|хорошо|совон|а|и|ну|скажи|подскажи|расскажи|пожалуйста) )*(?:как|чем) (?:ты |можешь |сможешь |мне |нам |здесь |тут |ещ[её] |вообще )*помочь(?: (?:мне|нам|этому|нашему|моему|нашему каналу|моему каналу|каналу|для канала|в канале|в комнате|здесь|тут|пожалуйста))*$`)
 
-// Treat a compound question as local help only when each clause asks about abilities.
+// Only combine independently recognised help clauses. A remaining instruction
+// or unrelated subject must go through the normal privacy and intent checks.
+var sovonHelpJoin = regexp.MustCompile(` (?:и|или|а также|а) `)
+var sovonHelpAside = regexp.MustCompile(`^(?:привет|хорошо|совон|пожалуйста|скажи|расскажи|подскажи|объясни|мне)(?: пожалуйста)?$`)
+
 func sovonCapabilityQuestion(q string) bool {
 	matched := false
 	for _, clause := range strings.FieldsFunc(q, func(r rune) bool { return strings.ContainsRune(",.!?;…\n", r) }) {
-		part := strings.Join(sovonWords(clause), " ")
-		if part == "" || part == "привет" || part == "совон" || part == "пожалуйста" || part == "скажи" || part == "подскажи" {
+		words := strings.Join(sovonWords(clause), " ")
+		if words == "" || sovonHelpAside.MatchString(words) {
 			continue
 		}
-		if !sovonHelpAbility.MatchString(part) && !sovonAbilities.MatchString(part) && !sovonFunctionQuestion.MatchString(part) && !sovonAboutSelf.MatchString(part) {
-			return false
+		if sovonAbilityClause(words) {
+			matched = true
+			continue
 		}
-		matched = true
+		for _, part := range sovonHelpJoin.Split(words, -1) {
+			if !sovonAbilityClause(part) {
+				return false
+			}
+			matched = true
+		}
 	}
 	return matched
+}
+
+func sovonAbilityClause(words string) bool {
+	return sovonModes.MatchString(words) || sovonHelpAbility.MatchString(words) ||
+		sovonAbilities.MatchString(words) || sovonFunctionQuestion.MatchString(words) ||
+		sovonFunctionality.MatchString(words) || sovonAboutSelf.MatchString(words)
 }
 
 var sovonAbilities = regexp.MustCompile(`^(?:(?:привет|хорошо|а|ну|и|совон|скажи|расскажи|покажи|пожалуйста|мне|подробнее|давай|тогда) )*(?:(?:что (?:ты )?(?:ещ[её] )?(?:умеешь|можешь)(?: (?:тут|здесь|делать|сделать|вообще|для меня|в чате|в канале|в созвоне))*|чем (?:ты )?можешь (?:мне )?помочь|на что ты способен|(?:про |о |обо )?(?:вс[её] |все )?(?:свои|своих|твои|твоих) (?:возможности|возможностях|функции|функциях|навыки|навыках)|какие (?:у тебя |твои )?(?:есть )?(?:функции|возможности|навыки)(?: у тебя)?|what can you do))(?: пожалуйста)?$`)
@@ -275,6 +291,7 @@ var sovonBasicMode = regexp.MustCompile(`(?:^| )базов[а-яё]* режим[
 var sovonFreeMode = regexp.MustCompile(`(?:^| )свободн[а-яё]* (?:диалог|общени)[а-яё]*(?: |$)`)
 var sovonModeQuestion = regexp.MustCompile(`(?:^| )(?:что|чем|зачем|какая разница|в ч[её]м разница|какие|какой|как|расскажи|объясни|опиши|поясни|почему|умеешь|можешь|доступно|функции|функционал|возможности|справка|помоги|включи|отключи|входит|отличия)(?: |$)`)
 var sovonFunctionality = regexp.MustCompile(`^(?:совон |а |и |привет |пожалуйста |расскажи |объясни |про |о |об |мне |какой |какие |у тебя |есть |опиши |покажи |весь |свой |своём |твой |твоём |твоем |твои |свои |все )*(?:функционал[ае]?|возможности|функции|справка)(?: совона| у тебя| в созвоне| есть| доступны| пожалуйста)*$`)
+
 // Restrict this to questions about the assistant itself. A programming
 // question such as "какие функции есть в Python" belongs in open chat.
 var sovonFunctionQuestion = regexp.MustCompile(`^(?:(?:а|и|ну|совон|привет|скажи|расскажи|покажи|подскажи|перечисли|пожалуйста|мне|про|о|об|все|какие|какой|у тебя|есть|доступны|ты|можешь|свои|своих|твоих|твои|твой|свой|основные|базовые|бесплатные|список|полный|своём|своем|твоём|твоем|можно|узнать|хочу|понять|какими|каковы|что|за|тебя|вообще|какие-нибудь) )*(?:функции|функций|возможности|возможностей|функционал|навыки|умения|способности|возможностях|функциях|навыках)(?: (?:ты|сам|можешь|умеешь|делать|сделать|выполнять|выполнить|выполняешь|и что ты умеешь|решать|поддерживаешь|предлагаешь|знаешь|доступны|доступен|есть|у тебя|совона|тебе|мне|нам|ему|сейчас|здесь|тут|в созвоне|в канале|для канала|в чате|бесплатно|без лимитов|без траты лимитов|без свободного диалога|пожалуйста))*$`)
@@ -282,7 +299,7 @@ var sovonFunctionQuestion = regexp.MustCompile(`^(?:(?:а|и|ну|совон|п�
 // A closed vocabulary keeps capability help separate from requests to perform a task.
 var sovonAboutSelf = regexp.MustCompile(`^(?:(?:а|и|ну|совон|привет|ты|мне|нам|скажи|расскажи|объясни|подскажи|пожалуйста|вообще|тут|здесь|хочу знать|хочу узнать|интересно) )*(?:что (?:ты |мне |нам |здесь |тут |ещ[её] |вообще |сейчас |реально |базово |сам )*(?:умеешь|можешь|сможешь|делаешь|предлагаешь)|(?:какие|какую) (?:задачи|работу|действия|команды) ты (?:выполняешь|решаешь|(?:умеешь |можешь )(?:решать|выполнять|делать|выполнить))|(?:как|чем) (?:ты |можешь |мне |нам |здесь |тут )*(?:полезен|пригодишься|быть полезен|помогаешь|поможешь)|(?:зачем|для чего) ты (?:нужен|создан|здесь|тут)|в ч[её]м (?:твоя польза|твоя задача|ты можешь помочь)|как (?:тобой пользоваться|пользоваться тобой|с тобой общаться|с тобой работать)|(?:о ч[её]м|что|как) (?:я |можно |могу )*(?:тебя спросить|тебя спрашивать|у тебя спросить|с тобой поговорить)|какие вопросы (?:я |можно |могу )*тебе (?:задать|задавать)|на какие вопросы ты (?:отвечаешь|можешь ответить)|на что (?:ты )?способен)(?: (?:и|что|ты|умеешь|можешь|делать|сделать|предложить|рассказать о себе|для меня|для нас|для канала|в созвоне|в канале|в комнате|в чате|в личке|без лимитов|без свободного диалога|базово|бесплатно|мне|нам|здесь|тут|вообще|ещ[её]|сейчас|пожалуйста))*$`)
 
-var sovonModes = regexp.MustCompile(`^(?:а |совон |расскажи |про |о |об |какие |есть |у тебя |твои |покажи |все |доступны )*режим(?:ы|ах|ов)(?: работы| совона| у тебя| есть| доступны| в чате| общения)*$`)
+var sovonModes = regexp.MustCompile(`^(?:(?:а|и|ну|совон|расскажи|скажи|подскажи|объясни|покажи|перечисли|пожалуйста|мне|нам|подробнее|про|о|об|какие|каких|в каких|есть|у тебя|свои|своих|твои|твоих|все|всех|доступны) )*(?:режим(?:ы|ах|ов)(?: работы| совона| у тебя| есть| доступны| в чате| общения| ты работаешь| работаешь)*|как ты работаешь)(?: тут| здесь| пожалуйста)*$`)
 
 func sovonModeHelp(words string) string {
 	basic, free := sovonBasicMode.MatchString(words), sovonFreeMode.MatchString(words)
@@ -331,8 +348,11 @@ func sovonLocal(q string, role *store.AssistantRole) string {
 		}
 		return sovonMusicHelp
 	}
-	if sovonAboutSelf.MatchString(words) || sovonFunctionQuestion.MatchString(words) || sovonFunctionality.MatchString(words) || sovonAbilities.MatchString(words) || sovonHelpAbility.MatchString(words) || sovonCapabilityQuestion(q) {
+	if sovonAbilityClause(words) || sovonCapabilityQuestion(q) {
 		if role != nil {
+			if strings.Contains(words, "режим") || strings.Contains(words, "как ты работаешь") {
+				return sovonModesHelp + "\n" + sovonCommandsHelp(role)
+			}
 			return sovonCommandsHelp(role)
 		}
 		if strings.Contains(words, "базов") || strings.Contains(words, "без лимитов") || strings.Contains(words, "без свободного диалога") {
