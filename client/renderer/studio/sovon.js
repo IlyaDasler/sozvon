@@ -160,7 +160,7 @@ window.SovonChat = (() => {
     try {
       const last = session.lines.at(-1);
       const previous = !last?.mine && (last?.topic || (last?.text==='Я Совон' ? 'identity' : ''));
-      const response = playlist ? {answer:'Сохранил ссылку в нашей переписке. В каналы она не попадёт.'} : await Api.post('/sovon', { text, cloud: cloud.checked, context, ...(previous ? { previous } : {}) }, controller.signal);
+      const response = playlist ? {answer:!(playlist.service || playlist.vkVideo || playlist.music || playlist.film || window.MusicLinks.publicPage(playlist.url))?'Сохранил ссылку в нашей переписке.':'Сохранил ссылку в нашей переписке. Чтобы открыть плеер в своей голосовой комнате, нажми «В голосовую».'} : await Api.post('/sovon', { text, cloud: cloud.checked, context, ...(previous ? { previous } : {}) }, controller.signal);
       if (chat !== session || session.key !== scope()) return;
       const shared = response.source === 'dialog';
       if (response.source === 'privacy') { status.textContent = response.answer; input.value = ''; return; }

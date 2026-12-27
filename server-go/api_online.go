@@ -30,11 +30,18 @@ var publicResource = regexp.MustCompile(`^(?:` +
 	`sp:(?:playlist|album|track|artist|episode|show)/[a-zA-Z0-9]{22})$`)
 
 // Only plain public HTTPS paths. No query credentials, IP literals, ports or fragments.
-var publicFilm = regexp.MustCompile(`^film:https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}/(?:[a-zA-Z0-9_~-][a-zA-Z0-9._~-]*/)*[a-zA-Z0-9_~-][a-zA-Z0-9._~-]*\.(?i:mp4|webm|mov|ogv|m4v)$`)
+var publicFilm = regexp.MustCompile(`^film:https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}/(?:[a-zA-Z0-9_~-][a-zA-Z0-9._~-]*/)*[a-zA-Z0-9_~-][a-zA-Z0-9._~-]*\.(?i:mp4|webm|mov|ogv|m4v|mp3|wav|m4a|ogg|flac)$`)
+
+var publicPagePath = regexp.MustCompile(`^sync:web:https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}/(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]*/)*[A-Za-z0-9_~-][A-Za-z0-9._~-]*/?$`)
+var privatePagePath = regexp.MustCompile(`(?i)(?:\.(?:localhost|local|lan|home\.arpa|internal|onion|invalid|test|example)/|/(?:oauth|auth|login|logout|reset|invite|token|key|password|admin|api|[\w-]{40,})(?:/|$))`)
 
 func validPlayback(video, resource string, position int64, playing bool) bool {
 	if len(resource) <= 768 && publicFilm.MatchString(resource) {
 		return video == "" && position >= 0 && position <= 86400000
+	}
+	if len(resource) > 8 && resource[:5] == "sync:" {
+		page := len(resource) <= 749 && publicPagePath.MatchString(resource) && !privatePagePath.MatchString(resource)
+		return video == "" && position >= 0 && position <= 86400000 && (page || (publicResource.MatchString(resource[5:]) && resource[5:8] != "sp:"))
 	}
 	if resource != "" {
 		return video == "" && !playing && position == 0 && publicResource.MatchString(resource)

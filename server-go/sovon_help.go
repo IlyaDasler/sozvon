@@ -13,7 +13,7 @@ import (
 // Never populate the shared index with user messages, names or tool results.
 type sovonTopic struct{ Title, Terms, Answer string }
 
-const sovonMusicHelp = "1. В настройках канала открой «Совон» и нажми «Добавить в канал». Владелец включает «Проигрывать файлы ведущего» и выбирает, кто может вести эфир.\n2. Войди в голосовую комнату, включи микрофон и нажми «Позвать Совона». Ведущему нужно право говорить.\n3. Нажми значок ноты в шапке комнаты. Выбери «Создать плейлист» или открой готовый, добавь файлы через «＋ Треки» и нажми «В эфир».\nЕсли кнопок нет, попроси владельца проверить права «Создавать плейлисты» и «Загружать треки». Музыку слышат только в этой голосовой комнате. В «Онлайн-эфире» можно вместе смотреть YouTube и открытые видео по прямой ссылке. Для Яндекс Музыки, VK Музыки и Звука выбери «Предложить в голосовой». Каждый открывает музыку у себя."
+const sovonMusicHelp = "1. В настройках канала открой «Совон» и нажми «Добавить в канал». Владелец включает «Проигрывать файлы ведущего» и выбирает, кто может вести эфир.\n2. Войди в голосовую комнату, включи микрофон и нажми «Позвать Совона». Ведущему нужно право говорить.\n3. Нажми значок ноты в шапке комнаты. Выбери «Создать плейлист» или открой готовый, добавь файлы через «＋ Треки» и нажми «В эфир».\nЕсли кнопок нет, попроси владельца проверить права «Создавать плейлисты» и «Загружать треки». Музыку слышат только в этой голосовой комнате. В «Онлайн-эфире» можно вместе смотреть YouTube и открытые видео по прямой ссылке. В чате голосовой можно написать @Совон и вставить ссылку. Для Яндекс Музыки, VK Музыки, Звука и VK Видео выбери «Общий плеер» и запусти запись. Участники нажимают «Подключиться». Для общей паузы нужен совместимый плеер и доступ к одной записи у каждого."
 
 var sovonHelp = []sovonTopic{
 	{"Упоминания", "модерац упомин фильтр антиспам", "В настройках канала открой «Совон». Владелец может включить ответы на @Совон и фильтры ссылок, повторов и слов. Вопрос передаётся только после подтверждения. Фильтры сворачивают сообщения на устройстве."},
@@ -98,7 +98,7 @@ func sovonCommandsHelp(role *store.AssistantRole) string {
 		lines = append(lines, "Для музыки ведущий нажимает «Позвать Совона» в голосовой и выбирает треки через значок ноты.")
 	}
 	if role.Playlists {
-		lines = append(lines, "В «Онлайн-эфире» ведущий может синхронизировать YouTube или открытый видеофайл, пригласить на VK Видео или предложить участникам открыть музыку у себя.")
+		lines = append(lines, "В «Онлайн-эфире» ведущий может синхронизировать YouTube или открытый видеофайл, открыть «Общий плеер» для совместимой музыки или VK Видео. Можно просто написать @Совон и ссылку в чате голосовой.")
 	}
 	return strings.Join(lines, "\n")
 }
@@ -179,20 +179,11 @@ func sovonFollowup(q, previous string, role *store.AssistantRole) string {
 
 func sovonLocal(q string, role *store.AssistantRole) string {
 	words := strings.Join(sovonWords(q), " ")
-	identity := sovonNameQuestion.MatchString(words) || sovonModelQuestion.MatchString(words)
-	limits := words
-	if identity {
-		limits = strings.TrimSpace(sovonModelQuestion.ReplaceAllString(sovonNameQuestion.ReplaceAllString(words, " "), " "))
-	}
-	if sovonLimitQuestion.MatchString(limits) {
-		prefix := ""
-		if identity {
-			prefix = "Я Совон. "
-		}
-		return prefix + fmt.Sprintf("Мой ответ может занимать до %d токенов. В одном сообщении можно отправить до %d символов.", sovonResponseLimit, sovonInputLimit)
-	}
-	if identity {
+	if sovonSelf(q) {
 		return "Я Совон"
+	}
+	if sovonLimitQuestion.MatchString(words) {
+		return fmt.Sprintf("Мой ответ может занимать до %d токенов. В одном сообщении можно отправить до %d символов.", sovonResponseLimit, sovonInputLimit)
 	}
 	if sovonCommands.MatchString(words) || sovonCommandQuestion.MatchString(words) {
 		return sovonCommandsHelp(role)

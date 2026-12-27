@@ -77,7 +77,17 @@
       }
     }
   }
+  // Only public paths without query strings, userinfo, fragments or private hosts.
+  function publicPage(url) {
+    if (typeof url!=='string' || url.length>740 || !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\/(?:[\w~-][\w.~-]*\/)*[\w~-][\w.~-]*\/?$/.test(url)) return;
+    const host=new URL(url).hostname;
+    if (/(?:^|\.)(?:localhost|local|lan|home\.arpa|internal|onion|invalid|test|example|vk\.com|vk\.ru|vkvideo\.ru|yandex\.ru|zvuk\.com|spotify\.com|youtube\.com|youtu\.be)$/.test(host) ||
+        /\/(?:oauth|auth|login|logout|reset|invite|token|key|password|admin|api)(?:\/|$)/i.test(url) ||
+        /(?:^|\/)[\w-]{40,}(?:\/|$)/.test(url)) return;
+    return {website:true,site:host,url,resource:'web:'+url};
+  }
   function fromResource(value) {
+    if (typeof value==='string' && value.startsWith('web:')) return publicPage(value.slice(4));
     if (typeof value!=='string' || value.length>160) return;
     if (value.startsWith('vkv:')) {
       const item=parse('https://vkvideo.ru/'+value.slice(4));
@@ -87,7 +97,7 @@
     const result=parse(bases[value.slice(0,2)]+'/'+value.slice(3));
     if (result?.resource===value) return result;
   }
-  const api=Object.freeze({parse,fromResource});
+  const api=Object.freeze({parse,fromResource,publicPage});
   if (typeof module!=='undefined' && module.exports) module.exports=api;
   else window.MusicLinks=api;
 })();

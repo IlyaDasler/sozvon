@@ -169,7 +169,7 @@ async function fetchPreviewAsset(value, kind, range, fetchImpl = safeFetch, host
       if (!(await hostCheck(url))) return new Response(null, { status: 403 });
       const headers = {
         'User-Agent': 'Mozilla/5.0 (compatible; SozvonPreview/1.0)',
-        Accept: kind === 'image' ? 'image/avif,image/webp,image/png,image/jpeg,image/gif' : 'video/mp4,video/webm,video/ogg,video/quicktime',
+        Accept: kind === 'image' ? 'image/avif,image/webp,image/png,image/jpeg,image/gif' : 'video/mp4,video/webm,video/ogg,video/quicktime,audio/mpeg,audio/mp4,audio/wav,audio/x-wav,audio/ogg,audio/flac',
       };
       if (rangeHeader) headers.Range = rangeHeader;
       // A playable range can take longer than a metadata lookup. safeFetch still enforces the socket idle timeout.
@@ -189,7 +189,7 @@ async function fetchPreviewAsset(value, kind, range, fetchImpl = safeFetch, host
         return new Response(null, { status: 415 });
       }
       const imageTypes = new Set(['image/avif', 'image/gif', 'image/jpeg', 'image/png', 'image/webp']);
-      const videoTypes = new Set(['video/mp4', 'video/webm', 'video/ogg', 'video/quicktime']);
+      const videoTypes = new Set(['video/mp4', 'video/webm', 'video/ogg', 'video/quicktime','audio/mpeg','audio/mp4','audio/wav','audio/x-wav','audio/ogg','audio/flac']);
       const allowedType = (kind === 'image' ? imageTypes : videoTypes).has(type);
       const size = Number(upstream.headers.get('content-length'));
       const contentRange = upstream.headers.get('content-range') || '';
@@ -266,7 +266,7 @@ function parsePreview(html, url) {
   if (rawVideo) {
     try {
       const resolved = new URL(decodeEntities(rawVideo), url);
-      if (/^https?:$/.test(resolved.protocol) && /\.(mp4|webm|ogv|m4v|mov|m3u8)(\?|#|$)/i.test(resolved.pathname)) video = resolved.toString();
+      if (/^https?:$/.test(resolved.protocol) && /\.(mp4|webm|ogv|m4v|mov|m3u8|mp3|wav|m4a|ogg|flac)(\?|#|$)/i.test(resolved.pathname)) video = resolved.toString();
     } catch {}
   }
   return {
@@ -379,4 +379,4 @@ async function fetchPreview(value, fetchImpl = fetch) {
   return youtubePreview(start, request).catch(() => null);
 }
 
-module.exports = { parsePreview, previewableUrl, fetchPreview, fetchPreviewAsset, parseMediaRange };
+module.exports = { parsePreview, previewableUrl, hostIsPublic, fetchPreview, fetchPreviewAsset, parseMediaRange };

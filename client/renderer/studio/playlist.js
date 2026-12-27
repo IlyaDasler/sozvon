@@ -131,18 +131,20 @@ window.OwlPlaylist = (() => {
       if (!/^[\w-]{11}$/.test(video || '')) return;
       return {site:'Клип YouTube',url:'https://www.youtube.com/watch?v='+video,music:'https://music.youtube.com/watch?v='+video,embed:youtube(video)};
     }
-    if (safe.length<=763 && /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\/(?:[\w~-][\w.~/-]*\/)?[\w~-][\w.~-]*\.(mp4|webm|mov|ogv|m4v)$/i.test(safe) &&
+    if (safe.length<=763 && /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\/(?:[\w~-][\w.~/-]*\/)?[\w~-][\w.~-]*\.(mp4|webm|mov|ogv|m4v|mp3|wav|m4a|ogg|flac)$/i.test(safe) &&
         path.split('/').slice(1).every(part=>/^[\w~-]/.test(part))) {
-      return {site:'Видео · '+host,url:safe,film:true,video:'film:'+safe};
+      const audio=/\.(mp3|wav|m4a|ogg|flac)$/i.test(path);
+      return {site:(audio?'Аудио · ':'Видео · ')+host,url:safe,film:true,audio,video:'film:'+safe};
     }
     return {site:host,url:safe};
   }
   function explain(item) {
-    if (item?.vkVideo) return 'Участники смогут открыть VK Видео в комнате по приглашению. У каждого своя пауза. Для некоторых трансляций нужен вход на сайт.';
+    if (item?.vkVideo) return 'Открой общий плеер и запусти видео. Для прямого эфира позиция зависит от сервиса.';
     if (item?.website) return 'Встроенное видео не найдено. Открой сайт в браузере. Для разрешённого показа выбери окно браузера. Адрес в комнату не отправится.';
-    if (item?.publicCopy) return 'Ссылка с ключом откроется у тебя. В голосовую можно предложить только публичный адрес без ключа. Закрытые подборки могут быть недоступны.';
-    if (item?.film) return 'По кнопке «В эфир» адрес файла станет доступен участникам голосовой. Используй только публичное видео.';
+    if (item?.publicCopy) return 'В комнату попадёт только публичный адрес без ключа. Закрытые подборки могут быть недоступны.';
+    if (item?.film) return 'По кнопке «В эфир» адрес файла увидят участники голосовой. Используй только публичные записи.';
     if (item?.music) return 'YouTube синхронизируется в голосовой после запуска. Участники увидят текущее видео.';
+    if (item?.service && item.resource) return 'Для общей паузы открой плеер и запусти запись. Участникам нужен доступ к той же записи.';
     if (item?.resource) return 'Можно предложить эту страницу участникам голосовой. Каждый запускает музыку у себя, без общей перемотки.';
     if (item?.service) return 'Личная ссылка. Откроется только у тебя, без отправки в комнату.';
     return '';
@@ -155,16 +157,29 @@ window.OwlPlaylist = (() => {
     return 'Нужна публичная HTTPS-ссылка на видео или музыку. Убери пароли, токены и параметры доступа.';
   }
   function card(item, voice = false, viewer = false) {
+    const together=voice && !viewer && (item.service || item.vkVideo) && (item.resource || item.publicCopy);
     const share = voice && !!(item.music || item.film);
     const link = (url,text) => el('a',{href:url,rel:'noopener noreferrer',target:'_blank',textContent:text,title:url});
     const box = el('div',{className:'owl-playlist'},
       el('div',{className:'owl-art'},el('span',{textContent:item.vkVideo || item.website || item.film ? '▶' : '♫'})),
-      el('div',{className:'owl-meta'},el('small',{textContent:share ? (viewer?'В ГОЛОСОВОЙ':'ВЫ ВЕДУЩИЙ') : item.vkVideo ? 'VK ВИДЕО' : item.website ? 'В БРАУЗЕРЕ' : 'ТОЛЬКО У ТЕБЯ'}),el('b',{textContent:item.site}),
+      el('div',{className:'owl-meta'},el('small',{textContent:together?'ГОЛОСОВАЯ КОМНАТА':share ? (viewer?'В ГОЛОСОВОЙ':'ВЫ ВЕДУЩИЙ') : item.vkVideo ? 'VK ВИДЕО' : item.website ? 'В БРАУЗЕРЕ' : 'ТОЛЬКО У ТЕБЯ'}),el('b',{textContent:item.site}),
       el('span',{textContent:voice && !share ? explain(item) : item.service ? 'Откроется окно сервиса. Может потребоваться вход. Звук в комнату не передаётся.' :
         item.film ? (voice ? explain(item) : 'Видео откроется только у тебя') :
         share ? 'Запусти видео, чтобы участники голосовой подключились к эфиру.' :
         item.music ? 'Видео откроется только по нажатию' : item.embed ? 'Звук не передаётся в комнату' : 'Прослушивание доступно на сайте сервиса'})));
     if (voice && item.website && window.desktop?.screen) {
+      const page=window.MusicLinks.publicPage(item.url);
+      if (page) {
+        box.querySelector('.owl-meta small').textContent='СТРАНИЦА С ВИДЕО';
+        box.classList.add('owl-catalogue');
+        const hint=box.querySelector('.owl-meta span');
+        hint.textContent='Общая пауза доступна для открытого плеера на самой странице. Для вложенных или защищённых плееров она может не работать.';
+        const start=smallButton('Общий плеер','owl-sync',async()=>{
+          if (start.textContent!=='Завершить' && !await ask('Участники голосовой увидят адрес '+page.url+' и смогут открыть его у себя. Используй только общедоступные страницы, которыми можно делиться.',{title:'Открыть страницу вместе?',ok:'Открыть'})) return;
+          if (session===state.room && item===current) window.OwlOnline.together(session,page,start,hint);
+        });
+        box.append(start);
+      }
       box.append(link(item.url,'Открыть сайт ↗'),smallButton('Выбрать окно для показа','owl-window',()=>{
         if (state.room!==session || !session?.joined || activeSession()!==session.session ||
             !window.ChannelOwl.allowed(session,'playlists') || noVideoRight()) return;
@@ -172,9 +187,17 @@ window.OwlPlaylist = (() => {
       }));
       return box;
     }
+    if (together) {
+      box.classList.add('owl-catalogue');
+      const start=smallButton('Общий плеер','owl-sync',()=>{
+        if (session===state.room && item===current) window.OwlOnline.together(session,
+          window.MusicLinks.fromResource(together),start,box.querySelector('.owl-meta span'));
+      });
+      box.append(start);
+    }
     const vkMusic=item.service==='VK Музыка';
     if (vkMusic) box.append(link(item.url,'Открыть в VK Музыке ↗'));
-    if (item.service && window.desktop?.openMusicPage) {
+    if (item.service && !together && window.desktop?.openMusicPage) {
       const play = smallButton(vkMusic?'В окне приложения':'Открыть · '+item.service,'owl-open',async () => {
         if (play.disabled) return;
         closeEmbed?.();
@@ -214,6 +237,7 @@ window.OwlPlaylist = (() => {
     }
     if (item.embed || item.film) {
       const play = smallButton(item.vkVideo ? 'Смотреть здесь' : share ? 'В эфир' : item.music ? 'Плеер YouTube' : 'Открыть плеер','owl-open',() => {
+        if (voice) window.OwlOnline.endShared();
         if (box.querySelector('iframe,video')) { if (viewer) close(); else closeEmbed?.(); return; }
         closeEmbed?.();
         window.PersonalPlayer.close();
@@ -225,13 +249,13 @@ window.OwlPlaylist = (() => {
         const frame = item.film ? el('video',{controls:true,playsInline:true,preload:'metadata',title:item.site}) : el('iframe',{title:item.site,allow:'autoplay; encrypted-media; fullscreen; picture-in-picture',
           referrerPolicy:'strict-origin-when-cross-origin',src:src.href});
         if (item.film) {
-          frame.className='owl-youtube';
+          frame.className=item.audio?'owl-audio':'owl-youtube';
           frame.setAttribute('controlslist','noplaybackrate nodownload');
           frame.src=window.sozvonUrlPolicy.previewMediaUrl(item.url,'video');
           frame.onerror=()=>{
             if (!frame.isConnected) return;
             closeEmbed?.();
-            toast('Видео недоступно. Проверь доступ без входа, формат файла и поддержку загрузки по частям.');
+            toast('Запись недоступна. Проверь доступ без входа, формат файла и поддержку загрузки по частям.');
           };
         } else frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-presentation');
         const label = play.textContent;
@@ -300,11 +324,20 @@ window.OwlPlaylist = (() => {
     }
     if (item.music) box.append(link(item.music,'YouTube Music ↗'));
     if (!vkMusic) box.append(link(item.url,item.music?'Оригинал ↗':'На сайте ↗'));
+    if (!voice && (item.service || item.vkVideo || item.music || item.film || window.MusicLinks.publicPage(item.url))) {
+      box.prepend(smallButton('В голосовую','owl-to-voice',async()=>{
+        const v=state.room;
+        if (!v || !window.ChannelOwl.allowed(v,'playlists')) return toast('Нужны подключение к голосовой и право ведущего.');
+        openRoomChat(v.roomId);
+        await fromChat(v.roomId,item.url);
+      }));
+    }
     if (!voice) box.append(smallButton('Свои треки','owl-local',()=>window.PersonalPlayer.open()));
     return box;
   }
   function close() {
     window.OwlOnline.cancelInvite();
+    window.OwlOnline.endShared();
     if (inVoice) closeEmbed?.();
     if (watching && current?.vkVideo) window.OwlOnline.restoreOffer(current.resource);
     session = current = null;
@@ -334,6 +367,7 @@ window.OwlPlaylist = (() => {
   }
   function show(v,item,viewer=false) {
     window.OwlOnline.cancelInvite();
+    window.OwlOnline.endShared();
     closeEmbed?.();
     place(false);
     session=v;
@@ -371,7 +405,25 @@ window.OwlPlaylist = (() => {
     if (!/^[\w-]{11}$/.test(video)) return;
     show(v,{...parse('https://www.youtube.com/watch?v='+video),video},true);
   }
-  async function chooseLink() {
+  async function fromChat(roomId,url) {
+    const v=state.room;
+    if (!v?.joined || v.roomId!==roomId || state.selectedRoomId!==roomId) {
+      toast('Открой чат голосовой комнаты, к которой ты подключён. Ссылка осталась у тебя.');
+      return false;
+    }
+    if (!window.ChannelOwl.allowed(v,'playlists') || watching) {
+      toast('Нужно право вести онлайн-эфир в этой голосовой. Ссылка осталась у тебя.');
+      return false;
+    }
+    const item=parse(url);
+    if (!item) {toast(linkError(url));return false;}
+    if (!v.owlInvited) await $('owl-invite').onclick();
+    if (state.room!==v || !v.owlInvited || state.selectedRoomId!==roomId || !window.ChannelOwl.allowed(v,'playlists')) return false;
+    if (current || !(item.embed || item.service || item.film)) return chooseLink(url);
+    show(v,item);
+    return true;
+  }
+  async function chooseLink(prefill) {
     const v = state.room;
     if (!v?.owlInvited || watching || !window.ChannelOwl.allowed(v,'playlists')) return;
     const previous=current;
@@ -389,17 +441,20 @@ window.OwlPlaylist = (() => {
       resolved=source?.film?source:{...item,website:true};
       return '';
     }
-    const value=await askText(previous?'Заменить ссылку':'Онлайн-эфир',previous?.url||'',{
-      hint:'YouTube и открытые файлы — с общей паузой. VK Видео и музыкальные сервисы — по приглашению. Для остальных сайтов можно выбрать окно браузера.',
+    const value=await askText(previous?'Заменить ссылку':'Онлайн-эфир',typeof prefill==='string'?prefill:previous?.url||'',{
+      hint:'Вставь ссылку и выбери «Общий плеер» или «В эфир». На сайтах общая пауза доступна для совместимых записей. У каждого должен быть доступ к ним.',
       validate, describe:value=>canCheck(parse(value))?'При сохранении проверим, есть ли на странице открытое видео. Сайт увидит запрос с твоего устройства.':explain(parse(value)),
       maxlength:2048,label:'Видео, трек, альбом, исполнитель или плейлист'});
     if (!value || state.room!==v || !v.owlInvited || current!==previous || !window.ChannelOwl.allowed(v,'playlists')) return;
     const item=resolved || parse(value.trim());
     if (!item || (!item.embed && !item.service && !item.film && !item.website)) return;
-    if (item.url===previous?.url) return;
+    if (item.url===previous?.url) return true;
     if (item.website && previous && !await ask('Сайт не указал открытый видеофайл. Можно открыть его в браузере и выбрать окно для показа. Заменить текущий плеер?',{title:'Открыть страницу вместо плеера?',ok:'Заменить'})) return;
-    if (state.room===v && v.owlInvited && current===previous && window.ChannelOwl.allowed(v,'playlists')) show(v,item);
+    if (state.room===v && v.owlInvited && current===previous && window.ChannelOwl.allowed(v,'playlists')) {
+      show(v,item);
+      return true;
+    }
   }
   $('owl-link').onclick=chooseLink;
-  return {parse, card, watch, watchOffer, endOffer, refresh, close, closePersonal:()=>{ if (!inVoice) closeEmbed?.(); }, closeEmbed:()=>closeEmbed?.()};
+  return {parse, fromChat, card, watch, watchOffer, endOffer, refresh, close, closePersonal:()=>{ if (!inVoice) closeEmbed?.(); }, closeEmbed:()=>closeEmbed?.()};
 })();

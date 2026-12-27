@@ -34,8 +34,9 @@ const pipEntry = path.join(__dirname, 'renderer', 'pip.html');
 const isTrustedMainIpc = (event) => isTrustedIpcEvent(event, getLiveWebContents(win), rendererEntry);
 const mainIpc = trustedIpcMain(ipcMain, isTrustedMainIpc);
 const musicPage = require('./music-window').createMusicPage({ BrowserWindow, session });
-mainIpc.handle('music-page:open', (_event, url) => musicPage.open(url, win));
-mainIpc.on('music-page:close', musicPage.close);
+mainIpc.handle('music-page:open', (_event, url, sync) => musicPage.open(url, win, sync));
+mainIpc.on('music-page:close', (_event, id) => musicPage.close(id));
+mainIpc.handle('music-page:clock', (_event,id,state) => musicPage.clock(id,state));
 // Бета живёт в отдельном профиле и не мешает установленной версии: их можно держать открытыми
 // одновременно, настройки и сессии не пересекаются
 const IS_BETA = /beta/i.test(app.getVersion());

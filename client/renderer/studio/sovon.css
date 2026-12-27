@@ -72,6 +72,11 @@
 #owl-listen { max-height:46%; overflow:auto; flex:none; padding:10px 16px; background:#11142373 }
 .owl-playlist { margin:6px 0; font-size:13px; overflow-wrap:anywhere }
 .owl-playlist a { color:#8ce4d0 }
+#owl-listen .owl-catalogue:not(:has(iframe)) .owl-meta { flex:1 1 calc(100% - 78px); min-width:0 }
+#owl-listen .owl-catalogue .owl-sync, #owl-offer .owl-sync-join, .owl-to-voice { background:var(--mint,#85e7ce); color:#132028; font-weight:700 }
+#owl-listen:not(.owl-floating) .owl-playlist video.owl-audio {height:80px;min-height:60px}
+#owl-listen .owl-catalogue:not(:has(iframe)) { gap:8px; padding:12px 14px }
+#owl-listen .owl-catalogue:not(:has(iframe)) .owl-meta span { margin-top:3px; display:block }
 .owl-source-options { flex:1 0 100%; display:flex; flex-wrap:wrap; align-items:center; gap:8px; border-top:1px solid #ffffff1a; padding-top:10px }
 .owl-source-options span { flex:1 1 200px }
 #owl-listen:not(.owl-floating) .owl-playlist:has(.owl-vk-actions) iframe { height:clamp(170px,calc(34vh - 92px),316px) }

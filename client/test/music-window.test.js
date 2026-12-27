@@ -4,6 +4,17 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { musicPageUrl, createMusicPage } = require('../music-window');
 
+test('Shared website links require plain public paths and reconstruct without credentials',()=>{
+  const links=require('../renderer/music-links');
+  const url='https://media.example.org/episodes/1/';
+  const page=links.publicPage(url);
+  assert.equal(page.resource,'web:'+url);
+  assert.deepEqual(links.fromResource(page.resource),page);
+  for (const bad of [url+'?token=a',url+'#private','https://server.internal/video','https://127.0.0.1/x',
+    'https://vk.com/music/playlist/-15_4_private','https://example.org/login','https://media.example.org/../x',
+    'https://user@media.example.org/x','https://yandex.ru/account','file:///c:/']) assert.equal(links.fromResource('web:'+bad),undefined);
+});
+
 test('Only canonical public MusicPage resources can open a player', () => {
   for (const path of ['playlists/12345678-2222-aaaa-bbbb-222222222222','playlists/lk.123','users/demo/playlists/12','album/123/track/32']) {
     const url='https://music.yandex.ru/'+path;

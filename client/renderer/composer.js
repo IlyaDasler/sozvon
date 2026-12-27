@@ -424,7 +424,26 @@ class Composer {
     const original = this.area.value;
     const text = original.trim();
     if (key.startsWith('room:') && window.RoomAssistant?.tagged(text) && /https?:\/\//i.test(text)) {
-      return toast('Ссылка не отправлена. Используй «Плейлист» в голосовой или личный чат Совона.');
+      const match=/^@совон[,!:]?\s+(?:(?:включи|поставь|покажи|запусти|смотри|давай)\s+)?(https:\/\/\S+)$/iu.exec(text);
+      if (!match || this.files.length || editDraft || replyChat || this.form.id!=='room-message-form')
+        return toast('Ссылка не отправлена. Напиши «@Совон» и одну HTTPS-ссылку без вложений.');
+      // A transport command never becomes a message, preview or AI prompt.
+      this.pending.add(key);
+      this.sendBtn.disabled=true;
+      try {
+        const accepted=await window.OwlPlaylist.fromChat(Number(key.slice(5)),match[1]);
+        if (accepted && current() && key===this.draftKey && this.area.value===original) {
+          this.area.value='';
+          this.area.dispatchEvent(new Event('input',{bubbles:true}));
+          setDraftText(key,'');
+          resetOwnTyping();
+        }
+      } catch {toast('Не удалось открыть плеер. Ссылка не отправлена.');}
+      finally {
+        this.pending.delete(key);
+        if (current() && key===this.draftKey) this.sendBtn.disabled=this.area.disabled;
+      }
+      return;
     }
     if (this.files.some((f) => !f.attachment && !f.error)) return toast('Подождите, файлы ещё загружаются');
     const ready = this.files.filter((f) => f.attachment);
