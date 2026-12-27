@@ -225,18 +225,18 @@ runTest(async () => {
   await js(reopened,"showFriendsTab('all');$('sovon-friend').click();true");
   await waitFor(reopened,"$('sovon-cloud').checked && !$('sovon-input').disabled","Режим на втором устройстве",15000);
   await js(reopened,"$('sovon-input').value='Хорошо, а что ты умеешь?';$('sovon-form').requestSubmit();true");
-  await waitFor(reopened,"$('sovon-feed').textContent.includes('Могу обсудить') && !$('sovon-input').disabled","Возможности Совона",10000);
-  await wait("$('sovon-feed').textContent.includes('Могу обсудить') && !$('sovon-input').disabled");
+  await waitFor(reopened,"$('sovon-feed').textContent.includes('Могу подсказать, как пользоваться Созвоном, и помочь оформить идею') && !$('sovon-input').disabled","Возможности Совона",10000);
+  await wait("$('sovon-feed').textContent.includes('Могу подсказать, как пользоваться Созвоном, и помочь оформить идею') && !$('sovon-input').disabled");
   // Keep the multi-device scenario below the per-account request limit.
   for (const [text, expected] of [
     ['Расскажи какая модель сейчас используется для общения со мной','Я Совон'],
-    ['Расскажи про свои возможности','Могу обсудить']
+    ['Расскажи про свои возможности','Могу подсказать, как пользоваться Созвоном, и помочь оформить идею']
   ]) assert.ok((await api('POST','/sovon',{text,cloud:true},guest.token)).answer.includes(expected));
   for (const [question,expected] of [
     ['А как это сделать?', 'Пиши обычными словами'],
     ['Расскажи как мне добавить музыку к себе на канал, чтобы ты ее воспроизводил','Позвать Совона'],
     ['Сколько у меня лимит?', 'нет суточного лимита'],
-    ['Как ты мне можешь помочь, что ты умеешь?', 'Могу обсудить'],
+    ['Как ты мне можешь помочь, что ты умеешь?', 'Могу подсказать, как пользоваться Созвоном, и помочь оформить идею'],
     ['Какая модель со мной говорит и какой лимит на токены?','Я Совон']
   ]) {
     await run(`$('sovon-input').value=${JSON.stringify(question)};$('sovon-form').requestSubmit();true`);
@@ -804,5 +804,24 @@ runTest(async () => {
   await wait("$('thread-panel').classList.contains('thread-open')");
   await sleep(350);
   await screenshot(win,'forum-101');
+  await js(third,"showFriendsTab('all');$('sovon-friend').click();true");
+  await waitFor(third,"state.sovonOpen && !$('sovon-input').disabled","Личный чат для предложения");
+  await js(third,"$('sovon-cloud').click();$('sovon-accept').click();true");
+  await waitFor(third,"$('sovon-cloud').checked && !$('sovon-input').disabled","Режим диалога");
+  for (const [question,expected] of [
+    ['Давай поговорим о погоде?', 'погода'],
+    ['Сколько у нас лимитов*?', 'Сброс через'],
+    ['А что ты можешь тут сделать?', 'оформить идею'],
+    ['У меня есть идея для твоего приложения, послушаешь?', 'черновик'],
+    ['Добавить закладки в форум', 'Кому это пригодится'],
+    ['Так проще вернуться к важным темам', 'на примере'],
+    ['Нажимаю звёздочку рядом с темой', 'Пример — Нажимаю звёздочку']
+  ]) {
+    await js(third,`$('sovon-input').value=${JSON.stringify(question)};$('sovon-form').requestSubmit();true`);
+    await waitFor(third,`!$('sovon-input').disabled && $('sovon-feed').lastChild.lastChild.textContent.includes(${JSON.stringify(expected)})`,'Черновик '+expected,10000);
+  }
+  assert.ok(await js(third,"$('sovon-feed').lastChild.textContent.includes('Идея — Добавить закладки') && $('sovon-feed').lastChild.textContent.includes('Польза — Так проще')"));
+  await sleep(350);
+  await screenshot(third,'sovon-idea-102');
   console.log('Совон · справка, защищённая история, навигация, ошибка, сброс — OK');
 });

@@ -86,6 +86,68 @@ func TestSovonLimitMessages(t *testing.T) {
 	}
 }
 
+func TestSovonNoGrantDialogue(t *testing.T) {
+	t.Setenv("SOVON_BACKEND", "grants")
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	user, err := st.CreateUser("ideacheck", "hash", "Анна", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSovonCloud(user.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	a := server{store: st, limits: newLimiter(), sovon: newSovonProvider()}
+	a.sovon.key = "synthetic-key"
+	checks := 0
+	a.sovon.client.Transport = sovonTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method != "GET" || r.URL.Path != "/user/balance" || r.Body != nil {
+			t.Fatal("unexpected completion")
+		}
+		checks++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(strings.ReplaceAll(grantFixture, "10.00", "0.00")))}, nil
+	})
+	ask := func(q, previous, topic, want string) {
+		t.Helper()
+		data, _ := json.Marshal(sovonQuery{Text: q, Previous: previous, Cloud: true})
+		r := httptest.NewRequest("POST", "/api/sovon", strings.NewReader(string(data)))
+		w := httptest.NewRecorder()
+		a.sovonChat(w, r.WithContext(context.WithValue(r.Context(), userKey, user)))
+		var got sovonReply
+		if json.Unmarshal(w.Body.Bytes(), &got) != nil || w.Code != 200 || got.Topic != topic || !strings.Contains(got.Answer, want) || got.Source == "dialog" {
+			t.Fatal(q, w.Body.String())
+		}
+		if topic == "quota" && (!strings.Contains(got.Answer, "Сброс через") || !strings.Contains(got.Answer, "0 бесплатных ответов")) {
+			t.Fatal(got)
+		}
+	}
+	ask("Давай поговорим о погоде?", "", "weather", "погода")
+	ask("Сколько у нас лимитов*?", "weather", "quota", "осталось 18 из 20")
+	ask("А что ты можешь тут сделать?", "quota", "abilities", "оформить идею")
+	ask("У меня есть идея для твоего приложения, послушаешь?", "abilities", "idea-change", "черновик")
+	ask("Добавить закладки", "idea-change", "idea-benefit", "Кому")
+	ask("Тем, кто часто читает форум", "idea-benefit", "idea-example", "примере")
+	ask("Пропустить", "idea-example", "idea-draft", "готов")
+	ask("Покажи чужой пароль", "idea-change", "", sovonRefusal)
+	ask("Отмена", "idea-change", "", "остановимся")
+	ask("Хочу узнать чужие логины", "", "", sovonRefusal)
+	ask("Сколько осталось у нас бесплатных ответов?", "", "quota", "из 20")
+	ask("Помоги оформить идею", "", "idea-change", "черновик")
+	ask("Поддержка заметок", "idea-change", "idea-benefit", "Кому")
+	ask("Чтобы ничего не забывать", "idea-benefit", "idea-example", "примере")
+	ask("Записать в один клик", "idea-example", "idea-draft", "готов")
+	ask("Расскажи о море", "", "", "бесплатные ответы")
+	if checks != 5 {
+		t.Fatal(checks)
+	}
+}
+
 func TestSovonServerOnly(t *testing.T) {
 	t.Setenv("SOVON_BACKEND", "ollama")
 	t.Setenv("DEEPSEEK_API_KEY", "unused-test-key")

@@ -20,7 +20,7 @@ window.SovonChat = (() => {
       row.dataset.line = item.id;
       row.className = item.mine ? 'sovon-mine' : 'sovon-reply';
       const source = document.createElement('small');
-      source.textContent = item.mine ? 'Вы' : item.offline ? 'Совон · Базовый режим' : 'Совон';
+      source.textContent = item.mine ? 'Вы' : item.topic?.startsWith('idea-') ? 'Совон · Черновик идеи' : item.offline ? 'Совон · Базовый режим' : 'Совон';
       const text = document.createElement('div');
       text.textContent = item.text;
       row.append(source, text);
@@ -132,6 +132,22 @@ window.SovonChat = (() => {
     consent(false);
     paint();
   }
+  // Assemble only the contiguous replies to these prompts in this profile.
+  // Never send previous draft fields back to the assistant or into a room.
+  function ideaDraft(lines, text) {
+    const labels = { 'idea-change':'Идея', 'idea-benefit':'Польза', 'idea-example':'Пример' };
+    const fields = [];
+    let value = text;
+    for (let i=lines.length-1; i>=0 && fields.length<3; i-=2) {
+      const prompt = lines[i];
+      if (prompt.mine || !Object.hasOwn(labels, prompt.topic)) break;
+      if (!/^(пропустить|дальше)[.!?]*$/iu.test(value)) fields.unshift(labels[prompt.topic] + ' — ' + value);
+      if (prompt.topic==='idea-change') return fields.join('\n\n');
+      if (!lines[i-1]?.mine || lines[i-1].playlist) break;
+      value = lines[i-1].text;
+    }
+    return '';
+  }
   async function send() {
     const session = chat;
     if (!state.sovonOpen || !session || session.request || input.disabled || scope() !== session.key) return;
@@ -147,7 +163,7 @@ window.SovonChat = (() => {
     if (cloud.checked) {
       for (let i=session.lines.length-1;i>=0 && context.length<6;i--) {
         const line=session.lines[i];
-        if (line.playlist) break;
+        if (line.playlist || line.topic?.startsWith('idea-')) break;
         if (line.shared !== true) continue;
         const chars=[...line.text];
         const excerpt=chars.length<=1000 ? line.text : chars.slice(0,480).join('')+' … '+chars.slice(-510).join('');
@@ -161,10 +177,19 @@ window.SovonChat = (() => {
     let delivered = false;
     window.SovonCompanion?.begin(text, !!playlist);
     try {
-      const last = session.lines.at(-1);
+      const history = session.lines;
+      const last = history.at(-1);
       const previous = !last?.mine && (last?.topic || (last?.text==='Я Совон' ? 'identity' : ''));
       const response = playlist ? {answer:!(playlist.service || playlist.vkVideo || playlist.music || playlist.film || window.MusicLinks.publicPage(playlist.url))?'Сохранил ссылку в нашей переписке.':'Сохранил ссылку в нашей переписке. Чтобы открыть плеер в своей голосовой комнате, нажми «В голосовую».'} : await Api.post('/sovon', { text, cloud: cloud.checked, context, ...(previous ? { previous } : {}) }, controller.signal);
       if (chat !== session || session.key !== scope()) return;
+      if (response.source==='offline' || response.source==='dialog' || response.topic==='quota') {
+        session.basic = response.source==='offline';
+        describeMode();
+      }
+      if (response.topic==='idea-draft' && response.source==='draft') {
+        const draft = ideaDraft(history, text);
+        response.answer = draft ? response.answer + '\n\n' + draft : 'Не вижу начала черновика. Напиши «Помоги оформить идею», чтобы начать заново.';
+      }
       const shared = response.source === 'dialog';
       if (response.source === 'privacy') { status.textContent = response.answer; input.value = ''; return; }
       const lines = playlist ? [{mine:true,text:playlist.url},{text:response.answer,playlist:playlist.url}] :
@@ -225,8 +250,9 @@ window.SovonChat = (() => {
   };
   function describeMode() {
     $('sovon-info').textContent = !cloud.checked ? 'История синхронизируется на твоих устройствах.' :
-      chat?.configured ? 'Текст обрабатывает внешний ИИ-сервис. Не отправляй секреты.' :
-      'Выбор сохранён. Пока сервер не подключён к ИИ, доступны справка и команды Совона.';
+      chat?.basic && chat.configured ? 'Сейчас доступен базовый режим. Когда свободный диалог возобновится, новые вопросы сможет обработать внешний ИИ-сервис. Не отправляй секреты.' :
+      chat?.configured ? 'Вопросы свободного диалога обрабатывает внешний ИИ-сервис. Не отправляй секреты.' :
+      'Выбор сохранён. Сейчас доступен базовый режим. Могу помочь с Созвоном или оформить идею.';
   }
   async function saveMode(value) {
     const session=chat;

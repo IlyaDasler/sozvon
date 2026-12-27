@@ -103,7 +103,7 @@ func sovonCommandsHelp(role *store.AssistantRole) string {
 	return strings.Join(lines, "\n")
 }
 
-var sovonQuotaQuestion = regexp.MustCompile(`^(?:(?:а|и|скажи|расскажи|подскажи|совон|пожалуйста) )*(?:(?:сколько|какой|каков) (?:у меня |мне |мой |ещ[её] |сейчас |осталось |доступно |на сегодня )*(?:лимит(?:а|ов)?|запросов|сообщений|вопросов|ответов)|(?:мой |какой у меня )?(?:суточный |дневной )?лимит)(?: (?:у меня|в день|в сутки|сегодня|на сегодня|доступно|осталось|ещ[её]|на запросы|запросов|сообщений|в свободном диалоге|пожалуйста))*$`)
+var sovonQuotaQuestion = regexp.MustCompile(`^(?:(?:а|и|скажи|расскажи|подскажи|совон|пожалуйста) )*(?:(?:сколько|какой|каков|какие) (?:у нас |у меня |у тебя |бесплатных |нам |мне |мой |ещ[её] |сейчас |осталось |доступно |на сегодня )*(?:лимит(?:а|ов|ы)?|запросов|сообщений|вопросов|ответов)|(?:мой |какой у меня )?(?:суточный |дневной )?лимит)(?: (?:у нас|у меня|у тебя|в день|в сутки|в минуту|сегодня|на сегодня|доступно|осталось|ещ[её]|на запросы|запросов|сообщений|в свободном диалоге|пожалуйста))*$`)
 var sovonHelpAbility = regexp.MustCompile(`^(?:(?:привет|хорошо|совон|а|и|ну|скажи|подскажи|расскажи|пожалуйста) )*(?:как|чем) (?:ты |можешь |сможешь |мне |нам |здесь |тут |ещ[её] |вообще )*помочь(?: (?:мне|нам|этому|нашему|моему|нашему каналу|моему каналу|каналу|для канала|в канале|в комнате|здесь|тут|пожалуйста))*$`)
 
 // Treat a compound question as local help only when each clause asks about abilities.
@@ -136,7 +136,7 @@ func sovonTopicID(answer, source string) string {
 	switch {
 	case answer == "Я Совон":
 		return "identity"
-	case strings.HasPrefix(answer, "Могу обсудить"):
+	case answer == sovonAbilitiesHelp:
 		return "abilities"
 	case answer == sovonMusicHelp || strings.HasPrefix(answer, "Файловый эфир"):
 		return "music"
@@ -175,6 +175,40 @@ func sovonFollowup(q, previous string, role *store.AssistantRole) string {
 		}
 	}
 	return ""
+}
+
+const sovonAbilitiesHelp = "Могу подсказать, как пользоваться Созвоном, и помочь оформить идею для приложения. Просто напиши «Помоги оформить идею». В свободном диалоге, когда он доступен, могу также обсудить её и помочь с текстом или планом."
+
+var sovonIdeaStart = regexp.MustCompile(`^(?:(?:а|привет|совон|слушай|вот|у меня|у нас) )*(?:(?:есть )?(?:одна |новая )?идея|(?:хочу|можно) (?:предложить|рассказать|обсудить) идею|давай обсудим идею|помоги оформить идею)(?: (?:для|по|про) (?:твоего |нашего |вашего )?(?:приложения|созвона|созвон|приложению|созвону))?(?: (?:послушаешь|выслушаешь|хочешь послушать|рассказать|интересно|можно рассказать))?$`)
+
+// Only topic IDs cross turns. The personal client assembles the draft from its
+// own encrypted history. A room cannot start or resume this flow.
+func sovonIdea(words, previous string) (string, string) {
+	if sovonIdeaStart.MatchString(words) {
+		return "Конечно! Что хочешь добавить или изменить? Соберу черновик в этом чате. Команда приложения его не получит. Чтобы выйти, напиши «Отмена».", "idea-change"
+	}
+	switch previous {
+	case "idea-change", "idea-benefit", "idea-example":
+	default:
+		return "", ""
+	}
+	switch words {
+	case "отмена", "стоп", "передумал", "передумала", "закончить", "выйти":
+		return "Хорошо, остановимся. Записи остались в этом чате.", ""
+	case "пропустить", "дальше":
+		if previous == "idea-change" {
+			return "Для черновика нужна хотя бы сама идея. Что хочется изменить?", "idea-change"
+		}
+		return "Черновик готов. Он виден только в этом диалоге.", "idea-draft"
+	}
+	switch previous {
+	case "idea-change":
+		return "Кому это пригодится и что станет удобнее? Если хочешь сразу получить черновик, напиши «Пропустить».", "idea-benefit"
+	case "idea-benefit":
+		return "Как это должно работать на примере? Можно написать «Пропустить».", "idea-example"
+	default:
+		return "Черновик готов. Он виден только в этом диалоге.", "idea-draft"
+	}
 }
 
 // Fixed replies are only used when the free dialogue is unavailable. No
@@ -253,7 +287,7 @@ func sovonLocal(q string, role *store.AssistantRole) string {
 		if role != nil {
 			return sovonCommandsHelp(role)
 		}
-		return "Могу обсудить идею, помочь с текстом или планом и подсказать, как пользоваться Созвоном. В канале меня можно позвать в голосовую и включить музыку."
+		return sovonAbilitiesHelp
 	}
 	switch words {
 	case "привет", "приветик", "привет совон", "совон привет", "доброе утро", "добрый день", "добрый вечер", "здравствуй", "здравствуйте", "хай", "hello", "hi":

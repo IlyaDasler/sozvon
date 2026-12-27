@@ -112,7 +112,7 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	user := r.Context().Value(userKey).(*store.User)
 	if !a.userLimit(user.ID, "sovon", sovonPerMinute, time.Minute) {
-		fail(429, "Слишком много запросов. Подожди минуту.").write(w)
+		fail(429, "Достигнут лимит за минуту. "+a.sovonQuota(user.ID, false)).write(w)
 		return
 	}
 	var q sovonQuery
@@ -160,16 +160,21 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 	if sovonQuotaQuestion.MatchString(words) || sovonResetQuestion.MatchString(words) || (q.Previous == "quota" && (words == "а сколько осталось" || words == "а когда" || words == "сколько осталось" || words == "когда сброс")) {
 		route = "local"
 		answer := a.sovonQuota(user.ID, q.Room > 0)
+		source := "Созвон"
 		if q.Room == 0 && q.Cloud && (a.sovon == nil || !a.sovon.local) {
 			if p := a.sovon.configured(); p != nil && p.key != "" {
 				if reason := p.freeAccess(r.Context()); reason != "" {
-					answer += " " + reason
+					source = "offline"
+					answer = reason + "\n\n" + answer
+				} else {
+					answer += "\n\nСвободный диалог доступен. Точное число бесплатных ответов заранее неизвестно."
 				}
 			} else {
-				answer += " Свободный диалог пока недоступен."
+				source = "offline"
+				answer += "\n\nСвободный диалог пока недоступен. Базовый режим работает."
 			}
 		}
-		writeJSON(w, 200, sovonReply{answer, "Созвон", "quota"})
+		writeJSON(w, 200, sovonReply{answer, source, "quota"})
 		return
 	}
 	// The client reports only the type of the previous local answer. Never send that exchange to the provider.
@@ -198,13 +203,23 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	if q.Room == 0 {
+		if text, topic := sovonIdea(words, q.Previous); text != "" && (strings.HasPrefix(q.Previous, "idea-") || strings.Contains(words, "оформить") || !q.Cloud || sovonProduct.MatchString(q.Text)) {
+			route = "local"
+			writeJSON(w, 200, sovonReply{text, "draft", topic})
+			return
+		}
+	}
 	subject := sovonAddress.ReplaceAllString(q.Text, "")
 	topics := sovonSearch(subject)
 	offline := func() bool {
 		if q.Room != 0 {
 			return false
 		}
-		text, topic := sovonOffline(words, q.Previous)
+		text, topic := sovonIdea(words, q.Previous)
+		if text == "" {
+			text, topic = sovonOffline(words, q.Previous)
+		}
 		if text == "" {
 			return false
 		}
@@ -214,7 +229,10 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 	}
 	provider := a.sovon.configured()
 	cloud := provider != nil && (provider.local || provider.key != "")
-	if !q.Cloud || !cloud || sovonProduct.MatchString(subject) || len(topics) > 0 && sovonHelpQuestion.MatchString(strings.Join(sovonWords(q.Text), " ")) {
+	if !q.Cloud || !cloud || sovonProduct.MatchString(subject) || len(topics) > 0 && sovonHelpQuestion.MatchString(words) {
+		if !cloud && sovonIdeaStart.MatchString(words) && offline() {
+			return
+		}
 		route = "help"
 		if len(topics) > 0 {
 			reply(topics[0].Answer, "Справка · "+topics[0].Title)
@@ -261,7 +279,14 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 		if offline() {
 			return
 		}
-		reply(reason, "Созвон")
+		if q.Room == 0 {
+			if reason == sovonGrantEnded {
+				reason = "Мои бесплатные ответы в свободном диалоге закончились. В базовом режиме могу помочь с Созвоном или оформить предложение. Напиши «Помоги оформить идею» или «Лимиты»."
+			}
+			reply(reason, "offline")
+		} else {
+			reply("Свободный диалог сейчас недоступен. Можно задать вопрос о функциях канала.", "Созвон")
+		}
 		return
 	}
 	answer, err := provider.ask(r.Context(), q, topics)
@@ -270,7 +295,7 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 			if offline() {
 				return
 			}
-			reply("Сейчас мне недоступен бесплатный ответ. Платные запросы выключены. Когда доступ вернётся, пока не знаю.", "Созвон")
+			reply("Сейчас свободный диалог недоступен. Можно задать вопрос о Созвоне.", "offline")
 			return
 		}
 		status = 502
