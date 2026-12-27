@@ -346,6 +346,7 @@ func (a *server) hubJSON(hub *store.HubRow) map[string]any {
 	for _, member := range hub.Members {
 		item := a.userWithPresence(member.User)
 		item["manager"] = member.Manager
+		item["musicPerms"] = member.MusicPerms
 		item["roleId"] = member.RoleID
 		item["nickname"] = member.Nickname
 		item["joinedAt"] = member.JoinedAt

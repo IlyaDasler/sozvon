@@ -1,6 +1,12 @@
 window.OwlPlaylist = (() => {
   const panel = $('owl-listen');
-  let session;
+  let session, closeEmbed;
+  const youtube = (video, list) => {
+    const resource = video || 'videoseries';
+    const params = new URLSearchParams({controls:'1',playsinline:'1',autoplay:'0'});
+    if (list) { params.set('listType','playlist'); params.set('list',list); }
+    return 'https://www.youtube-nocookie.com/embed/'+resource+'?'+params;
+  };
   // No network access while parsing, announcing or restoring a link from history.
   function parse(raw) {
     if (typeof raw !== 'string' || raw.length > 2048 || /[\\#\s]/.test(raw)) return;
@@ -16,10 +22,10 @@ window.OwlPlaylist = (() => {
         const mix = /^RD/.test(id);
         const seed = /^RD([\w-]{11})$/.exec(id)?.[1];
         const link = seed ? '/watch?v='+seed+'&list='+id : '/playlist?list='+id;
-        return {site:mix?'Микс YouTube':'Плейлист YouTube',url:'https://www.youtube.com/playlist?list='+id,music:'https://music.youtube.com'+link,mix};
+        return {site:mix?'Микс YouTube':'Плейлист YouTube',url:'https://www.youtube.com/playlist?list='+id,music:'https://music.youtube.com'+link,mix,embed:youtube(seed,id)};
       }
       if (!/^[\w-]{11}$/.test(video || '')) return;
-      return {site:'Клип YouTube',url:'https://www.youtube.com/watch?v='+video,music:'https://music.youtube.com/watch?v='+video};
+      return {site:'Клип YouTube',url:'https://www.youtube.com/watch?v='+video,music:'https://music.youtube.com/watch?v='+video,embed:youtube(video)};
     }
     const spotify = path.match(/^\/(?:intl-[a-z]+\/)?playlist\/([a-zA-Z0-9]{22})\/?$/);
     if (host === 'open.spotify.com' && spotify) {
@@ -31,30 +37,47 @@ window.OwlPlaylist = (() => {
     }
     return {site:host,url:safe};
   }
-  function card(item) {
+  function card(item, voice = false) {
     const link = (url,text) => el('a',{href:url,rel:'noopener noreferrer',target:'_blank',textContent:text,title:url});
     const box = el('div',{className:'owl-playlist'},
       el('div',{className:'owl-art'},el('span',{textContent:'♫'})),
       el('div',{className:'owl-meta'},el('small',{textContent:'ТОЛЬКО У ТЕБЯ'}),el('b',{textContent:item.site}),
-      el('span',{textContent:item.music ? 'Без запуска клипа в Созвоне' : 'Звук не передаётся в комнату'})));
+      el('span',{textContent:item.music ? 'Видео откроется только по нажатию' : 'Звук не передаётся в комнату'})));
     if (item.music) {
-      box.append(el('div',{className:'owl-help',textContent:(item.mix?'Состав микса может меняться. ':'')+'Для прослушивания без видео выбери «Трек» в YouTube Music, если доступно по подписке.'}),
-        link(item.music,'Открыть в YouTube Music ↗'),link(item.url,'Оригинал ↗'));
-    } else box.append(link(item.url,'На сайте ↗'));
+      box.append(el('div',{className:'owl-help',textContent:item.mix ?
+        'YouTube может ограничить воспроизведение микса. Для режима «Трек» открой YouTube Music.' :
+        'Для прослушивания без видео выбери «Трек» в YouTube Music, если доступно по подписке.'}));
+    }
     if (item.embed) {
-      const play = smallButton('Открыть плеер','',() => {
-        if (box.querySelector('iframe')) return;
+      const play = smallButton(item.music ? 'Плеер YouTube' : 'Открыть плеер','owl-open',() => {
+        if (box.querySelector('iframe')) { closeEmbed?.(); return; }
+        closeEmbed?.();
+        window.PersonalPlayer.close();
         const frame = el('iframe',{title:item.site,allow:'encrypted-media; fullscreen; picture-in-picture',
           referrerPolicy:'strict-origin-when-cross-origin',src:item.embed});
         frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-presentation');
+        const label = play.textContent;
+        play.textContent = 'Закрыть плеер';
+        play.setAttribute('aria-expanded','true');
         box.append(frame);
-        play.replaceWith(smallButton('Закрыть плеер','',()=>{frame.remove(); box.append(play);}));
+        closeEmbed = () => {
+          frame.remove();
+          play.textContent = label;
+          play.setAttribute('aria-expanded','false');
+          closeEmbed = null;
+        };
+        frame.scrollIntoView({block:'nearest'});
       });
+      play.setAttribute('aria-expanded','false');
       box.append(play);
     }
+    if (item.music) box.append(link(item.music,'YouTube Music ↗'));
+    box.append(link(item.url,item.music?'Оригинал ↗':'На сайте ↗'));
+    if (!voice) box.append(smallButton('Свои треки','owl-local',()=>window.PersonalPlayer.open()));
     return box;
   }
   function close() {
+    closeEmbed?.();
     session = null;
     panel.replaceChildren();
     panel.classList.add('hidden');
@@ -70,11 +93,12 @@ window.OwlPlaylist = (() => {
     if (!value || state.room !== v || !v.owlInvited || state.selectedRoomId !== v.roomId || !window.ChannelOwl.allowed(v,'playlists')) return;
     const item = parse(value.trim());
     if (!item) return toast('Нужна публичная HTTPS-ссылка на плейлист.');
-    const row = card(item);
+    closeEmbed?.();
+    const row = card(item,true);
     row.append(smallButton('Закрыть','',close));
     panel.replaceChildren(row);
     panel.classList.remove('hidden');
     session = v;
   };
-  return {parse, card, refresh, close};
+  return {parse, card, refresh, close, closeEmbed:()=>closeEmbed?.()};
 })();

@@ -12,6 +12,24 @@ test('E2E child refuses a missing or relative result path without creating a che
   assert.equal(fs.existsSync(`${relativeFile}.${process.pid}.tmp`), false);
 });
 
+test('E2E retries a transient Windows sharing conflict when publishing a reply', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-busy-'));
+  const file = path.join(dir, 'result.json');
+  const rename = fs.renameSync;
+  const mock = t.mock.method(fs, 'renameSync', rename);
+  mock.mock.mockImplementationOnce(() => {
+    throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+  });
+  try {
+    assert.equal(writeE2EResult(file, { id: 2 }), true);
+    assert.deepEqual(readE2EResult(file), { id: 2 });
+    assert.equal(mock.mock.callCount(), 2);
+  } finally {
+    mock.mock.restore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('E2E child atomically writes its result when the parent supplies an absolute path', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-e2e-result-'));
   const file = path.join(dir, 'result.json');

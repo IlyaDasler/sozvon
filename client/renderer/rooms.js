@@ -28,7 +28,7 @@ const ROOM_TOOLS = {
 
 // ---------- Права (те же числа, что на сервере) ----------
 
-const PERMS = { connect: 1, speak: 2, video: 4, write: 8, invite: 16, kick: 32, ban: 64, manage: 128, admin: 256, packs: 512 };
+const PERMS = { connect: 1, speak: 2, video: 4, write: 8, invite: 16, kick: 32, ban: 64, manage: 128, admin: 256, packs: 512, playlists: 1024, tracks: 2048 };
 const ALL_PERMS = 511;
 const memberOf = (room, userId) => room?.members.find((m) => m.id === userId);
 

@@ -174,8 +174,8 @@ func (a *server) hubPack(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *server) mayEditHubRole(hub, user, role int64, perms *int64) bool {
-	const protected = store.HubAdmin | store.ManagePacks
-	if perms != nil && (*perms < 0 || *perms > 1023 || (*perms&protected) == store.ManagePacks) {
+	const protected = store.HubAdmin | store.ManagePacks | store.MusicRights
+	if perms != nil && (*perms < 0 || *perms > 4095 || (*perms&(store.HubAdmin|store.ManagePacks)) == store.ManagePacks) {
 		return false
 	}
 	if a.store.OwnsHub(hub, user) {

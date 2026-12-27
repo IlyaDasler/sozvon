@@ -123,16 +123,23 @@ window.ChannelOwl = (() => {
     const invited = !!voice?.owlInvited;
     $('owl-invite').textContent = invited ? 'Отпустить' : 'Позвать Совона';
     $('owl-invite').title = invited ? 'Остановить музыку и закрыть плеер' : 'Открыть плеер для этой голосовой';
-    pick.classList.toggle('hidden',!active || !invited);
+    const selected=roomById(state.selectedRoomId);
+    const hub=selected && hubById(selected.hubId);
+    window.ChannelLibrary?.refresh(hub);
+    const upload=active && window.ChannelLibrary?.canUpload(hubById(roomById(voice.roomId).hubId));
+    if (player?.localFiles && !upload) return stop();
+    pick.classList.toggle('hidden',!upload || !invited);
     $('owl-link').classList.toggle('hidden',!online || !invited);
     window.OwlPlaylist.refresh(voice);
     panel.classList.toggle('hidden', !(active || online) || state.selectedRoomId !== voice?.roomId);
     panel.classList.toggle('playing',!!player);
     $('owl-deck').classList.toggle('hidden',!player);
     $('owl-intro').classList.toggle('hidden',!!player);
-    $('owl-intro').textContent = !invited ? 'Музыка для этой голосовой' : active ? 'Свои файлы · слышит только голосовая' : 'Онлайн-плеер · только для тебя';
+    $('owl-intro').textContent = !invited ? 'Музыка для этой голосовой' : active ? 'Эфир слышит только голосовая' : 'Онлайн-плеер · только для тебя';
     next.disabled = !player?.queue.length;
     pick.textContent = player ? '＋ В очередь' : '＋ Свои треки';
+    const tracks = player ? [...player.past,player.file,...player.queue] : [];
+    window.OwlDeck.queue('owl',tracks,player?.past.length,i=>advance(player,false,i));
     if (!player) return;
     $('owl-prev').disabled = !player.past.length;
     now.textContent = player.file.name;
@@ -161,9 +168,14 @@ window.ChannelOwl = (() => {
     if (state.room === p.voice && !local.closed) sendRoomState();
     refresh();
   }
-  async function advance(p,back = false) {
+  async function advance(p,back = false,jump = null) {
     if (!p || player !== p) return;
-    if (back) {
+    if (jump !== null) {
+      const all=[...p.past,p.file,...p.queue];
+      if (!all[jump]) return;
+      p.past=all.slice(0,jump);
+      p.queue=all.slice(jump);
+    } else if (back) {
       if (!p.past.length) return;
       p.queue.unshift(p.past.pop(),p.file);
     } else if (p.url) p.past.push(p.file);
@@ -191,6 +203,9 @@ window.ChannelOwl = (() => {
     const voice = picking;
     const queue = Array.from(files.files);
     files.value = '';
+    return startTracks(voice,queue);
+  };
+  async function startTracks(voice,queue,library=false) {
     if (!queue.length || !voice?.owlInvited || voice !== state.room || !allowed(voice)) return;
     if (queue.length + (player ? player.past.length + player.queue.length + 1 : 0) > 20 ||
         queue.some(f => f.size > 25*1024*1024 || !/\.(mp3|wav|ogg|m4a)$/i.test(f.name))) {
@@ -199,17 +214,20 @@ window.ChannelOwl = (() => {
     const local = voice.session.local;
     if (local.muted || !local.tracks.mic) return;
     const hub = roomById(voice.roomId).hubId;
+    if (!library && !window.ChannelLibrary.canUpload(hubById(hub))) return;
     pick.disabled = true;
     const previous = player;
     let ctx;
     try {
       const result = await Api.post('/hubs/'+hub+'/sovon/music', {room:voice.roomId});
       if (!result.allowed || voice !== state.room || !voice.owlInvited || !allowed(voice) || local.muted || local.closed || player !== previous) return;
-      if (player) { player.queue.push(...queue); refresh(); return; }
+      if (!library && !window.ChannelLibrary.canUpload(hubById(hub))) return;
+      if (player) { player.localFiles ||= !library; player.queue.push(...queue); refresh(); return; }
       ctx = new AudioContext();
       if (state.settings.speakerId && ctx.setSinkId) await ctx.setSinkId(state.settings.speakerId);
       await ctx.resume();
-      if (voice !== state.room || !voice.owlInvited || !allowed(voice) || local.muted || local.closed) { await ctx.close(); return; }
+      if (voice !== state.room || !voice.owlInvited || !allowed(voice) || local.muted || local.closed ||
+          player!==previous || (!library && !window.ChannelLibrary.canUpload(hubById(hub)))) { await ctx.close(); return; }
       const audio = new Audio();
       const mixed = ctx.createMediaStreamDestination();
       const gain = ctx.createGain();
@@ -219,7 +237,7 @@ window.ChannelOwl = (() => {
       gain.connect(ctx.destination);
       // The microphone feeds the room only. Never connect it to local playback.
       ctx.createMediaStreamSource(new MediaStream([local.tracks.mic])).connect(mixed);
-      const p = player = local.music = {voice, queue, ctx, audio, gain, past:[], file:queue[0], track:mixed.stream.getAudioTracks()[0], stop};
+      const p = player = local.music = {voice, queue, ctx, audio, gain, localFiles:!library, past:[], file:queue[0], track:mixed.stream.getAudioTracks()[0], stop};
       window.OwlDeck.bind(p);
       audio.onplaying = audio.onpause = () => {
         if (p === player && state.room === voice) sendRoomState();
@@ -233,7 +251,7 @@ window.ChannelOwl = (() => {
       else if (ctx) void ctx.close().catch(()=>{});
       toast('Не удалось запустить музыку. Проверь подключение и права в комнате.');
     } finally { pick.disabled = false; }
-  };
+  }
   $('owl-prev').onclick = () => advance(player,true);
   next.onclick = () => advance(player);
   pause.onclick = async () => {
@@ -244,5 +262,5 @@ window.ChannelOwl = (() => {
     refresh();
   };
   end.onclick = stop;
-  return { member, pane, refresh, stop, leader, allowed, dismiss };
+  return { member, pane, refresh, stop, leader, allowed, dismiss, playLibrary:(voice,tracks)=>startTracks(voice,tracks,true) };
 })();

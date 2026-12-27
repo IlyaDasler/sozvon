@@ -1,8 +1,8 @@
 window.OwlDeck = (() => {
-  const cover = $('owl-art'), seek = $('owl-seek'), volume = $('owl-volume');
+
   const fallback = 'studio/covers/vinyl.webp';
   const time = seconds => Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0');
-  let current, objectURL;
+
   // Read only a bounded ID3v2.3/4 APIC tag. Never follow artwork URLs.
   async function artwork(file) {
     if (!/\.mp3$/i.test(file.name)) return null;
@@ -31,40 +31,67 @@ window.OwlDeck = (() => {
     }
     return null;
   }
-  function clear() {
-    current=null;
-    cover.onerror=null;
-    cover.src=fallback;
-    if (objectURL) URL.revokeObjectURL(objectURL);
-    objectURL=null;
-    seek.oninput=volume.oninput=null;
+  function create(prefix) {
+    const part = name => $(prefix+'-'+name);
+    const cover = part('art'), seek = part('seek'), volume = part('volume');
+    let current, objectURL;
+    function clear() {
+      current=null;
+      cover.onerror=null;
+      cover.src=fallback;
+      if (objectURL) URL.revokeObjectURL(objectURL);
+      objectURL=null;
+      seek.oninput=volume.oninput=null;
+    }
+    function update(p) {
+      if (current === p.file) return;
+      const file = current = p.file;
+      if (objectURL) URL.revokeObjectURL(objectURL);
+      objectURL=null;
+      cover.src=fallback;
+      cover.onerror=()=>{cover.onerror=null;cover.src=fallback;};
+      artwork(file).then(image=>{
+        if (current===file && image) cover.src=objectURL=URL.createObjectURL(image);
+      }).catch(()=>{});
+      seek.value=0;
+      seek.disabled=true;
+      part('time').textContent='0:00';
+    }
+    function bind(p) {
+      const {gain,audio,ctx}=p;
+      volume.oninput=()=>{
+        const v = Number(volume.value)/100;
+        if (gain) gain.gain.setTargetAtTime(v,ctx.currentTime,.025);
+        else audio.volume=v;
+      };
+      volume.oninput();
+      seek.oninput=()=>{if (Number.isFinite(audio.duration)) audio.currentTime=Number(seek.value);};
+      audio.ontimeupdate=audio.onloadedmetadata=()=>{
+        if (!Number.isFinite(audio.duration)) return;
+        seek.disabled=false;
+        seek.max=audio.duration;
+        seek.value=audio.currentTime;
+        part('time').textContent=time(audio.currentTime)+' / '+time(audio.duration);
+      };
+    }
+    return {update,bind,clear};
   }
-  function update(p) {
-    if (current === p.file) return;
-    const file = current = p.file;
-    if (objectURL) URL.revokeObjectURL(objectURL);
-    objectURL=null;
-    cover.src=fallback;
-    cover.onerror=()=>{cover.onerror=null;cover.src=fallback;};
-    artwork(file).then(image=>{
-      if (current===file && image) cover.src=objectURL=URL.createObjectURL(image);
-    }).catch(()=>{});
-    seek.value=0;
-    seek.disabled=true;
-    $('owl-time').textContent='0:00';
-  }
-  function bind(p) {
-    const {gain,audio,ctx}=p;
-    gain.gain.value=Number(volume.value)/100;
-    volume.oninput=()=>gain.gain.setTargetAtTime(Number(volume.value)/100,ctx.currentTime,.025);
-    seek.oninput=()=>{if (Number.isFinite(audio.duration)) audio.currentTime=Number(seek.value);};
-    audio.ontimeupdate=audio.onloadedmetadata=()=>{
-      if (!Number.isFinite(audio.duration)) return;
-      seek.disabled=false;
-      seek.max=audio.duration;
-      seek.value=audio.currentTime;
-      $('owl-time').textContent=time(audio.currentTime)+' / '+time(audio.duration);
+  function queue(prefix,files,index,select) {
+    const button = $(prefix+'-tracks'), list = $(prefix+'-queue');
+    button.classList.toggle('hidden',!files.length);
+    if (!files.length) button.setAttribute('aria-expanded','false');
+    list.classList.toggle('hidden',button.getAttribute('aria-expanded')!=='true');
+    button.onclick=()=>{
+      button.setAttribute('aria-expanded',String(list.classList.contains('hidden')));
+      list.classList.toggle('hidden');
     };
+    if (list.children.length===files.length && files.every((file,i)=>list.children[i].track===file && (i===index)===list.children[i].classList.contains('current'))) return;
+    list.replaceChildren(...files.map((file,i)=>{
+      const row = smallButton((i===index?'▶  ':String(i+1).padStart(2,'0')+'   ')+file.name,i===index?'current':'',()=>select(i));
+      row.track=file;
+      row.title=file.name;
+      return row;
+    }));
   }
-  return {update,bind,clear};
+  return {...create('owl'),create,queue};
 })();

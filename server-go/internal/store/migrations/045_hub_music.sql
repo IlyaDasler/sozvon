@@ -1,0 +1,17 @@
+ALTER TABLE hub_members ADD COLUMN music_perms INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE hub_playlists (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    hub_id INTEGER NOT NULL REFERENCES hubs(id) ON DELETE CASCADE,
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    UNIQUE (hub_id,name)
+);
+CREATE TABLE hub_tracks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    list_id INTEGER NOT NULL REFERENCES hub_playlists(id) ON DELETE CASCADE,
+    author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    audio BLOB NOT NULL,
+    UNIQUE(list_id,name)
+);

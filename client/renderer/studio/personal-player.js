@@ -1,0 +1,88 @@
+window.PersonalPlayer = (() => {
+  const panel=$('personal-player'), toggle=$('sovon-music');
+  const part=id=>$('personal-'+id);
+  function copy(id) {
+    const node=$('owl-'+id).cloneNode(true);
+    for (const item of [node,...node.querySelectorAll('[id]')]) item.id=item.id.replace(/^owl-/,'personal-');
+    return node;
+  }
+  panel.append(copy('deck'),el('div',{className:'owl-actions'},
+    el('span',{className:'muted small',textContent:'Слышишь только ты'}),
+    copy('volume'),copy('files'),copy('pick'),copy('tracks')),copy('queue'));
+  part('volume').title='Громкость';
+  part('volume').setAttribute('aria-label','Громкость');
+  part('pick').classList.remove('hidden');
+  const view=window.OwlDeck.create('personal');
+  let audio, url, tracks=[], index=-1;
+  function refresh() {
+    panel.classList.toggle('playing',!!audio);
+    part('deck').classList.toggle('hidden',!audio);
+    window.OwlDeck.queue('personal',tracks,index,play);
+    if (!audio) return;
+    part('number').textContent='ЛИЧНЫЙ ПЛЕЕР   ·   '+(index+1)+' / '+tracks.length;
+    part('prev').disabled=!index;
+    part('next').disabled=index===tracks.length-1;
+    part('pause').classList.toggle('paused',audio.paused);
+    part('pause').setAttribute('aria-label',audio.paused?'Продолжить':'Пауза');
+    part('now').textContent=tracks[index].name;
+  }
+  function stop() {
+    if (audio) {
+      audio.onended=audio.onerror=audio.onplaying=audio.onpause=audio.ontimeupdate=audio.onloadedmetadata=null;
+      audio.pause();
+      audio.removeAttribute('src');
+      URL.revokeObjectURL(url);
+      audio=null;
+    }
+    view.clear();
+    index=-1;
+    refresh();
+  }
+  function play(i) {
+    if (!tracks[i]) return;
+    stop();
+    index=i;
+    const a=audio=new Audio();
+    a.onpause=a.onplaying=refresh;
+    a.onended=()=>tracks[i+1]?play(i+1):stop();
+    const failed=()=>{
+      if (audio===a) { stop(); toast('Не удалось воспроизвести файл.'); }
+    };
+    a.onerror=failed;
+    a.src=url=URL.createObjectURL(tracks[i]);
+    view.update({file:tracks[i]});
+    view.bind({audio:a});
+    refresh();
+    a.play().catch(failed);
+  }
+  part('prev').onclick=()=>play(index-1);
+  part('next').onclick=()=>play(index+1);
+  part('pause').onclick=()=>audio.paused?audio.play().catch(()=>toast('Не удалось продолжить.')):audio.pause();
+  part('stop').onclick=stop;
+  const files=part('files');
+  part('pick').onclick=()=>files.click();
+  files.onchange=()=>{
+    const items=Array.from(files.files);
+    files.value='';
+    if (panel.classList.contains('hidden') || !items.length) return;
+    if (tracks.length+items.length>20 || items.some(f=>!f.size||f.size>25*1024*1024||!/[.](mp3|wav|ogg|m4a)$/i.test(f.name))) {
+      return toast('До 20 файлов MP3, WAV, OGG или M4A по 25 МБ.');
+    }
+    tracks.push(...items);
+    if (audio) refresh(); else play(0);
+  };
+  function close() {
+    tracks=[];
+    stop();
+    panel.classList.add('hidden');
+    toggle.setAttribute('aria-expanded','false');
+  }
+  function open() {
+    window.OwlPlaylist.closeEmbed();
+    panel.classList.remove('hidden');
+    toggle.setAttribute('aria-expanded','true');
+    refresh();
+  }
+  toggle.onclick=()=>panel.classList.contains('hidden')?open():close();
+  return {open,close};
+})();

@@ -16,11 +16,12 @@ type RoleRow struct {
 }
 
 type HubMember struct {
-	User     *User
-	Manager  bool
-	RoleID   *int64
-	Nickname *string
-	JoinedAt int64
+	MusicPerms int64
+	User       *User
+	Manager    bool
+	RoleID     *int64
+	Nickname   *string
+	JoinedAt   int64
 }
 
 type GroupRow struct {
@@ -316,7 +317,7 @@ func (s *Store) fillHub(hub *HubRow) error {
 
 	// участники + ник внутри канала
 	rows, err := s.db.Query(`
-		SELECT `+publicProfileColumns+`, m.manager, m.role_id, n.name, m.created_at
+		SELECT `+publicProfileColumns+`, m.manager, m.role_id, n.name, m.created_at, m.music_perms
 		FROM hub_members m
 		JOIN users u ON u.id = m.user_id
 		LEFT JOIN hub_nicknames n ON n.hub_id = m.hub_id AND n.user_id = m.user_id
@@ -330,7 +331,7 @@ func (s *Store) fillHub(hub *HubRow) error {
 		var roleID sql.NullInt64
 		var nickname sql.NullString
 		var joined int64
-		user, err := scanPublicProfile(rows, &manager, &roleID, &nickname, &joined)
+		user, err := scanPublicProfile(rows, &manager, &roleID, &nickname, &joined, &member.MusicPerms)
 		if err != nil {
 			return errors.Join(err, rows.Close())
 		}

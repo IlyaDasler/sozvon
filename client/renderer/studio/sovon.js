@@ -29,7 +29,10 @@ window.SovonChat = (() => {
       feed.insertBefore(row, previous ? previous.nextSibling : feed.firstChild);
       previous = row;
     }
-    for (const row of rows.values()) row.remove();
+    for (const row of rows.values()) {
+      if (row.querySelector('iframe')) window.OwlPlaylist?.closeEmbed();
+      row.remove();
+    }
     scroller.scrollTop = scroller.scrollHeight;
   }
   function busy(value) {
@@ -78,6 +81,8 @@ window.SovonChat = (() => {
     disarm();
     $('sovon-consent').classList.add('hidden');
     if (!value) {
+      window.PersonalPlayer?.close();
+      if (feed.querySelector('iframe')) window.OwlPlaylist?.closeEmbed();
       if (!chat?.pending) clearTimeout(retryTimer);
       feed.replaceChildren();
       return;

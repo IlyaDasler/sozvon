@@ -208,7 +208,7 @@ function rolesPane(hub) {
   }
 
   const role = selectedRoleId === 'default' ? null : hub.roles.find((r) => r.id === selectedRoleId);
-  const editable = manage && (!role || isOwner || !(role.perms & PERMS.admin));
+  const editable = manage && (!role || isOwner || !(role.perms & (PERMS.admin|PERMS.playlists|PERMS.tracks)));
   return [
     el('p', { className: 'hint-text', textContent: 'Роли действуют во всех комнатах канала. Создатель может всё. Остальным права даёт роль, а без роли действуют права «Все без роли». Кикать, банить и менять роли можно только тех, у кого прав меньше.' }),
     el('div', { className: 'rs-roles' }, list, roleEditor(hub, role, editable)),
@@ -254,6 +254,14 @@ function roleEditor(hub, role, editable) {
     toggles.append(el('label', { className: 'perm-item' }, el('div', { className: 'grow' }, el('div', { textContent: label }), el('div', { className: 'muted small', textContent: hint })), cb));
   }
   if (role) {
+    for (const [key,label,hint] of [
+      ['playlists','Создавать плейлисты','Создавать общие списки и управлять своими подборками'],
+      ['tracks','Загружать треки','Добавлять свои аудиофайлы в плейлисты канала']
+    ]) {
+      const field=boxes[key]=el('input',{type:'checkbox',className:'switch',checked:Boolean(perms & PERMS[key]),disabled:!editable || !isOwner});
+      field.dataset.perm=key;
+      toggles.append(el('label',{className:'perm-item'},el('div',{className:'grow'},el('div',{textContent:label}),el('div',{className:'muted small',textContent:hint})),field));
+    }
     const cb = boxes.packs = el('input', { type:'checkbox', className:'switch', checked:Boolean(perms & PERMS.packs) });
     cb.dataset.perm = 'packs';
     toggles.prepend(boxes.admin.closest('label'));
@@ -266,7 +274,7 @@ function roleEditor(hub, role, editable) {
       boxes.packs.disabled = !editable || !isOwner || !boxes.admin.checked;
       boxes.packs.closest('label').classList.toggle('hidden', !boxes.admin.checked);
     }
-    for (const [key, cb] of Object.entries(boxes)) if (key !== 'admin' && key !== 'packs') cb.closest('label').classList.toggle('dim', Boolean(boxes.admin?.checked));
+    for (const [key, cb] of Object.entries(boxes)) if (!['admin','packs','tracks','playlists'].includes(key)) cb.closest('label').classList.toggle('dim', Boolean(boxes.admin?.checked));
   };
   boxes.admin?.addEventListener('change', () => {
     boxes.packs.checked = boxes.admin.checked;

@@ -48,11 +48,11 @@
   flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:5px;
   margin:0 var(--dock-gap) 6px; justify-content:center;
 }
-#voice-details .call-status-row { font-size:12px; width:100% }
+#voice-details .call-status-row { font-size:12px; min-width:0 }
 #voice-details :is(#call-quality,#call-quality-text),
 #voice-details:not(.direct-call):has(#call-code.hidden) { display:none }
 #voice-details .call-code { max-width:100%; padding:0 6px; gap:4px }
-#voice-details .code-emoji { font-size:12px; letter-spacing:0 }
+#voice-details :is(.code-emoji,.code-digits) { display:none }
 #main #call-panel { background:none; border:none; padding:12px 16px 6px; min-height:0;
   flex:0 1 calc(var(--call-share,.52) * 100%); max-height:calc(100% - 205px); gap:6px }
 #main #call-panel.audio-only, #main #call-panel .call-controls,

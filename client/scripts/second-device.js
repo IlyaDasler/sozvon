@@ -54,7 +54,7 @@ async function openSecondDevice(username, password = 'test-pass-1', { waitForKey
       const data = readE2EResult(resultFile);
       if (data?.error) throw new Error(data.error);
       if (data && ready(data)) return data;
-      if (child.exitCode !== null || child.signalCode) throw new Error('Second device exited: ' + childOutput);
+      if (child.exitCode !== null || child.signalCode) throw new Error('Second device exited (' + (child.exitCode ?? child.signalCode) + '): ' + childOutput);
       await sleep(100);
     }
     throw new Error('Second device timeout: ' + childOutput);

@@ -295,8 +295,10 @@
       <div id="empty-state" class="friends-view">
         <section id="sovon-dialog" class="hidden" aria-label="Чат с Совоном">
           <header class="chat-head"><img src="studio/owl.png" alt="" width="42" height="42"><div><b>Совон</b><div class="muted small">ИИ-помощник</div></div>
+            <button class="btn" type="button" id="sovon-music" aria-expanded="false" aria-controls="personal-player">Мой плеер</button>
             <button class="btn" type="button" id="sovon-clear">Очистить</button>
           </header>
+          <div id="personal-player" class="hidden"></div>
           <div id="sovon-scroll">
             <button type="button" class="btn hidden" id="sovon-earlier" style="align-self:center;margin-bottom:12px">Показать предыдущие сообщения</button>
             <div id="sovon-intro">
@@ -428,6 +430,7 @@
             <div class="muted small ellipsis" id="room-sub"></div>
           </div>
           <div class="spacer"></div>
+          <button type="button" class="room-events-btn hidden" id="owl-library" aria-label="Плейлисты канала" title="Плейлисты канала"><svg viewBox="0 0 24 24"><path d="M9 17V6L21 3V15M9 9L21 6"/><ellipse cx="6" cy="17" rx="3" ry="2.5"/><ellipse cx="18" cy="15" rx="3" ry="2.5"/></svg></button>
           <div class="room-events-wrap">
             <button type="button" class="room-events-btn hidden" id="room-events-btn" title="Активные события канала">
               <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/></svg>
@@ -461,9 +464,11 @@
             <input id="owl-volume" type="range" min="0" max="100" value="28" aria-label="Громкость музыки для комнаты" title="Громкость музыки для комнаты">
             <button type="button" class="btn hidden" id="owl-pick" title="До 20 файлов MP3, WAV, OGG, M4A по 25 МБ">＋ Свои треки</button>
             <input type="file" id="owl-files" class="hidden" multiple accept="audio/mpeg,audio/ogg,audio/wav,audio/mp4">
+            <button type="button" class="btn hidden" id="owl-tracks" aria-expanded="false">Очередь</button>
             <button type="button" class="btn hidden" id="owl-link">Личная ссылка</button>
             <button type="button" class="btn" id="owl-invite">Позвать Совона</button>
           </div>
+          <div class="owl-queue hidden" id="owl-queue"></div>
         </div>
         <div id="room-lobby" class="room-lobby hidden"></div>
         <div id="room-pinned" class="pinned-bar hidden"></div>
@@ -1560,9 +1565,11 @@
   <script src="studio/sovon-history.js"></script>
   <script src="studio/sovon.js"></script>
   <script src="studio/deck.js"></script>
+  <script src="studio/personal-player.js"></script>
   <script src="studio/playlist.js"></script>
   <script src="studio/room-assistant.js"></script>
   <script src="studio/channel-owl.js"></script>
+  <script src="studio/channel-library.js"></script>
   <script src="notification-message-navigation.js"></script>
   <script src="moderation-notification-navigation.js"></script>
   <script src="notifications.js"></script>

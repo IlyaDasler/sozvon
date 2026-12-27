@@ -1702,7 +1702,7 @@ function hubMembersPane(hub) {
       const select = el('select', { className: 'role-select', title: 'Роль в канале' }, new Option('Без роли', ''));
       for (const r of hub.roles || []) {
         const opt = new Option(r.name, r.id);
-        opt.disabled = Boolean(r.perms & PERMS.admin) && hub.ownerId !== state.me.id;
+        opt.disabled = Boolean(r.perms & (PERMS.admin|PERMS.playlists|PERMS.tracks)) && hub.ownerId !== state.me.id;
         select.add(opt);
       }
       select.value = m.roleId ?? '';
@@ -1712,6 +1712,21 @@ function hubMembersPane(hub) {
     // Право управлять раздаёт создатель; выгнать и забанить — только тех, кто младше
     if (hub.ownerId === state.me.id && !mine) {
       const sw = el('input', { type: 'checkbox', className: 'switch', checked: Boolean(m.manager), title: 'Может управлять каналом' });
+      if (hub.sovon?.music) {
+        const rights=el('details',{className:'music-perms'},el('summary',{textContent:'Музыка'}));
+        for (const [bit,label] of [[PERMS.playlists,'Создавать плейлисты'],[PERMS.tracks,'Загружать треки']]) {
+          const inherited=!!(role?.perms & bit);
+          const input=el('input',{type:'checkbox',className:'switch',checked:inherited || !!(m.musicPerms & bit),disabled:inherited});
+          input.onchange=async()=>{
+            rights.inert=true;
+            const perms=input.checked ? m.musicPerms|bit : m.musicPerms & ~bit;
+            if (!await hubAction(Api.put('/hubs/'+hub.id+'/members/'+m.id+'/music-perms',{perms}))) input.checked=!input.checked;
+            rights.inert=false;
+          };
+          rights.append(el('label',{className:'manager-switch'},label+(inherited?' · от роли':''),input));
+        }
+        actions.append(rights);
+      }
       sw.onchange = () => hubAction(Api.put(`/hubs/${hub.id}/members/${m.id}/manager`, { manager: sw.checked }));
       actions.append(el('label', { className: 'manager-switch' }, el('span', { className: 'small', textContent: 'Управляет' }), sw));
     }

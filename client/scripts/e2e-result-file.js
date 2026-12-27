@@ -6,7 +6,16 @@ function writeE2EResult(resultFile, payload) {
   const temp = `${resultFile}.${process.pid}.tmp`;
   try {
     fs.writeFileSync(temp, `${JSON.stringify(payload)}\n`);
-    fs.renameSync(temp, resultFile);
+    // Windows can briefly lock the destination while the other process reads it.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        fs.renameSync(temp, resultFile);
+        break;
+      } catch (err) {
+        if (attempt >= 8 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+      }
+    }
     return true;
   } catch {
     try {

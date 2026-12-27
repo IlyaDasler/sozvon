@@ -1137,7 +1137,9 @@ $('voice-where').onclick = (e) => {
 function renderCallCode(code) {
   const chip = $('call-code');
   chip.classList.toggle('hidden', !code);
-  if (!code) return;
+  if (!code) { chip.replaceChildren(); return; }
+  if (chip.querySelector('.code-digits')?.textContent === code.digits && chip.querySelector('.code-emoji')?.textContent === code.emoji.join(' ')) return;
+  chip.setAttribute('aria-label','Сверить код звонка');
   chip.innerHTML = '<svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
   const emoji = document.createElement('span');
   emoji.className = 'code-emoji';
@@ -1146,10 +1148,10 @@ function renderCallCode(code) {
   digits.className = 'code-digits';
   digits.textContent = code.digits;
   chip.append(emoji, digits);
-  chip.title = 'Сквозное шифрование: звук и видео идут напрямую и шифруются ключами на ваших компьютерах. Сверьте код с собеседниками — у всех он должен быть одинаковым';
+  chip.title = 'Сверить код звонка с собеседниками';
 }
 
 $('call-code').onclick = () => {
   const code = activeSession()?.code;
-  if (code) toast(`Код шифрования: ${code.emoji.join(' ')} ${code.digits}. Если у собеседников такой же — разговор слышат только участники`, 7000);
+  if (code) toast(`Код шифрования: ${code.emoji.join(' ')} ${code.digits}. Сравните с собеседниками. Если код отличается, завершите звонок.`, 7000);
 };
