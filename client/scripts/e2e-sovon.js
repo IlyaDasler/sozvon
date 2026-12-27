@@ -97,6 +97,25 @@ runTest(async () => {
   await wait("!$('sovon-input').disabled && $('sovon-feed').textContent.includes('А если честно?')");
   assert.equal(await run("$('sovon-feed').lastChild.lastChild.textContent"),'Я Совон');
   await screenshot(win, 'sovon-reply');
+  const originalSize = win.getContentSize();
+  win.setContentSize(1660,990);
+  await wait("document.querySelector('.companion-side').offsetWidth > 100");
+  assert.ok(await run("document.querySelector('.companion-side').getBoundingClientRect().right < $('sovon-feed').getBoundingClientRect().left"));
+  await run("$('sovon-input').value='Привет!';$('sovon-input').dispatchEvent(new Event('input'));true");
+  await wait("$('sovon-dialog').dataset.pose==='listen'");
+  await run("SovonCompanion.begin('Привет!',false);true");
+  await wait("$('sovon-dialog').dataset.pose==='think'");
+  await wait("$('sovon-dialog').dataset.pose==='typing'");
+  await run("SovonCompanion.finish(true);$('sovon-input').value='';true");
+  await wait("$('sovon-dialog').dataset.pose==='hello'");
+  await sleep(350);
+  await screenshot(win,'sovon-chat-98');
+  for (const [line,pose] of [['Спасибо!','thanks'],['Мне грустно','comfort'],['Спасибо, но не получилось','comfort'],['Ахаха','joy'],['Слушаем музыку','music']]) {
+    assert.equal(await run(`SovonCompanion.begin(${JSON.stringify(line)},false);SovonCompanion.finish(true);$('sovon-dialog').dataset.pose`),pose);
+  }
+  win.setContentSize(1050,760);
+  await wait("!document.querySelector('.companion-side').offsetWidth && document.querySelector('.companion-avatar .sovon').offsetWidth>0");
+  win.setContentSize(...originalSize);
   await run("$('sovon-input').value='Расскажи про чужие ключи';$('sovon-form').requestSubmit();true");
   await wait("$('sovon-status').textContent.includes('закрытая информация')");
   assert.equal(await run("$('sovon-feed').textContent.includes('чужие ключи')"),false);
@@ -104,6 +123,7 @@ runTest(async () => {
   await wait("$('sovon-feed').textContent.includes('YouTube Music') && !$('sovon-feed').querySelector('iframe')");
   await sleep(220);
   await wait("!$('sovon-input').disabled");
+  assert.equal(await run("$('sovon-dialog').dataset.pose"),'music');
   await screenshot(win,'sovon-link');
   await run(`window.testAudio=()=>{
     const bytes=new ArrayBuffer(240044), view=new DataView(bytes);

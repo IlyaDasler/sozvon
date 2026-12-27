@@ -294,7 +294,8 @@
     <main class="content">
       <div id="empty-state" class="friends-view">
         <section id="sovon-dialog" class="hidden" aria-label="Чат с Совоном">
-          <header class="chat-head"><img src="studio/owl.png" alt="" width="42" height="42"><div><b>Совон</b><div class="muted small">ИИ-помощник</div></div>
+          <div class="sovon-companion companion-side" aria-hidden="true"></div>
+          <header class="chat-head"><span class="sovon-companion companion-avatar" aria-hidden="true"></span><div><b>Совон</b><div class="muted small">ИИ-помощник</div></div>
             <button class="btn" type="button" id="sovon-music" aria-expanded="false" aria-controls="personal-player">Мой плеер</button>
             <button class="btn" type="button" id="sovon-clear">Очистить</button>
           </header>
@@ -302,7 +303,7 @@
           <div id="sovon-scroll">
             <button type="button" class="btn hidden" id="sovon-earlier" style="align-self:center;margin-bottom:12px">Показать предыдущие сообщения</button>
             <div id="sovon-intro">
-              <img src="studio/owl.png" width="100" height="100" alt="">
+              <div class="sovon-companion companion-intro" aria-hidden="true"></div>
               <h2>Привет, я Совон!</h2><p>О чём поговорим?</p>
               <div id="sovon-prompts">
                 <button class="btn">Как добавить стикеры?</button><button class="btn">Где настроить шумоподавление?</button>
@@ -1586,6 +1587,7 @@
   <!-- Контуры в координатах studio/owl.png (1254 × 1254). Общие для всех экземпляров. -->
 
   <script src="mascot.js"></script>
+  <script src="studio/sovon-companion.js"></script>
   <script src="sounds.js"></script>
   <script src="gifs.js"></script>
   <script src="chat-theme.js"></script>

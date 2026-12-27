@@ -89,6 +89,7 @@ window.SovonChat = (() => {
   function toggle(value) {
     state.sovonOpen = value;
     box.classList.toggle('hidden', !value);
+    window.SovonCompanion?.toggle(value, !!chat?.request);
     $('sovon-nav').classList.toggle('active', value);
     disarm();
     $('sovon-consent').classList.add('hidden');
@@ -157,6 +158,8 @@ window.SovonChat = (() => {
     busy(true);
     disarm();
     status.textContent = 'Совон отвечает…';
+    let delivered = false;
+    window.SovonCompanion?.begin(text, !!playlist);
     try {
       const last = session.lines.at(-1);
       const previous = !last?.mine && (last?.topic || (last?.text==='Я Совон' ? 'identity' : ''));
@@ -168,6 +171,7 @@ window.SovonChat = (() => {
         [{mine:true,text,shared},{text:response.answer,shared,topic:response.topic}];
       try {
         await session.history.append(lines,generation);
+        delivered = true;
       } catch (error) {
         if (chat !== session) return;
         session.pending = !!error.queued;
@@ -188,6 +192,7 @@ window.SovonChat = (() => {
       clearTimeout(timeout);
       session.request = null;
       if (chat === session) {
+        window.SovonCompanion?.finish(delivered);
         busy(false);
         if (state.sovonOpen && !settingsOpen() && !document.querySelector('dialog[open]')) input.focus();
       }

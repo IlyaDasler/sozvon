@@ -223,3 +223,75 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .music-perms summary { cursor:pointer }
 .music-perms label { padding:8px 0 }
 #music-library [role=status] button { margin-left:12px }
+
+/* Keep the companion outside the 800px message column and out of scroll flow. */
+#sovon-dialog { position:relative; container:sovon-chat / inline-size }
+.sovon-companion { display:block; pointer-events:none; position:relative; flex:none; user-select:none }
+.sovon-companion .owl-stage:has(.sovon) { padding-top:0 }
+.new-year .sovon-companion .owl-stage:has(.sovon) { padding-top:16% }
+.sovon-companion .owl-stage .sovon { width:100%; margin:0 }
+.sovon-companion .owl-stage::after { display:none }
+.companion-avatar { width:42px }
+.companion-side { display:none; position:absolute; bottom:clamp(90px,11vh,170px); left:calc(25% - 200px); translate:-50% 0; width:min(216px,50cqw - 446px,25vh) }
+.companion-intro { width:112px; margin:auto }
+@media (min-height:640px) {
+  @container sovon-chat (min-width:1120px) {
+    #sovon-dialog:has(#sovon-intro.hidden):has(#personal-player.hidden) .companion-side { display:block }
+  }
+}
+.sovon-companion > :not(.owl-stage) { display:none; position:absolute }
+#sovon-dialog[data-pose=think] .owl-thought {
+  display:flex; align-items:center; justify-content:center; gap:9%; width:36%; aspect-ratio:1.75;
+  top:4%; right:-4%; background:#fff3e7; border-radius:99px; box-shadow:0 3px 12px #11122630
+}
+.owl-thought::before { content:""; position:absolute; left:14%; bottom:-14%; width:16%; aspect-ratio:1; background:inherit; border-radius:50% }
+.owl-thought i { width:12%; aspect-ratio:1; background:#664083; border-radius:50% }
+#sovon-dialog[data-pose=thanks] .owl-heart { display:block; width:24%; right:0; top:28%; rotate:12deg }
+#sovon-dialog[data-pose=joy] .owl-spark,
+#sovon-dialog[data-pose=music] .owl-tune { display:block; right:1%; top:20%; line-height:1; font:bold clamp(24px,3cqw,42px)/1 "Segoe UI Symbol",sans-serif; color:#ffe2a2; text-shadow:0 2px 8px #f4a74040 }
+#sovon-dialog[data-pose=music] .owl-tune { color:#8dffeb; rotate:10deg }
+#sovon-dialog[data-pose=typing] .owl-keys {
+  display:flex; bottom:0; left:21%; width:58%; padding:3% 5%; gap:5%; background:#534577;
+  border:2px solid #aa96cb; border-radius:12% / 38%; box-shadow:0 3px 0 #352752,0 6px 12px #10132166
+}
+.owl-keys i { flex:1; aspect-ratio:1.3; border-radius:25%; background:#ffe0cc; box-shadow:0 2px 0 #bb84ad }
+.owl-keys i:nth-child(even) { background:#90f4df }
+#sovon-dialog .companion-avatar > :not(.owl-stage) { display:none }
+#sovon-dialog[data-pose=listen] .sovon-companion .owl-stage { rotate:7deg; translate:3% 1% }
+#sovon-dialog[data-pose=comfort] .sovon-companion .owl-stage { rotate:-8deg; translate:0 3% }
+#sovon-dialog[data-pose=think] .sovon-companion .owl-stage { rotate:-11deg }
+#sovon-dialog .sovon-companion .sovon-wing { animation:none }
+@media (prefers-reduced-motion:no-preference) {
+  html:not(.calm) #sovon-dialog[data-pose=hello] .sovon-wing { animation:companion-wave 1.36s ease-in-out }
+  html:not(.calm) #sovon-dialog[data-pose=typing] .sovon-wing { animation:companion-tap .42s ease-in-out infinite }
+  html:not(.calm) #sovon-dialog[data-pose=typing] .sovon { animation:companion-nod .84s ease-in-out infinite }
+  html:not(.calm) #sovon-dialog[data-pose=nod] .sovon { animation:companion-nod .65s ease-in-out }
+  html:not(.calm) #sovon-dialog[data-pose=joy] .sovon { animation:companion-hop .52s ease-in-out 2 }
+  html:not(.calm) #sovon-dialog[data-pose=music] .sovon { animation:companion-sway 1s ease-in-out 2 }
+  html:not(.calm) #sovon-dialog[data-pose=thanks] .sovon-wing { animation:companion-hug 1.9s ease-in-out }
+  html:not(.calm) #sovon-dialog:is([data-pose=comfort],[data-pose=thanks]) :is(.sovon-upper,.sovon-lower) { animation:companion-close 1.38s ease-in-out }
+  html:not(.calm) .owl-thought i { animation:companion-dot .82s ease-in-out infinite }
+  html:not(.calm) .owl-keys i { animation:companion-key .65s ease-in-out infinite }
+  html:not(.calm) :is(.owl-thought,.owl-keys) i:nth-child(2) { animation-delay:-.21s }
+  html:not(.calm) :is(.owl-thought,.owl-keys) i:nth-child(3) { animation-delay:-.42s }
+  html:not(.calm) .owl-keys i:nth-child(4) { animation-delay:-.12s }
+  html:not(.calm) .owl-keys i:nth-child(5) { animation-delay:-.34s }
+  html:not(.calm) :is(.owl-heart,.owl-tune,.owl-spark) { animation:companion-rise 1.1s ease-out 2 }
+  /* The small avatar takes over when neither of the larger owls is visible. */
+  html:not(.calm) #sovon-dialog:has(#sovon-intro:not(.hidden)) .companion-avatar * { animation:none }
+  @media (min-height:640px) {
+    @container sovon-chat (min-width:1120px) {
+      html:not(.calm) #sovon-dialog:has(#personal-player.hidden) .companion-avatar * { animation:none }
+    }
+  }
+}
+@keyframes companion-wave { 15%,45%,75% { transform:rotate(26deg) } 30%,60% { transform:rotate(-15deg) } }
+@keyframes companion-tap { 50% { transform:rotate(-23deg) translate(3%,3%) } }
+@keyframes companion-hug { 22%,72% { transform:rotate(-26deg) translate(4%,1%) } }
+@keyframes companion-close { 0%,100% { transform:translateY(var(--lid-open)) } 30%,64% { transform:translateY(9px) } }
+@keyframes companion-nod { 45% { transform:translateY(3%) rotate(4deg) } }
+@keyframes companion-hop { 40% { transform:translateY(-9%) rotate(-5deg) } 75% { transform:rotate(3deg) } }
+@keyframes companion-sway { 25% { transform:rotate(-8deg) } 75% { transform:rotate(8deg) } }
+@keyframes companion-dot { 35% { transform:translateY(-55%) } 70% { transform:translateY(12%) } }
+@keyframes companion-key { 20% { transform:translateY(28%); box-shadow:none } }
+@keyframes companion-rise { from { opacity:0; transform:translateY(34%) } 25%,74% { opacity:1 } to { opacity:0; transform:translateY(-56%) } }
