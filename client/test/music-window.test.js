@@ -93,6 +93,8 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
   try {
     assert.ok((await player.clock(config.id,{})).loading);
     Date.now=()=>now()+19000;
+    assert.ok((await player.clock(config.id,{})).loading);
+    Date.now=()=>now()+31000;
     assert.ok((await player.clock(config.id,{})).failed);
     await player.clock(config.id,{action:'reload'});
     assert.ok((await player.clock(config.id,{})).loading);
@@ -137,6 +139,7 @@ test('Public music links round trip without keys or tracking data', () => {
     ['vk.com/music?z=audio_playlist-15_4%2Fowner','vk:music/playlist/-15_4'],
     ['vk.com/music?z=audio-15_4','vk:audio-15_4'],
     ['music.yandex.ru/artist/431935','ya:artist/431935'],
+    ['music.yandex.ru/album/7320869','ya:album/7320869'],
     ['zvuk.com/artist/1975841/tracks?utm_source=abc','zv:artist/1975841/tracks'],
   ]) {
     const item=links.parse('https://'+url);

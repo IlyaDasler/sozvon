@@ -176,7 +176,7 @@ runTest(async () => {
   ipcMain.removeHandler('music-page:connect');
   await run("closeSettings();true");
   ipcMain.removeHandler('music-page:status');
-  let personalID,rect,returned=false,challenge=false,failed=false;
+  let personalID,rect,returned=false,challenge=false,failed=false,auth=false;
   ipcMain.handle('music-page:open',(_event,url,config)=>{
     assert.equal(url,'https://vk.ru/music/playlist/-500_12_personal');
     assert.equal(config.personal,true);
@@ -185,7 +185,7 @@ runTest(async () => {
   });
   ipcMain.on('music-page:bounds',(_event,id,bounds)=>{ if(id===personalID)rect=bounds; });
   ipcMain.handle('music-page:clock',(_event,_id,cmd)=>{if(cmd.action==='reload')failed=false;
-    return failed?{waiting:true,failed:true}:challenge?{waiting:true,challenge:true}:({returned,playing:true,position:13000,duration:185000,track:'-500_1',queue:[{id:'-500_1',title:'Личная запись'}]});});
+    return auth?{waiting:true,auth:true}:failed?{waiting:true,failed:true}:challenge?{waiting:true,challenge:true}:({returned,playing:true,position:13000,duration:185000,track:'-500_1',queue:[{id:'-500_1',title:'Личная запись'}]});});
   await run("$('sovon-music').click();document.querySelector('.personal-link').click();true");
   await wait("document.querySelector('.ask-text-input')");
   await run("document.querySelector('.ask-text-input').value='https://vk.ru/music/playlist/-500_12_personal';document.querySelector('.ask-text-card [data-ok]').click();true");
@@ -196,10 +196,14 @@ runTest(async () => {
   await wait("document.querySelector('#personal-online .owl-deck .owl-retry').offsetWidth>0");
   await run("document.querySelector('#personal-online .owl-deck .owl-retry').click();true");
   await wait("document.querySelector('#personal-online .owl-deck').textContent.includes('Личная запись')");
-  await run("document.querySelector('#personal-online .owl-access').click();true");
+  assert.ok(!await run("document.querySelector('#personal-online .owl-deck').textContent.includes('Вход и проверка') || !!document.querySelector('#personal-online .owl-access')"));
+  auth=true;
+  await wait("document.querySelector('#personal-online .owl-deck').textContent.includes('Музыкальные сервисы')");
+  assert.ok(!rect,'music login stays in settings');
+  auth=false;
+  challenge=true;
   for (let i=0;!rect && i<40;i++) await sleep(100);
   assert.ok(rect?.width>100 && rect.height>70,'native view positioned inside personal chat');
-  challenge=true;
   await wait("document.querySelector('#personal-online .owl-verify').offsetWidth>0");
   await run("document.querySelector('#personal-online .owl-verify').click();true");
   await wait("document.querySelector('.owl-check[open] .owl-screen').offsetWidth>400");

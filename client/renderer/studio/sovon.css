@@ -377,11 +377,9 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .owl-transport :is(.owl-previous,.owl-next)::after {content:""; display:inline-block; width:2px; height:10px; background:currentColor}
 .owl-transport .owl-previous {flex-direction:row-reverse}
 .owl-transport :is(.owl-previous,.owl-next) {display:inline-flex; align-items:center; justify-content:center; gap:0}
-.owl-deck-actions {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.owl-deck-actions .owl-retry {min-height:24px;padding:3px 10px;font-size:12px}
+.owl-playing .owl-retry {align-self:flex-start; min-height:32px; padding:4px 12px; font-size:12px}
 .owl-feedback {grid-column:1/-1;color:#ffd2af;font-size:12px}
 .owl-feedback:empty {display:none}
-.owl-playing .owl-access { align-self:flex-start; background:transparent; min-height:24px; padding:2px; font-size:12px; color:#b5eee5 }
 .owl-tracks { position:relative; overflow:auto; max-height:184px; overscroll-behavior:contain; scrollbar-width:thin }
 .owl-tracks>span { white-space:normal; padding:12px }
 .owl-tracks>[role=listitem]>* { display:grid; grid-template-columns:20px minmax(0,1.2fr) minmax(0,1fr); gap:8px; align-items:center; color:inherit; width:100%; padding:11px 10px; border:0; background:none; border-radius:9px; font:inherit; font-size:13px; text-align:left }

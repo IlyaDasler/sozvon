@@ -221,6 +221,9 @@ async function verifyAccount(parent) {
   assert.equal(first.getURL(),url);
   assert.ok((await instance.clock(id,{})).returned);
   instance.reset();
+  const album=await open(base,14,'https://music.yandex.ru/album/7320869');
+  assert.equal(album.session,local);
+  assert.equal(await album.executeJavaScript("localStorage.getItem('test')"),'same-profile');
   assert.notEqual((await open(base,15)).session,local);
   assert.notEqual((await open('https://other.example.org',14)).session,local);
   for (const link of ['https://vk.ru/music/playlist/-500_12','https://zvuk.com/track/1','https://open.spotify.com/album/0123456789012345678901'])
@@ -260,7 +263,15 @@ app.whenReady().then(async()=>{
   await personal.clock({});
   await personal.clock({});
   assert.equal(await personal.run("document.body.dataset.count"),'1');
+  await personal.run(`document.body.innerHTML='<div data-audio-id="91_10"><div data-testid="MusicTrackRow"><a data-testid="MusicTrackRow_Title" href="/audio-10_9">Label</a><div role="button" data-testid="audiorow-tappable">Start</div></div></div>'`);
+  assert.deepEqual((await personal.clock({})).queue.map(row=>row.id),['-10_9']);
+  assert.ok((await personal.clock({action:'pick',track:'-10_9'})).changed);
   personal.close();
+  const zv=await create(parent,'zv:artist/77/tracks',false,true);
+  await zv.run(`document.body.innerHTML='<div class="ContentItem_wrapper__123"><a href="/track/17">Track</a><button class="Cover_playButton__123" style="visibility:hidden">Start</button></div>'`);
+  assert.deepEqual((await zv.clock({})).queue.map(row=>row.id),['17']);
+  assert.ok((await zv.clock({action:'pick',track:'17'})).changed);
+  zv.close();
   const bar=await create(parent,'ya:playlists/123',false,true);
   await bar.run(`document.querySelector('audio').remove();
     const footer=document.createElement('footer');
@@ -276,6 +287,20 @@ app.whenReady().then(async()=>{
   await bar.clock({action:'seek',position:17000});
   assert.equal((await bar.clock({})).position,17000);
   assert.equal((await bar.clock({})).duration,55000);
+  await bar.run(`seek.max='0';seek.value='0';
+    document.querySelector('footer button').ariaLabel='Пауза';
+    document.querySelector('li').insertAdjacentHTML('beforeend','<span class="CommonControlsBar_duration__x">1:01</span>');true`);
+  const loading=await bar.clock({});
+  assert.equal(loading.playing,false);
+  assert.equal(loading.seekable,false);
+  assert.equal(loading.duration,61000);
+  await bar.run(`document.querySelector('footer button').ariaLabel='Play';true`);
+  await bar.clock({action:'resume',track:'2'});
+  assert.equal(await bar.run("document.querySelector('footer button').ariaLabel"),'Play');
+  await bar.clock({action:'resume',track:'1'});
+  assert.equal(await bar.run("document.querySelector('footer button').ariaLabel"),'Пауза');
+  await bar.clock({action:'resume',track:'1'});
+  assert.equal(await bar.run("document.querySelector('footer button').ariaLabel"),'Пауза');
   bar.close();
   console.log('service bar + VK rows OK');
   await verifyVideo(parent);

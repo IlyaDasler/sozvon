@@ -53,7 +53,8 @@ window.OwlSurface=(()=>{
   }
   function musicDeck(options,showService,reload) {
     const viewer=options.viewer;
-    let sample={},signature='',dragging=false,pending,notice='',emptySince;
+    const album=/^https:\/\/music\.yandex\.[a-z]+\/album\//.test(options.url);
+    let sample={},signature='',dragging=false,pending,notice='',emptySince,lastAttempt;
     const retry=smallButton('Повторить','owl-retry',async()=>{
       notice='';pending=null;emptySince=Date.now();
       retry.disabled=true;
@@ -76,24 +77,26 @@ window.OwlSurface=(()=>{
       const request={action,track:details.track,previous:sample.track,playing:action!=='toggle' || !sample.playing,at:Date.now()};
       if (action!=='seek') {
         pending=request;
-        message.textContent='Отправляю команду…';
+        lastAttempt=request.track || (action==='toggle' && request.playing ? sample.track : null);
+        message.textContent='';
       }
       const result=await options.control(action,details).catch(()=>null);
       if (!root.isConnected || (action!=='seek' && pending!==request)) return;
       if (result?.auth || result?.challenge) {
         pending=null;
-        showService(true);
+        if (result.challenge) showService(true);
       } else if (!result || result.changed===false || result.failed) {
         pending=null;
-        notice='Команда недоступна. Проверь вход и доступ к записи.';
+        notice='Не удалось управлять записью. Попробуй выбрать трек снова.';
         message.textContent=notice;
       }
     }
-    const pick=id=>id===sample.track && !sample.waiting ? send('toggle') : send('pick',{track:id});
+    const pick=id=>id===sample.track && !sample.waiting && !(album && !sample.playing && !sample.position) ?
+      send('toggle') : send('pick',{track:id});
     slider.oninput=()=>{dragging=true;clock.textContent=time(+slider.value)+' / '+time(+slider.max);};
     slider.onchange=()=>{dragging=false;send('seek',{position:+slider.value});};
     slider.onpointercancel=slider.onblur=()=>{dragging=false;};
-    const toggle=smallButton('▶','owl-toggle',()=>sample.track || sample.playing ? send('toggle') : pick(sample.queue[0].id));
+    const toggle=smallButton('▶','owl-toggle',()=>sample.track ? pick(sample.track) : sample.playing ? send('toggle') : pick(sample.queue[0].id));
     const previous=smallButton('◀','owl-previous',()=>send('previous'));
     const next=smallButton('▶','owl-next',()=>send('next'));
     previous.ariaLabel='Предыдущий трек';
@@ -101,12 +104,11 @@ window.OwlSurface=(()=>{
     previous.disabled=next.disabled=toggle.disabled=true;
     const transport=el('div',{className:'owl-transport'},viewer?null:previous,viewer?null:toggle,viewer?null:next,
       el('label',{},'Громкость',volume));
-    const access=smallButton('Вход и проверка','owl-access',()=>showService(true));
     const root=el('div',{className:'owl-deck'},
       el('div',{className:'owl-playing'},
         el('div',{className:'owl-record'},disc,el('div',{},status,subtitle)),
         el('div',{className:'owl-progress'},slider,clock),transport,
-        el('div',{className:'owl-deck-actions'},access,retry)),queue,message);
+        retry),queue,message);
     return {root,get volume(){return +volume.value/100;},update(value) {
       sample=value || {};
       const rows=sample.queue || [];
@@ -119,20 +121,23 @@ window.OwlSurface=(()=>{
       if (pending) {
         const match=pending.track ? sample.track===pending.track :
           pending.action==='toggle' || (sample.track && sample.track!==pending.previous);
-        if (gate) showService(true);
         if (gate || sample.failed || (match && sample.playing===pending.playing)) pending=null;
-        else if (now-pending.at>5500) {
+        else if (album && match && pending.action==='pick' && sample.playing===false &&
+            !pending.retried && now-pending.at>1500) {
+          // A selection may update the album bar without starting playback.
+          // Recheck the exact ID in the service before sending a single Play.
+          pending.retried=true;
+          options.control('resume',{track:pending.track}).catch(()=>{});
+        } else if (now-pending.at>(album?9000:5500)) {
           pending=null;
-          notice='Воспроизведение не началось. Нажми «Открыть сервис» и проверь доступ к записи.';
+          notice='Воспроизведение не началось. Попробуй выбрать трек снова.';
         }
       }
-      if (gate || sample.failed || sample.returned) notice='';
-      message.textContent=pending?'Жду подтверждения от сервиса…':notice;
+      if (gate || sample.failed || sample.returned || sample.playing && !pending && sample.track===lastAttempt) notice='';
+      message.textContent=notice;
       retry.hidden=!(sample.failed || empty || notice);
-      access.disabled=!!sample.loading;
-      access.textContent=sample.failed || notice || empty?'Открыть сервис':sample.guest?'Гостевой доступ · Войти':'Вход и проверка';
       const prompt=sample.denied?'VK ограничил доступ к плейлисту. Проверь аккаунт или вставь полную ссылку через «Заменить ссылку».':sample.cdnError?'Не удалось загрузить плеер с cdn-new.zvuk.com. Проверь доступ к сайту Звука и нажми «Повторить».':sample.failed?'Сервис не загрузился. Проверь соединение и нажми «Повторить».':
-        sample.challenge?'Сервис просит пройти проверку.':sample.auth?'Сервис просит войти в аккаунт.':
+        sample.challenge?'Сервис просит пройти проверку.':sample.auth?'Подключи аккаунт в настройках «Музыкальные сервисы».':
           empty?'Сервис не показал доступных треков. Проверь вход или повтори загрузку.':'Загружаю список треков…';
       const key=JSON.stringify([rows.length?'':prompt,rows]);
       if (signature!==key) {
@@ -166,11 +171,11 @@ window.OwlSurface=(()=>{
       previous.disabled=next.disabled=!!pending || !sample.track;
       toggle.disabled=!!pending || (!sample.playing && !sample.track && !rows.length);
       queue.inert=!!pending;
-      slider.disabled=!!pending || !!viewer || !sample.duration || !sample.track;
+      slider.disabled=!!pending || !!viewer || sample.seekable===false || !sample.duration || !sample.track;
       if (!dragging) {
         slider.max=sample.duration || 1;
-        slider.value=sample.position || 0;
-        clock.textContent=time(sample.position || 0)+' / '+time(sample.duration || 0);
+        slider.value=sample.duration ? sample.position || 0 : 0;
+        clock.textContent=time(sample.position || 0)+' / '+(sample.duration ? time(sample.duration) : '—:—');
       }
     }};
   }
@@ -257,7 +262,8 @@ window.OwlSurface=(()=>{
       get volume(){return deck?.volume;},
       update(sample) {
         if (sample?.returned) modal.close();
-        if (deck && manual && sample?.returned) {
+        if (deck && sample?.challenge && !manual) showService(true);
+        if (deck && manual && (sample?.returned || sample?.auth || sample?.failed)) {
           modal.close();
           showService(false);
         }

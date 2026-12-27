@@ -73,6 +73,10 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         const confirmed=await wc.executeJavaScriptInIsolatedWorld(997,[{code:'('+profileVisible.toString()+')()'}]);
         if (confirmed!==true || bucket.login!==login || popup || wc.getURL()!==here) return;
         bucket.state='connected';
+        // Persist the provider's own session before disposing of the sign-in view.
+        bucket.session.flushStorageData();
+        await bucket.session.cookies.flushStore().catch(()=>{});
+        if (bucket.login!==login) return;
         login.destroy();
         if (player?.bucket===bucket && !player.playing) returnToItem(player);
       } catch {} finally {busy=false;}
@@ -108,7 +112,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     if (clearing.has(name)) return false;
     clearing.add(name);
     try {
-      if (player?.bucket.name===name) close();
+      if (player?.bucket.name===name || (player?.ephemeral && player.catalogueResource?.startsWith(code+':'))) close();
       sessions.get(name)?.login?.destroy();
       const storage=session.fromPartition(name,{cache:code==='zv'});
       await storage.closeAllConnections();
@@ -174,9 +178,11 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
   function startLoading(p) {
     p.failed=false;
     p.loadingSince=Date.now();
+    p.vkEmptySince=null;
     p.emptySince=null;
     p.cdnError=false;
     p.nativePlaying=false;
+    p.playing=false;
     p.probe=null;
     if (p.bucket.state!=='connected' && p.bucket.state!=='saved') p.bucket.state=undefined;
   }
@@ -188,14 +194,14 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     if (p.catalogueResource) startLoading(p);
     p.wc.loadURL(p.url).catch(err=>{if (!p.catalogueResource || err.code!=='ERR_ABORTED') p.failed=true;}).finally(()=>{p.restoring=false;});
   }
-  function bucketFor(info,url) {
+  function bucketFor(info,url,temporary=false) {
     const origin=new URL(url).origin;
     const group=info.website ? '' : info.vkVideo ? 'vkv' : info.resource?.startsWith('sp:')?'Spotify':info.service;
     const service=services.get(group);
-    const name=owner && service ? partition(service) : null;
+    const name=!temporary && owner && service ? partition(service) : null;
     if (name && clearing.has(name)) return null;
     const key=name || group+':'+origin;
-    if (group && sessions.has(key)) return sessions.get(key);
+    if (!temporary && group && sessions.has(key)) return sessions.get(key);
     const origins=new Set([origin]);
     const auth=new Set();
     if (origin==='https://vk.ru' || origin==='https://vkvideo.ru') {
@@ -251,10 +257,10 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       }
       done({cancel:main && !origins.has(target.origin) && !auth.has(target.origin)});
     });
-    if (group) sessions.set(key,bucket);
+    if (group && !temporary) sessions.set(key,bucket);
     return bucket;
   }
-  async function open(raw,parent,config) {
+  async function open(raw,parent,config,temporary=false) {
     const info=musicLinks.parse(raw) || musicLinks.publicPage(raw);
     const id=config?.id;
     const sync=config && !config.personal;
@@ -266,7 +272,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     const url=spotify || info.vkVideo ? info.embed : info.website && info.url===raw ? (info.playerUrl || info.url) : musicPageUrl(raw);
     if (!url) return false;
     close();
-    const bucket=bucketFor(info,url);
+    const bucket=bucketFor(info,url,temporary);
     if (!bucket) return false;
     const webPreferences={session:bucket.session,nodeIntegration:false,sandbox:true,contextIsolation:true,
       webSecurity:true,webviewTag:false,devTools:false,backgroundThrottling:false};
@@ -281,7 +287,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       wc.on('media-paused',()=>{p.nativePlaying=false;});
     }
     if (catalogueResource && config.viewer) wc.setAudioMuted(true);
-    const p=player={id,url,catalogueResource,parent,view,wc,bucket,viewer:!!config.viewer,ephemeral:!!info.website,dispose:()=>{if(player===p)close(id);}};
+    const p=player={id,url,catalogueResource,parent,view,wc,bucket,config,viewer:!!config.viewer,ephemeral:temporary || !!info.website,dispose:()=>{if(player===p)close(id);}};
     parent.once('closed',p.dispose);
     view.setVisible(false);
     view.setBorderRadius?.(12);
@@ -318,6 +324,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       if (p!==player || (!bucket.name && !catalogueResource)) return;
       const current=new URL(wc.getURL());
       if (bucket.auth.has(current.origin)) p.signingIn=true;
+      else if (p.catalogueResource?.startsWith('zv:') && current.href===p.url) p.signingIn=false;
     });
     wc.on('did-fail-load',(_e,code,_desc,_url,main)=>{
       if (main && code!==-3) {
@@ -369,6 +376,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     wc.once('render-process-gone',p.dispose);
     wc.once('destroyed',p.dispose);
     if (catalogueResource) {
+      if (catalogueResource.startsWith('zv:')) bucket.session.preconnect?.({url:'https://cdn-new.zvuk.com/',numSockets:2});
       // Return the deck immediately. An auth redirect or stalled CDN must not
       // block the renderer's polling loop or make retry inaccessible.
       startLoading(p);
@@ -412,9 +420,18 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         return {waiting:true};
       }
       if (resource && p.loadingSince && !p.failed) {
-        if (Date.now()-p.loadingSince<18000) return {waiting:true,loading:true};
+        const zv=resource.startsWith('zv:');
+        if (Date.now()-p.loadingSince<(zv?30000:18000)) return {waiting:true,loading:true};
         p.failed=true;
         p.restoring=false;
+      }
+      // A stalled Zvuk script can leave a rendered list without a working player.
+      // Retry only once, on the original page and never during login or playback.
+      if (p.failed && p.cdnError && !p.retried && !p.signingIn && !p.challenge &&
+          !p.nativePlaying && !p.playing && !p.popup && wc.getURL()===p.url) {
+        p.retried=true;
+        returnToItem(p);
+        return {waiting:true,loading:true};
       }
       if (p.failed) return {waiting:true,failed:true,...(p.cdnError?{cdnError:true}:{})};
       if (p.restoring) return {waiting:true,restoring:true};
@@ -432,6 +449,8 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         if (follow && command.track && !musicLinks.validTrack(resource,command.track)) return null;
         target={playing:command.playing,position:command.position,track:command.track || ''};
       } else if (command?.action==='toggle') target={toggle:true};
+      else if (resource?.startsWith('ya:') && command?.action==='resume' && musicLinks.validTrack(resource,command.track))
+        target={resumeId:command.track};
       else if (resource && ['previous','next'].includes(command?.action)) target={move:command.action};
       else if (resource && command?.action==='pick' && musicLinks.validTrack(resource,command.track)) target={move:'pick',track:command.track};
       else if (resource && command?.action==='seek' && Number.isSafeInteger(command.position) &&
@@ -443,7 +462,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       let value;
       if (resource) {
         if (p.probe && !command?.action) return {waiting:true,loading:true};
-        const gesture=!!(target?.move || target?.toggle);
+        const gesture=!!(target?.move || target?.toggle || target?.resumeId);
         const probe=wc.executeJavaScriptInIsolatedWorld(997,[{code}],gesture);
         p.probe=probe;
         let timer;
@@ -462,6 +481,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       } else value=await wc.executeJavaScriptInIsolatedWorld(997,[{code}]);
       if (player!==p) return null;
       if (resource && typeof value?.playing==='boolean') p.playing=value.playing;
+      if (resource && (value?.auth || value?.challenge)) p.playing=false;
       if (resource && value?.connection) bucket.state=value.connection;
       else if (resource && bucket.state==='auth' && !value?.auth) bucket.state=undefined;
       if (target?.move) return {changed:value?.changed===true,auth:!!value?.auth,challenge:!!value?.challenge};
@@ -473,6 +493,19 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         returnToItem(p);
         return {waiting:true,restoring:true};
       }
+      // A signed-in VK layout can return an empty shell for a shared playlist.
+      // Try the same link once in memory without touching the saved session.
+      // Never retry access denials, sign-in or challenge pages as a guest.
+      if (resource?.startsWith('vk:music/playlist/') && bucket.name && !bucket.login &&
+          !p.viewer && !target && value?.waiting && !value.denied && !value.auth && !value.challenge &&
+          !p.challenge && !p.signingIn && !p.playing && !p.nativePlaying && !value.queue?.length &&
+          current.href===p.url && !wc.isLoadingMainFrame()) {
+        p.vkEmptySince ??= Date.now();
+        if (Date.now()-p.vkEmptySince>=6000) {
+          const opened=await open(p.url,p.parent,p.config,true);
+          return opened ? {waiting:true,loading:true} : null;
+        }
+      } else p.vkEmptySince=null;
       // Some artist tabs render an empty shell while the public artist page
       // still has playable rows. Try that page once, without changing room IDs.
       if (/^ya:artist\/\d+\/tracks$/.test(resource) && p.url.endsWith('/tracks') &&
@@ -501,6 +534,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       const details=resource ? {returned,denied:!!value?.denied,cdnError:!!p.cdnError,auth:!!value?.auth,guest:bucket.state==='guest',
         queue:Array.isArray(value?.queue)?value.queue.slice(0,200).filter(r=>musicLinks.validTrack(resource,r?.id))
           .map(r=>({id:r.id,title:label(r.title),artist:label(r.artist)})):[],
+        ...(value?.seekable===false?{seekable:false}:{}),
         duration:Number.isSafeInteger(value?.duration) && value.duration>0 && value.duration<=86400000?value.duration:0
       } : {returned};
       if (value?.waiting) return {...details,waiting:true,challenge:!!value.challenge,selecting:!!value.selecting,unmatched:!!value.unmatched};
@@ -558,6 +592,10 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
     track=result.track;
     queue=result.queue;
     if (media && typeof level==='number' && media.volume!==level) media.volume=level;
+    if (target?.resumeId) {
+      if (target.resumeId===track && media?.paused && !nativePlaying) media.play().catch(()=>{});
+      target=null;
+    }
   }
   if (!media) return {waiting:true,queue,connection,hasPlayer:!!document.querySelector('video,audio,iframe[allowfullscreen]')};
   let blocked=false;
@@ -625,23 +663,34 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
     return match?.[1];
   }
   const ids='[data-audio],[data-track-id],[data-audio-id],[data-full-id],a[href*="/track/"],a[href*="/audio"],a[href*="z=audio"]'+(vk?',[data-id*="_"]':'');
+  // A VK playlist may assign a local copy ID to the wrapper while the
+  // title points at the public recording. One rendered row = one track.
+  function vkTrack(node) {
+    if (!vk) return;
+    const item=node.closest('[data-testid="MusicTrackRow"]') ||
+      (node.hasAttribute('data-audio-id') && node.querySelector('[data-testid="MusicTrackRow"]'));
+    if (!item) return;
+    const title=item.querySelector('a[data-testid="MusicTrackRow_Title"],[data-testid="MusicTrackRow_Title"] a[href]');
+    const wrapper=item.closest('[data-audio-id]');
+    return (title && number(title)) || (wrapper && number(wrapper)) || undefined;
+  }
   function inside(node) {
     if (!node) return;
-    const direct=number(node);
+    const direct=vkTrack(node) || number(node);
     if (direct) return direct;
     const records=new Set(Array.from(node.querySelectorAll(ids),number).filter(Boolean));
     if (records.size===1) return records.values().next().value;
   }
-  const row='[data-testid="MusicPlaylistTracks_MusicTrackRow"],[data-testid="MusicTrackRow"],[data-testid="track-row"],[data-track-id],[data-audio-id],.audio_row,[data-full-id],[data-testid="track"],[data-test-id="track"],[class*="HorizontalCardContainer"],[class*="TrackCard_root"],[class*="TrackCardContainer"],[class*="TrackRow_root"],[class*="PlaylistTrack"],[class*="Track_root"],[class*="TrackRow"],[class*="TrackItem"],[class*="track-row"],[role="row"],li';
+  const row='[data-testid="MusicPlaylistTracks_MusicTrackRow"],[data-testid="MusicTrackRow"],[data-testid="track-row"],[data-track-id],[data-audio-id],.audio_row,[data-full-id],[data-testid="track"],[data-test-id="track"],[class*="HorizontalCardContainer"],[class*="TrackCard_root"],[class*="TrackCardContainer"],[class*="TrackRow_root"],[class*="PlaylistTrack"],[class*="Track_root"],[class*="TrackRow"],[class*="TrackItem"],[class*="ContentItem_wrapper"],[class*="track-row"],[role="row"],li';
   const current='[data-testid="MusicTrackRow"] [aria-label^="Пауза"],[data-testid="MusicTrackRow_PlaybackControls"] [aria-label^="Пауза"],[aria-current="true"],[data-playing="true"],[data-active="true"],.audio_row_current,.audio_row_playing,.audio_row__playing,.audio_row__current_playing,[class*="TrackCard_playing"],[class*="HorizontalCardContainer_playing"],[class*="TrackCard_active"],[class*="HorizontalCardContainer_active"],.audio_row__current,[class*="Track_playing"],[class*="Track_active"]';
   const bar='[data-testid="MusicPlayer"],[data-testid="MusicPlayerDesktop"],[data-testid="player"],[data-test-id="player"],[class*="PlayerBar"],[class*="PlayerBarDesktop"],[class*="PlayerControls_root"],[class*="PlayerTrackMeta"],[class*="PlayerDesktop"],[class*="PlayerTrack"],.top_audio_player,.audio_page_player,footer';
-  const play='[data-testid="audiorow-tappable"],[data-testid="audio_row_play_button"],[data-testid="MusicTrackRow_PlaybackControls"],button[aria-label*="лушать"],button[aria-label*="оспроизвести"],button[aria-label="Play" i],button[title="Play" i],button[title*="лушать"],[data-testid="play"],[data-test-id="play"],.audio_row__play_btn,.audio_row__play,button[class*="PlayButton"],[role="button"][class*="PlayButton"],button[aria-label*="грать"],button[aria-label*="ключить трек"],button[aria-label="Включить"],button[aria-label^="Воспроизведение"],button[aria-label^="Play " i],button[title*="оспроизвести"]';
+  const play='[data-testid="audiorow-tappable"],[data-testid="audio_row_play_button"],[data-testid="MusicTrackRow_PlaybackControls"],button[aria-label*="лушать"],button[aria-label*="оспроизвести"],button[aria-label="Play" i],button[title="Play" i],button[title*="лушать"],[data-testid="play"],[data-test-id="play"],.audio_row__play_btn,.audio_row__play,button[class*="PlayButton"],[role="button"][class*="PlayButton"],button[aria-label*="грать"],button[aria-label*="ключить трек"],button[aria-label="Включить"],button[aria-label^="Воспроизведение"],button[aria-label^="Play " i],button[title*="оспроизвести"]'+(service==='zv'?',button[class*="Cover_playButton"]':'');
   function control(node, selector) {
     if (!node) return;
     return Array.from(node.querySelectorAll(selector)).find(b=>!b.disabled && b.getAttribute('aria-disabled')!=='true' &&
       !b.closest('a,form,[inert],[disabled],[aria-disabled="true"]') && b.getClientRects().length &&
       (getComputedStyle(b).visibility==='visible' || (selector===play && node.getClientRects().length &&
-        b.matches('button[aria-label^="Воспроизведение"],.audio_row__play_btn,[data-testid="MusicTrackRow_PlaybackControls"]'))));
+        b.matches('button[class*="Cover_playButton"],button[aria-label^="Воспроизведение"],.audio_row__play_btn,[data-testid="MusicTrackRow_PlaybackControls"]'))));
   }
   const player=Array.from(document.querySelectorAll(bar));
   const move=dir=>player.map(b=>control(b,dir==='next'
@@ -658,7 +707,7 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
     if (entries) return entries;
     entries=new Map();
     for (const n of document.querySelectorAll(ids)) {
-      const key=number(n);
+      const key=vkTrack(n) || number(n);
       if (!key || entries.has(key) || n.closest(bar)) continue;
       let container=n.closest(row) || n.parentElement?.closest('[class*="Track"],[class*="track"]');
       // A title link can sit inside a nested component, with Play on a sibling.
@@ -723,34 +772,41 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
     const find=selector=>player.map(b=>control(b,selector)).find(Boolean);
     const pause=find('button[aria-label^="Пауза"],button[aria-label^="Pause" i],button[title^="Пауза"],[data-testid="pause"]');
     const resume=find(play);
-    const playing=!!pause || (!resume && nativePlaying);
     const state=globalThis.sovonBar;
-    if (playing || resume || state?.id===id) {
+    if (pause || nativePlaying || resume || state?.id===id) {
       const now=performance.now();
       const elapsed=state?.id===id ? state.time+(state.playing ? now-state.at : 0) : 0;
-      const timeline=find('input[type="range"][aria-label*="таймкод"],input[type="range"][aria-label*="еремот"],input[type="range"][aria-label*="озици"],input[type="range"][aria-label*="seek" i]');
+      const timeline=find('input[type="range"][aria-label*="таймкод"],input[type="range"][aria-label*="еремот"],input[type="range"][aria-label*="озици"],input[type="range"][aria-label*="seek" i]') ||
+        (service==='ya' ? document.querySelector('input[type="range"][aria-label*="таймкод"]') : null);
       const change=(slider,value)=>{
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(slider,String(value));
         for (const type of ['input','change']) slider.dispatchEvent(new Event(type,{bubbles:true}));
       };
       const max=Number(timeline?.max);
       const scale=max>86400 ? 1 : 1000;
-      const duration=max>100 || (max>1 && timeline.ariaLabel?.includes('таймкод')) ? max*scale : 0;
-      const time=duration ? +timeline.value*scale : elapsed;
+      const range=max>100 || (max>1 && timeline.ariaLabel?.includes('таймкод')) ? max*scale : 0;
+      const stamp=service==='ya' && rows().get(id)?.querySelector('[class*="CommonControlsBar_duration"]')?.textContent?.trim();
+      const parts=stamp && /^(\d{1,3}):([0-5]\d)$/.exec(stamp);
+      const duration=range || (parts ? (+parts[1]*60 + +parts[2])*1000 : 0);
+      // A buffering album row already has a Pause icon at 0:00. Do not start
+      // the room clock until playback or a usable transport confirms it.
+      const playing=!!(pause && range || nativePlaying && (pause || !resume));
+      const time=range ? +timeline.value*scale : Math.min(duration || Infinity,elapsed);
       globalThis.sovonBar={id,time,playing,at:now};
       const pos=target?.seek ?? target?.position;
-      if (duration && pos>=0 && pos<=duration && Math.abs(time-pos)>650) change(timeline,pos/scale);
+      if (range && pos>=0 && pos<=duration && Math.abs(time-pos)>650) change(timeline,pos/scale);
       const volume=find('input[type="range"][aria-label*="ромк"],input[type="range"][aria-label*="volume" i]');
       if (volume && typeof level==='number' && +volume.max>0 && Math.abs(+volume.value/+volume.max-level)>.01)
         change(volume,level*volume.max);
+      if (target?.resumeId===id && resume && !pause && !nativePlaying) press(resume);
       if (target?.toggle || (typeof target?.playing==='boolean' && target.playing!==playing)) {
-        const b=playing?pause:resume;
+        const b=playing ? pause : !pause && resume;
         if (b && (target.toggle || !globalThis.barPress || now-globalThis.barPress>1400)) {
           globalThis.barPress=now;
           press(b);
         }
       }
-      return {track:id,queue,playing,position:Math.round(time),duration,blocked:!!target?.playing && !playing};
+      return {track:id,queue,playing,position:Math.round(time),duration,seekable:!!range,blocked:!!target?.playing && !playing};
     }
   }
   if (wanted && (id!==wanted || !media)) {
