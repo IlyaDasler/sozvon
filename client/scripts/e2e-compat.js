@@ -165,15 +165,22 @@ runTest(async () => {
   const key = await js(winOld, 'e2ee.identity.publicKey');
   await js(winOld, `Api.patch('/me', { currentPassword: 'test-pass-1', newPassword: 'test-pass-2' }).then(() => true)`);
   await closeClient(winOld);
+  // Model an expired login without removing the old device's local key.
+  // Otherwise boot may restore the saved token while the test signs in again.
+  await api('DELETE', '/sessions/current', null, old.token);
   const clean = await openSecondDevice(old.user.username, 'test-pass-2', { waitForKey: false });
   try {
     if (await clean.command('e2eeReady()')) throw new Error('Ключ появился до восстановления копии');
     await clean.command(`selectContact(${fresh.user.id}).then(() => true)`);
     const updated = await openClient('co', null, undefined, { waitReady: false, serverUrl: SERVER });
-    await waitFor(updated, 'Boolean(window.Api && Api.base)', 'загрузка обновлённого клиента');
+    await waitFor(updated, "document.querySelector('.screen:not(.hidden)')?.id === 'auth' && !Api.token", 'повторный вход после обновления');
+    await js(updated, `
+      document.getElementById('auth-username').value = ${JSON.stringify(old.user.username)};
+      document.getElementById('auth-password').value = 'test-pass-2';
+      document.getElementById('auth-form').requestSubmit(); true
+    `);
+    await waitFor(updated, `state.me?.id === ${old.user.id} && Api.online`, 'подключение после смены пароля');
     const recovered = await js(updated, `(async () => {
-      const session = await Api.post('/login', { username: ${JSON.stringify(old.user.username)}, password: 'test-pass-2' });
-      await finishLogin(Api.base, session, 'test-pass-2');
       if (!await initialE2eeSetup) return null;
       const backup = await fetchKeyBackup('test-pass-2');
       if (!backup || backup.needsRewrap) return null;
