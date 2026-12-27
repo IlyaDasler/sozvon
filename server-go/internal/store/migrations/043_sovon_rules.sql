@@ -1,0 +1,1 @@
+ALTER TABLE hub_sovon ADD COLUMN rules TEXT NOT NULL DEFAULT '{}';

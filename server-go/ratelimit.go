@@ -3,6 +3,7 @@ package main
 import (
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -91,24 +92,41 @@ func (l *limiter) forget(key string) {
 }
 
 // clientIP — адрес клиента. X-Forwarded-For принимаем только от локального
-// прокси (Caddy/Docker-сеть): иначе клиент подделает заголовок и обойдёт лимиты.
+// прокси. Дополнительные доверенные адреса задаются явно.
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
 	ip := net.ParseIP(host)
-	if ip == nil || !(ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()) {
+	if ip == nil || !trustedProxy(ip) {
 		return host
 	}
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		for _, part := range strings.Split(forwarded, ",") {
-			if candidate := net.ParseIP(strings.TrimSpace(part)); candidate != nil {
-				return candidate.String()
-			}
+	chain := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
+	for chain != "" {
+		index := strings.LastIndexByte(chain, ',')
+		next := net.ParseIP(strings.TrimSpace(chain[index+1:]))
+		if next == nil {
+			return host
 		}
+		if index < 0 || !trustedProxy(next) {
+			return next.String()
+		}
+		chain = chain[:index]
 	}
 	return host
+}
+
+func trustedProxy(ip net.IP) bool {
+	if ip.IsLoopback() {
+		return true
+	}
+	for _, addr := range strings.Split(os.Getenv("TRUSTED_PROXY_IPS"), ",") {
+		if ip.Equal(net.ParseIP(strings.TrimSpace(addr))) {
+			return true
+		}
+	}
+	return false
 }
 
 // authLimit — попытки по адресу (вход, регистрация, коды).

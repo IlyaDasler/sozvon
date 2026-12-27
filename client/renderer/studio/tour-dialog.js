@@ -1,0 +1,32 @@
+(() => {
+  const {pages,draw} = sovonTour;
+  const dialog = el('dialog',{id:'owl-tour',ariaLabel:'Знакомство с Созвоном 4.0'});
+  const owl = el('div',{className:'tour-guide'});
+  owl.innerHTML = SOVON_SVG;
+  const title = el('h2'), copy = el('p'), demo = el('div',{className:'tour-demo'}), count = el('b');
+  const controls = el('div',{className:'tour-controls'});
+  const back = smallButton('Назад','',()=>show(index-1));
+  const next = smallButton('Далее','primary',()=>show(index+1));
+  controls.append(smallButton('Пропустить','',()=>dialog.close()),back,next);
+  dialog.append(el('div',{className:'tour-body'},owl,el('div',{className:'tour-text',ariaLive:'polite'},count,title,copy),demo),controls);
+  document.body.append(dialog);
+  let index;
+  function show(n) {
+    if (n < 0) return;
+    if (n >= pages.length) return dialog.close();
+    index = n;
+    count.textContent = 'СОЗВОН 4.0   ·   '+(index+1)+' из '+pages.length;
+    title.textContent = pages[index][1];
+    copy.textContent = pages[index][2];
+    next.textContent = n === pages.length-1 ? 'Готово' : 'Далее';
+    back.disabled = n === 0;
+    draw(demo,index,n=>'studio/sovon/'+n+'.webp');
+    dialog.scrollTop = 0;
+  }
+  dialog.onkeydown = e => {
+    e.stopPropagation();
+    if (e.key === 'ArrowRight') show(index+1);
+    if (e.key === 'ArrowLeft') show(index-1);
+  };
+  $('owl-tour-open').onclick = () => {show(0);dialog.showModal();next.focus();};
+})();

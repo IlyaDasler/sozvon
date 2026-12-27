@@ -1083,7 +1083,7 @@ async function encryptV4Room(conv, room, plain) {
   };
 }
 
-async function encryptOutgoing(conv, { text, files = [], preview = null, reply = null, forward = null, eventId = null }) {
+async function encryptOutgoing(conv, { text, files = [], preview = null, reply = null, forward = null, eventId = null, sovonAnswer = null }) {
   if (!e2eeReady()) throw new Error('Сначала настройте шифрование на этом устройстве');
   const checkSession = Api.sessionGuard();
   const plain = {
@@ -1096,6 +1096,7 @@ async function encryptOutgoing(conv, { text, files = [], preview = null, reply =
     forward,
     // Событие канала: в сообщении только id, само событие приходит вместе с комнатой
     ...(eventId ? { eventId } : {}),
+    ...(sovonAnswer ? { sovonAnswer } : {}),
   };
   const dm = /^dm:(\d+)-(\d+)$/.exec(conv);
   if (dm) {

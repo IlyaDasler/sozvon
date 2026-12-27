@@ -1,0 +1,224 @@
+// A separate conversation. Never create an addressable peer in the DM subsystem.
+window.SovonChat = (() => {
+  const box = $('sovon-dialog'), input = $('sovon-input'), feed = $('sovon-feed');
+  const status = $('sovon-status'), cloud = $('sovon-cloud');
+  const clear = $('sovon-clear');
+  const matches = term => 'совон sovon ии-помощник'.includes(term);
+  const scope = () => 'sovon:' + encodeURIComponent(Api.base) + ':' + state.me.id;
+  const earlier = $('sovon-earlier');
+  const scroller = $('sovon-scroll');
+  let chat, confirmTimer, retryTimer;
+  function paint() {
+    if (!state.sovonOpen) { feed.replaceChildren(); return; }
+    $('sovon-intro').classList.toggle('hidden', !!chat?.lines.length);
+    const rows = new Map([...feed.children].map(row => [row.dataset.line, row]));
+    let previous = null;
+    for (const item of chat?.lines || []) {
+      const existing = rows.get(item.id);
+      if (existing) { rows.delete(item.id); previous = existing; continue; }
+      const row = document.createElement('div');
+      row.dataset.line = item.id;
+      row.className = item.mine ? 'sovon-mine' : 'sovon-reply';
+      const source = document.createElement('small');
+      source.textContent = item.mine ? 'Вы' : 'Совон';
+      const text = document.createElement('div');
+      text.textContent = item.text;
+      row.append(source, text);
+      const playlist = window.OwlPlaylist.parse(item.playlist);
+      if (playlist) row.append(window.OwlPlaylist.card(playlist));
+      feed.insertBefore(row, previous ? previous.nextSibling : feed.firstChild);
+      previous = row;
+    }
+    for (const row of rows.values()) row.remove();
+    scroller.scrollTop = scroller.scrollHeight;
+  }
+  function busy(value) {
+    for (const el of [input, $('sovon-send'), cloud, clear, ...$('sovon-prompts').children]) el.disabled = value;
+  }
+  function syncError(session) {
+    if (chat !== session) return;
+    $('sovon-info').textContent = e2eeReady() ? 'Нет синхронизации. Повторю автоматически.' : 'Жду ключ профиля для загрузки истории…';
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(sync, 12000);
+  }
+  function sync() {
+    const session = chat;
+    if (!session || (!state.sovonOpen && !session.pending)) return;
+    if (session.syncing) { session.again = true; return; }
+    session.syncing = true;
+    clearTimeout(retryTimer);
+    session.history.sync().then(() => {
+      if (chat !== session) return;
+      if (session.pending) {
+        session.pending = false;
+        status.textContent = '';
+      }
+      $('sovon-info').textContent = cloud.checked ? 'Текст диалога обрабатывается внешним сервисом. Не присылай секреты.' : 'История синхронизируется на твоих устройствах.';
+      if (!session.ready) {
+        session.ready = true;
+        busy(false);
+        if (state.sovonOpen) input.focus();
+      }
+    }).catch(() => syncError(session)).finally(() => {
+      session.syncing = false;
+      if (session.again && chat === session) { session.again = false; sync(); }
+    });
+  }
+  function disarm() {
+    clearTimeout(confirmTimer);
+    clear.textContent = 'Очистить';
+    confirmTimer = null;
+    if (chat) chat.confirm = null;
+  }
+  function toggle(value) {
+    state.sovonOpen = value;
+    if (value) window.OwlPlaylist?.close();
+    box.classList.toggle('hidden', !value);
+    $('sovon-nav').classList.toggle('active', value);
+    disarm();
+    $('sovon-consent').classList.add('hidden');
+    if (!value) {
+      if (!chat?.pending) clearTimeout(retryTimer);
+      feed.replaceChildren();
+      return;
+    }
+    if (!chat || chat.key !== scope()) {
+      const current = chat = { key: scope(), lines: [], last:0, first:0 };
+      current.history = window.SovonHistory(current.key, () => chat === current && !!state.me && current.key === scope(), (entries, more, generation) => {
+        const last = entries.at(-1)?.seq || 0, first = entries[0]?.seq || 0;
+        if (current.last === last && current.first === first && current.generation === generation) return;
+        const keep = current.first && first && (first < current.first || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 70);
+        const oldHeight = scroller.scrollHeight, oldTop = scroller.scrollTop;
+        const prepended = first < current.first;
+        if (current.generation && current.generation !== generation) current.request?.abort();
+        Object.assign(current, { last, first, generation, lines:entries.flatMap(e=>e.lines.map((l,i)=>({...l,id:e.id+'-'+i}))) });
+        earlier.classList.toggle('hidden', !more);
+        paint();
+        if (keep) scroller.scrollTop = oldTop + (prepended ? scroller.scrollHeight - oldHeight : 0);
+      });
+      $('sovon-info').textContent = 'Синхронизирую историю…';
+      busy(true);
+    }
+    sync();
+    requestAnimationFrame(() => { if (state.sovonOpen) { paint(); input.focus(); } });
+  }
+  function reset() {
+    clearTimeout(retryTimer);
+    chat?.request?.abort();
+    chat = null;
+    toggle(false);
+    input.value = '';
+    status.textContent = '';
+    cloud.checked = false;
+    consent(false);
+    paint();
+  }
+  async function send() {
+    const session = chat;
+    if (!state.sovonOpen || !session || session.request || input.disabled || scope() !== session.key) return;
+    const text = input.value.trim();
+    if (!text) return;
+    const generation = session.generation;
+    const url = text.match(/https?:\/\/\S+/i)?.[0];
+    const playlist = url && window.OwlPlaylist.parse(url);
+    if (url && !playlist) { status.textContent = 'Для плейлиста нужна публичная HTTPS-ссылка без пароля и токена.'; return; }
+    const controller = session.request = new AbortController();
+    const context = cloud.checked ? session.lines.filter(l => l.shared === true && !l.playlist).slice(-6)
+      .map(l => (l.mine ? 'Я: ' : 'Совон: ') + l.text.slice(0, 800)) : [];
+    const timeout = setTimeout(() => controller.abort(), 28000);
+    busy(true);
+    disarm();
+    status.textContent = 'Совон отвечает…';
+    try {
+      const response = playlist ? {answer:'Сохранил ссылку в нашей переписке. В каналы она не попадёт.'} : await Api.post('/sovon', { text, cloud: cloud.checked, context }, controller.signal);
+      if (chat !== session || session.key !== scope()) return;
+      const shared = response.source === 'dialog';
+      if (response.source === 'privacy') { status.textContent = response.answer; input.value = ''; return; }
+      const lines = playlist ? [{mine:true,text:playlist.url},{text:response.answer,playlist:playlist.url}] :
+        [{mine:true,text,shared},{text:response.answer,shared}];
+      try {
+        await session.history.append(lines,generation);
+      } catch (error) {
+        if (chat !== session) return;
+        session.pending = !!error.queued;
+        if (session.pending) input.value = '';
+        status.textContent = session.pending ? 'Ответ сохранён на устройстве. Повторять отправку не нужно.' : 'История изменилась или недоступна. Текст остался в поле ввода.';
+        syncError(session);
+        return;
+      }
+      if (chat !== session) return;
+      input.value = '';
+      status.textContent = '';
+    } catch (error) {
+      if (chat === session) status.textContent = error.status ? error.message : 'Нет связи. Сообщение сохранено в поле ввода.';
+    } finally {
+      clearTimeout(timeout);
+      session.request = null;
+      if (chat === session) {
+        busy(false);
+        if (state.sovonOpen && !settingsOpen() && !document.querySelector('dialog[open]')) input.focus();
+      }
+    }
+  }
+  clear.onclick = () => {
+    if (!confirmTimer) {
+      if (!chat?.last) return;
+      chat.confirm = [chat.generation,chat.last];
+      clear.textContent = 'Очистить на всех устройствах?';
+      confirmTimer = setTimeout(disarm, 4000);
+      return;
+    }
+    const session = chat, confirm = chat.confirm;
+    disarm();
+    busy(true);
+    status.textContent = '';
+    session.history.clear(...confirm).catch(() => {
+      if (chat !== session) return;
+      status.textContent = 'Не удалось подтвердить очистку. Проверь новые сообщения.';
+      sync();
+    }).finally(()=>{ if (chat === session) busy(false); });
+  };
+  earlier.onclick = async () => {
+    const session = chat;
+    earlier.disabled = true;
+    try { await session.history.earlier(); }
+    catch { if (chat===session) status.textContent = 'Не удалось загрузить предыдущие сообщения. Попробуй ещё раз.'; }
+    finally { earlier.disabled = false; }
+  };
+  function consent(value) {
+    cloud.checked = value;
+    $('sovon-consent').classList.add('hidden');
+    $('sovon-info').textContent = value ? 'Только этот диалог обрабатывается внешним сервисом. Не присылай секретные данные.' : 'История синхронизируется на твоих устройствах.';
+    status.textContent = '';
+  }
+  cloud.onchange = () => {
+    if (!cloud.checked) return consent(false);
+    cloud.checked = false;
+    $('sovon-consent').classList.remove('hidden');
+    $('sovon-accept').focus();
+  };
+  $('sovon-accept').onclick = () => consent(true);
+  $('sovon-cancel').onclick = () => consent(false);
+  for (const button of $('sovon-prompts').children) button.onclick = () => {
+    if (input.value.trim()) { input.focus(); return; }
+    input.value = button.textContent;
+    void send();
+  };
+  $('sovon-form').onsubmit = e => { e.preventDefault(); void send(); };
+  input.onkeydown = e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); void send(); }
+  };
+  $('sovon-nav').onclick = $('sovon-friend').onclick = () => selectContact(null, { sovon: true });
+  function resume() {
+    if (!state.me || !e2eeReady()) return;
+    if (chat) return sync();
+    const name = scope();
+    if ((!localStorage.getItem(name) || localStorage.getItem(name) === 'null') && !Object.keys(localStorage).some(k => k.startsWith(name + ':pending:'))) return;
+    const valid = () => !chat && !!state.me && scope() === name;
+    window.SovonHistory(name, valid, () => {}).sync().catch(() => {
+      if (valid()) retryTimer = setTimeout(resume,30000);
+    });
+  }
+  window.addEventListener('online', resume);
+  return { toggle, reset, sync, resume, matches, filter: term => $('sovon-nav').classList.toggle('hidden', !matches(term)) };
+})();

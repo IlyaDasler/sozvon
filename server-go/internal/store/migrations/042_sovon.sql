@@ -1,0 +1,4 @@
+CREATE TABLE hub_sovon (
+    hub_id INTEGER PRIMARY KEY REFERENCES hubs(id) ON DELETE CASCADE,
+    music INTEGER NOT NULL DEFAULT 0 CHECK(music IN (0,1))
+);

@@ -68,3 +68,21 @@ func TestClientIPTrustsForwardedForFromProxy(t *testing.T) {
 		t.Fatalf("за прокси должен остаться адрес клиента, получили %s", got)
 	}
 }
+
+func TestClientIPTrustsOnlyConfiguredHops(t *testing.T) {
+	r := httptest.NewRequest("GET", "/api/me", nil)
+	r.RemoteAddr = "10.0.0.2:4567"
+	r.Header.Set("X-Forwarded-For", "192.0.2.1, 198.51.100.8")
+	t.Setenv("TRUSTED_PROXY_IPS", "")
+	if got := clientIP(r); got != "10.0.0.2" {
+		t.Fatal(got)
+	}
+	t.Setenv("TRUSTED_PROXY_IPS", "10.0.0.2")
+	if got := clientIP(r); got != "198.51.100.8" {
+		t.Fatal(got)
+	}
+	r.Header.Add("X-Forwarded-For", "bad")
+	if got := clientIP(r); got != "10.0.0.2" {
+		t.Fatal(got)
+	}
+}

@@ -51,6 +51,7 @@ type HubRow struct {
 	Groups           []GroupRow
 	Emojis           []EmojiRow
 	Packs            []HubPack
+	Sovon            *AssistantRole
 	Invited          []*User
 	Bans             []*User
 }
@@ -391,6 +392,10 @@ func (s *Store) fillHub(hub *HubRow) error {
 		return err
 	}
 
+	hub.Sovon, err = s.Assistant(hub.ID)
+	if err != nil {
+		return err
+	}
 	hub.Packs, err = s.hubPacks(hub.ID)
 	if err != nil {
 		return err

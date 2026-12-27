@@ -592,6 +592,7 @@ function voiceTitle() {
 }
 
 function renderVoice() {
+  window.ChannelOwl?.refresh();
   syncPreviews();
   const session = activeSession();
   const panel = $('call-panel');

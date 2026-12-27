@@ -219,7 +219,7 @@ class Composer {
       const login = document.createElement('span');
       login.className = 'muted';
       login.textContent = `@${u.username}`;
-      item.append(makeAvatar(u), name, login);
+      item.append(u.id ? makeAvatar(u) : el('img',{src:'studio/owl.png',width:30,height:30,alt:''}), name, login);
       item.onmousedown = (e) => e.preventDefault(); // поле не теряет фокус
       item.onclick = () => this.pickMention(u);
       box.append(item);
@@ -382,7 +382,7 @@ class Composer {
   }
 
   async updatePreview() {
-    const url = findLinks(this.area.value).find((u) => !this.removedPreviews.has(u)) || null;
+    const url = this.form.id === 'room-message-form' && window.RoomAssistant?.tagged(this.area.value) ? null : findLinks(this.area.value).find((u) => !this.removedPreviews.has(u)) || null;
     if (url === this.preview?.url) return;
     this.preview = url ? { url, data: undefined } : null;
     this.renderPreview();
@@ -423,6 +423,9 @@ class Composer {
     const current = currentIdentitySession();
     const original = this.area.value;
     const text = original.trim();
+    if (key.startsWith('room:') && window.RoomAssistant?.tagged(text) && /https?:\/\//i.test(text)) {
+      return toast('Ссылка не отправлена. Используй «Плейлист» в голосовой или личный чат Совона.');
+    }
     if (this.files.some((f) => !f.attachment && !f.error)) return toast('Подождите, файлы ещё загружаются');
     const ready = this.files.filter((f) => f.attachment);
     const editing = editDraft && composerOf(editDraft.chat) === this ? editDraft : null;
@@ -773,11 +776,15 @@ dmComposer.acceptDrops($('chat'));
 
 const roomComposer = new Composer($('room-message-form'), $('room-message-input'), async (payload, key, sendId) => {
   const roomId = Number(key.slice(5));
-  const { body, plain } = await encryptOutgoing(roomConvOf(roomId), payload);
+  const sovonAnswer = await window.RoomAssistant?.answer(roomId, payload.text || '');
+  const { body, plain } = await encryptOutgoing(roomConvOf(roomId), {...payload,sovonAnswer});
   // @all: текст зашифрован, поэтому серверу передаём отдельный флаг
   if (/@all\b/i.test(payload.text || '')) body.mentionAll = true;
   addRoomMessage({ ...(await postChatMessage(`/rooms/${roomId}/messages`, { ...body, sendId })), plain });
-}, { mentionCandidates: () => (roomById(state.selectedRoomId)?.members || []).filter((m) => m.id !== state.me.id) });
+}, { mentionCandidates: () => {
+  const room = roomById(state.selectedRoomId);
+  return [...(window.RoomAssistant?.candidates(room) || []), ...(room?.members || []).filter(m => m.id !== state.me.id)];
+} });
 roomComposer.acceptDrops($('room-view'), true);
 
 // Esc в поле во время правки — отменить её

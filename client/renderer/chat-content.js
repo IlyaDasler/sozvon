@@ -512,6 +512,14 @@ function fileType(a) {
   return 'file';
 }
 
+// Encrypted attachment names are supplied by the sender, independently of server metadata.
+function safeAttachmentName(value) {
+  const name = String(value || '').normalize('NFKC').replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/[\\/:?*"<>|]/g, '_').trim().replace(/[. ]+$/, '') || 'файл';
+  const risky = /\.(exe|msi|msix|com|bat|cmd|scr|pif|cpl|hta|lnk|url|scf|reg|vbs?|vbe|ws[fh]|js|jse|mjs|ps1|psm1|sh|command|app|pkg|dmg|desktop|jar|html?|svg|iso|dll|chm|docm|xlsm|pptm|appref-ms|application)$/i;
+  return risky.test(name) ? name + '.blocked' : name;
+}
+
 function fileCard(a) {
   const card = document.createElement('div');
   card.className = 'file-card';
@@ -526,9 +534,9 @@ function fileCard(a) {
   const name = document.createElement('a');
   name.className = 'ellipsis';
   setFileSrc(name, 'href', a);
-  name.download = a.name;
-  name.textContent = a.name;
-  name.title = 'Скачать';
+  name.download = safeAttachmentName(a.name);
+  name.textContent = name.download;
+  name.title = name.download.endsWith('.blocked') ? 'Файл может запускать код. Проверьте его перед открытием.' : 'Скачать';
   const size = document.createElement('span');
   size.className = 'muted small';
   size.textContent = formatSize(a.size);
@@ -536,7 +544,7 @@ function fileCard(a) {
   const download = document.createElement('a');
   download.className = 'icon-btn';
   setFileSrc(download, 'href', a);
-  download.download = a.name;
+  download.download = safeAttachmentName(a.name);
   download.title = 'Скачать';
   download.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>';
   row.append(icon, info, download);
@@ -611,7 +619,7 @@ async function copyImage(a) {
 async function downloadImage(a) {
   try {
     const url = URL.createObjectURL(await imageBlob(a));
-    Object.assign(document.createElement('a'), { href: url, download: a.name }).click();
+    Object.assign(document.createElement('a'), { href: url, download: safeAttachmentName(a.name) }).click();
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
   } catch {
     toast('Не удалось скачать картинку');
@@ -624,9 +632,9 @@ function openImageViewer(a) {
   const viewer = $('image-viewer');
   setFileSrc($('image-viewer-img'), 'src', a);
   $('image-viewer-img').attachment = a;
-  $('image-viewer-name').textContent = a.name;
+  $('image-viewer-name').textContent = safeAttachmentName(a.name);
   setFileSrc($('image-viewer-open'), 'href', a);
-  $('image-viewer-open').download = a.name;
+  $('image-viewer-open').download = safeAttachmentName(a.name);
   viewer.classList.remove('hidden');
 }
 

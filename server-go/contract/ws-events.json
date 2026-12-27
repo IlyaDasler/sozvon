@@ -34,6 +34,7 @@
   "room:message:edited",
   "room:message:pinned",
   "room:message:reactions",
+  "room:music",
   "room:preview",
   "room:removed",
   "room:resume:failed",
@@ -42,5 +43,6 @@
   "room:thread:new",
   "room:updated",
   "room:voice",
+  "sovon:history",
   "user:updated"
 ]

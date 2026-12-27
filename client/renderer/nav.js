@@ -25,6 +25,7 @@ async function resolveChatTarget({ contact, room }) {
 
 function currentPlace() {
   if (settingsPlace) return settingsPlace;
+  if (state.sovonOpen) return { sovon: true };
   if (state.selectedRoomId) return { room: state.selectedRoomId };
   if (state.selectedId) return { contact: state.selectedId };
   if (state.view && state.view !== 'home') return { hub: state.view };
@@ -32,7 +33,7 @@ function currentPlace() {
 }
 
 const samePlace = (a, b) =>
-  a.room === b.room && a.contact === b.contact && a.hub === b.hub && a.home === b.home &&
+  a.sovon === b.sovon && a.room === b.room && a.contact === b.contact && a.hub === b.hub && a.home === b.home &&
   a.settings === b.settings && a.section === b.section;
 
 function recordNavigation(from) {
@@ -102,6 +103,7 @@ function goPlace(p) {
     if (p.contact) selectContact(p.contact);
     else if (p.room) selectRoom(p.room);
     else if (p.hub) openHub(p.hub);
+    else if (p.sovon) selectContact(null, { sovon: true });
     else selectContact(null);
   } finally {
     navReplaying = false;

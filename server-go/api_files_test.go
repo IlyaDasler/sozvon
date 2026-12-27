@@ -534,3 +534,10 @@ func TestServeFileReturnsNotFoundAfterOrphanCollection(t *testing.T) {
 		t.Fatalf("collected upload status = %d, want 404", response.Code)
 	}
 }
+func TestDownloadNames(t *testing.T) {
+	for name, expected := range map[string]string{"safe.png": "safe.png", "thing.e\u202exe. ": "thing.exe.blocked", "run.CMD": "run.CMD.blocked", "../page.html": "page.html.blocked"} {
+		if got := contentDispositionName(name); got != expected {
+			t.Errorf("%q => %q", name, got)
+		}
+	}
+}

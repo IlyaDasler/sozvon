@@ -21,6 +21,7 @@ type voiceParticipant struct {
 	sid        string
 	generation uint64
 	muted      bool
+	music      bool
 	deafened   bool
 	video      bool
 	screen     bool
@@ -211,6 +212,7 @@ func (v *voiceManager) pause(userID int64, conn *realtime.Conn, wait time.Durati
 			continue
 		}
 		part.conn = nil
+		part.music = false
 		var timer *time.Timer
 		timer = time.AfterFunc(wait, func() {
 			// Stop не отменяет уже начатый callback. Проверяем, что ждём именно этот сеанс.
@@ -290,6 +292,8 @@ func (v *voiceManager) updateState(roomID, userID int64, conn *realtime.Conn, me
 	if part.perms&2 == 0 {
 		part.muted = true
 	}
+	playing, _ := message["music"].(bool)
+	part.music = playing && !part.muted
 	if part.perms&4 == 0 {
 		part.video = false
 		part.screen = false
@@ -327,6 +331,7 @@ func (v *voiceManager) changePermissions(roomID, userID, perms int64) (string, b
 	part.perms = perms
 	if perms&2 == 0 {
 		part.muted = true
+		part.music = false
 	}
 	if perms&4 == 0 {
 		part.video = false
@@ -400,6 +405,28 @@ func (v *voiceManager) participants(roomID int64) []map[string]any {
 
 // ---------- обработчики ----------
 
+// Music status is scoped to the actual voice connections, not the channel,
+// other devices of a participant, or observers of the public roster.
+func (v *voiceManager) musicAudience(roomID int64) ([]*realtime.Conn, []int64) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	var audience []*realtime.Conn
+	hosts := []int64{}
+	if room := v.rooms[roomID]; room != nil {
+		for id, part := range room.parts {
+			if part.conn == nil {
+				continue
+			}
+			audience = append(audience, part.conn)
+			if part.music && !part.muted {
+				hosts = append(hosts, id)
+			}
+		}
+	}
+	sort.Slice(hosts, func(i, j int) bool { return hosts[i] < hosts[j] })
+	return audience, hosts
+}
+
 func (a *server) broadcastVoice(roomID int64) {
 	media := a.voice.mediaOf(roomID)
 	event := map[string]any{
@@ -415,6 +442,10 @@ func (a *server) broadcastVoice(roomID int64) {
 		return
 	}
 	a.hub.SendMany(ids, event)
+	audience, hosts := a.voice.musicAudience(roomID)
+	for _, c := range audience {
+		c.Send(map[string]any{"type": "room:music", "roomId": roomID, "hosts": hosts})
+	}
 }
 
 // Удаление должно остановить медиа даже при обрыве WebSocket у участника.
@@ -588,6 +619,14 @@ func (a *server) roomState(conn *realtime.Conn, user *store.User, message map[st
 	roomID, ok := number(message["roomId"])
 	if !ok {
 		return
+	}
+	if playing, _ := message["music"].(bool); playing {
+		p := a.voice.participant(roomID, user.ID)
+		if p == nil || p.conn != conn {
+			return
+		}
+		room, err := a.store.RoomByID(roomID)
+		message["music"] = err == nil && room != nil && room.HubID != nil && a.canPlayMusic(user.ID, conn.SID, *room.HubID, roomID, false)
 	}
 	if a.voice.updateState(roomID, user.ID, conn, message) {
 		a.broadcastVoice(roomID)

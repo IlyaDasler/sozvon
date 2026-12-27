@@ -671,6 +671,10 @@ class LocalMedia {
     this.screenOutCtx = null;
   }
 
+  outbound(slot) {
+    return slot === 'mic' && this.music ? this.music.track : this.tracks[slot];
+  }
+
   replace(slot, track) {
     // Звонок уже завершили, пока открывалось устройство, — сразу его отпускаем
     if (this.closed) return track?.stop();
@@ -681,16 +685,19 @@ class LocalMedia {
       old.stop();
     }
     this.tracks[slot] = track;
+    if (slot === 'mic') this.music?.stop();
     this.onChange(slot);
   }
 
   setMuted(muted) {
     this.muted = this.micUnavailable || muted;
     if (this.tracks.mic) this.tracks.mic.enabled = !this.muted;
+    if (this.muted) this.music?.stop();
   }
 
   close() {
     this.closed = true;
+    this.music?.stop();
     this.screenRequest?.abort();
     this.stopScreenAudio();
     this.micChain?.stop();
@@ -816,7 +823,7 @@ class PeerLink {
   /** Своя дорожка для этого собеседника: экран и его звук — только если он смотрит трансляцию */
   localTrack(slot) {
     if ((slot === 'screen' || slot === 'screenAudio') && !this.screenWanted) return null;
-    return this.local.tracks[slot] || null;
+    return (this.local.outbound ? this.local.outbound(slot) : this.local.tracks[slot]) || null;
   }
 
   setScreenWanted(on) {

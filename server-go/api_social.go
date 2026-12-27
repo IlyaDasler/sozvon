@@ -395,6 +395,7 @@ func (a *server) hubJSON(hub *store.HubRow) map[string]any {
 		"groups":           groups,
 		"emojis":           emojis,
 		"packs":            hub.Packs,
+		"sovon":            hub.Sovon,
 		"roles":            roles,
 		"members":          members,
 		"invited":          invited,

@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"sozvon/server/internal/auth"
+	"sozvon/server/internal/config"
 	"sozvon/server/internal/store"
 )
 
@@ -104,7 +105,7 @@ func (a *server) prekeyStatus(w http.ResponseWriter, r *http.Request) {
 
 func (a *server) getDevicePrekeys(w http.ResponseWriter, r *http.Request) {
 	trace := func(stage string) {
-		if os.Getenv("E2E_TRACE") == "1" { slog.Info("e2e device prekeys", "stage", stage) }
+		if config.E2EBuild && os.Getenv("E2E_TRACE") == "1" { slog.Info("e2e device prekeys", "stage", stage) }
 	}
 	trace("handler start")
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)

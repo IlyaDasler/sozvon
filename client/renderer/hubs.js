@@ -140,6 +140,7 @@ function applyHub(hub) {
   const previous = hubById(hub.id);
   const mediaChanged = hubMediaChanged(previous, hub);
   state.hubs.set(hub.id, hub);
+  window.ChannelOwl?.refresh();
   if (mediaChanged || canManagePacks(previous) !== canManagePacks(hub)) {
     window.mediaPicker?.refreshHub(hub.id);
     window.stickerSuggestions?.refreshHub(hub.id);
@@ -149,6 +150,7 @@ function applyHub(hub) {
   if (state.view === hub.id) renderHubChrome();
   if (roomById(state.selectedRoomId)?.hubId === hub.id) {
     renderRoomView();
+    if (!mediaChanged && JSON.stringify(previous?.sovon) !== JSON.stringify(hub.sovon)) renderRoomMessages();
     if (mediaChanged) {
       closeReactionPicker();
       renderRoomMessages();
@@ -199,6 +201,7 @@ function pulseRailTile(hubId) {
 }
 function openHub(id) {
   if (!hubById(id)) return;
+  window.SovonChat?.toggle(false);
   $('directory').close();
   readNotifsOf({ hub: id });
   const rooms = roomsOfHub(id);
@@ -750,6 +753,7 @@ function renderMembers() {
       el('b', { textContent: 'Участники' }),
       el('span', { className: 'muted small ellipsis', textContent: room ? `· ${room.name}` : `· весь канал` }))
   );
+  if (hub.sovon) box.append(window.ChannelOwl.member(hub));
   for (const g of [...groups, online, offline]) {
     if (!g.people.length) continue;
     const groupTitle = `${g.title} — ${g.people.length}`;
@@ -831,7 +835,7 @@ let settingsHubId = null;
 const HUB_MEMBER_TABS = ['members', 'emojis']; // что видно участнику без управления каналом
 let settingsTab = 'overview';
 let hubMemberQuery = '';
-const HUB_TABS = { overview: 'Обзор', events: 'События', roles: 'Роли и права', emojis: 'Медиа и реакции', members: 'Участники', bans: 'Баны' };
+const HUB_TABS = { overview: 'Обзор', events: 'События', roles: 'Роли и права', sovon: 'Совон', emojis: 'Медиа и реакции', members: 'Участники', bans: 'Баны' };
 
 function openHubSettings(id, tab = 'overview') {
   if (!hubById(id)) return;
@@ -866,7 +870,7 @@ function renderHubSettings({refresh = false, mediaChanged = false} = {}) {
   const body = $('hs-body');
   const focused = document.activeElement?.dataset?.keep;
   const draft = focused && document.activeElement.value;
-  const panes = { overview: hubOverviewPane, events: hubEventsPane, roles: rolesPane, emojis: hubEmojisPane, members: hubMembersPane, bans: hubBansPane };
+  const panes = { overview: hubOverviewPane, events: hubEventsPane, roles: rolesPane, sovon: window.ChannelOwl?.pane, emojis: hubEmojisPane, members: hubMembersPane, bans: hubBansPane };
   // Channel broadcasts can arrive while a user is editing a pack. Keep the form mounted.
   const list = body.querySelector('.hub-media-list');
   if (refresh && settingsTab === 'emojis' && list && !!body.querySelector('.hub-publisher') === canManagePacks(hub)) {

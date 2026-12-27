@@ -59,6 +59,7 @@ type server struct {
 	livekit       livekit.Options
 	keySigningKey ed25519.PrivateKey
 	limits        *limiter
+	sovon         *sovonProvider
 	// Фиктивный хеш для выравнивания времени входа: не даёт отличить
 	// несуществующий логин от неверного пароля по скорости ответа.
 	dummyHash string
@@ -194,13 +195,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	allowPrivatePreview := linkpreview.AllowPrivateForTests(os.Getenv("SOZVON_E2E"), os.Getenv("LINK_PREVIEW_ALLOW_PRIVATE"))
+	allowPrivatePreview := config.E2EBuild && linkpreview.AllowPrivateForTests(os.Getenv("SOZVON_E2E"), os.Getenv("LINK_PREVIEW_ALLOW_PRIVATE"))
 	keySigningKey, err := loadKeySigningKey()
 	if err != nil {
 		logger.Error("не удалось загрузить ключ подписи обновлений", "error", err)
 		os.Exit(1)
 	}
-	app := &server{cfg: cfg, store: st, secret: secret, tickets: map[string]ticket{}, hub: realtime.NewHub(), calls: newCallManager(), voice: newVoiceManager(), oauth: oauth.Options{ClientID: cfg.YandexClientID, ClientSecret: cfg.YandexClientSecret, TestBase: cfg.OAuthTestBase}, preview: linkpreview.New(allowPrivatePreview), mail: mail.New(mail.Options{Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.SMTPFrom, TestFile: cfg.MailTestFile}), livekit: livekit.Options{URL: cfg.LiveKitURL, APIURL: cfg.LiveKitAPIURL, Key: cfg.LiveKitKey, Secret: cfg.LiveKitSecret, MinMembers: cfg.LiveKitMinMembers}, limits: newLimiter(), keySigningKey: keySigningKey}
+	app := &server{cfg: cfg, sovon: newSovonProvider(), store: st, secret: secret, tickets: map[string]ticket{}, hub: realtime.NewHub(), calls: newCallManager(), voice: newVoiceManager(), oauth: oauth.Options{ClientID: cfg.YandexClientID, ClientSecret: cfg.YandexClientSecret, TestBase: cfg.OAuthTestBase}, preview: linkpreview.New(allowPrivatePreview), mail: mail.New(mail.Options{Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.SMTPFrom, TestFile: cfg.MailTestFile}), livekit: livekit.Options{URL: cfg.LiveKitURL, APIURL: cfg.LiveKitAPIURL, Key: cfg.LiveKitKey, Secret: cfg.LiveKitSecret, MinMembers: cfg.LiveKitMinMembers}, limits: newLimiter(), keySigningKey: keySigningKey}
 	if push, err := newPushService(os.Getenv("FIREBASE_SERVICE_ACCOUNT")); err != nil {
 		logger.Warn("FCM выключен", "error", err)
 	} else if push != nil {
@@ -258,6 +259,9 @@ func (a *server) securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("Cache-Control", "private, no-store")
+		}
 		h.Set("Permissions-Policy", "camera=(self), microphone=(self), display-capture=(self), geolocation=()")
 		next.ServeHTTP(w, r)
 	})
@@ -291,12 +295,19 @@ func (a *server) appCORS(next http.Handler) http.Handler {
 	})
 }
 
+func requestRoute(r *http.Request) string {
+	if rc := chi.RouteContext(r.Context()); rc != nil && rc.RoutePattern() != "" {
+		return rc.RoutePattern()
+	}
+	return "unmatched"
+}
+
 // logRequests — свой логгер вместо chi.Logger: не пишет query-строку,
 // иначе одноразовые WS-билеты и токены оседают в журналах.
 func (a *server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		if os.Getenv("E2E_TRACE") == "1" {
+		if config.E2EBuild && os.Getenv("E2E_TRACE") == "1" {
 			// E2E diagnostics only: identify a request stalled inside middleware or
 			// a handler without recording query strings, headers, or credentials.
 			slog.Info("http start", "method", r.Method, "path", r.URL.Path)
@@ -305,7 +316,7 @@ func (a *server) logRequests(next http.Handler) http.Handler {
 		next.ServeHTTP(wrapped, r)
 		slog.Info("http",
 			"method", r.Method,
-			"path", r.URL.Path,
+			"route", requestRoute(r),
 			"status", wrapped.Status(),
 			"ms", time.Since(start).Milliseconds(),
 			"ip", clientIP(r),
@@ -465,6 +476,10 @@ func (a *server) routes() http.Handler {
 			r.Delete("/sessions/{id}", a.deleteSession)
 			r.Post("/sessions/revoke-others", a.revokeOtherSessions)
 
+			r.Post("/sovon", a.sovonChat)
+			r.Get("/sovon/history", a.sovonHistory)
+			r.Post("/sovon/history", a.sovonHistory)
+			r.Delete("/sovon/history", a.sovonHistory)
 			r.Get("/contacts", a.contacts)
 			r.Post("/contacts", a.addContact)
 			r.Put("/contacts/{id}/theme", a.contactTheme)
@@ -522,6 +537,8 @@ func (a *server) routes() http.Handler {
 			r.Post("/hubs/{id}/groups", a.hubGroups)
 			r.Patch("/hubs/{id}/groups/{groupId}", a.hubGroup)
 			r.Delete("/hubs/{id}/groups/{groupId}", a.hubGroup)
+			r.Put("/hubs/{id}/sovon", a.setAssistant)
+			r.Post("/hubs/{id}/sovon/music", a.authorizeMusic)
 			r.Post("/hubs/{id}/packs", a.hubPack)
 			r.Get("/hubs/{id}/packs/{pack}", a.hubPack)
 			r.Delete("/hubs/{id}/packs/{pack}", a.hubPack)
@@ -1058,7 +1075,7 @@ const sessionKey contextKey = "session"
 
 func (a *server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tracePrekey := os.Getenv("E2E_TRACE") == "1" && strings.HasSuffix(r.URL.Path, "/prekeys")
+		tracePrekey := config.E2EBuild && os.Getenv("E2E_TRACE") == "1" && strings.HasSuffix(r.URL.Path, "/prekeys")
 		if tracePrekey {
 			slog.Info("e2e prekeys auth start")
 		}

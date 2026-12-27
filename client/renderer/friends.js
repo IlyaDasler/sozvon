@@ -183,7 +183,7 @@ function renderPeople(list, users, makeRow) {
 function renderFriends(sorted) {
   renderFriendBadges();
   renderRail();
-  $('friends-nav').classList.toggle('active', !state.selectedId && !state.selectedRoomId);
+  $('friends-nav').classList.toggle('active', !state.sovonOpen && !state.selectedId && !state.selectedRoomId);
   for (const t of document.querySelectorAll('#friend-tabs [data-tab]')) t.classList.toggle('active', t.dataset.tab === friendsTab);
   window.sozvonGlassTabs?.refresh('friend-tabs');
   const adding = friendsTab === 'add';
@@ -193,15 +193,18 @@ function renderFriends(sorted) {
 
   const query = $('friend-search').value.trim().toLowerCase();
   const all = friendsOfTab(friendsTab, sorted);
-  const hasFriends = state.contacts.size > 0;
+  const assistant = friendsTab === 'all' && window.SovonChat?.matches(query);
+  $('sovon-friend')?.classList.toggle('hidden', !assistant);
+  const hasFriends = state.contacts.size > 0 || friendsTab === 'all';
   const shown = filterPeople(all, query);
-  $('friends-list-title').textContent = `${FRIEND_TABS[friendsTab].title} — ${shown.length}`;
+  $('friends-list-title').textContent = `${FRIEND_TABS[friendsTab].title} — ${shown.length + (assistant ? 1 : 0)}`;
   const list = $('friends-list');
   const currentTab = friendsTab;
   renderPeople(list, shown, user => friendRow(user, currentTab));
   const tab = FRIEND_TABS[friendsTab];
   const placeholder = $('friends-empty');
-  placeholder.classList.toggle('hidden', shown.length > 0);
+  placeholder.classList.toggle('hidden', shown.length > 0 || !!assistant);
+  if (assistant) { $('friend-search').classList.remove('hidden'); return; }
   $('friend-search').classList.toggle('hidden', !hasFriends);
   // Presence updates must not restart the owl or steal focus from its actions.
   const kind = query && all.length ? 'search' : friendsTab + ':' + hasFriends;
@@ -224,7 +227,7 @@ function showFriendsTab(tab) {
   cancelPendingNavigation();
   friendsTab = tab;
   readNotifsOf({ friends: tab });
-  if (state.selectedId || state.selectedRoomId || state.view !== 'home') selectContact(null);
+  if (state.sovonOpen || state.selectedId || state.selectedRoomId || state.view !== 'home') selectContact(null);
   renderFriends();
   if (tab === 'add') $('friend-add-input').focus();
 }

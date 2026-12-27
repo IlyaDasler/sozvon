@@ -3,6 +3,46 @@
   "capturedAt": "2026-11-03",
   "calls": [
     {
+      "name": "sovon",
+      "method": "POST",
+      "path": "/sovon",
+      "status": 200,
+      "body": {
+        "answer": "Я Совон",
+        "source": "Созвон"
+      }
+    },
+    {
+      "name": "sovon.history",
+      "method": "GET",
+      "path": "/sovon/history",
+      "status": 200,
+      "body": {
+        "generation": 1,
+        "last": 0,
+        "sealed": "",
+        "entries": []
+      }
+    },
+    {
+      "name": "sovon.append",
+      "method": "POST",
+      "path": "/sovon/history",
+      "status": 200,
+      "body": {
+        "seq": 1
+      }
+    },
+    {
+      "name": "sovon.clear",
+      "method": "DELETE",
+      "path": "/sovon/history",
+      "status": 200,
+      "body": {
+        "seq": 0
+      }
+    },
+    {
       "name": "health",
       "method": "GET",
       "path": "/health",

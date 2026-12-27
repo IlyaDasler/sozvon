@@ -63,7 +63,7 @@ func cleanName(name string) string {
 		name = name[index+1:]
 	}
 	name = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f || r == '"' {
+		if r < 0x20 || r == 0x7f || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == '"' {
 			return -1
 		}
 		return r
@@ -123,7 +123,16 @@ func urlEscape(value string) string {
 	return replacer.Replace(value)
 }
 
+var riskyDownload = regexp.MustCompile(`(?i)\.(exe|msi|msix|com|bat|cmd|scr|pif|cpl|hta|lnk|url|scf|reg|vbs?|vbe|ws[fh]|js|jse|mjs|ps1|psm1|sh|command|app|pkg|dmg|desktop|jar|html?|svg|iso|dll|chm|docm|xlsm|pptm|appref-ms|application)$`)
+
 func contentDispositionName(value string) string {
+	value = strings.TrimRight(cleanName(value), ". ")
+	if value == "" {
+		value = "файл"
+	}
+	if riskyDownload.MatchString(value) {
+		value += ".blocked"
+	}
 	const hex = "0123456789ABCDEF"
 	var encoded strings.Builder
 	for _, b := range []byte(value) {
@@ -253,7 +262,7 @@ func (a *server) serveFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", disposition+"; filename*=UTF-8''"+contentDispositionName(upload.Name))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
-	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("Cache-Control", "private, no-store")
 	_, _ = io.Copy(w, file)
 }
 

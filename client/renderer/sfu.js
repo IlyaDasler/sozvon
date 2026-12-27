@@ -51,7 +51,7 @@ class SfuSession extends MediaSession {
       .on(LK.RoomEvent.TrackUnsubscribed, (track, pub, p) => this.setRemoteTrack(p, pub.source, null, track))
       .on(LK.RoomEvent.ParticipantPermissionsChanged, (_, p) => {
         if (p !== room.localParticipant || !this.connected || this.closed) return;
-        for (const slot of SLOTS) if (this.local.tracks[slot] || this.published[slot]) this.publish(slot);
+        for (const slot of SLOTS) if (this.outbound(slot) || this.published[slot]) this.publish(slot);
       })
       .on(LK.RoomEvent.ConnectionQualityChanged, (q, p) => {
         if (p === room.localParticipant) this.quality = { sfu: true, level: LK_QUALITY[q] || 0 };
@@ -78,7 +78,7 @@ class SfuSession extends MediaSession {
     if (this.closed) return room.disconnect();
     this.connected = true;
     for (const p of room.remoteParticipants.values()) this.addRemote(p);
-    for (const slot of SLOTS) if (this.local.tracks[slot]) this.onLocal(slot);
+    for (const slot of SLOTS) if (this.outbound(slot)) this.onLocal(slot);
     await this.updateCode();
     if (!this.closed) this.onChange();
   }
@@ -131,6 +131,10 @@ class SfuSession extends MediaSession {
     this.onChange();
   }
 
+  outbound(slot) {
+    return this.local.outbound ? this.local.outbound(slot) : this.local.tracks[slot];
+  }
+
   canPublish(slot) {
     const permissions = this.room?.localParticipant.permissions;
     const sources = permissions?.canPublishSources;
@@ -143,12 +147,12 @@ class SfuSession extends MediaSession {
     this.publishing = this.publishing.then(async () => {
       const lp = this.room?.localParticipant;
       if (!lp || this.closed) return;
-      const track = this.canPublish(slot) ? this.local.tracks[slot] : null;
+      const track = this.canPublish(slot) ? this.outbound(slot) : null;
       const old = this.published[slot];
       if (old?.mediaStreamTrack === track) return;
       if (old) await lp.unpublishTrack(old, false).catch(() => {});
       delete this.published[slot];
-      if (this.closed || !track || this.local.tracks[slot] !== track || !this.canPublish(slot)) return;
+      if (this.closed || !track || this.outbound(slot) !== track || !this.canPublish(slot)) return;
       const storedMode = this.local.screenMode || DEFAULT_SCREEN_MODE;
       const m = SCREEN_MODES[storedMode] || SCREEN_MODES[DEFAULT_SCREEN_MODE];
       const options = {
@@ -175,7 +179,7 @@ class SfuSession extends MediaSession {
         this.prevVideo = {};
       } catch (err) {
         // A delayed rejection belongs to the old source, not its replacement.
-        if (this.closed || this.local.tracks[slot] !== track || !this.canPublish(slot)) return;
+        if (this.closed || this.outbound(slot) !== track || !this.canPublish(slot)) return;
         console.warn('LiveKit: не удалось отправить', slot, err.message);
         if (slot === 'mic') {
           this.local.loseMic(new Error('Не удалось передать голос в комнату.'));

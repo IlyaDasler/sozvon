@@ -35,7 +35,7 @@ const ICONS = {
 
 // Токен и закрытый ключ на диске — только зашифрованными (vault.js)
 // Секретным считается и ключ шифрования нового вида: e2ee:<сервер>:identity:<id>
-const isSecret = (key) => key === 'session' || key.startsWith('drafts:') || (key.startsWith('e2ee:') && key.includes(':identity:'));
+const isSecret = (key) => key === 'session' || key.startsWith('drafts:') || key.startsWith('sovon:') || (key.startsWith('e2ee:') && key.includes(':identity:'));
 
 const secretVault = () => isWeb ? window.SozvonBrowser?.vault : window.desktop?.vault;
 
@@ -1244,6 +1244,7 @@ async function enterMain(user, password = '', keyBackup) {
   window.desktop?.requestStickerLink?.();
   selectContact(null);
   initialE2eeSetup = setupE2EE(password, keyBackup, { login: true });
+  initialE2eeSetup.then(() => window.SovonChat?.resume()).catch(() => {});
   loadCustomSounds();
 
   socket = new ServerSocket({
@@ -1255,6 +1256,7 @@ async function enterMain(user, password = '', keyBackup) {
       if (ok) {
         // The backup notification may have been sent while this device was offline.
         pendingBackup?.onConnected();
+        window.SovonChat?.sync();
         retryFailedKeyShares();
         catchUpHistory();
         refreshUnread();
@@ -1311,6 +1313,9 @@ async function loadContacts() {
 }
 
 function clearSessionViews() {
+  window.SovonChat?.reset();
+  $('owl-tour')?.close();
+  window.OwlPlaylist?.close();
   stopRecoveryTimer();
   tone.stop();
   tone.stopEffects();
@@ -1448,6 +1453,7 @@ function renderContactList(sorted = sortedFriends()) {
   const term = state.view === 'home' ? sidebarSearch(sorted.length) : '';
   const shown = filterPeople(sorted, term);
   $('contact-count').textContent = shown.length;
+  window.SovonChat?.filter(term);
   renderPeople(list, shown, contactRow);
   if (!shown.length) {
     const li = document.createElement('li');
@@ -1505,7 +1511,7 @@ $('remove-contact-btn').onclick = async () => {
   }
 };
 
-async function selectContact(id) {
+async function selectContact(id, { sovon = false } = {}) {
   // The key can be ready before the initial contact list. Do not mark the
   // chat read or change drafts until we can actually open it.
   if (id && !state.contacts.has(id)) {
@@ -1514,6 +1520,7 @@ async function selectContact(id) {
   }
   hideReactionWho();
   window.closeThread?.();
+  window.SovonChat?.toggle(!id && sovon);
   state.view = 'home';
   state.selectedId = id;
   state.selectedRoomId = null;
@@ -2096,7 +2103,8 @@ function messageRow(m, prev, list, actions, shown, fresh) {
     // Событие в сообщении: ответы участников меняются — карточку нужно перерисовать
     m.plain?.eventId ? JSON.stringify(roomById(m.roomId)?.events?.find((e) => e.id === m.plain.eventId)?.responses || null) : '',
   ]);
-  const text = JSON.stringify([m.text, m.plain, m.attachments, m.preview]);
+  const reason = actions.owlFlags?.get(m.id);
+  const text = JSON.stringify([m.text, m.plain, m.attachments, m.preview, reason]);
   if (shown?.look === look && shown.text === text) {
     shown.row.message = m;
     return shown;
@@ -2133,7 +2141,7 @@ function messageRow(m, prev, list, actions, shown, fresh) {
   }
   if (m.plain?.forward) body.append(forwardMark(m.plain.forward));
   // Реакция или закреп меняют только строку: содержимое (картинки, идущее видео) остаётся тем же
-  const content = shown?.text === text ? shown.content : messageContent(m);
+  const content = shown?.text === text ? shown.content : (m.roomId && window.RoomAssistant ? window.RoomAssistant.content(m,reason) : messageContent(m));
   body.append(content);
   if (m.editedAt) {
     const edited = document.createElement('span');
@@ -2270,6 +2278,7 @@ function renderMessageList(box, list, loaded, emptyText, actions) {
   const h = actions.history;
   const live = list;
   list = visibleHistory(live);
+  if (actions.chat.kind === 'room' && window.RoomAssistant) actions = {...actions,owlFlags:window.RoomAssistant.flags(actions.chat.roomId,list)};
   const reading = list !== live;
   const paging = reading || feed.detached;
   feed.detached = reading;
@@ -2533,6 +2542,8 @@ function handleEvent(msg) {
       if (!msg.accepted)
         notify('Новый друг', `${msg.user.displayName} принял(а) вашу заявку в друзья`, { kind: 'friend', open: { contact: msg.user.id } });
       return;
+    case 'sovon:history':
+      return window.SovonChat?.sync();
     case 'friend:request':
       return onFriendRequest(msg.user);
     case 'friend:request:removed':

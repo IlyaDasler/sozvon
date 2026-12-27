@@ -615,6 +615,7 @@ function openRoom(id) {
 }
 
 function selectRoom(id) {
+  window.SovonChat?.toggle(false);
   const room = roomById(id);
   if (state.selectedRoomId !== room?.id) {
     hideReactionWho();
@@ -654,6 +655,7 @@ function selectRoom(id) {
 }
 
 function renderRoomView() {
+  window.ChannelOwl?.refresh();
   const room = roomById(state.selectedRoomId);
   if (!room) return;
   $('room-icon').innerHTML = roomIcon(room);
@@ -787,7 +789,8 @@ function showNewRoomMessage(m) {
         hub: room?.hubId,
       });
     } else {
-      notify(title, `${who}: ${messageSummary(m)}`, { kind: 'room', open: { room: m.roomId, message: m.id }, hub: room?.hubId });
+      const filtered = window.RoomAssistant?.flags(m.roomId,state.roomHistory.get(m.roomId) || [])?.has(m.id);
+      notify(title, filtered ? 'Совон скрыл сообщение' : `${who}: ${messageSummary(m)}`, { kind: 'room', open: { room: m.roomId, message: m.id }, hub: room?.hubId });
     }
   }
 }
@@ -930,6 +933,12 @@ function handleRoomEvent(msg) {
       }
       return;
     }
+    case 'room:music':
+      if (state.room?.joined && state.room.roomId === msg.roomId && Array.isArray(msg.hosts)) {
+        state.room.owlHosts = msg.hosts.filter(id => Number.isSafeInteger(id) && id !== state.me.id);
+        window.ChannelOwl?.refresh();
+      }
+      return;
     case 'room:voice':
       onRoomVoice(msg);
       return syncStreamPeek();
@@ -1095,6 +1104,7 @@ function leaveRoomVoice() {
 function finishRoomVoice(message) {
   const v = state.room;
   if (!v) return;
+  window.ChannelOwl?.dismiss();
   state.room = null;
   v.session.close();
   tone.blip('leave');
@@ -1127,7 +1137,7 @@ function applyRoomPerms() {
 function sendRoomState() {
   const v = state.room;
   if (!v?.joined) return;
-  const st = v.session.mediaState();
+  const st = {...v.session.mediaState(), music: v.session.local?.music?.audio.paused === false};
   const key = JSON.stringify(st);
   if (key === v.sentState) return;
   v.sentState = key;
