@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -52,15 +53,8 @@ func (a *server) publicUser(user *store.User) map[string]any {
 }
 
 // presence — из WebSocket-хаба и сохранённого статуса (invisible показываем как offline)
-func (a *server) presence(userID int64) (bool, string) {
-	if !a.hub.IsOnline(userID) {
-		return false, "offline"
-	}
-	user, err := a.store.UserByID(userID)
-	if err != nil {
-		return true, "online"
-	}
-	if user.Status == "invisible" {
+func (a *server) presence(user *store.User) (bool, string) {
+	if user.Status == "invisible" || !a.hub.IsOnline(user.ID) {
 		return false, "offline"
 	}
 	status := user.Status
@@ -72,7 +66,7 @@ func (a *server) presence(userID int64) (bool, string) {
 
 func (a *server) userWithPresence(user *store.User) map[string]any {
 	body := a.publicUser(user)
-	online, status := a.presence(user.ID)
+	online, status := a.presence(user)
 	body["online"] = online
 	body["status"] = status
 	return body
@@ -178,7 +172,7 @@ func (a *server) addContact(w http.ResponseWriter, r *http.Request) {
 	body := a.publicUser(target)
 	body["friendship"] = friendship
 	if friendship == "friends" {
-		body["online"], body["status"] = a.presence(target.ID)
+		body["online"], body["status"] = a.presence(target)
 	}
 	writeJSON(w, http.StatusOK, body)
 }
@@ -380,6 +374,10 @@ func (a *server) hubJSON(hub *store.HubRow) map[string]any {
 		bans = append(bans, a.publicUser(user))
 	}
 	var iconURL any
+	var coverURL any
+	if hub.Cover != "" {
+		coverURL = "/api/avatars/" + hub.Cover + ".webp"
+	}
 	if hub.Icon != "" {
 		iconURL = "/api/hubs/" + itoa(hub.ID) + "/icon"
 	}
@@ -389,12 +387,14 @@ func (a *server) hubJSON(hub *store.HubRow) map[string]any {
 		"ownerId":          hub.OwnerID,
 		"iconColor":        safeHexColor(hub.IconColor, "#0090ff"),
 		"iconUrl":          iconURL,
+		"coverUrl":         coverURL,
 		"createdAt":        hub.CreatedAt,
 		"defaultPerms":     hub.DefaultPerms,
 		"reactionsVisible": hub.ReactionsVisible,
 		"privacy":          hub.Privacy,
 		"groups":           groups,
 		"emojis":           emojis,
+		"packs":            hub.Packs,
 		"roles":            roles,
 		"members":          members,
 		"invited":          invited,
@@ -544,20 +544,49 @@ func (a *server) hubInvites(w http.ResponseWriter, r *http.Request) {
 
 // ---------- комнаты ----------
 
-func (a *server) roomJSON(room *store.RoomRow) map[string]any {
-	roles := make([]map[string]any, 0, len(room.Roles))
-	// Роли канала общие для всех его комнат, как в Node
+type roomPolicy struct {
+	roles, bans []map[string]any
+}
+
+// Scope the shared roles and bans to one response or broadcast. Membership,
+// voice, events and private room visibility always come from the room itself.
+func (a *server) roomPolicy(room *store.RoomRow, byHub map[int64]roomPolicy) (roomPolicy, error) {
+	roles, bans := room.Roles, room.Bans
 	if room.HubID != nil {
-		if hub, err := a.store.HubByID(*room.HubID); err == nil {
-			for _, role := range hub.Roles {
-				roles = append(roles, a.roleJSON(role))
-			}
+		if policy, ok := byHub[*room.HubID]; ok {
+			return policy, nil
 		}
-	} else {
-		for _, role := range room.Roles {
-			roles = append(roles, a.roleJSON(role))
+		var err error
+		roles, bans, err = a.store.HubRoomPolicy(*room.HubID)
+		if err != nil {
+			return roomPolicy{}, err
 		}
 	}
+	policy := roomPolicy{
+		roles: make([]map[string]any, 0, len(roles)),
+		bans:  make([]map[string]any, 0, len(bans)),
+	}
+	for _, role := range roles {
+		policy.roles = append(policy.roles, a.roleJSON(role))
+	}
+	for _, user := range bans {
+		policy.bans = append(policy.bans, a.publicUser(user))
+	}
+	if room.HubID != nil && byHub != nil {
+		byHub[*room.HubID] = policy
+	}
+	return policy, nil
+}
+
+func (a *server) roomJSON(room *store.RoomRow) map[string]any {
+	policy, err := a.roomPolicy(room, nil)
+	if err != nil {
+		policy = roomPolicy{roles: []map[string]any{}, bans: []map[string]any{}}
+	}
+	return a.roomWithPolicy(room, policy)
+}
+
+func (a *server) roomWithPolicy(room *store.RoomRow, policy roomPolicy) map[string]any {
 	members := make([]map[string]any, 0, len(room.Members))
 	for _, member := range room.Members {
 		item := a.userWithPresence(member.User)
@@ -565,19 +594,6 @@ func (a *server) roomJSON(room *store.RoomRow) map[string]any {
 		item["nickname"] = member.Nickname
 		item["timeoutUntil"] = member.TimeoutUntil
 		members = append(members, item)
-	}
-	bans := make([]map[string]any, 0, len(room.Bans))
-	if room.HubID != nil {
-		// В канале бан общий для всех комнат
-		if hub, err := a.store.HubByID(*room.HubID); err == nil {
-			for _, user := range hub.Bans {
-				bans = append(bans, a.publicUser(user))
-			}
-		}
-	} else {
-		for _, user := range room.Bans {
-			bans = append(bans, a.publicUser(user))
-		}
 	}
 	var backgroundURL any
 	if room.Background != "" {
@@ -598,9 +614,9 @@ func (a *server) roomJSON(room *store.RoomRow) map[string]any {
 		"createdAt":     room.CreatedAt,
 		"defaultPerms":  room.DefaultPerms,
 		"backgroundUrl": backgroundURL,
-		"roles":         roles,
+		"roles":         policy.roles,
 		"members":       members,
-		"bans":          bans,
+		"bans":          policy.bans,
 		"events":        a.eventsJSON(room.ID),
 		"voice":         voice,
 		"voiceSince":    voiceSince,
@@ -617,17 +633,26 @@ func (a *server) rooms(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := make([]map[string]any, 0, len(list))
+	policies := make(map[int64]roomPolicy)
 	for _, room := range list {
-		body = append(body, a.roomJSON(room))
+		policy, err := a.roomPolicy(room, policies)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Не удалось загрузить роли и баны канала").write(w)
+			return
+		}
+		body = append(body, a.roomWithPolicy(room, policy))
 	}
 	writeJSON(w, http.StatusOK, body)
 }
 
 // notifyRoom — свежая комната всем её участникам (как notifyRoom в Node)
-func (a *server) notifyRoom(roomID int64) {
+func (a *server) notifyRoom(roomID int64) map[string]any {
 	room, err := a.store.RoomByID(roomID)
 	if err != nil {
-		return
+		return nil
+	}
+	if room.Kind == "voice" {
+		a.refreshVoicePermissions(roomID)
 	}
 	body := a.roomJSON(room)
 	// Слушатели комнаты — её участники: в канале это все, кого позвали, а в старой комнате — только приглашённые
@@ -635,10 +660,10 @@ func (a *server) notifyRoom(roomID int64) {
 	for _, member := range room.Members {
 		ids = append(ids, member.User.ID)
 	}
-	for _, id := range ids {
-		a.hub.Send(id, map[string]any{"type": "room:updated", "room": body})
-	}
+	a.hub.SendMany(ids, map[string]any{"type": "room:updated", "room": body})
+	return body
 }
+
 func (a *server) createRoom(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
 	var request struct {
@@ -773,7 +798,8 @@ func (a *server) deleteHub(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, room := range rooms {
 		if room.Kind == "voice" {
-			_ = a.livekit.DeleteRoom(room.ID)
+			a.voice.closeRoom(room.ID, "deleted")
+			slogWarn("delete LiveKit room", a.livekit.DeleteRoom(room.ID))
 		}
 	}
 	for _, id := range members {
@@ -844,11 +870,6 @@ func (a *server) patchRoom(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 			return
 		}
-		// Право говорить пропало — выключаем микрофон всем без него
-		if *request.DefaultPerms&2 == 0 {
-			a.voice.muteAll(id)
-			a.broadcastVoice(id)
-		}
 	}
 	if name := strings.TrimSpace(request.Name); name != "" {
 		if err := a.store.UpdateRoomName(id, name); err != nil {
@@ -866,17 +887,12 @@ func (a *server) patchRoom(w http.ResponseWriter, r *http.Request) {
 }
 
 func parseInt64(value string) (int64, error) {
-	var id int64
-	if value == "" {
-		return 0, errors.New("пусто")
+	// IDs and cursors must contain decimal digits and fit in a signed SQLite integer.
+	id, err := strconv.ParseUint(value, 10, 63)
+	if err != nil {
+		return 0, err
 	}
-	for _, r := range value {
-		if r < '0' || r > '9' {
-			return 0, errors.New("не число")
-		}
-		id = id*10 + int64(r-'0')
-	}
-	return id, nil
+	return int64(id), nil
 }
 
 func itoa(value int64) string {

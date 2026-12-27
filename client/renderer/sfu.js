@@ -13,56 +13,109 @@ class SfuSession extends MediaSession {
     super(options);
     this.local.close();
     this.local = from.local;
+    this.watching = new Set(from.watching);
+    this.voiceParticipants = new Map();
+    this.watchedPresentations = new Map();
     this.local.onChange = (slot) => this.onLocal(slot);
     from.handOver();
     this.room = null;
     this.published = {}; // слот -> опубликованная дорожка
     this.publishing = Promise.resolve();
     this.quality = null;
+    this.keyRequest = 0;
+    this.keyEpoch = 0;
+    this.keyUpdates = Promise.resolve();
   }
 
-  /** grant — { url, token } от нашего сервера; key — ключ шифрования (base64) или null */
-  async connect(grant, key) {
+  async connect(grant, readKey) {
     const LK = LivekitClient;
     // adaptiveStream сам опускает качество до размера маленькой плитки (часто 640p),
     // поэтому 1440p-трансляция у зрителя выглядела размытой. Для экрана держим
     // полное разрешение; камеры по-прежнему экономят через dynacast.
-    const options = { adaptiveStream: false, dynacast: true, disconnectOnPageLeave: true };
-    if (key) {
-      this.keyProvider = new LK.ExternalE2EEKeyProvider();
-      await this.keyProvider.setKey(E2EE.fromB64(key).buffer);
-      options.e2ee = { keyProvider: this.keyProvider, worker: new Worker('vendor/livekit-client.e2ee.worker.js') };
-      this.keyHash = await crypto.subtle.digest('SHA-256', E2EE.fromB64(key));
-    }
+    const options = { adaptiveStream: false, dynacast: true, disconnectOnPageLeave: true, stopLocalTrackOnUnpublish: false };
+    this.keyProvider = new LK.ExternalE2EEKeyProvider();
+    await this.setKey(await readKey());
+    if (this.closed) return;
+    options.e2ee = { keyProvider: this.keyProvider, worker: new Worker('vendor/livekit-client.e2ee.worker.js') };
     const room = (this.room = new LK.Room(options));
     room
       .on(LK.RoomEvent.ParticipantConnected, (p) => this.addRemote(p))
-      .on(LK.RoomEvent.ParticipantDisconnected, (p) => this.removePeer(Number(p.identity)))
+      .on(LK.RoomEvent.EncryptionError, () => {
+        if (this.connected && !this.closed) this.onKeyMismatch?.();
+      })
+      .on(LK.RoomEvent.ParticipantDisconnected, (p) => {
+        const id = Number(p.identity);
+        if (this.peers.get(id)?.participant === p) this.removePeer(id, this.voiceParticipants.get(id)?.screen === true);
+      })
       .on(LK.RoomEvent.TrackSubscribed, (track, pub, p) => this.setRemoteTrack(p, pub.source, track.mediaStreamTrack, track))
       .on(LK.RoomEvent.TrackUnsubscribed, (track, pub, p) => this.setRemoteTrack(p, pub.source, null, track))
+      .on(LK.RoomEvent.ParticipantPermissionsChanged, (_, p) => {
+        if (p !== room.localParticipant || !this.connected || this.closed) return;
+        for (const slot of SLOTS) if (this.local.tracks[slot] || this.published[slot]) this.publish(slot);
+      })
       .on(LK.RoomEvent.ConnectionQualityChanged, (q, p) => {
         if (p === room.localParticipant) this.quality = { sfu: true, level: LK_QUALITY[q] || 0 };
+      })
+      .on(LK.RoomEvent.Reconnecting, () => {
+        if (this.closed) return;
+        this.reconnecting = true;
+        this.onChange();
+      })
+      .on(LK.RoomEvent.Reconnected, () => {
+        if (this.closed) return;
+        this.reconnecting = false;
+        for (const p of room.remoteParticipants.values()) this.addRemote(p);
+        this.onChange();
       })
       .on(LK.RoomEvent.Disconnected, () => {
         if (!this.closed) this.onDisconnected?.();
       });
-    if (key) await room.setE2EEEnabled(true);
+    await room.setE2EEEnabled(true);
+    if (this.closed) return;
     // Подписываемся сами: голос и камеры — сразу, трансляции — только те, что смотрим
     room.on(LK.RoomEvent.TrackPublished, (pub, p) => this.applySubscription(p, pub));
     await room.connect(grant.url, grant.token, { autoSubscribe: false });
+    if (this.closed) return room.disconnect();
+    this.connected = true;
     for (const p of room.remoteParticipants.values()) this.addRemote(p);
-    for (const slot of SLOTS) if (this.local.tracks[slot]) this.publish(slot);
-    if (this.local.tracks.mic) this.onLocal('mic');
+    for (const slot of SLOTS) if (this.local.tracks[slot]) this.onLocal(slot);
     await this.updateCode();
-    this.onChange();
+    if (!this.closed) this.onChange();
   }
 
-  /** Ключ комнаты сменили (например, кого-то выгнали) — дальше шифруем и расшифровываем новым */
-  async setKey(key) {
-    if (!this.keyProvider) return;
-    await this.keyProvider.setKey(E2EE.fromB64(key).buffer);
-    this.keyHash = await crypto.subtle.digest('SHA-256', E2EE.fromB64(key));
-    await this.updateCode();
+  async refreshKey(readKey) {
+    const request = ++this.keyRequest;
+    for (let attempt = 0; !this.closed && request === this.keyRequest; attempt++) {
+      let next;
+      try {
+        next = await readKey();
+      } catch (error) {
+        if (this.closed || request !== this.keyRequest) return;
+        if (attempt >= 2 || !(error?.network || error?.status >= 500)) throw error;
+        await new Promise(resolve => setTimeout(resolve, 300 * (attempt + 1)));
+        continue;
+      }
+      return this.setKey(next);
+    }
+  }
+
+  // Смена состава и рассылка ключей приходят разными событиями. Сравниваем
+  // версии внутри очереди, чтобы поздний ответ не заменил более новый ключ.
+  setKey({ epoch, key }) {
+    const apply = async () => {
+      if (this.closed) return;
+      if (!Number.isSafeInteger(epoch) || epoch < 1 || !key) throw new Error('Не получен ключ голосовой комнаты');
+      if (epoch <= this.keyEpoch) return;
+      const bytes = E2EE.fromB64(key);
+      if (bytes.byteLength !== 32) throw new Error('Неверный формат ключа голосовой комнаты');
+      await this.keyProvider.setKey(bytes.buffer);
+      if (this.closed) return;
+      this.keyEpoch = epoch;
+      this.keyHash = await crypto.subtle.digest('SHA-256', bytes);
+      if (this.connected && !this.closed) await this.updateCode();
+    };
+    this.keyUpdates = this.keyUpdates.then(apply);
+    return this.keyUpdates;
   }
 
   // ---------- Свои дорожки ----------
@@ -74,8 +127,15 @@ class SfuSession extends MediaSession {
       const track = this.local.tracks.mic;
       this.meter = track && new LevelMeter(new MediaStream([track]), (s) => this.onSpeaking('me', s));
     }
-    if (this.room) this.publish(slot);
+    if (this.connected) this.publish(slot);
     this.onChange();
+  }
+
+  canPublish(slot) {
+    const permissions = this.room?.localParticipant.permissions;
+    const sources = permissions?.canPublishSources;
+    return permissions?.canPublish &&
+      (!sources?.length || sources.includes(LivekitClient.Track.sourceToProto(LK_SOURCE[slot])));
   }
 
   /** Дорожку слота заменили или убрали — публикуем новую вместо старой. По одной, чтобы не перепутать порядок */
@@ -83,17 +143,17 @@ class SfuSession extends MediaSession {
     this.publishing = this.publishing.then(async () => {
       const lp = this.room?.localParticipant;
       if (!lp || this.closed) return;
-      const track = this.local.tracks[slot];
+      const track = this.canPublish(slot) ? this.local.tracks[slot] : null;
       const old = this.published[slot];
       if (old?.mediaStreamTrack === track) return;
       if (old) await lp.unpublishTrack(old, false).catch(() => {});
       delete this.published[slot];
-      if (!track) return;
+      if (this.closed || !track || this.local.tracks[slot] !== track || !this.canPublish(slot)) return;
       const storedMode = this.local.screenMode || DEFAULT_SCREEN_MODE;
       const m = SCREEN_MODES[storedMode] || SCREEN_MODES[DEFAULT_SCREEN_MODE];
       const options = {
         source: LK_SOURCE[slot],
-        name: slot,
+        name: slot === 'screen' || slot === 'screenAudio' ? slot + ':' + this.local.presentationId : slot,
         ...(slot === 'mic' && { dtx: true, red: true }),
         ...(slot === 'cam' && { simulcast: true }),
         // Для экрана LiveKit берёт screenShareEncoding, а не videoEncoding.
@@ -105,15 +165,29 @@ class SfuSession extends MediaSession {
           videoEncoding: { maxBitrate: m.bitrate, maxFramerate: m.frameRate, priority: 'high' },
           screenShareEncoding: { maxBitrate: m.bitrate, maxFramerate: m.frameRate, priority: 'high' },
           screenShareSimulcastLayers: [],
-          degradationPreference: 'maintain-resolution',
+          degradationPreference: this.local.screenText ? 'maintain-resolution' : 'maintain-framerate',
         }),
       };
       try {
         const pub = await lp.publishTrack(track, options);
+        if (this.closed) return;
         this.published[slot] = pub.track;
         this.prevVideo = {};
       } catch (err) {
+        // A delayed rejection belongs to the old source, not its replacement.
+        if (this.closed || this.local.tracks[slot] !== track || !this.canPublish(slot)) return;
         console.warn('LiveKit: не удалось отправить', slot, err.message);
+        if (slot === 'mic') {
+          this.local.loseMic(new Error('Не удалось передать голос в комнату.'));
+          return;
+        }
+        if (slot === 'cam') this.local.replace('cam', null);
+        if (slot === 'screen') this.local.releaseScreen();
+        if (slot === 'screenAudio') {
+          this.local.stopScreenAudio();
+          this.local.replace('screenAudio', null);
+        }
+        this.onPublishError?.(slot);
       }
     });
     return this.publishing;
@@ -123,27 +197,50 @@ class SfuSession extends MediaSession {
 
   /** Трансляцию (экран и его звук) получаем, только пока смотрим; остальное — всегда */
   applySubscription(p, pub) {
+    if (this.closed || (this.room && this.room.remoteParticipants.get(p.identity) !== p)) return;
     const screen = pub.source === 'screen_share' || pub.source === 'screen_share_audio';
-    const want = !screen || this.watching.has(Number(p.identity));
+    const id = Number(p.identity);
+    if (screen && this.watching.has(id)) {
+      // The stop event can be missed while chat is offline. A new broadcast
+      // must not inherit consent for the previous one, even if audio arrives first.
+      const current = pub.trackName?.split(':')[1];
+      const watched = this.watchedPresentations.get(id);
+      if (watched && watched !== current) {
+        this.setWatching(id, false);
+        return;
+      }
+      if (current) this.watchedPresentations.set(id, current);
+    }
+    const want = !screen || this.watching.has(id);
     if (pub.isSubscribed !== want) pub.setSubscribed(want);
   }
 
   setWatching(id, on) {
     if (on) this.watching.add(id);
-    else this.watching.delete(id);
+    else {
+      this.watching.delete(id);
+      this.watchedPresentations.delete(id);
+    }
+    const peer = this.peers.get(id);
+    if (peer) this.applyPeerAudio(peer);
     const p = this.room?.remoteParticipants.get(String(id));
     if (p) for (const pub of p.trackPublications.values()) this.applySubscription(p, pub);
     this.onChange();
   }
 
   addRemote(p) {
-    for (const pub of p.trackPublications.values()) this.applySubscription(p, pub);
+    if (this.closed) return;
     const id = Number(p.identity);
-    if (!id || this.peers.has(id)) return;
+    if (!id || (this.room && this.room.remoteParticipants.get(p.identity) !== p)) return;
+    for (const pub of p.trackPublications.values()) this.applySubscription(p, pub);
+    const peer = this.peers.get(id);
+    if (peer?.participant === p) return;
+    if (peer) this.removePeer(id, this.voiceParticipants.get(id)?.screen === true);
     this.peers.set(id, {
       id,
+      participant: p,
       tracks: {},
-      media: { muted: false, deafened: false, video: false, screen: false },
+      media: this.voiceParticipants.get(id) || { muted: false, deafened: false, video: false, screen: false },
       audio: {},
       meter: null,
       speaking: false,
@@ -156,10 +253,12 @@ class SfuSession extends MediaSession {
 
   setRemoteTrack(p, source, track, lkTrack = null) {
     const slot = LK_SLOT[source];
-    if (!slot) return;
-    this.addRemote(p);
+    if (this.closed || !slot) return;
+    // Отписка может прийти уже после отключения участника.
+    if (track) this.addRemote(p);
     const peer = this.peers.get(Number(p.identity));
-    if (!peer) return;
+    if (peer?.participant !== p) return;
+    if (track && (slot === 'screen' || slot === 'screenAudio') && !this.watching.has(peer.id)) return;
     peer.lk ??= {};
     // Дорожку заменили (выкл/вкл шумоподавления): новую уже подписали, а отписка от старой пришла позже —
     // убираем только ту, что сейчас играет, иначе человек замолкает
@@ -167,6 +266,10 @@ class SfuSession extends MediaSession {
     peer.lk[slot] = track ? lkTrack : null;
     if (track) return this.onRemoteTrack(peer, slot, track);
     delete peer.tracks[slot];
+    if (slot === 'screenAudio') {
+      peer.screenGain?.disconnect();
+      peer.screenGain = null;
+    }
     const el = peer.audio[slot];
     if (el) {
       el.pause();
@@ -181,10 +284,15 @@ class SfuSession extends MediaSession {
     this.onChange();
   }
 
-  removePeer(id) {
+  removePeer(id, keepWatching = false) {
+    if (!keepWatching || !this.watchedPresentations.has(id)) {
+      this.watching.delete(id);
+      this.watchedPresentations.delete(id);
+    }
     const peer = this.peers.get(id);
     if (!peer) return;
     this.peers.delete(id);
+    peer.screenGain?.disconnect();
     peer.meter?.stop();
     for (const el of Object.values(peer.audio)) {
       el.pause();
@@ -196,9 +304,19 @@ class SfuSession extends MediaSession {
 
   /** Значки микрофона, камеры и экрана у людей — из того, что знает наш сервер (room:voice) */
   applyVoiceState(participants) {
-    for (const p of participants) {
-      const peer = this.peers.get(p.userId);
-      if (peer) peer.media = { muted: p.muted, deafened: p.deafened, video: p.video, screen: p.screen };
+    if (this.closed) return;
+    // LiveKit can replace every participant on reconnect without another room:voice.
+    // Keep the viewer's choice only for the same, still active presentation.
+    const previous = this.voiceParticipants;
+    this.voiceParticipants = new Map(participants.map(p => [p.userId, p]));
+    for (const id of this.watching) {
+      const current = this.voiceParticipants.get(id);
+      const old = previous.get(id);
+      if (!current?.screen || (old && old.joinedAt !== current.joinedAt)) this.setWatching(id, false);
+    }
+    for (const peer of this.peers.values()) {
+      const current = this.voiceParticipants.get(peer.id);
+      if (current) peer.media = current;
     }
   }
 
@@ -209,8 +327,9 @@ class SfuSession extends MediaSession {
 
   /** Код шифрования: одинаковый у всех, у кого тот же ключ комнаты */
   async updateCode() {
-    const code = this.keyHash ? await securityCode([E2EE.toB64(this.keyHash), 'sozvon-sfu']) : null;
-    if (this.closed || JSON.stringify(code) === JSON.stringify(this.code)) return;
+    const hash = this.keyHash;
+    const code = hash ? await securityCode([E2EE.toB64(hash), 'sozvon-sfu']) : null;
+    if (this.closed || hash !== this.keyHash || JSON.stringify(code) === JSON.stringify(this.code)) return;
     this.code = code;
     this.onChange();
   }
@@ -231,11 +350,13 @@ class SfuSession extends MediaSession {
   }
 
   close() {
-    this.closed = true;
-    clearInterval(this.statsTimer);
+    if (this.closed) return;
+    this.connected = false;
+    super.close();
+    this.watching.clear();
+    this.voiceParticipants.clear();
+    this.watchedPresentations.clear();
+    this.published = {};
     this.room?.disconnect().catch(() => {});
-    for (const id of [...this.peers.keys()]) this.removePeer(id);
-    this.meter?.stop();
-    this.local.close();
   }
 }

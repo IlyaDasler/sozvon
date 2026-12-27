@@ -9,13 +9,6 @@ set -euo pipefail
 SOURCE=${1:-"$(cd "$(dirname "$0")/../.." && pwd)/client/renderer"}
 WEB_ROOT=${WEB_ROOT:-/opt/sozvon-web}
 
-if [ ! -f "$SOURCE/index.html" ]; then
-  echo "Нет $SOURCE/index.html — укажи каталог client/renderer" >&2
-  exit 1
-fi
-command -v rsync >/dev/null || { echo 'Нужен rsync' >&2; exit 1; }
-
-mkdir -p "$WEB_ROOT/updates"
-# updates/ — большие архивы обновлений, их этот скрипт не трогает
-rsync -a --delete --exclude 'updates/' "$SOURCE/" "$WEB_ROOT/"
-echo "Веб-клиент обновлён: $SOURCE → $WEB_ROOT"
+exec 9>/run/sozvon-web-sync.lock
+flock -w 30 9
+python3 "$(dirname "$0")/web-release.py" "$SOURCE" "$WEB_ROOT"

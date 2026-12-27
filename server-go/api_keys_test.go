@@ -54,23 +54,7 @@ func TestConvKeysRotationPreservesCanonicalEnvelopeAndRefreshesChangedIdentity(t
 	}
 	app := &server{store: st, hub: realtime.NewHub()}
 	conv := "dm:" + stringID(a.ID) + "-" + stringID(b.ID)
-	call := func(user *store.User, method string, payload any) *httptest.ResponseRecorder {
-		var body bytes.Buffer
-		if payload != nil {
-			if err := json.NewEncoder(&body).Encode(payload); err != nil {
-				t.Fatal(err)
-			}
-		}
-		req := httptest.NewRequest(method, "/api/keys/"+conv, &body)
-		route := chi.NewRouteContext()
-		route.URLParams.Add("conv", conv)
-		ctx := context.WithValue(req.Context(), userKey, user)
-		ctx = context.WithValue(ctx, chi.RouteCtxKey, route)
-		req = req.WithContext(ctx)
-		response := httptest.NewRecorder()
-		app.convKeys(response, req)
-		return response
-	}
+	call := keyRequest(t, app, conv)
 	keyHashes := map[string]string{
 		stringID(a.ID): convKeyRecipientHash("public-a-v1"),
 		stringID(b.ID): convKeyRecipientHash("public-b-v1"),
@@ -130,6 +114,112 @@ func TestConvKeysRotationPreservesCanonicalEnvelopeAndRefreshesChangedIdentity(t
 	if got, err := st.ConvKeyMine(conv, b.ID, 1); err != nil || got != "refreshed-envelope" {
 		t.Fatalf("refreshed envelope = %q, err=%v", got, err)
 	}
+}
+
+func keyRequest(t testing.TB, app *server, conv string) func(*store.User, string, any) *httptest.ResponseRecorder {
+	t.Helper()
+	return func(user *store.User, method string, payload any) *httptest.ResponseRecorder {
+		t.Helper()
+		var body bytes.Buffer
+		if payload != nil {
+			if err := json.NewEncoder(&body).Encode(payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+		req := httptest.NewRequest(method, "/api/keys/"+conv, &body)
+		route := chi.NewRouteContext()
+		route.URLParams.Add("conv", conv)
+		ctx := context.WithValue(req.Context(), userKey, user)
+		response := httptest.NewRecorder()
+		app.convKeys(response, req.WithContext(context.WithValue(ctx, chi.RouteCtxKey, route)))
+		return response
+	}
+}
+
+func TestConvKeysRoomMembershipAndRotation(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	var accounts []*store.User
+	for _, name := range []string{"owner", "leaving", "joining", "unconfigured"} {
+		u, err := st.CreateUser(name, "hash", name, "#0090ff")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name != "unconfigured" {
+			if err := st.SetPublicKey(u.ID, name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		accounts = append(accounts, u)
+	}
+	owner, leaving, joining := accounts[0], accounts[1], accounts[2]
+	h, err := st.CreateHub(owner.ID, "test", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	room, err := st.CreateRoomWithMembers(h.ID, owner.ID, "voice", "voice", true, false, nil, []int64{leaving.ID, accounts[3].ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv := "room:" + stringID(room.ID)
+	call := keyRequest(t, &server{store: st, hub: realtime.NewHub()}, conv)
+	post := func(epoch int64, recipient *store.User, want int) {
+		t.Helper()
+		res := call(owner, http.MethodPost, map[string]any{
+			"epoch":     epoch,
+			"sealed":    map[string]string{stringID(owner.ID): "mine", stringID(recipient.ID): "theirs"},
+			"keyHashes": map[string]string{stringID(owner.ID): convKeyRecipientHash(owner.Username), stringID(recipient.ID): convKeyRecipientHash(recipient.Username)},
+		})
+		if res.Code != want {
+			t.Fatalf("save status %d, want %d: %s", res.Code, want, res.Body.String())
+		}
+	}
+	check := func(epoch int, rotate bool, missing ...int64) {
+		t.Helper()
+		res := call(owner, http.MethodGet, nil)
+		var got struct {
+			Epoch   int
+			Mine    map[string]string
+			Missing []int64
+			Rotate  bool
+		}
+		if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &got) != nil ||
+			got.Epoch != epoch || got.Rotate != rotate || len(got.Mine) != epoch || len(got.Missing) != len(missing) {
+			t.Fatalf("unexpected room state: %s", res.Body.String())
+		}
+		for i, id := range missing {
+			if got.Missing[i] != id {
+				t.Fatal("wrong recipient")
+			}
+		}
+		for _, sealed := range got.Mine {
+			if sealed != "mine" {
+				t.Fatal("wrong envelope")
+			}
+		}
+	}
+	post(1, leaving, http.StatusOK)
+	check(1, false)
+	if err := st.RemoveRoomMember(room.ID, leaving.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddRoomMember(room.ID, joining.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(1, true, joining.ID)
+	if call(leaving, http.MethodGet, nil).Code != http.StatusNotFound {
+		t.Fatal("departed user still has access")
+	}
+	post(2, leaving, http.StatusBadRequest)
+	check(1, true, joining.ID)
+	post(2, joining, http.StatusOK)
+	check(2, false)
 }
 
 func stringID(id int64) string { return strconv.FormatInt(id, 10) }

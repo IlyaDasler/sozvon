@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Созвон · Наборы стикеров",
+  "description": "Добавляет отдельную кнопку предпросмотра в Созвоне, сохраняя кнопку Telegram.",
+  "version": "1.0.0",
+  "content_scripts": [{
+    "matches": ["https://tlgrm.ru/stickers/*", "https://t.me/addstickers/*"],
+    "js": ["button.js"]
+  }]
+}

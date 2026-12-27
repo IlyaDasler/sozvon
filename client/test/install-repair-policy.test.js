@@ -7,8 +7,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { isSafeLegacyInstallPath, removeCopy } = require('../install-repair');
 
-test('legacy elevated cleanup is limited to a real subdirectory under Program Files', () => {
+test('legacy elevated cleanup is limited to a real subdirectory under Program Files', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-old-copy-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const programFiles = path.join(root, 'Program Files');
   const appDir = path.join(programFiles, 'Sozvon');
   const outside = path.join(root, 'UserData', 'Sozvon');
@@ -25,6 +26,7 @@ test('legacy elevated cleanup is limited to a real subdirectory under Program Fi
 
 test('legacy elevated cleanup rejects a symlink inside Program Files', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-old-copy-link-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const programFiles = path.join(root, 'Program Files');
   const outside = path.join(root, 'UserData', 'Sozvon');
   const link = path.join(programFiles, 'Sozvon');

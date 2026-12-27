@@ -1,0 +1,58 @@
+/* Один фон на весь переход, даже если следующий шаг открывает системный dialog. */
+:root {
+  --popup-shade: rgb(16 15 28 / 60%);
+  --popup-surface: linear-gradient(155deg, #373341, #191a29 75%);
+  --popup-edge: 1px solid #ffffff21;
+  --popup-shadow: 0 20px 64px #08071859;
+}
+
+body > .modal:not(#settings) {
+  background: var(--popup-shade);
+  backdrop-filter: none;
+  animation: none;
+  z-index: 45;
+}
+dialog.modal::backdrop { background: transparent }
+body > .modal[data-covered], #directory[data-covered] { visibility: hidden }
+
+body > .modal:not(#settings) > .modal-card,
+#directory[open], .version-gate .version-gate-card, .net-overlay .net-card {
+  background: var(--popup-surface);
+  border: var(--popup-edge);
+  border-radius: 25px;
+  box-shadow: var(--popup-shadow);
+  animation: none;
+}
+body > #profile-card.full-profile {
+  border: var(--popup-edge);
+  border-radius: 25px;
+  background: var(--popup-surface);
+}
+body:has(> .modal:not(#settings, .hidden)) .net-overlay {
+  background: transparent;
+  z-index: 1;
+}
+#directory[open], #profile-card.full-profile {
+  box-shadow: 0 0 0 100vmax var(--popup-shade), var(--popup-shadow);
+}
+body > .modal > .modal-card:focus { outline: none }
+body > .modal > .modal-card { overscroll-behavior: contain }
+body > #toast { z-index: 120 }
+body > #popup-menu { z-index: 65 }
+
+/* Небольшие меню остаются рядом с кнопкой, без отдельной подложки. */
+body :is(#notif-panel, #popup-menu, #status-menu, #chat-theme-pop, .media-picker,
+    .reaction-pop, .gs-menu, .cb-menu, .auth-phone-pop, .room-events-menu,
+    .event-time-pop, .picker-pop, .multi-list, .mention-popup, .emoji-popover, .gif-popover) {
+  background: var(--popup-surface);
+  border: var(--popup-edge);
+  border-radius: 16px;
+  box-shadow: var(--popup-shadow);
+}
+
+@keyframes popup-enter { from { translate: 0 5px } to { translate: 0 0 } }
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.calm) body > .modal:not(#settings, .hidden) > .modal-card {
+    animation: popup-enter 150ms var(--ease-out);
+  }
+}

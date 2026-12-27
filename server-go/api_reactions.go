@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -116,7 +117,12 @@ func (a *server) roomMessageReactions(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Emoji string `json:"emoji"`
 	}
-	if err := decode(r, &request); err != nil || request.Emoji == "" || len([]rune(request.Emoji)) > 8 {
+	if err := decode(r, &request); err != nil || request.Emoji == "" || len(request.Emoji) > 64 {
+		fail(http.StatusBadRequest, "Неверная реакция").write(w)
+		return
+	}
+	custom := strings.HasPrefix(request.Emoji, "e:") || strings.HasPrefix(request.Emoji, "p:")
+	if (custom && !a.store.ValidHubReaction(roomID, user.ID, request.Emoji)) || (!custom && len([]rune(request.Emoji)) > 8) {
 		fail(http.StatusBadRequest, "Неверный смайлик").write(w)
 		return
 	}
@@ -129,16 +135,15 @@ func (a *server) roomMessageReactions(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Не удалось получить участников комнаты").write(w)
 		return
 	}
-	list, err := a.store.ToggleReaction("room", messageID, user.ID, request.Emoji)
+	view, err := a.store.ToggleReactionViews("room", messageID, user.ID, request.Emoji)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	event := map[string]any{"type": "room:message:reactions", "id": messageID, "roomId": roomID, "reactions": list}
 	for _, id := range ids {
-		a.hub.Send(id, event)
+		a.hub.Send(id, map[string]any{"type": "room:message:reactions", "id": messageID, "roomId": roomID, "reactions": view(id)})
 	}
-	writeJSON(w, http.StatusOK, list)
+	writeJSON(w, http.StatusOK, view(user.ID))
 }
 
 func (a *server) roomPins(w http.ResponseWriter, _ *http.Request) {

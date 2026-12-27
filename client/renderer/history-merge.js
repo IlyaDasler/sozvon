@@ -1,18 +1,33 @@
 (() => {
   const HISTORY_PAGE = 50;
 
+  // A page may take time to decrypt. Keep newer edits and removals from the socket.
+  function reconcileHistoryPage(page, current, before) {
+    const rows = [];
+    for (const row of page) {
+      const live = current.get(row.id);
+      if (!live && before.has(row.id)) continue;
+      rows.push((live?.editedAt || 0) > (row.editedAt || 0) ? live : row);
+    }
+    return rows;
+  }
+
   /** Reconcile the cached history with an authoritative latest page. */
   function mergeLatestHistory(known, page, knownBeforeFetch = known) {
-    if (!page.length) {
-      // Keep only live events that arrived while the empty server page was loading.
-      const beforeFetch = new Set(knownBeforeFetch.map((message) => message.id));
-      return { list: known.filter((message) => !beforeFetch.has(message.id)), older: false };
+    const before = new Set(knownBeforeFetch.map(m => m.id));
+    const current = new Map(known.map(m => [m.id, m]));
+    const first = page[0]?.id;
+    const last = page.at(-1)?.id;
+
+    // Only a shared pre-request row proves continuity across a disconnect.
+    // A socket event can be newer than an entire missing page.
+    const joins = page.length === HISTORY_PAGE && page.some(m => before.has(m.id) && current.has(m.id));
+    const older = joins ? known.filter(m => m.id < first) : [];
+    const list = older.concat(reconcileHistoryPage(page, current, before));
+    for (const row of known) {
+      if (!before.has(row.id) && (last == null || row.id > last)) list.push(row);
     }
-    const first = page[0].id;
-    const last = page.at(-1).id;
-    const joins = page.length < HISTORY_PAGE || known.some((message) => message.id >= first);
-    const older = joins && page.length === HISTORY_PAGE ? known.filter((message) => message.id < first) : [];
-    return { list: [...older, ...page, ...known.filter((message) => message.id > last)], older: older.length > 0 };
+    return { list, older: older.length > 0 };
   }
 
   /** Insert a live message by its server-assigned ID and collapse response/event duplicates. */
@@ -69,11 +84,12 @@
     return true;
   }
 
+  globalThis.reconcileHistoryPage = reconcileHistoryPage;
   globalThis.mergeLatestHistory = mergeLatestHistory;
   globalThis.insertMessageChronologically = insertMessageChronologically;
   globalThis.findOlderHistory = findOlderHistory;
   globalThis.createHistoryLoadGate = createHistoryLoadGate;
   globalThis.applyUnreadSnapshot = applyUnreadSnapshot;
   if (typeof module !== 'undefined' && module.exports)
-    module.exports = { mergeLatestHistory, insertMessageChronologically, findOlderHistory, createHistoryLoadGate, applyUnreadSnapshot };
+    module.exports = { reconcileHistoryPage, mergeLatestHistory, insertMessageChronologically, findOlderHistory, createHistoryLoadGate, applyUnreadSnapshot };
 })();

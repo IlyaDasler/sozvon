@@ -92,7 +92,7 @@ func (a *server) hubGroup(w http.ResponseWriter, r *http.Request) {
 func (a *server) hubEmoji(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
 	hubID, err := parseInt64(chi.URLParam(r, "id"))
-	member, memberErr := a.store.IsHubMember(hubID, user.ID)
+	member, memberErr := a.store.CanManagePacks(hubID, user.ID)
 	if err != nil || memberErr != nil || !member {
 		fail(http.StatusForbidden, "Нет прав").write(w)
 		return
@@ -108,13 +108,13 @@ func (a *server) hubEmoji(w http.ResponseWriter, r *http.Request) {
 		var file string
 		var err error
 		if id, parseErr := parseInt64(name); parseErr == nil {
-			file, err = a.store.DeleteHubEmojiByID(hubID, id)
+			file, err = a.store.DeleteHubEmojiByID(hubID, user.ID, id)
 		} else {
 			if !emojiNamePattern.MatchString(name) {
 				fail(http.StatusBadRequest, "Имя смайлика — от 2 до 24 букв, цифр или _").write(w)
 				return
 			}
-			file, err = a.store.DeleteHubEmoji(hubID, name)
+			file, err = a.store.DeleteHubEmoji(hubID, user.ID, name)
 		}
 		if err != nil {
 			fail(http.StatusNotFound, "Смайлик не найден").write(w)
@@ -150,6 +150,10 @@ func (a *server) hubEmoji(w http.ResponseWriter, r *http.Request) {
 	if err := a.store.AddHubEmoji(hubID, name, file, user.ID); err != nil {
 		if cleanupErr := removePrivateFile(filepath.Join(a.mediaDir(), file+".webp")); cleanupErr != nil {
 			slog.Warn("new hub emoji cleanup failed", "error", cleanupErr)
+		}
+		if err == store.ErrNotFound {
+			fail(409, "Нет прав или достигнут лимит в 50 смайликов").write(w)
+			return
 		}
 		fail(http.StatusConflict, "Смайлик с таким именем уже есть").write(w)
 		return

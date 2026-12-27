@@ -11,7 +11,7 @@ const path = require('node:path');
 const https = require('node:https');
 const http = require('node:http');
 const crypto = require('node:crypto');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
 const { fetchSignedManifest, isSafeReleaseVersion, signedManifestUpdateInfo } = require('./update-signature');
 
 // НЕРУШИМЫЙ ИНВАРИАНТ (с 3.3.5): автообновление macOS обязано работать.
@@ -147,7 +147,7 @@ function manifestEntry(text, name, expectedVersion = '') {
 
 /** Качает файл, сообщая прогресс в процентах. Если соединение «замолчало» — обрываем:
  *  иначе окно обновления висит на одном проценте бесконечно */
-function download(url, dest, onProgress = () => {}, expectedSize = 0) {
+function download(url, dest, onProgress = () => {}, expectedSize, onCreated, signal) {
   const STALL_MS = 45000;
   const TOTAL_MS = 15 * 60_000;
   return new Promise((resolve, reject) => {
@@ -157,20 +157,27 @@ function download(url, dest, onProgress = () => {}, expectedSize = 0) {
     let out = null;
     let settled = false;
     const totalTimer = setTimeout(() => fail(new Error('Загрузка обновления заняла слишком много времени')), TOTAL_MS);
-    const finish = (fn, arg) => {
+    const finish = (callback) => {
       if (settled) return;
       settled = true;
       clearTimeout(watchdog);
       clearTimeout(totalTimer);
-      fn(arg);
+      signal?.removeEventListener('abort', cancel);
+      callback();
     };
     const fail = (err) => {
       if (settled) return;
+      if (out && !out.closed) {
+        // Wait for the exclusive open/close result before cleaning a partial file.
+        finish(() => out.once('close', () => reject(err)));
+        out.destroy();
+      } else finish(() => reject(err));
       request?.destroy();
       response?.destroy();
-      out?.destroy();
-      finish(reject, err);
     };
+    const cancel = () => fail(signal.reason);
+    if (signal?.aborted) return cancel();
+    signal?.addEventListener('abort', cancel, { once: true });
     const arm = () => {
       clearTimeout(watchdog);
       watchdog = setTimeout(() => fail(new Error('Загрузка остановилась: сервер перестал отвечать')), STALL_MS);
@@ -201,6 +208,7 @@ function download(url, dest, onProgress = () => {}, expectedSize = 0) {
           }
           let got = 0;
           out = fs.createWriteStream(dest, { flags: 'wx', mode: 0o600 });
+          out.once('open', onCreated);
           res.on('data', (chunk) => {
             got += chunk.length;
             if (got > expectedSize || got > MAX_UPDATE_BYTES) return fail(new Error('Архив превышает заявленный размер'));
@@ -209,7 +217,7 @@ function download(url, dest, onProgress = () => {}, expectedSize = 0) {
           });
           res.on('error', fail);
           res.pipe(out);
-          out.on('finish', () => out.close(() => finish(resolve, dest)));
+          out.on('finish', () => out.close(() => finish(() => resolve(dest))));
           out.on('error', fail);
         })
         .on('error', fail);
@@ -259,12 +267,30 @@ function macReleaseSignatureFunction() {
 }`;
 }
 
-// open returns before the process has finished launching. Keep the previous
-// bundle until the same executable at the installed path stays alive.
-function swapSteps() {
-  return `BACKUP=""
+// Only the matching relaunch may acknowledge the swap. An old log line
+// for a recycled PID does not prove that the window appeared this time.
+function swapSteps({ version, readyLog, profileArg }) {
+  const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+  const profile = /^--profile=[a-zA-Z0-9_-]{1,40}$/.test(profileArg) ? profileArg : '';
+  const folder = profile ? `Sozvon-${profile.slice(10)}` : /beta/i.test(version) ? 'Sozvon Beta' : 'Sozvon';
+  const file = readyLog || path.join(os.homedir(), 'Library', 'Application Support', folder, 'update.log');
+  return `LAUNCH_ID=${crypto.randomBytes(16).toString('hex')}
+READY_LOG=${quote(file)}
+READY_VERSION=${quote(version || '')}
+PROFILE=${quote(profile)}
+BACKUP=""
 OLD=""
+cleanup_stage() {
+  # Only remove the candidate. A failed rollback may have left the sole
+  # remaining working copy in previous.app, so never remove BACKUP recursively.
+  if [ -n "$BACKUP" ]; then
+    /bin/rm -rf "$BACKUP/incoming.app" || true
+    /bin/rmdir "$BACKUP" 2>/dev/null || true
+  fi
+  cleanup_download
+}
 launch_app() {
+  if [ -n "$PROFILE" ]; then set -- "$@" "$PROFILE"; fi
   if [ "$(/usr/bin/id -u)" = 0 ]; then
     /bin/launchctl asuser "$CONSOLE_UID" /usr/bin/sudo -u "#$CONSOLE_UID" /usr/bin/open "$APP" "$@"
   else
@@ -272,27 +298,55 @@ launch_app() {
   fi
 }
 app_pid() {
-  /bin/ps -axww -o pid=,comm= | EXE="$EXECUTABLE" ORIGINAL="$APP/Contents/MacOS/Sozvon" /usr/bin/awk '
+  processes=$(/bin/ps -axww -o pid=,comm=) || return 1
+  printf '%s\\n' "$processes" | IGNORE_PID="\${1:-}" EXE="$EXECUTABLE" ORIGINAL="$APP/Contents/MacOS/Sozvon" /usr/bin/awk '
     { pid = $1; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "") }
-    $0 == ENVIRON["EXE"] || $0 == ENVIRON["ORIGINAL"] { print pid; exit }
+    pid != ENVIRON["IGNORE_PID"] && ($0 == ENVIRON["EXE"] || $0 == ENVIRON["ORIGINAL"]) { print pid; exit }
   '
+}
+window_ready() {
+  # Match the exact JSON emitted by writeStartupReady. Never open a user's
+  # log as root when installing into a protected Applications folder.
+  [ -f "$READY_LOG" ] && [ ! -L "$READY_LOG" ] || return 1
+  entry='{"state":"window-ready","version":"'"$READY_VERSION"'","pid":'"$1"',"launchId":"'"$LAUNCH_ID"'"}'
+  if [ "$(/usr/bin/id -u)" = 0 ]; then
+    /usr/bin/sudo -u "#$CONSOLE_UID" /usr/bin/grep -Fq -e "$entry" -- "$READY_LOG" 2>/dev/null
+  else
+    /usr/bin/grep -Fq -e "$entry" -- "$READY_LOG" 2>/dev/null
+  fi
 }
 confirm_launch() {
   count=0
-  while [ "$count" -lt 20 ]; do
-    launched_pid=$(app_pid)
-    if [ -n "$launched_pid" ]; then
-      /bin/sleep 3
-      [ "$(app_pid)" = "$launched_pid" ]
-      return $?
-    fi
+  ready_pid=""
+  missing=0
+  while [ "$count" -lt 80 ]; do
     count=$((count+1))
+    if ! launched_pid=$(app_pid); then
+      missing=0
+    elif [ -n "$launched_pid" ]; then
+      missing=0
+      if [ "$ready_pid" = "$launched_pid" ]; then return 0; fi
+      ready_pid=""
+      if window_ready "$launched_pid"; then
+        ready_pid="$launched_pid"
+        /bin/sleep 3
+        continue
+      fi
+    else
+      ready_pid=""
+      missing=$((missing+1))
+      if [ "$missing" -ge 20 ]; then return 1; fi
+    fi
     /bin/sleep 0.5
   done
-  return 1
+  # Only roll back on confirmed absence. An unreadable process list or
+  # a restarting app is not evidence that the new bundle is unused.
+  if [ "$missing" -ge 2 ]; then return 1; fi
+  return 2
 }
 finish_swap() {
   status=$?
+  trap '' HUP INT TERM
   trap - EXIT
   set +e
   if [ "$status" -ne 0 ]; then
@@ -307,7 +361,6 @@ finish_swap() {
   elif [ -n "$OLD" ]; then
     /bin/rm -rf "$OLD"
   fi
-  if [ -n "$BACKUP" ]; then /bin/rmdir "$BACKUP" 2>/dev/null || true; fi
   cleanup_stage
   exit "$status"
 }
@@ -316,24 +369,40 @@ ${macReleaseSignatureFunction()}
 }
 
 function verifyPreparedApp() {
-  return `if ! verify_release_signature "$NEW"; then
+  return `[ -d "$APP" ] && [ ! -L "$APP" ] || exit 1
+[ -d "$NEW" ] && [ ! -L "$NEW" ] || exit 1
+# Finish any cross-volume copy while the current client is still open.
+# Both moves after handoff are then renames inside the installation volume.
+BACKUP=$(/usr/bin/mktemp -d "$(/usr/bin/dirname "$APP")/.sozvon-restore.XXXXXX") || exit 1
+/bin/mv "$NEW" "$BACKUP/incoming.app" || exit 1
+NEW="$BACKUP/incoming.app"
+if ! verify_release_signature "$NEW"; then
   echo "не удалось проверить скачанное приложение"
   exit 1
 fi
 [ -d "$APP" ] && [ ! -L "$APP" ] || exit 1
+EXECUTABLE="$(cd -P "$APP" && pwd -P)/Contents/MacOS/Sozvon"
+running=$(app_pid "$PID") || exit 1
+[ -z "$running" ] || { echo "открыт другой экземпляр приложения"; exit 1; }
 `;
 }
 
 function installSteps() {
-  return `i=0
+  // Until the original process exits, a timeout must only clean up staging.
+  return `trap cleanup_stage EXIT
+i=0
 while /bin/kill -0 "$PID" 2>/dev/null; do
   i=$((i+1))
   [ "$i" -le 100 ] || { echo "приложение не закрылось за 30 секунд"; exit 1; }
   /bin/sleep 0.3
 done
 [ -d "$APP" ] && [ ! -L "$APP" ] || exit 1
-EXECUTABLE="$(cd -P "$APP" && pwd -P)/Contents/MacOS/Sozvon"
-BACKUP=$(/usr/bin/mktemp -d "$(/usr/bin/dirname "$APP")/.sozvon-restore.XXXXXX")
+# The user may have opened the original again after the first PID exited.
+running=$(app_pid) || { echo "не удалось проверить запущенные приложения"; exit 1; }
+[ -z "$running" ] || { echo "приложение уже открыто повторно, замена отменена"; exit 1; }
+# A regular termination between the two moves must restore the original.
+trap finish_swap EXIT
+trap 'exit 1' HUP INT TERM
 OLD="$BACKUP/previous.app"
 /bin/mv "$APP" "$OLD" || exit 1
 /bin/mv "$NEW" "$APP" || exit 1
@@ -341,13 +410,25 @@ if ! verify_release_signature "$APP"; then
   echo "не удалось проверить подпись новой копии — возвращаем старую"
   exit 1
 fi
-launch_app || { echo "не удалось запустить новую версию"; exit 1; }
-confirm_launch || { echo "новая версия закрылась при запуске — возвращаем старую"; exit 1; }
+# Do not move an app out from under a process that is already starting.
+trap '' HUP INT TERM
+# Launch Services can report an error after another instance has started.
+# Check the actual process before moving the bundle back.
+launch_app --args "--sozvon-update-launch=$LAUNCH_ID" || echo "команда запуска вернула ошибку, проверяем процесс"
+confirm_launch || {
+  if [ "$?" -eq 2 ]; then
+    trap cleanup_stage EXIT
+    echo "не удалось подтвердить запуск, прежняя копия сохранена: $OLD"
+    exit 2
+  fi
+  echo "новая версия закрылась при запуске — возвращаем старую"
+  exit 1
+}
 echo "новая версия запущена"
 `;
 }
 
-function swapScript({ pid, appDir, newApp, log, archive, workDir }) {
+function swapScript({ pid, appDir, newApp, log, archive, workDir, version, readyLog, profileArg }) {
   const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
   return `#!/bin/sh
 set -eu
@@ -358,24 +439,24 @@ APP=${q(appDir)}
 NEW=${q(newApp)}
 WORK=${q(workDir || '')}
 CONSOLE_UID=$(/usr/bin/stat -f %u /dev/console 2>/dev/null || true)
-cleanup_stage() {
+cleanup_download() {
   ${archive ? `/bin/rm -f ${q(archive)}` : ':'}
   if [ -n "$WORK" ]; then /bin/rm -rf "$WORK"; fi
 }
-${swapSteps()}
+${swapSteps({ version, readyLog, profileArg })}
 trap cleanup_stage EXIT
+trap 'exit 1' HUP INT TERM
 ${verifyPreparedApp()}
 # Signal the parent only after verification. Until then the original app
 # is still running, so a failed preflight must not try to relaunch it.
 echo SOZVON_SWAP_READY >&3
 exec 3>&-
-trap finish_swap EXIT
 ${installSteps()}`;
 }
 
 /** Для установки в защищённую папку: скрипт передаётся в памяти, а архив повторно
  *  проверяется и распаковывается уже в каталоге, созданном root с правами 0700. */
-function privilegedSwapScript({ pid, appDir, archive, size, sha512, version, workDir }) {
+function privilegedSwapScript({ pid, appDir, archive, size, sha512, version, workDir, readyLog, profileArg }) {
   const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
   const workDirArg = workDir ? q(workDir) : "''";
   return `#!/bin/sh
@@ -386,11 +467,11 @@ STAGE=$(/usr/bin/mktemp -d /private/tmp/sozvon-update.XXXXXX)
 PID=${Number(pid)}
 APP=${q(appDir)}
 SOURCE_DIR=${workDirArg}
-cleanup_stage() {
+cleanup_download() {
   /bin/rm -rf "$STAGE"
   if [ -n "$SOURCE_DIR" ]; then /usr/bin/sudo -u "#$CONSOLE_UID" /bin/rm -rf "$SOURCE_DIR"; fi
 }
-${swapSteps()}
+${swapSteps({ version, readyLog, profileArg })}
 # The client is still open. Only remove the staging directory on preparation failure.
 trap cleanup_stage EXIT
 /bin/chmod 700 "$STAGE"
@@ -417,7 +498,6 @@ ${verifyPreparedApp()}
 # the background process may hold AppleScript's pipes open.
 trap '' HUP
 (
-  trap finish_swap EXIT
   ${installSteps()}
 ) </dev/null >/dev/null 2>&1 &
 trap - EXIT
@@ -441,11 +521,13 @@ end try`;
   let response = '';
   child.stdout.on('data', chunk => { response += chunk; });
   let settled = false;
-  child.once('error', () => {
+  const fail = () => {
     if (settled) return;
     settled = true;
     onError();
-  });
+  };
+  child.once('error', fail);
+  child.stdout.once('error', fail);
   child.once('close', (code) => {
     if (settled) return;
     settled = true;
@@ -458,11 +540,25 @@ end try`;
   return child;
 }
 
-const activeDownloads = new Set();
+const activeDownloads = new Map();
+const NO_SPACE = 'Для обновления Созвона не хватает места на диске. Освободите место и повторите загрузку.';
+
+function isDiskFull(err) {
+  return err?.code === 'ENOSPC' || err?.code === 'EDQUOT';
+}
+
+function storageError(err) {
+  return isDiskFull(err) ? new Error(NO_SPACE, { cause: err }) : err;
+}
 
 function discardPendingDownloads() {
-  for (const dir of activeDownloads) {
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  for (const [dir, job] of activeDownloads) {
+    job.controller.abort(new Error('Загрузка обновления отменена'));
+    try { job.extractor?.kill('SIGKILL'); } catch { /* Already exited. */ }
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      job.cleaned = true;
+    } catch { /* Retry once the stream closes. */ }
   }
   activeDownloads.clear();
 }
@@ -470,19 +566,25 @@ function discardPendingDownloads() {
 /** Each update gets a unique, atomically-created private directory. A shared
  * predictable /tmp path can be pre-created or raced by another local process. */
 function createWorkDir() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-update-'));
+  let dir;
+  try {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-update-'));
+  } catch (err) {
+    throw storageError(err);
+  }
   try {
     fs.chmodSync(dir, 0o700);
     return dir;
   } catch (err) {
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    if (isDiskFull(err)) throw storageError(err);
     throw new Error(`Не удалось защитить временную папку обновления: ${err.message}`);
   }
 }
 
 /** Скачиваем файл и проверяем, что он совпал с latest-mac.yml: без этого можно исполнить
  *  подменённый архив. Проверка по sha512 — как у electron-updater на Windows */
-async function downloadVerified(url, dest, manifest, onProgress = () => {}) {
+async function downloadVerified(url, dest, manifest, onProgress = () => {}, signal) {
   if (!Number.isSafeInteger(manifest?.size) || manifest.size < 1_048_576 || manifest.size > MAX_UPDATE_BYTES) {
     throw new Error('Некорректный размер архива в списке обновлений');
   }
@@ -491,16 +593,21 @@ async function downloadVerified(url, dest, manifest, onProgress = () => {}) {
   }
   let lastError = null;
   for (let attempt = 0; attempt < 2; attempt++) {
+    let created = false;
     try {
-      await download(url, dest, onProgress, manifest.size);
+      await download(url, dest, onProgress, manifest.size, () => { created = true; }, signal);
       const size = fs.statSync(dest).size;
       if (size !== manifest.size) throw new Error('Архив скачался не полностью');
       const hash = await hashFileSha512Base64(dest);
       if (hash !== manifest.sha512) throw new Error('Обновление повреждено: контрольная сумма не совпала');
       return size;
     } catch (err) {
+      if (created) {
+        try { fs.rmSync(dest, { force: true }); } catch {}
+      }
+      signal?.throwIfAborted();
+      if (isDiskFull(err) || ['EEXIST', 'EACCES', 'EROFS', 'EPERM'].includes(err.code)) throw storageError(err);
       lastError = err;
-      try { fs.rmSync(dest, { force: true }); } catch {}
       if (attempt === 0) {
         onProgress(0);
         await new Promise((resolve) => setTimeout(resolve, 800));
@@ -552,7 +659,8 @@ function getText(url) {
 /** Скачать и распаковать обновление; возвращает путь к новой .app */
 async function prepare({ version, onProgress = () => {}, onStage = () => {}, base: clientBase = '' }) {
   const dir = createWorkDir();
-  activeDownloads.add(dir);
+  const job = { controller: new AbortController(), extractor: null };
+  activeDownloads.set(dir, job);
   try {
     // Клиентские обновления идут с официального фида; только локальный E2E
     // использует временный тестовый сервер и неподписанный тестовый манифест.
@@ -562,13 +670,19 @@ async function prepare({ version, onProgress = () => {}, onStage = () => {}, bas
     const manifestText = isLocalTestFeed(clientBase)
       ? await getText(`${feed}/latest-mac.yml`)
       : await fetchSignedManifest(feed, 'latest-mac.yml');
+    if (!activeDownloads.has(dir)) throw new Error('Загрузка обновления отменена');
     const manifest = manifestText
       ? manifestEntry(manifestText, name, version)
       : null;
     if (!manifest?.sha512) throw new Error('Не удалось получить подписанный список файлов релиза');
 
+    // Only the archive size is known. Extraction can still run out of space.
+    let stats;
+    try { stats = fs.statfsSync?.(dir); } catch { /* Some volumes cannot report free space. */ }
+    if (stats && stats.bavail * stats.bsize < manifest.size) throw new Error(NO_SPACE);
     const zip = path.join(dir, name);
-    await downloadVerified(downloadBase, zip, manifest, onProgress);
+    await downloadVerified(downloadBase, zip, manifest, onProgress, job.controller.signal);
+    job.controller.signal.throwIfAborted();
     // Архив меньше мегабайта — значит скачалась страница ошибки, а не приложение
     if (fs.statSync(zip).size < 1024 * 1024) throw new Error('Скачался не архив приложения');
     const head = Buffer.alloc(2);
@@ -582,10 +696,27 @@ async function prepare({ version, onProgress = () => {}, onStage = () => {}, bas
 
     onStage('unpacking');
     const unpacked = path.join(dir, 'app');
+    if (!activeDownloads.has(dir)) throw new Error('Распаковка обновления отменена');
     await new Promise((resolve, reject) => {
-      const ditto = spawn('ditto', ['-x', '-k', zip, unpacked], { stdio: 'ignore' });
-      ditto.on('exit', (code) => (code === 0 ? resolve() : reject(new Error('Не удалось распаковать архив'))));
-      ditto.on('error', reject);
+      const ditto = spawn('/usr/bin/ditto', ['-x', '-k', zip, unpacked], {
+        stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, LC_ALL: 'C' },
+        timeout: 120_000, killSignal: 'SIGKILL',
+      });
+      job.extractor = ditto;
+      let diagnostic = '';
+      let diskFull = false;
+      ditto.stderr?.on('data', chunk => {
+        diagnostic = (diagnostic + chunk).slice(-2048);
+        if (/No space left on device|Disk quota exceeded|ENOSPC|EDQUOT/i.test(diagnostic)) diskFull = true;
+      });
+      ditto.stderr?.on('error', () => { /* Exit status still determines success. */ });
+      ditto.once('error', reject);
+      ditto.once('close', (code, signal) => {
+        if (activeDownloads.get(dir) !== job) return reject(new Error('Распаковка обновления отменена'));
+        if (signal === 'SIGKILL') return reject(new Error('Превышено время распаковки обновления. Повторите загрузку.'));
+        if (code !== 0) return reject(new Error(diskFull ? NO_SPACE : 'Не удалось распаковать архив'));
+        resolve();
+      });
     });
 
     const bundles = fs.readdirSync(unpacked, { withFileTypes: true }).filter((entry) => entry.name.endsWith('.app'));
@@ -598,17 +729,40 @@ async function prepare({ version, onProgress = () => {}, onStage = () => {}, bas
     preparedUpdates.set(app, { dir, zip, size: manifest.size, sha512: manifest.sha512, version });
     return app;
   } catch (err) {
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
-    throw err;
+    if (!job.cleaned) {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    }
+    throw storageError(err);
   } finally {
     activeDownloads.delete(dir);
   }
 }
 
 /** Поставить скачанное и перезапуститься. Журнал обычной установки — mac-update.log. */
-function apply({ newApp, app, onQuit, onError = () => {}, onAuthorizationDenied }) {
+// Check before requesting administrator privileges. The swapper checks again
+// after staging and after exit, since another profile can open at any time.
+function checkOtherProfiles(app, run = execFile) {
+  const executable = path.join(app, 'Contents', 'MacOS', 'Sozvon');
+  const paths = new Set([executable]);
+  try { paths.add(fs.realpathSync(executable)); } catch { /* The swapper also checks the bundle. */ }
+  return new Promise(resolve => {
+    run('/bin/ps', ['-axww', '-o', 'pid=,comm='], { timeout: 5000, maxBuffer: 8 * 1024 * 1024 }, (err, output) => {
+      if (err || !output?.trim()) return resolve('Не удалось проверить запущенные копии Созвона. Повторите установку.');
+      for (const line of output.split('\n')) {
+        const match = /^\s*(\d+)\s+(.+)$/.exec(line);
+        if (match && Number(match[1]) !== process.pid && paths.has(match[2])) return resolve(OTHER_PROFILE);
+      }
+      resolve('');
+    });
+  });
+}
+
+const OTHER_PROFILE = 'Закройте Созвон в другом профиле и повторите установку. Обновление уже скачано.';
+
+function apply({ newApp, app, profileArg, onQuit, onError = () => {}, onAuthorizationDenied }) {
   const prepared = preparedUpdates.get(newApp);
   if (!prepared) return { ok: false, reason: 'Не найдены проверенные данные обновления' };
+  if (prepared.installing) return { ok: false, reason: 'Установка уже запущена' };
   const dir = path.dirname(app);
   let needsAdmin = false;
   try {
@@ -653,12 +807,20 @@ function apply({ newApp, app, onQuit, onError = () => {}, onAuthorizationDenied 
       size: prepared.size,
       sha512: prepared.sha512,
       version: prepared.version,
+      profileArg,
       workDir: prepared.dir,
     });
     try {
+      prepared.installing = true;
       launchPrivilegedSwap(script, {
-        // The helper hasn't taken ownership yet. A retry rechecks the ZIP in private staging.
-        onDenied: onAuthorizationDenied,
+        onDenied: () => {
+          prepared.installing = false;
+          if (onAuthorizationDenied) onAuthorizationDenied();
+          else {
+            discard(newApp);
+            onError('Запрос прав на установку отменён.');
+          }
+        },
         onAuthorized: () => {
           preparedUpdates.delete(newApp);
           onQuit?.();
@@ -666,7 +828,7 @@ function apply({ newApp, app, onQuit, onError = () => {}, onAuthorizationDenied 
         onError: () => {
           preparedUpdates.delete(newApp);
           try { fs.rmSync(prepared.dir, { recursive: true, force: true }); } catch {}
-          onError('Не удалось подготовить обновление в защищённой папке. Приложение осталось открытым. Повторите загрузку.');
+          onError('Не удалось подготовить обновление в защищённой папке. Проверьте свободное место и права на папку приложения. Созвон остался открыт.');
         },
       });
     } catch {
@@ -678,22 +840,41 @@ function apply({ newApp, app, onQuit, onError = () => {}, onAuthorizationDenied 
   } else {
     const script = path.join(prepared.dir, 'swap.sh');
     try {
-      fs.writeFileSync(script, swapScript({ pid: process.pid, appDir: app, newApp, log, archive: prepared.zip, workDir: prepared.dir }), { mode: 0o700, flag: 'wx' });
+      fs.writeFileSync(script, swapScript({ pid: process.pid, appDir: app, newApp, log, archive: prepared.zip, workDir: prepared.dir, version: prepared.version, profileArg }), { mode: 0o700, flag: 'wx' });
     } catch (error) {
       discard(newApp);
-      return { ok: false, reason: `Не удалось подготовить установку: ${error.message}` };
+      return { ok: false, reason: `Не удалось подготовить установку: ${storageError(error).message}` };
     }
-    const child = spawn('/bin/sh', [script], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    let child;
+    try {
+      child = spawn('/bin/sh', [script], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch (error) {
+      discard(newApp);
+      return { ok:false, reason: `Не удалось запустить установку: ${error.message}` };
+    }
+    prepared.installing = true;
     // The helper waits for our PID to exit. Its dedicated pipe closes before
     // that wait, whereas waiting for the whole child would deadlock.
     let response = '';
     let settled = false;
+    // No password prompt on this path. A stalled signature check must not
+    // leave the client waiting forever, or install later after a normal quit.
+    const deadline = setTimeout(() => {
+      if (settled) return;
+      // Let the helper clean up the private directory beside the application.
+      child.kill('SIGTERM');
+      const reap = setTimeout(() => child.kill('SIGKILL'), 5000);
+      child.once('close', () => clearTimeout(reap));
+      finish(false);
+    }, 120_000);
     function finish(ready) {
       if (settled) return;
       settled = true;
+      clearTimeout(deadline);
       if (!ready) {
+        prepared.installing = false;
         discard(newApp);
-        onError('Не удалось подготовить обновление. Приложение осталось открытым. Повторите загрузку.');
+        onError('Не удалось подготовить обновление. Проверьте свободное место и права на папку приложения. Созвон остался открыт.');
         return;
       }
       child.unref();
@@ -711,9 +892,9 @@ function apply({ newApp, app, onQuit, onError = () => {}, onAuthorizationDenied 
 
 function discard(bundle) {
   const prepared = preparedUpdates.get(bundle);
-  if (!prepared) return;
+  if (!prepared || prepared.installing) return;
   preparedUpdates.delete(bundle);
   try { fs.rmSync(prepared.dir, { recursive: true, force: true }); } catch {}
 }
 
-module.exports = { discard, bundleVersion, bundlePath, readOnlyInstall, assetName, manifestEntry, feedBase, isLocalTestFeed, swapScript, privilegedSwapScript, launchPrivilegedSwap, prepare, apply, discardPendingDownloads, downloadVerified, createWorkDir, hashFileSha512Base64, MAC_UPDATE_INVARIANT };
+module.exports = { checkOtherProfiles, discard, bundleVersion, bundlePath, readOnlyInstall, assetName, manifestEntry, feedBase, isLocalTestFeed, swapScript, privilegedSwapScript, launchPrivilegedSwap, prepare, apply, discardPendingDownloads, downloadVerified, createWorkDir, hashFileSha512Base64, MAC_UPDATE_INVARIANT };

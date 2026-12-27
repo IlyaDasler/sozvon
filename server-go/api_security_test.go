@@ -397,7 +397,7 @@ func TestLinkPreviewIsRateLimitedPerUser(t *testing.T) {
 	}
 }
 
-func TestRoomHistoryRejectsMalformedBeforeCursor(t *testing.T) {
+func TestRoomHistoryRejectsMalformedCursors(t *testing.T) {
 	st, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -419,8 +419,8 @@ func TestRoomHistoryRejectsMalformedBeforeCursor(t *testing.T) {
 		t.Fatalf("rooms = %v, err = %v", rooms, err)
 	}
 	app := &server{store: st}
-	for _, cursor := range []string{"not-a-number", "0", "-1"} {
-		request := httptest.NewRequest(http.MethodGet, "/api/rooms/"+itoa(rooms[0].ID)+"/messages?before="+cursor, nil)
+	for _, cursor := range []string{"before=not-a-number", "before=0", "before=-1", "after=-1", "after=bad", "after=18446744073709551616", "before=9223372036854775808", "after=0&before=2", "after=2&includeThreads=1"} {
+		request := httptest.NewRequest(http.MethodGet, "/api/rooms/"+itoa(rooms[0].ID)+"/messages?"+cursor, nil)
 		routeContext := chi.NewRouteContext()
 		routeContext.URLParams.Add("id", itoa(rooms[0].ID))
 		ctx := context.WithValue(request.Context(), chi.RouteCtxKey, routeContext)

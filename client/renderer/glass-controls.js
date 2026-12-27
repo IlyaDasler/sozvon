@@ -7,7 +7,7 @@
     if (range.dataset.numReady === '1') return;
     // У шумоподавления уже есть подписи «Выкл…Сильно» и ползунок:
     // лишний number-stepper только дублирует его и мешает.
-    if (range.id === 'set-ns-level') return;
+    if (range.id === 'set-ns-level' || range.closest('[data-pane="look"]')) return;
     range.dataset.numReady = '1';
     const field = range.closest('.field');
     const label = field?.querySelector('span');
@@ -108,6 +108,7 @@
 
     button.addEventListener('click', () => {
       const collapsed = block.classList.toggle('is-collapsed');
+      body.inert = collapsed;
       button.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     });
   }

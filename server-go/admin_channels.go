@@ -70,7 +70,7 @@ func (a *server) notifyChannelModeration(kind string, id int64, blocked bool) {
 		return
 	}
 	for _, roomID := range rooms {
-		if a.voice != nil && a.voice.closeForModeration(roomID) == "sfu" {
+		if a.voice != nil && a.voice.closeRoom(roomID, "moderated") == "sfu" {
 			slogWarn("close blocked LiveKit room", a.livekit.DeleteRoom(roomID))
 		}
 	}

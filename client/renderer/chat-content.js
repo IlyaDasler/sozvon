@@ -115,6 +115,12 @@ function messageContent(m) {
       img.loading = 'lazy';
       img.title = `${a.name} — нажмите, чтобы открыть`;
       img.onclick = () => openImageViewer(a);
+      const pack = /^sozvon-(sticker|emoji)-[\w-]+\.(?:png|webp|gif)$/i.exec(a.name);
+      if (pack && images.length === 1) {
+        grid.classList.add('pack-' + pack[1].toLowerCase());
+        grid.append(img);
+        continue;
+      }
       // Гифку можно сохранить себе в «Мои гифки»
       if (/gif|webp/.test(a.mime || a.name || '')) {
         const cell = document.createElement('div');

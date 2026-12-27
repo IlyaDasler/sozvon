@@ -86,6 +86,15 @@ function userMenu(userId, anchor) {
     friend && { label: 'Написать', onclick: () => selectContact(userId) },
     friend && !call && isAvailable(friend) && { label: 'Позвонить', onclick: () => callContact(userId) },
     canAddToCall && { label: 'Добавить в звонок', onclick: () => socket.send({ type: 'call:add', callId: call.callId, to: userId }) },
+    inVoiceWithMe && {
+      range: true, label: 'Громкость голоса', min: 0, max: 100, step: 1,
+      value: Number(store.get(`volume:${userId}`, 100)),
+      valueLabel: (value) => `${value}%`,
+      oninput: (value) => {
+        store.set(`volume:${userId}`, value);
+        session.setVolume(userId, value / 100);
+      },
+    },
     inVoiceWithMe && { label: muted ? 'Включить звук у себя' : 'Заглушить для себя', onclick: () => toggleMuteFor(userId) },
     canInviteToHub && { label: `Пригласить в «${hub.name}»`, onclick: () => hubAction(Api.post(`/hubs/${hub.id}/invites`, { userIds: [userId] }), `${user.displayName}: приглашение отправлено`) },
     canRenameInHub && { label: 'Изменить имя в канале…', onclick: () => openNicknameDialog(hub, user) },

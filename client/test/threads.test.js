@@ -28,6 +28,7 @@ function harness({ decryptableIds, threadRows } = {}) {
     'thread-panel': panel,
     'thread-list': list,
     'thread-title': { textContent: '' },
+    'thread-origin': { disabled: true },
     'thread-form': { before() {}, append() {} },
     'thread-input': input,
     'thread-send': send,
@@ -82,8 +83,10 @@ function harness({ decryptableIds, threadRows } = {}) {
     setTimeout,
     console,
   };
+  Object.assign(context, require('../renderer/history-merge'));
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/history.js'), 'utf8'), context);
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/threads.js'), 'utf8'), context);
-  return { window, list, input, send, state, rendered, decryptedIds, releaseDeferredDecrypt() { releaseDeferredDecrypt?.(); } };
+  return { window, list, input, send, origin: elements['thread-origin'], state, rendered, decryptedIds, releaseDeferredDecrypt() { releaseDeferredDecrypt?.(); } };
 }
 
 test('open thread refreshes its stale locked envelope after account-key migration', async () => {
@@ -135,6 +138,7 @@ test('locked thread root does not decrypt or reveal replies', async () => {
   assert.equal(h.list.children[0].textContent, 'Обсуждение недоступно: на этом устройстве нет ключа исходного сообщения.');
   assert.equal(h.input.disabled, true);
   assert.equal(h.send.disabled, true);
+  assert.equal(h.origin.disabled, true);
 });
 
 test('readable thread root allows replies to decrypt and render', async () => {
@@ -147,6 +151,7 @@ test('readable thread root allows replies to decrypt and render', async () => {
   await h.window.openThread({ id: 10, roomId: 2 }, { roomId: 2 });
 
   assert.deepEqual(h.decryptedIds, [10, 11]);
+  assert.equal(h.origin.disabled, false);
   assert.deepEqual(h.rendered.map((message) => message.id), [10, 11]);
   assert.equal(h.input.disabled, false);
 });

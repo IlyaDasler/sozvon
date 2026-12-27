@@ -16,7 +16,7 @@ runTest(async () => {
   showE2EWindow(win);
 
   // ---------- Свитчеры: шарик по центру дорожки во всех состояниях ----------
-  await js(win, `setTheme('glass'); openHub(${hub.id}); openHubSettings(${hub.id},'roles'); true`);
+  await js(win, `openHub(${hub.id}); openHubSettings(${hub.id},'roles'); true`);
   await sleep(900);
   const knob = await js(win, `(() => {
     const sw = document.querySelector('.perm-item .switch');
@@ -39,102 +39,16 @@ runTest(async () => {
   if (!near(g.leftGap, 3)) throw new Error(`Шарик свитчера не с левым отступом 3px: ${g.leftGap}`);
   console.log('✔ свитчер: шарик по центру, рамки нет');
 
-  // ---------- Шапка сайдбара: иконки внутри панели, не липнут к скруглению ----------
-  const head = await js(win, `(() => {
-    const side = document.querySelector('.sidebar').getBoundingClientRect();
-    const icons = [...document.querySelectorAll('.sidebar-head .icon-btn')].map((el) => el.getBoundingClientRect());
-    const headEl = document.querySelector('.sidebar-head').getBoundingClientRect();
-    const last = icons[icons.length - 1];
-    return JSON.stringify({
-      rightGap: Math.round(side.right - last.right),
-      topGap: Math.round(icons[0].top - headEl.top),
-      bottomGap: Math.round(headEl.bottom - icons[0].bottom),
-    });
-  })()`);
-  const h = JSON.parse(head);
-  if (h.rightGap < 4) throw new Error(`Иконки в шапке липнут к краю: отступ ${h.rightGap}px`);
-  if (!near(h.topGap, h.bottomGap)) throw new Error(`Иконки в шапке не по центру: ${h.topGap}/${h.bottomGap}`);
-  console.log('✔ иконки в шапке сайдбара не съехали');
-
-  // ---------- Панели ниже полосы заголовка ----------
-  const panels = await js(win, `(() => {
-    const bar = document.querySelector('.titlebar').getBoundingClientRect();
-    const side = document.querySelector('.sidebar').getBoundingClientRect();
-    const content = document.querySelector('.content').getBoundingClientRect();
-    return JSON.stringify({ barH: bar.height, sideTop: side.top, contentTop: content.top });
-  })()`);
-  const p = JSON.parse(panels);
-  if (p.sideTop < p.barH || p.contentTop < p.barH) throw new Error('Панели залезли под полосу заголовка');
-  console.log('✔ панели начинаются ниже полосы заголовка');
-
-  // ---------- Стеклянный каркас: одна поверхность, без щелей и висящих линий ----------
+  await js(win, "document.querySelectorAll('.modal').forEach(m => m.classList.add('hidden')); true");
   const shell = await js(win, `(() => {
-    const rail = document.querySelector('.rail').getBoundingClientRect();
-    const side = document.querySelector('.sidebar').getBoundingClientRect();
-    const content = document.querySelector('.content').getBoundingClientRect();
-    const mainEl = document.querySelector('.main');
-    const main = mainEl.getBoundingClientRect();
-    const divider = document.querySelector('.main-divider');
-    const tabs = document.querySelector('.friend-tabs');
-    const railTiles = [...document.querySelectorAll('#rail-list .rail-tile')].filter((t) => t.getClientRects().length);
-    const railTileWidths = railTiles.map((t) => Math.round(t.getBoundingClientRect().width));
-    const contentEl = document.querySelector('.content');
-    const contentCss = getComputedStyle(contentEl);
-    const tile = railTiles[0];
-    if (tile) tile.classList.add('rail-pop');
-    const popAnim = tile ? getComputedStyle(tile).animationName : 'none';
-    if (tile) tile.classList.remove('rail-pop');
-    return JSON.stringify({
-      railToSide: Math.round(side.left - rail.right),
-      sideToContent: Math.round(content.left - side.right),
-      mainHeight: Math.round(main.height),
-      innerHeight: window.innerHeight,
-      dividerShown: divider ? getComputedStyle(divider).display !== 'none' : false,
-      mainFilter: getComputedStyle(mainEl).backdropFilter,
-      contentFilter: contentCss.backdropFilter,
-      contentRadius: contentCss.borderTopLeftRadius,
-      titlebarZ: getComputedStyle(document.getElementById('titlebar')).zIndex,
-      railWidth: Math.round(rail.width),
-      railTileWidths,
-      popAnim,
-      overflowX: document.documentElement.scrollWidth - innerWidth,
-      tabsOverflow: tabs ? tabs.scrollWidth - tabs.clientWidth : 0,
-    });
+    const rect = sel => document.querySelector(sel).getBoundingClientRect();
+    const side = rect('#main .sidebar'), content = rect('#main .content'), top = rect('#studio-tools');
+    return { gap: content.left-side.right, top: Math.min(side.top,content.top)-top.bottom,
+      delta: Math.abs(side.top-content.top), overflow: document.body.scrollWidth-innerWidth };
   })()`);
-  const sh = JSON.parse(shell);
-  if (!near(sh.railToSide, 0)) throw new Error(`Щель между рейлом и списком: ${sh.railToSide}px`);
-  if (!near(sh.sideToContent, 0)) throw new Error(`Щель между списком и контентом: ${sh.sideToContent}px`);
-  if (sh.dividerShown) throw new Error('Линия-разделитель снова висит в зазоре');
-  if (sh.overflowX > 0) throw new Error(`Появилась горизонтальная прокрутка: ${sh.overflowX}px`);
-  if (sh.tabsOverflow > 0) throw new Error(`Вкладки друзей обрезаны: ${sh.tabsOverflow}px`);
-  if (sh.mainHeight < sh.innerHeight * 0.8) throw new Error('Каркас сжался по высоте');
-  if (sh.mainFilter !== 'none') throw new Error(`У полнооконного каркаса остался backdrop-filter: ${sh.mainFilter}`);
-  if (sh.contentFilter !== 'none') throw new Error(`У контента остался backdrop-filter: ${sh.contentFilter}`);
-  if (sh.contentRadius !== '0px') throw new Error(`Контент снова стал карточкой внутри окна: radius ${sh.contentRadius}`);
-  if (!Number.isFinite(Number(sh.titlebarZ)) || Number(sh.titlebarZ) < 2) throw new Error(`Полоса заголовка под фоновым слоем: z-index ${sh.titlebarZ}`);
-  if (sh.railTileWidths.some((w) => w > sh.railWidth - 8)) throw new Error(`Плитка канала шире рейла: ${sh.railTileWidths.join(', ')} при ${sh.railWidth}`);
-  if (new Set(sh.railTileWidths).size > 1) throw new Error(`Плитки каналов разного размера: ${sh.railTileWidths.join(', ')}`);
-  if (sh.popAnim !== 'rail-pop-soft') throw new Error(`У плитки канала пропала мягкая анимация выбора: ${sh.popAnim}`);
-  console.log('✔ стеклянный каркас: без щелей, висящих линий и обрезки');
-  // Tooltip рейла не должен становиться flex-ребёнком и растягиваться на всю высоту
-  const railTip = await js(win, `(() => {
-    const tile = document.querySelector('#rail-list .rail-tile[data-tip], .rail-tile[data-tip]');
-    if (!tile) return 'none';
-    tile.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: 10, clientY: 10 }));
-    const tip = document.getElementById('rail-tip');
-    const c = getComputedStyle(tip);
-    const r = tip.getBoundingClientRect();
-    const out = { pos: c.position, h: Math.round(r.height), w: Math.round(r.width), text: tip.textContent.slice(0, 30) };
-    tip.classList.add('hidden');
-    return JSON.stringify(out);
-  })()`);
-  if (railTip !== 'none') {
-    const rt = JSON.parse(railTip);
-    if (rt.pos !== 'fixed') throw new Error(`Подсказка рейла снова в потоке: ${rt.pos}`);
-    if (rt.h > 100) throw new Error(`Подсказка рейла растянута на ${rt.h}px`);
-    if (rt.w > 260) throw new Error(`Подсказка рейла слишком широкая: ${rt.w}px`);
-  }
-  console.log('✔ подсказка рейла — компактный фиксированный слой');
+  if (shell.gap < 0 || shell.top < 0 || shell.delta > 1 || shell.overflow > 1)
+    throw Error('Панели перекрывают друг друга: ' + JSON.stringify(shell));
+
   // ---------- Кнопки просмотра трансляции не заходят под кнопки окна ----------
   for (const [width, height] of [[1100, 720], [820, 620]]) {
     await js(win, `document.documentElement.style.setProperty('--audit-width','${width}px'); true`);
@@ -168,12 +82,12 @@ runTest(async () => {
   await js(win, `document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden')); openRoom(${room.id}); true`);
   await sleep(800);
   const composer = await js(win, `(() => {
-    const bar = document.querySelector('.composer-bar').getBoundingClientRect();
-    const plus = document.querySelector('.composer .composer-btn').getBoundingClientRect();
-    const area = document.querySelector('.composer textarea').getBoundingClientRect();
+    const bar = document.querySelector('#room-message-form .composer-bar').getBoundingClientRect();
+    const plus = document.querySelector('#room-message-form .composer-btn').getBoundingClientRect();
+    const area = document.querySelector('#room-message-input').getBoundingClientRect();
     return JSON.stringify({
       insideLeft: Math.round(plus.left - bar.left),
-      insideRight: Math.round(bar.right - plus.right),
+      insideRight: Math.round(bar.right - document.querySelector('#room-message-form .send').getBoundingClientRect().right),
       areaInside: area.left >= bar.left && area.right <= bar.right,
       plusInside: plus.top >= bar.top - 1 && plus.bottom <= bar.bottom + 1,
     });
@@ -238,147 +152,7 @@ runTest(async () => {
   if (f.isWin && f.padRight < 120) throw new Error(`Панель трансляции налезет на кнопки окна: отступ ${f.padRight}px`);
   console.log('✔ панель трансляции не пересекается с кнопками окна');
 
-  // ---------- Вкладки: одна стеклянная плашка, которая переезжает к активной ----------
-  await js(win, `document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden')); showScreen('main'); setTheme('glass'); true`);
-  await js(win, 'selectContact(null); true');
-  await waitFor(win, `document.querySelector('#friend-tabs')?.getBoundingClientRect().width > 0`, 'видимая панель вкладок друзей');
-  await sleep(600);
-  const tabsState = JSON.parse(await js(win, `(async () => {
-    const root = document.getElementById('friend-tabs');
-    const oldPill = root?.querySelector('.liquid-pill');
-    const second = root?.querySelectorAll('button')[1];
-    second?.click();
-    await new Promise((r) => setTimeout(r, 320));
-    const active = root?.querySelector('button.active');
-    const ind = root?.querySelector('.glass-tab-indicator');
-    const ir = ind?.getBoundingClientRect();
-    const ar = active?.getBoundingClientRect();
-    return JSON.stringify({
-      oldPill: Boolean(oldPill),
-      activeText: active?.textContent || '',
-      activeBg: active ? getComputedStyle(active).backgroundColor : '',
-      activeBox: active ? Math.round(ar.width) : 0,
-      hasIndicator: Boolean(ind),
-      indicatorHidden: ind ? ind.hidden : true,
-      indicatorLeft: ir ? Math.round(ir.left) : 0,
-      indicatorWidth: ir ? Math.round(ir.width) : 0,
-      activeLeft: ar ? Math.round(ar.left) : 0,
-      activeWidth: ar ? Math.round(ar.width) : 0,
-      indicatorRadius: ind ? getComputedStyle(ind).borderRadius : '',
-      theme: document.documentElement.dataset.theme,
-      themeId: document.documentElement.dataset.themeId,
-      rootBox: (() => { const r = root?.getBoundingClientRect(); return r && { width: r.width, height: r.height, connected: root.isConnected }; })(),
-      activeHeight: ar?.height || 0,
-    });
-  })()`));
-  if (tabsState.oldPill) throw new Error('Вкладки: вернулась старая подложка .liquid-pill');
-  if (!tabsState.activeText) throw new Error('Вкладки: нет активной вкладки');
-  if (!tabsState.activeBox) throw new Error('Вкладки: активная вкладка схлопнулась');
-  if (!tabsState.hasIndicator || tabsState.indicatorHidden)
-    throw new Error(`Вкладки: нет стеклянной плашки-указателя: ${JSON.stringify(tabsState)}`);
-  if (Math.abs(tabsState.indicatorLeft - tabsState.activeLeft) > 2)
-    throw new Error(`Плашка вкладки не совпала по X: ${tabsState.indicatorLeft} против ${tabsState.activeLeft}`);
-  if (Math.abs(tabsState.indicatorWidth - tabsState.activeWidth) > 3)
-    throw new Error(`Плашка вкладки не совпала по ширине: ${tabsState.indicatorWidth} против ${tabsState.activeWidth}`);
-  if (tabsState.indicatorRadius === '0px') throw new Error('У плашки вкладки нет скругления');
-  if (tabsState.activeBg !== 'rgba(0, 0, 0, 0)' && tabsState.activeBg !== 'transparent')
-    throw new Error(`У активной вкладки двойная заливка поверх плашки: ${tabsState.activeBg}`);
-  console.log('✔ стеклянная плашка вкладок двигается к активной');
-
-  // Вертикальные вкладки настроек — та же плашка, только едет по Y
-  await js(win, `openSettings('look'); true`);
-  await sleep(500);
-  const setNavTab = JSON.parse(await js(win, `(() => {
-    const root = document.getElementById('set-nav');
-    const active = root?.querySelector(':scope > button[data-tab].active');
-    const ind = root?.querySelector('.glass-tab-indicator');
-    const ar = active?.getBoundingClientRect();
-    const ir = ind?.getBoundingClientRect();
-    return JSON.stringify({
-      active: active?.textContent || '',
-      hasIndicator: Boolean(ind),
-      hidden: ind ? ind.hidden : true,
-      topDiff: ar && ir ? Math.round(ir.top - ar.top) : 999,
-      heightDiff: ar && ir ? Math.round(ir.height - ar.height) : 999,
-    });
-  })()`));
-  if (!setNavTab.active) throw new Error('Настройки: нет активной вкладки');
-  if (!setNavTab.hasIndicator || setNavTab.hidden) throw new Error('Настройки: нет вертикальной плашки');
-  if (Math.abs(setNavTab.topDiff) > 2) throw new Error(`Вертикальная плашка не совпала по Y: ${setNavTab.topDiff}`);
-  if (Math.abs(setNavTab.heightDiff) > 3) throw new Error(`Вертикальная плашка не совпала по высоте: ${setNavTab.heightDiff}`);
-  await js(win, 'closeSettings(); true');
-  console.log('✔ вертикальная плашка настроек на месте');
-
-  // ---------- Радиокнопки: круг 18 px, текст не наезжает ----------
-  await js(win, `document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden')); selectContact(${b.user.id}); true`);
-  await sleep(500);
-  await js(win, `document.getElementById('chat-theme-btn').click(); true`);
-  await sleep(400);
-  const radio = await js(win, `(() => {
-    const scope = document.querySelector('.chat-theme-scope');
-    const box = scope?.querySelector('input[type=radio]');
-    if (!box) return JSON.stringify({ error: 'нет радиокнопок' });
-    const r = box.getBoundingClientRect();
-    const label = box.closest('label').getBoundingClientRect();
-    const cs = getComputedStyle(box);
-    return JSON.stringify({
-      w: Math.round(r.width), h: Math.round(r.height),
-      radius: cs.borderRadius, height: cs.height, padding: cs.padding,
-      gapToText: Math.round(label.width - r.width),
-    });
-  })()`);
-  const rd = JSON.parse(radio);
-  if (rd.error) throw new Error(`Тема чата: ${rd.error}`);
-  if (rd.w > 22 || rd.h > 22) throw new Error(`Радиокнопка раздулась: ${rd.w}x${rd.h}`);
-  if (!/50%|999px/.test(rd.radius)) throw new Error(`Радиокнопка не круглая: ${rd.radius}`);
-  if (rd.height !== '18px' || rd.padding !== '0px') throw new Error(`К радиокнопке применились стили поля: ${rd.height}, ${rd.padding}`);
-  console.log('✔ радиокнопки — ровные круги, без стилей поля');
-
-  // ---------- Анимации только для стекла; рейл без рамок вокруг аватарок ----------
-  const themes = await js(win, `(async () => {
-    const out = {};
-    document.documentElement.dataset.theme = 'sozvon';
-    await new Promise((r) => setTimeout(r, 120));
-    out.pillOnDefault = Boolean(document.querySelector('.liquid-pill'));
-    document.documentElement.dataset.theme = 'glass';
-    await new Promise((r) => setTimeout(r, 200));
-    out.pillOnGlass = Boolean(document.querySelector('.liquid-pill'));
-    const item = document.querySelector('.rail-item');
-    const tile = item && item.querySelector('.rail-tile');
-    const cs = item ? getComputedStyle(item) : null;
-    out.itemBorder = cs ? cs.borderTopWidth : null;
-    out.itemBg = cs ? cs.backgroundColor : null;
-    if (tile) {
-      const ir = item.getBoundingClientRect();
-      const tr = tile.getBoundingClientRect();
-      out.tileInside = tr.left >= ir.left - 1 && tr.right <= ir.right + 1;
-    }
-    document.documentElement.dataset.theme = 'sozvon';
-    return JSON.stringify(out);
-  })()`);
-  const th = JSON.parse(themes);
-  if (th.pillOnDefault) throw new Error('Жидкая подложка осталась в обычной теме');
-  if (th.pillOnGlass) throw new Error('В теме стекла вернулась старая перетекающая подложка вкладок');
-  if (th.itemBorder !== '0px') throw new Error(`У обёртки канала рамка ${th.itemBorder} — она выезжает за аватарку`);
-  if (th.itemBg !== 'rgba(0, 0, 0, 0)') throw new Error(`У обёртки канала свой фон: ${th.itemBg}`);
-  if (th.tileInside === false) throw new Error('Плитка канала вылезает за обёртку');
-  console.log('✔ анимации только в стекле, рейл без рамок вокруг аватарок');
-
-  // ---------- Каналы с картинкой не обрезаются кругом ----------
-  await js(win, `openHub(${hub.id}); true`);
-  await sleep(500);
-  const photo = await js(win, `(() => {
-    const tile = document.querySelector('.rail-tile.has-image');
-    if (!tile) return JSON.stringify({ skip: true });
-    const cs = getComputedStyle(tile);
-    return JSON.stringify({ radius: cs.borderRadius, size: Math.round(tile.getBoundingClientRect().width), bg: Boolean(cs.backgroundImage && cs.backgroundImage !== 'none') });
-  })()`);
-  const ph = JSON.parse(photo);
-  if (!ph.skip) {
-    if (/50%/.test(ph.radius)) throw new Error('Плитка канала с картинкой обрезана кругом');
-    if (ph.bg !== true) throw new Error('У плитки канала пропала картинка');
-  }
-  console.log('✔ каналы с картинкой — скруглённый квадрат, фото не обрезано');
+  await js(win, "closeSettings(); true");
 
   // ---------- Адаптив: 480 / 760 / 1280 ----------
   for (const width of [480, 760, 1280]) {

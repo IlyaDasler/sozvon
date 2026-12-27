@@ -85,12 +85,12 @@ func (a *server) convKeys(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	epoch, err := a.store.ConvEpoch(conv)
-	if err != nil {
-		fail(http.StatusInternalServerError, "Не удалось загрузить ключи переписки").write(w)
-		return
-	}
 	if r.Method == http.MethodGet {
+		epoch, err := a.store.ConvEpoch(conv)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Не удалось загрузить ключи переписки").write(w)
+			return
+		}
 		mine, err := a.store.ConvKeysMine(conv, user.ID)
 		if err != nil {
 			fail(http.StatusInternalServerError, "Не удалось загрузить ключи переписки").write(w)
@@ -101,43 +101,27 @@ func (a *server) convKeys(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusInternalServerError, "Не удалось загрузить участников ключа переписки").write(w)
 			return
 		}
+		publicKeys, err := a.store.ConvPublicKeys(members)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Не удалось загрузить участников переписки").write(w)
+			return
+		}
 		missing := make([]int64, 0)
 		for _, id := range members {
-			holder := false
-			for _, h := range holders {
-				if h == id {
-					holder = true
-					break
-				}
-			}
-			member, err := a.store.UserByID(id)
-			if err != nil {
+			publicKey, ok := publicKeys[id]
+			if !ok {
 				fail(http.StatusInternalServerError, "Не удалось загрузить участников переписки").write(w)
 				return
 			}
-			if member.PublicKey == "" {
-				continue
-			}
-			storedHash, err := a.store.ConvKeyRecipientHash(conv, id, epoch)
-			if err != nil {
-				fail(http.StatusInternalServerError, "Не удалось проверить ключи переписки").write(w)
-				return
-			}
-			if !holder || storedHash != convKeyRecipientHash(member.PublicKey) {
+			if publicKey != "" && holders[id] != convKeyRecipientHash(publicKey) {
 				missing = append(missing, id)
 			}
 		}
 		rotate := false
-		for _, h := range holders {
-			found := false
-			for _, id := range members {
-				if id == h {
-					found = true
-					break
-				}
-			}
-			if !found {
+		for id := range holders {
+			if _, member := publicKeys[id]; !member {
 				rotate = true
+				break
 			}
 		}
 		body := map[string]any{"epoch": epoch, "mine": mine, "missing": missing, "rotate": rotate}
@@ -162,6 +146,11 @@ func (a *server) convKeys(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusConflict, "Версия ключа устарела — обновите ключи").write(w)
 		return
 	}
+	publicKeys, err := a.store.ConvPublicKeys(members)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось проверить ключи участников").write(w)
+		return
+	}
 	sealed := map[int64]string{}
 	recipientHashes := map[int64]string{}
 	for key, value := range request.Sealed {
@@ -170,23 +159,12 @@ func (a *server) convKeys(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusBadRequest, "Неверные ключи").write(w)
 			return
 		}
-		allowed := false
-		for _, member := range members {
-			if member == id {
-				allowed = true
-				break
-			}
-		}
+		publicKey, allowed := publicKeys[id]
 		if !allowed {
 			fail(http.StatusBadRequest, "Запечатать ключ можно только участникам переписки").write(w)
 			return
 		}
-		member, err := a.store.UserByID(id)
-		if err != nil {
-			fail(http.StatusInternalServerError, "Не удалось проверить ключ участника").write(w)
-			return
-		}
-		keyHash := convKeyRecipientHash(member.PublicKey)
+		keyHash := convKeyRecipientHash(publicKey)
 		if request.KeyHashes != nil {
 			providedHash, ok := request.KeyHashes[key]
 			if !ok || providedHash != keyHash {
@@ -218,7 +196,8 @@ func (a *server) convKeys(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := a.store.AddConvKeys(conv, request.Epoch, user.ID, sealed, recipientHashes); err != nil {
+	changed, err := a.store.AddConvKeys(conv, request.Epoch, user.ID, sealed, recipientHashes)
+	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
@@ -229,9 +208,12 @@ func (a *server) convKeys(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Не удалось подтвердить сохранение ключа переписки").write(w)
 		return
 	}
-	// Как в Node: участники переписки узнают, что появилась новая версия ключа
-	for _, member := range members {
-		a.hub.Send(member, map[string]any{"type": "keys:updated", "conv": conv})
+	// Concurrent clients can all propose the same epoch. Only a committed
+	// change should cause every member to reload their envelopes.
+	if changed {
+		for _, member := range members {
+			a.hub.Send(member, map[string]any{"type": "keys:updated", "conv": conv})
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "acceptedEpoch": request.Epoch, "acceptedSealed": acceptedSealed,

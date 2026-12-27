@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { isSafeReleaseVersion } = require('./update-signature');
 const { canInstallVerifiedPayload } = require('./download-verifier');
 
 // setFeedURL affects discovery only. NSIS also reads app-update.yml when
@@ -33,9 +34,38 @@ function canCheckForUpdates(status) {
   return !['checking', 'downloading', 'unpacking', 'ready', 'installing'].includes(status?.state);
 }
 
-function canInstallStartupPayload(platform, result, snapshot, currentVersion, hashFile) {
-  return platform !== 'darwin' && result === 'install' &&
-    canInstallVerifiedPayload(snapshot, currentVersion, hashFile);
+// NsisUpdater.quitAndInstall can quit before the async spawn error arrives.
+// Start the same complete per-user NSIS package, never a path from the renderer.
+function startWindowsInstaller(snapshot, version, spawnProcess = require('node:child_process').spawn, graceMs = 750) {
+  return new Promise((resolve, reject) => {
+    if (!snapshot?.file || !path.isAbsolute(snapshot.file) || !isSafeReleaseVersion(version) ||
+        !fs.lstatSync(snapshot.file, { throwIfNoEntry: false })?.isFile() || path.basename(snapshot.file) !== `Sozvon-Setup-${version}.exe` ||
+        !canInstallVerifiedPayload(snapshot, version)) {
+      reject(Object.assign(new Error('Installer unavailable or changed'), { code: 'INVALID_INSTALLER' }));
+      return;
+    }
+    const child = spawnProcess(snapshot.file, ['--updated', '/S', '--force-run'], {
+      detached: true, windowsHide: true, stdio: 'ignore',
+    });
+    let timer;
+    function failed(error) {
+      clearTimeout(timer);
+      reject(error);
+    }
+    function earlyExit() {
+      failed(Object.assign(new Error('Installer exited before handoff'), { code: 'INSTALLER_EXIT' }));
+    }
+    child.once('error', failed);
+    child.once('exit', earlyExit);
+    child.once('spawn', () => {
+      // The installer waits for this client to exit. Detect immediate failure
+      // without waiting for installation to finish and deadlocking the two.
+      timer = setTimeout(() => {
+        child.removeListener('exit', earlyExit);
+        resolve(child);
+      }, graceMs);
+    });
+  });
 }
 
 function updaterErrorAction(message, alreadyRetried) {
@@ -45,4 +75,4 @@ function updaterErrorAction(message, alreadyRetried) {
   return { state: 'error', retry: !alreadyRetried, retried: !alreadyRetried };
 }
 
-module.exports = { configureWindowsUpdater, shareCandidateCheck, canCheckForUpdates, canInstallStartupPayload, updaterErrorAction };
+module.exports = { configureWindowsUpdater, shareCandidateCheck, canCheckForUpdates, startWindowsInstaller, updaterErrorAction };

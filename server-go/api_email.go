@@ -31,13 +31,25 @@ func (a *server) requireMail() error {
 	return nil
 }
 
-func (a *server) sendEmailCode(w http.ResponseWriter, purpose, email string) bool {
+func emailCodeBinding(user *store.User) string {
+	if user == nil {
+		return "" // Registration has no account yet.
+	}
+	return tokenHash(strconv.FormatInt(user.ID, 10) + "\x00" + user.PasswordHash + "\x00" + user.TotpSecret + "\x00" + user.Email)
+}
+
+func (a *server) sendEmailCode(w http.ResponseWriter, purpose, email string, user *store.User) bool {
 	if err := a.requireMail(); err != nil {
 		fail(http.StatusServiceUnavailable, err.Error()).write(w)
 		return false
 	}
-	if err := a.mail.Send(purpose, email); err != nil {
+	if err := a.mail.Send(purpose, email, emailCodeBinding(user)); err != nil {
 		if errors.Is(err, mail.ErrResend) {
+			// A retry after a lost response must keep the original message
+			// and give the same answer for known and unknown addresses.
+			if purpose == "reset" {
+				return true
+			}
 			fail(http.StatusTooManyRequests, "Код уже отправлен. Повторно — через минуту").write(w)
 			return false
 		}
@@ -57,8 +69,16 @@ func (a *server) sendEmailCode(w http.ResponseWriter, purpose, email string) boo
 	return true
 }
 
-func (a *server) verifyEmailCode(w http.ResponseWriter, purpose, email, code string) bool {
-	switch a.mail.Check(purpose, email, code) {
+func (a *server) verifyEmailCode(w http.ResponseWriter, purpose, email, code string, user *store.User) bool {
+	return emailCodeResult(w, a.mail.Check(purpose, email, emailCodeBinding(user), code))
+}
+
+func emailCodeResult(w http.ResponseWriter, result string) bool {
+	switch result {
+	case "sending":
+		fail(http.StatusConflict, "Письмо ещё отправляется. Подождите немного и введите код из последнего письма").write(w)
+	case "busy":
+		fail(http.StatusConflict, "Код уже проверяется. Дождитесь ответа").write(w)
 	case "ok":
 		return true
 	case "wrong":
@@ -98,7 +118,7 @@ func (a *server) registerCode(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	if !a.sendEmailCode(w, "register", email) {
+	if !a.sendEmailCode(w, "register", email, nil) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -137,7 +157,7 @@ func (a *server) registerByEmail(w http.ResponseWriter, r *http.Request, body re
 		fail(http.StatusServiceUnavailable, err.Error()).write(w)
 		return
 	}
-	if !a.verifyEmailCode(w, "register", email, body.Code) {
+	if !a.verifyEmailCode(w, "register", email, body.Code, nil) {
 		return
 	}
 	username, err := a.makeUsername(email)
@@ -229,11 +249,36 @@ func (a *server) passwordCode(w http.ResponseWriter, r *http.Request) {
 	}
 	// Есть ли такой профиль — не сообщаем; письмо уходит только на подтверждённый адрес.
 	if user != nil && user.DeletedAt == 0 {
-		if !a.sendEmailCode(w, "reset", email) {
+		if !a.sendEmailCode(w, "reset", email, user) {
 			return
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// Call only after checking the email or Telegram challenge. Switching
+// recovery methods must not reset the attempt limit for the same account.
+func (a *server) resetSecondFactor(w http.ResponseWriter, user *store.User, code string) (int64, bool) {
+	if user.TotpSecret == "" {
+		return 0, true
+	}
+	if strings.TrimSpace(code) == "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "Введите код из приложения-аутентификатора", "needTotp": true,
+		})
+		return 0, false
+	}
+	if !a.userLimit(user.ID, "password-reset-totp", 5, time.Minute) {
+		fail(http.StatusTooManyRequests, "Слишком много попыток. Повторите через минуту").write(w)
+		return 0, false
+	}
+	step, ok := totpStep(user.TotpSecret, code, time.Now())
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"error": "Неверный код из приложения-аутентификатора", "needTotp": true,
+		})
+	}
+	return step, ok
 }
 
 func (a *server) passwordReset(w http.ResponseWriter, r *http.Request) {
@@ -269,23 +314,15 @@ func (a *server) passwordReset(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusServiceUnavailable, err.Error()).write(w)
 		return
 	}
-	var totpStepValue int64
-	if user.TotpSecret != "" {
-		if body.TotpCode == "" {
-			writeJSON(w, http.StatusForbidden, map[string]any{
-				"error":    "Введите код из приложения-аутентификатора",
-				"needTotp": true,
-			})
-			return
-		}
-		step, ok := totpStep(user.TotpSecret, body.TotpCode, time.Now())
-		if !ok {
-			fail(http.StatusUnauthorized, "Неверный код").write(w)
-			return
-		}
-		totpStepValue = step
+	result, finish := a.mail.ReserveReset(email, emailCodeBinding(user), body.Code)
+	if !emailCodeResult(w, result) {
+		return
 	}
-	if !a.verifyEmailCode(w, "reset", email, body.Code) {
+	committed := false
+	defer func() { finish(committed) }()
+
+	totpStepValue, ok := a.resetSecondFactor(w, user, body.TotpCode)
+	if !ok {
 		return
 	}
 	hash, err := auth.HashPassword(body.Password)
@@ -293,19 +330,23 @@ func (a *server) passwordReset(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	if user.TotpSecret != "" {
-		err = a.store.ResetPasswordAndRevokeSessionsWithTotpStep(user.ID, hash, totpStepValue)
-	} else {
-		err = a.store.ResetPasswordAndRevokeSessions(user.ID, hash)
+	err = a.store.CompleteEmailPasswordReset(user, hash, totpStepValue)
+	if errors.Is(err, store.ErrCredentialsChanged) {
+		fail(http.StatusConflict, "Данные аккаунта изменились. Запросите новый код").write(w)
+		return
 	}
 	if errors.Is(err, store.ErrTotpStepAlreadyUsed) {
-		fail(http.StatusUnauthorized, "Код уже использован").write(w)
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"error":    "Код аутентификатора уже использован. Введите следующий код из приложения. Новый код из письма не нужен.",
+			"needTotp": true,
+		})
 		return
 	}
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
+	committed = true
 	a.hub.CloseUserSessions(user.ID)
 	_ = a.store.AddSecurityEvent(user.ID, "password.reset", "", clientIP(r))
 	a.finishPasswordReset(w, r, user, hash)
@@ -349,7 +390,7 @@ func (a *server) emailCode(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusConflict, "Эта почта уже зарегистрирована").write(w)
 		return
 	}
-	if !a.sendEmailCode(w, "register", email) {
+	if !a.sendEmailCode(w, "link", email, user) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -404,7 +445,7 @@ func (a *server) updateEmail(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Придумайте пароль для аккаунта: от 8 до 128 символов").write(w)
 		return
 	}
-	if !a.verifyEmailCode(w, "register", email, body.Code) {
+	if !a.verifyEmailCode(w, "link", email, body.Code, user) {
 		return
 	}
 	var hash string
@@ -475,11 +516,6 @@ func (a *server) respondSelf(w http.ResponseWriter, userID int64) {
 	writeJSON(w, http.StatusOK, self)
 }
 
-// mailResend — ошибка «код уже отправлен», чтобы отдать 429.
-var mailResend = resendError{}
-
-type resendError struct{}
-
 // registerBody — общая форма регистрации: по логину или по почте с кодом.
 type registerBody struct {
 	Username    string `json:"username"`
@@ -489,5 +525,3 @@ type registerBody struct {
 	Email       string `json:"email"`
 	Code        string `json:"code"`
 }
-
-func (resendError) Error() string { return "resend" }

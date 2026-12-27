@@ -4,6 +4,7 @@ const {
   guardUncaughtConsoleEpipe,
   writeMainError,
   writeUpdateStatus,
+  writeStartupReady,
 } = require('./main-log');
 
 // Attach one EPIPE-safe listener before Electron or application modules can log.
@@ -58,7 +59,7 @@ const rendererRecovery = createRendererRecovery(() => {
   if (!win || win.isDestroyed()) return;
   return win.loadFile(startupErrorEntry);
 });
-const { registerNativeScreen } = require('./screen-native');
+const { registerNativeScreen, stopNativeScreen } = require('./screen-native');
 const { registerVault } = require('./vault');
 const { registerIdentityVault } = require('./identity-vault');
 const { registerDeviceKey } = require('./device-key');
@@ -66,9 +67,9 @@ const { registerClipboardImage } = require('./clipboard-image');
 const { applyChromiumFlags } = require('./chromium-flags');
 const { UPDATE_EVERY_MS, checkDue } = require('./update-schedule');
 const { fetchSignedManifest, manifestHashForFile, updateInfoMatchesSignedManifest, fileSha512Base64, verifyKeyHistorySignature, PUBLIC_KEY } = require('./update-signature');
-const { createDownloadVerifier, snapshotDownload, deleteDownloadedPayloadIfUnchanged, canInstallVerifiedPayload, isCurrentDownloadVersion } = require('./download-verifier');
-const { configureWindowsUpdater, shareCandidateCheck, canCheckForUpdates, canInstallStartupPayload, updaterErrorAction } = require('./update-state');
-const { canGrantDisplayCapture, canGrantDisplayAudio, shouldClearDisplayChoiceAfterNativeCapture } = require('./display-media-policy');
+const { createDownloadVerifier, snapshotDownload, deleteDownloadedPayloadIfUnchanged, isCurrentDownloadVersion } = require('./download-verifier');
+const { configureWindowsUpdater, shareCandidateCheck, canCheckForUpdates, startWindowsInstaller, updaterErrorAction } = require('./update-state');
+const { activeDisplaySource, canGrantDisplayCapture, canGrantDisplayAudio, shouldClearDisplayChoiceAfterNativeCapture } = require('./display-media-policy');
 const { isTrustedLocalNavigation } = require('./navigation-policy');
 const { canOpenPip, canSendPipFrame, canClosePip, isSafePipFrameData } = require('./pip-bridge-policy');
 const { validateTelegramBotLink } = require('./renderer/telegram-link');
@@ -97,6 +98,10 @@ guardUncaughtConsoleEpipe(process, (error) => reportMainError('Electron console 
 const primary = IS_BETA || app.requestSingleInstanceLock();
 if (!primary) app.quit();
 app.on('second-instance', () => showWindow());
+if (primary) require('./sticker-catalog').registerPacks(app, mainIpc, slug => {
+  if (!slug && app.isReady()) showWindow();
+  toPage('stickers:link', slug);
+});
 
 let tray = null;
 // Выходим по-настоящему (меню трея, установка обновления, завершение Windows): крестик тогда не прячет окно,
@@ -128,6 +133,7 @@ function createWindow({ show = true } = {}) {
   let authLocked = false;
   let preferredState = null;
   win = new BrowserWindow({
+    icon: path.join(__dirname, 'renderer', 'app-icon.png'),
     ...(saved ? { x: saved.x, y: saved.y, width: saved.width, height: saved.height } : { width: 1100, height: 720 }),
     minWidth: WINDOW_MIN.width,
     minHeight: WINDOW_MIN.height,
@@ -135,12 +141,10 @@ function createWindow({ show = true } = {}) {
     show,
     backgroundColor: '#17181c',
     autoHideMenuBar: true,
-    // Своя полоса окна в цветах темы: системную прячем, кнопки «свернуть, развернуть, закрыть» Windows
-    // рисует поверх полосы страницы; их цвета страница присылает при смене темы (window:titlebar)
     // macOS: hiddenInset оставляет системные «светофоры» поверх страницы, отступ делаем в CSS.
     // Windows: системные кнопки окна поверх полосы — у них работают Snap Layouts Windows 11.
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
-    ...(process.platform === 'win32' ? { titleBarOverlay: { color: '#17181c', symbolColor: '#d6d4cf', height: TITLEBAR_H } } : {}),
+    ...(process.platform === 'win32' ? { titleBarOverlay: { color: '#00000000', symbolColor: '#ffffff', height: TITLEBAR_H } } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       additionalArguments: [`--sozvon-app-version=${app.getVersion()}`],
@@ -155,21 +159,51 @@ function createWindow({ show = true } = {}) {
 
   if (saved?.maximized) show ? win.maximize() : win.once('show', () => win.maximize());
   trackWindow(win, stateFile, { enabled: () => !authLocked });
+  // A live process or a loaded splash alone does not confirm a usable update.
+  let recoveryNoticePending = process.platform === 'darwin' && process.argv.includes('--sozvon-update-recovered');
+  let interactive = false;
+  let reported = false;
+  function confirmStartup() {
+    if (!interactive || reported || mainRendererLoadFailed || win.isDestroyed() || !win.isVisible()) return;
+    reported = writeStartupReady(path.join(app.getPath('userData'), 'update.log'), app.getVersion());
+    if (recoveryNoticePending) {
+      recoveryNoticePending = false;
+      toPage('update', { ...updateStatus, recovered: true, current: app.getVersion() });
+    }
+    if (reported && app.isPackaged && process.platform === 'win32' && !IS_BETA) {
+      // Give NSIS time to release the file. A locked copy is retried on the next launch.
+      setTimeout(() => {
+        if (quitting || !canCheckForUpdates(updateStatus)) return;
+        require('./windows-update-cache').removeInstalledDownload(process.env.LOCALAPPDATA, app.getVersion())
+          .catch(error => reportMainError('update cache cleanup', error));
+      }, 3000).unref();
+    }
+  }
+  mainIpc.on('window:started', () => {
+    interactive = true;
+    confirmStartup();
+  });
+  win.on('show', confirmStartup);
   win.loadFile(rendererEntry);
   win.webContents.on('did-fail-load', (_event, errorCode, _description, _url, isMainFrame) => {
     if (isMainFrame !== false && errorCode !== -3) mainRendererLoadFailed = true;
   });
-  win.webContents.on('render-process-gone', () => { mainRendererLoadFailed = true; });
+  win.webContents.on('render-process-gone', () => {
+    mainRendererLoadFailed = true;
+    interactive = false;
+    clearScreenCapture();
+  });
+  win.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+    if (isMainFrame && !isSameDocument) {
+      interactive = false;
+      clearScreenCapture();
+    }
+  });
+  win.webContents.once('destroyed', clearScreenCapture);
   win.webContents.on('did-finish-load', () => {
     mainRendererLoadFailed = false;
+    confirmStartup();
     rendererRecovery.didFinishLoad();
-  });
-  // Кнопки окна — системные (Windows Snap Layouts), но их цвета берём из темы
-  mainIpc.on('window:titlebar', (_event, colors) => {
-    if (process.platform !== 'win32' || !win || win.isDestroyed()) return;
-    const color = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(String(colors?.color || '')) ? colors.color : '#17181c';
-    const symbolColor = /^#[0-9a-f]{6}$/i.test(String(colors?.symbolColor || '')) ? colors.symbolColor : '#d6d4cf';
-    win.setTitleBarOverlay({ color, symbolColor, height: TITLEBAR_H });
   });
   mainIpc.on('window:minimize', () => win.minimize());
   mainIpc.on('window:toggle-maximize', () => {
@@ -265,7 +299,9 @@ function quitApp() {
 // Есть всегда, с самого запуска: щелчок — открыть окно, меню — «Открыть Созвон» и «Выйти» (без вопросов)
 
 function createTray() {
-  tray = new Tray(path.join(__dirname, 'assets', 'tray.png'));
+  tray = new Tray(process.platform === 'darwin'
+    ? path.join(__dirname, 'assets', 'tray-mac.png')
+    : path.join(__dirname, 'assets', 'tray.png'));
   tray.setToolTip('Созвон');
   tray.setContextMenu(
     Menu.buildFromTemplate([
@@ -280,6 +316,13 @@ function createTray() {
 
 app.whenReady().then(() => {
   if (!primary) return;
+  if (app.isPackaged && process.platform === 'win32' && !IS_BETA) {
+    try {
+      if (!app.getApplicationNameForProtocol('sozvon-stickers://addstickers')) {
+        app.setAsDefaultProtocolClient('sozvon-stickers');
+      }
+    } catch (error) { reportMainError('sticker links', error); }
+  }
   protocol.handle('sozvon-preview', (request) => {
     if (request.method !== 'GET') return new Response(null, { status: 405, headers: { Allow: 'GET' } });
     let parsed;
@@ -394,14 +437,14 @@ function watchIdle() {
 }
 
 // ---------- Автообновление ----------
-// Новая версия скачивается в фоне с GitHub Releases; ставится по кнопке или при следующем закрытии приложения.
+// При запуске обновляемся автоматически. После запуска установку подтверждает пользователь.
 
 // Обновления проверяем при запуске и дальше сами (update-schedule.js); кнопка «Проверить обновления» — в любой момент
 let updateStatus = { state: 'idle' };
 let lastUpdateCheck = 0;
 
 function setUpdateStatus(status) {
-  updateStatus = { ...updateStatus, ...status };
+  updateStatus = { ...updateStatus, installFailed: false, ...status };
   toPage('update', updateStatus);
   try {
     writeUpdateStatus(path.join(app.getPath('userData'), 'update.log'), updateStatus);
@@ -451,7 +494,6 @@ function checkForUpdates() {
   }
   // Пока качаем или уже скачали, повторно не проверяем
   if (!canCheckForUpdates(updateStatus)) return;
-  lastUpdateCheck = Date.now();
   updateFeedVerified = false;
   updateDownloadVerified = null;
   updateCandidateGeneration++;
@@ -484,13 +526,22 @@ function setupUpdater({ checkNow = true } = {}) {
     return;
   }
   configureUpdateFeed();
-  // Сами не качаем: сначала спрашиваем пользователя в окне обновления
+  // Загрузку запускает клиент только после проверки подписанной ленты.
   autoUpdater.autoDownload = false;
   // Установку при выходе не разрешаем: сначала hash установщика должен
   // совпасть с подписанным манифестом. Иначе update:install сам её запустит.
   autoUpdater.autoInstallOnAppQuit = false;
-  autoUpdater.on('checking-for-update', () => setUpdateStatus({ state: 'checking', message: '' }));
+  // The macOS ZIP installer owns the UI until it finishes or discards the bundle.
+  // Late provider events must not reset its progress or consume a retry.
+  const ignoreProvider = () => quitting || updateStatus.state === 'installing' ||
+    (manualUpdate() && Boolean(macDownload || macUpdateApp));
+  autoUpdater.on('checking-for-update', () => {
+    if (ignoreProvider()) return;
+    lastUpdateCheck = Date.now();
+    setUpdateStatus({ state: 'checking', message: '' });
+  });
   autoUpdater.on('update-available', async (info) => {
+    if (ignoreProvider()) return;
     const generation = ++updateCandidateGeneration;
     // Invalidate previously verified bytes as soon as the expected release changes.
     updateDownloadVerified = null;
@@ -507,7 +558,7 @@ function setupUpdater({ checkNow = true } = {}) {
       setUpdateStatus({ state: 'error', message: err.message, checkedAt: Date.now() });
       return;
     }
-    if (manualUpdate() && (macDownload || macUpdateApp)) return;
+    if (ignoreProvider()) return;
     setUpdateStatus({
       state: 'available',
       version: info.version,
@@ -519,9 +570,13 @@ function setupUpdater({ checkNow = true } = {}) {
       checkedAt: Date.now(),
     });
   });
-  autoUpdater.on('download-progress', (p) => setUpdateStatus({ state: 'downloading', percent: Math.round(p.percent) }));
+  autoUpdater.on('download-progress', (p) => {
+    if (manualUpdate() || quitting || ['installing', 'ready'].includes(updateStatus.state)) return;
+    setUpdateStatus({ state: 'downloading', percent: Math.round(p.percent) });
+  });
   // Последняя версия — вместе с её описанием: в окне проверки видно, что нового
   autoUpdater.on('update-not-available', (info) => {
+    if (ignoreProvider()) return;
     updateCandidateGeneration++;
     updateRetried = false;
     updateFeedVerified = false;
@@ -530,7 +585,7 @@ function setupUpdater({ checkNow = true } = {}) {
   });
   autoUpdater.on('update-downloaded', async (info) => {
     // macOS ставит обновление только через mac-update; Squirrel здесь не источник ready.
-    if (process.platform === 'darwin') return;
+    if (process.platform === 'darwin' || quitting || updateStatus.state === 'installing') return;
     const expectedVersion = String(updateStatus.version || '');
     let attemptedPayload;
     try {
@@ -544,6 +599,7 @@ function setupUpdater({ checkNow = true } = {}) {
       updateDownloadVerified = verified;
       setUpdateStatus({ state: 'ready', version: expectedVersion });
     } catch (err) {
+      if (quitting || updateStatus.state === 'installing') return;
       // Don't unlink a replacement that appeared at the same temp path while verification awaited I/O.
       if (attemptedPayload) deleteDownloadedPayloadIfUnchanged(attemptedPayload, fs.unlinkSync, fileSha512Base64);
       if (isCurrentDownloadVersion(info?.version, expectedVersion, updateStatus.version)) {
@@ -553,6 +609,8 @@ function setupUpdater({ checkNow = true } = {}) {
     }
   });
   autoUpdater.on('error', (err) => {
+    if (ignoreProvider()) return;
+    const generation = ++updateCandidateGeneration;
     const message = String(err?.message || '');
     const action = updaterErrorAction(message, updateRetried);
     // Leave downloading before scheduling the retry; checkForUpdates blocks while a download is active.
@@ -560,7 +618,9 @@ function setupUpdater({ checkNow = true } = {}) {
     updateDownloadVerified = null;
     setUpdateStatus({ state: 'error', message, checkedAt: Date.now() });
     if (action.retry) {
-      setTimeout(() => checkForUpdates(), 1500);
+      setTimeout(() => {
+        if (generation === updateCandidateGeneration && updateStatus.state === 'error' && !quitting) checkForUpdates();
+      }, 1500);
       return;
     }
   });
@@ -580,6 +640,7 @@ let splashStatus = null;
 
 function openSplash() {
   const splashWindow = new BrowserWindow({
+    icon: path.join(__dirname, 'renderer', 'app-icon.png'),
     width: 300, height: 340, frame: false, resizable: false, maximizable: false, center: true, show: false,
     title: 'Созвон', backgroundColor: '#14151c',
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
@@ -653,32 +714,11 @@ async function startWithSplash() {
     await new Promise((resolve) => setTimeout(resolve, 600));
     if (quitting) return;
     if (process.platform === 'darwin') {
-      const bundle = macUpdate.bundlePath();
-      const installed = macUpdateApp && bundle ? macUpdate.apply({
-        newApp: macUpdateApp,
-        app: bundle,
-        onQuit: quitForUpdate,
-        onAuthorizationDenied: () => {
-          macAuthorizationDenied();
-          if (!quitting) revealWindowWithWatchdog(win, splash, { timeoutMs: WINDOW_LOAD_TIMEOUT_MS });
-        },
-        onError: (message) => {
-          macUpdateApp = null;
-          setUpdateStatus({ state: 'error', message, checkedAt: Date.now() });
-          revealWindowWithWatchdog(win, splash, { timeoutMs: WINDOW_LOAD_TIMEOUT_MS });
-        },
-      }) : { ok: false, reason: 'Проверенный архив обновления не подготовлен' };
-      if (installed.ok) return;
-      macUpdate.discard(macUpdateApp);
-      macUpdateApp = null;
-      setUpdateStatus({ state: 'error', message: `${installed.reason}. Запускаем текущую версию.`, checkedAt: Date.now() });
-    } else if (canInstallStartupPayload(process.platform, result, startupVerifiedPayload, updateStatus.version, fileSha512Base64)) {
-      quitForUpdate();
-      return;
-    } else {
-      updateDownloadVerified = null;
-      setUpdateStatus({ state: 'error', message: 'Установщик изменился после проверки. Автоустановка отменена.', checkedAt: Date.now() });
+      return installMacUpdate(() => {
+        if (!quitting) revealWindowWithWatchdog(win, splash, { timeoutMs: WINDOW_LOAD_TIMEOUT_MS });
+      });
     }
+    if (await installWindowsUpdate(startupVerifiedPayload)) return;
   }
   // The main renderer can fail before the startup/update checks finish. Keep
   // that failure latched so the splash path still presents the retry page.
@@ -694,9 +734,60 @@ async function startWithSplash() {
   });
 }
 
-function macAuthorizationDenied() {
-  if (quitting) return macUpdate.discard(macUpdateApp);
-  setUpdateStatus({ state: 'ready', message: '', checkedAt: Date.now() });
+async function installMacUpdate(onDeferred = () => {}) {
+  const bundle = macUpdate.bundlePath();
+  const prepared = macUpdateApp;
+  function failed(message) {
+    macUpdate.discard(prepared);
+    macUpdateApp = null;
+    setUpdateStatus({ state: 'error', installFailed: true, message, checkedAt: Date.now() });
+    onDeferred();
+  }
+  function defer(message = '') {
+    if (quitting) return macUpdate.discard(prepared);
+    setUpdateStatus({ state: 'ready', message, checkedAt: Date.now() });
+    onDeferred();
+  }
+  if (!bundle || !prepared) return failed('Проверенный архив обновления не подготовлен');
+  try {
+    const reason = await macUpdate.checkOtherProfiles(bundle);
+    if (quitting || macUpdateApp !== prepared || updateStatus.state !== 'installing') return;
+    if (reason) return defer(reason);
+    const result = macUpdate.apply({
+      newApp: prepared,
+      app: bundle,
+      profileArg: profilePath ? profileArg : undefined,
+      onQuit: quitForUpdate,
+      onAuthorizationDenied: defer,
+      onError: failed,
+    });
+    if (!result.ok) failed(result.reason);
+  } catch (error) {
+    failed(error.message);
+  }
+}
+
+async function installWindowsUpdate(snapshot) {
+  let child;
+  try {
+    child = await startWindowsInstaller(snapshot, updateStatus.version);
+  } catch (error) {
+    if (quitting) return true;
+    const missing = ['INVALID_INSTALLER', 'ENOENT'].includes(error.code);
+    updateDownloadVerified = missing ? null : snapshot;
+    setUpdateStatus({
+      state: missing ? 'error' : 'ready',
+      installFailed: missing,
+      message: missing
+        ? 'Установщик недоступен или изменился. Повторите проверку обновлений.'
+        : 'Не удалось запустить установщик Windows. Проверьте права на запуск и повторите установку.',
+      checkedAt: Date.now(),
+    });
+    return false;
+  }
+  child.unref();
+  quitForUpdate();
+  return true;
 }
 
 function quitForUpdate() {
@@ -710,8 +801,7 @@ function quitForUpdate() {
       if (error?.message !== 'Object has been destroyed') console.error('Ошибка закрытия окна при обновлении:', error);
     }
   }
-  if (manualUpdate()) app.quit();
-  else autoUpdater.quitAndInstall(true, true);
+  app.quit();
 }
 
 mainIpc.handle('update:status', () => ({ ...updateStatus, current: app.getVersion() }));
@@ -772,42 +862,11 @@ async function prepareMacUpdate(version, clientBase, reportProgress) {
   return job.task;
 }
 
-// true, true — установить молча, без окна установщика, и сразу запустить новую версию.
-// Что идёт обновление, человек видит в самом приложении («Устанавливаем обновление…») перед его закрытием.
-// Окно приложения закрываем заранее: установщик не должен застать Созвон ещё запущенным
 mainIpc.on('update:install', () => {
   if (quitting || updateStatus.state !== 'ready') return;
-  if (!manualUpdate() && !canInstallVerifiedPayload(updateDownloadVerified, updateStatus.version, fileSha512Base64)) {
-    updateDownloadVerified = null;
-    setUpdateStatus({ state: 'error', message: 'Установщик не проверен по подписи', checkedAt: Date.now() });
-    return;
-  }
-  // macOS: подменяем бандл скриптом после выхода и запускаем заново
-  if (manualUpdate()) {
-    setUpdateStatus({ state: 'installing', message: 'Запрашиваем разрешение macOS…' });
-    const bundle = macUpdate.bundlePath();
-    const result =
-      macUpdateApp && bundle
-        ? macUpdate.apply({
-            newApp: macUpdateApp,
-            app: bundle,
-            onQuit: quitForUpdate,
-            onAuthorizationDenied: macAuthorizationDenied,
-            onError: (message) => {
-              macUpdateApp = null;
-              setUpdateStatus({ state: 'error', message, checkedAt: Date.now() });
-            },
-          })
-        : { ok: false, reason: 'Обновление не скачано' };
-    if (!result.ok) {
-      macUpdate.discard(macUpdateApp);
-      macUpdateApp = null;
-      setUpdateStatus({ state: 'error', message: result.reason, checkedAt: Date.now() });
-    }
-    return;
-  }
-  setUpdateStatus({ state: 'installing' });
-  quitForUpdate();
+  setUpdateStatus({ state: 'installing', message: '' });
+  if (manualUpdate()) return installMacUpdate();
+  return installWindowsUpdate(updateDownloadVerified);
 });
 
 // Вход через Яндекс: страница входа открывается в окне приложения, присылает ответ на localhost
@@ -986,38 +1045,57 @@ mainIpc.handle('oauth', async (_event, authUrl) => {
 
 let screenSources = new Map();
 let screenChoice = null;
+let screenQuery = 0;
+
+function clearScreenCapture() {
+  screenQuery++;
+  screenSources.clear();
+  screenChoice = null;
+  stopNativeScreen();
+}
 
 // Экраны и окна приложений. Свёрнутые окна приходят без картинки — их не прячем, показываем значок приложения
 mainIpc.handle('screen:sources', async () => {
   // Список мониторов и окон раздельно: если WGC завис на окнах, сам выбор
   // экрана всё равно должен открыться. Раньше общий getSources ждал вечно.
-  const screens = await Promise.race([
-    desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 400, height: 225 } }),
-    new Promise((resolve) => setTimeout(() => resolve([]), 3000)),
-  ]);
-  let windows = [];
-  try {
-    windows = await Promise.race([
-      desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 400, height: 225 } }),
-      new Promise((resolve) => setTimeout(() => resolve([]), 2500)),
-    ]);
-  } catch {}
-  const sources = [...screens, ...windows];
+  const query = ++screenQuery;
+  screenSources.clear();
+  screenChoice = null;
+  const list = async (type, ms) => {
+    let timer;
+    try {
+      return await Promise.race([
+        desktopCapturer.getSources({ types: [type], thumbnailSize: { width: 400, height: 225 } }),
+        new Promise((resolve) => { timer = setTimeout(() => resolve([]), ms); }),
+      ]);
+    } catch {
+      return [];
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const screens = await list('screen', 3000);
+  if (query !== screenQuery) return [];
+  const windows = await list('window', 2500);
+  if (query !== screenQuery || !win || win.isDestroyed()) return [];
+  const sources = [...screens, ...windows].filter((s) => s.name && (s.id.startsWith('screen:') || s.name !== win.getTitle()));
   screenSources = new Map(sources.map((s) => [s.id, s]));
-  return sources
-    .filter((s) => s.name && (s.id.startsWith('screen:') || s.name !== win?.getTitle()))
-    .map((s) => ({
-      id: s.id,
-      name: s.name,
-      screen: s.id.startsWith('screen:'),
-      thumbnail: s.thumbnail.isEmpty() ? null : s.thumbnail.toDataURL(),
-      icon: null,
-    }));
+  return sources.map((s) => ({
+    id: s.id,
+    name: s.name,
+    screen: s.id.startsWith('screen:'),
+    thumbnail: s.thumbnail.isEmpty() ? null : s.thumbnail.toDataURL(),
+    icon: null,
+  }));
 });
 
 // audio — передавать и звук компьютера (Windows умеет захватывать весь системный звук)
 registerNativeScreen(
-  () => screenChoice?.source,
+  () => {
+    if (!screenChoice || screenChoice.nativeAttempted) return null;
+    screenChoice.nativeAttempted = true;
+    return activeDisplaySource(screenChoice);
+  },
   mainIpc,
   (result, source) => {
     // A successful native monitor capture does not call getDisplayMedia unless
@@ -1077,6 +1155,7 @@ ipcMain.handle('pip:open', (event, opts = {}) => {
   const bounds = opts.bounds && typeof opts.bounds === 'object' ? opts.bounds : {};
   const main = win && !win.isDestroyed() ? win.getBounds() : { x: 100, y: 100, width: 1100, height: 720 };
   pipWin = new BrowserWindow({
+    icon: path.join(__dirname, 'renderer', 'app-icon.png'),
     width: Math.max(240, Math.round(bounds.width || 480)),
     height: Math.max(150, Math.round(bounds.height || 300)),
     x: Number.isFinite(bounds.x) ? Math.round(bounds.x) : main.x + 60,
@@ -1131,7 +1210,7 @@ mainIpc.on('edit', (event, command) => {
   if (EDIT_COMMANDS.has(command)) event.sender[command]();
 });
 
-// Любой настоящий выход (в том числе quitAndInstall внутри electron-updater) и завершение работы Windows
+// Настоящий выход из приложения и завершение работы Windows
 app.on('before-quit', () => {
   quitting = true;
   closePip();
@@ -1142,8 +1221,9 @@ app.on('session-end', () => {
 app.on('will-quit', () => {
   if (manualUpdate()) {
     macUpdate.discardPendingDownloads();
-    // Once installation begins the detached process owns the verified archive.
-    if (updateStatus.state !== 'installing') macUpdate.discard(macUpdateApp);
+    // The splash can say "installing" before the helper actually starts.
+    // The updater protects bundles already in use by a running helper.
+    macUpdate.discard(macUpdateApp);
   }
   globalShortcut.unregisterAll();
   ptt?.stop();

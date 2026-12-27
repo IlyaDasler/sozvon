@@ -6,6 +6,7 @@
   const instances = new Map();
   const GROUPS = [
     { id: 'friend-tabs', vertical: false },
+    { id: 'admin-tabs', vertical: false },
     { id: 'set-nav', vertical: true },
     { id: 'privacy-subnav', vertical: true },
     // Один указатель на весь рейл: верхний раздел, папки и каналы
@@ -19,6 +20,7 @@
   // В «Глубине» и «Фуджи» она обязана двигаться и по рейлу каналов, включая
   // выделенный раздел-папку, а не только по вкладкам друзей.
   const usesTabs = (root) =>
+    (themeName() === 'studio' && root.id !== 'rail') ||
     themeName() === 'glass' ||
     themeName() === 'glass2' ||
     (root.id === 'rail' && (themeId() === 'sozvon' || themeId() === 'fuji')) ||
@@ -62,9 +64,8 @@
       const ar = active.getBoundingClientRect();
       if (!ar.width || !ar.height || !rr.width || !rr.height) return hide();
 
-      const x = Math.round(ar.left - rr.left) - inflate;
-      // getBoundingClientRect() already accounts for scroll offsets of ancestors.
-      const y = Math.round(ar.top - rr.top) - inflate;
+      const x = Math.round(ar.left - rr.left + root.scrollLeft) - inflate;
+      const y = Math.round(ar.top - rr.top + root.scrollTop) - inflate;
       const key = `${x}:${y}:${Math.round(ar.width + inflate * 2)}:${Math.round(ar.height + inflate * 2)}:${vertical}`;
       if (key === last && !indicator.hidden) return;
       const first = !shown;
@@ -104,9 +105,7 @@
       frame = 0;
       pending = false;
       pendingAnimate = true;
-      last = '';
-      shown = false;
-      update();
+      place();
     };
 
     const onScroll = () => place(false);

@@ -1,59 +1,38 @@
 // Звонки через WebRTC: звук, камера и демонстрация экрана, звуки вызова и индикатор «говорит».
 // Один и тот же код работает и для звонка один на один, и для голосовой комнаты (там каждый соединён с каждым).
 
-// Звуки генерируются на лету, без аудиофайлов. Паттерн: [начало, длительность, частота] — ноты.
-// Каждая нота — мягкий «колокольчик»: чистый тон с тихими обертонами, быстро звучит и плавно тает,
-// а общий фильтр срезает резкость и даёт лёгкое эхо. Ноты — из пентатоники, поэтому всё звучит созвучно.
-const PATTERNS = {
-  // Входящий звонок: мягкая восходящая фраза, как «колокольчик» macOS.
-  // Не тревожный рингтон, а спокойный сигнал, который приятно слышать.
-  ring: [[0, 1.0, 659.25], [0.18, 1.0, 783.99], [0.36, 1.5, 987.77], [0.82, 1.1, 783.99], [1.0, 1.6, 659.25]],
-  // Ждём ответа: два тихих низких тона
-  ringback: [[0, 1.3, 523.25], [0.58, 1.5, 659.25]],
-  end: [[0, 0.7, 523.25], [0.18, 0.95, 392.0]],
-  mute: [[0, 0.28, 392.0]],
-  unmute: [[0, 0.3, 659.25]],
-  join: [[0, 0.42, 587.33], [0.11, 0.7, 880.0]],
-  leave: [[0, 0.4, 880.0], [0.11, 0.65, 587.33]],
-  test: [[0, 0.55, 523.25], [0.18, 0.55, 659.25], [0.36, 0.6, 783.99], [0.56, 1.0, 1046.5]],
-  notify: [[0, 0.45, 880.0], [0.12, 0.7, 1174.66]],
-};
+// Оба набора хранятся в приложении. Сигналы сведены с учётом громкости каждого события.
+const SOUND_PACKS = { classic: 'Классический', winter: 'Новогодний' };
+const BUILTIN_EVENTS = ['ring', 'ringback', 'notify', 'join', 'leave', 'end', 'mute', 'unmute', 'test'];
+let soundPack = 'classic';
+const soundBuffers = new Map();
+let soundDecoder;
 
-// Обертоны колокольчика: [во сколько раз выше, громкость]
-const BELL = [[1, 1], [2, 0.08], [3.01, 0.02]];
+function soundLevel(kind) {
+  if (kind === 'test') return .15;
+  return kind === 'ring' || kind === 'ringback' ? .10 : .08;
+}
 
-function playPattern(ctx, pattern, volume = 0.12) {
-  const now = ctx.currentTime + 0.02;
-  // Общий выход: мягкий фильтр и короткое тихое эхо. Без резких атак и высоких
-  // обертонов — звук должен быть тёплым, «macOS-ным», а не звенящим.
-  const out = ctx.createBiquadFilter();
-  out.type = 'lowpass';
-  out.frequency.value = 2600;
-  out.Q.value = 0.35;
-  const echo = ctx.createDelay();
-  echo.delayTime.value = 0.21;
-  const echoGain = ctx.createGain();
-  echoGain.gain.value = 0.12;
-  out.connect(ctx.destination);
-  out.connect(echo).connect(echoGain).connect(ctx.destination);
-  for (const [at, dur, freq] of pattern) {
-    const t = now + at;
-    const env = ctx.createGain();
-    env.gain.setValueAtTime(0, t);
-    env.gain.linearRampToValueAtTime(volume, t + 0.03);
-    env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    env.connect(out);
-    for (const [mult, level] of BELL) {
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.value = freq * mult;
-      const g = ctx.createGain();
-      g.gain.value = level;
-      osc.connect(g).connect(env);
-      osc.start(t);
-      osc.stop(t + dur + 0.02);
-    }
+function soundPath(pack, kind) {
+  if (!Object.hasOwn(SOUND_PACKS, pack) || !BUILTIN_EVENTS.includes(kind)) throw new Error('Неизвестный сигнал');
+  return `sounds/${pack}/${kind}.wav`;
+}
+
+function builtInSound(pack, kind) {
+  const path = soundPath(pack, kind);
+  if (!soundBuffers.has(path)) {
+    // Общий декодер не открывает динамики. Отмена предпросмотра не прерывает загрузку для звонка.
+    soundDecoder ??= new OfflineAudioContext(2, 1, 44100);
+    const loading = fetch(path).then(response => {
+      if (!response.ok) throw new Error(`Не удалось загрузить ${path}`);
+      return response.arrayBuffer();
+    }).then(bytes => soundDecoder.decodeAudioData(bytes)).catch(error => {
+      soundBuffers.delete(path);
+      throw error;
+    });
+    soundBuffers.set(path, loading);
   }
+  return soundBuffers.get(path);
 }
 
 // Звуки играют в выбранные в настройках динамики
@@ -64,6 +43,49 @@ function newAudioContext(sinkId) {
     } catch {}
   }
   return new AudioContext();
+}
+
+// Fall back to HTML audio when this browser has no usable Web Audio output.
+// A ringing call and the one-shot effects have independent playback lifetimes.
+function signalOutput(sinkId) {
+  if (typeof AudioContext !== 'undefined' && typeof OfflineAudioContext !== 'undefined') {
+    try { return newAudioContext(sinkId); } catch { /* No free audio contexts. */ }
+  }
+  const sounds = new Set();
+  return {
+    state: 'running',
+    close() {
+      this.state = 'closed';
+      for (const stop of sounds) stop();
+    },
+    async playFile(file, volume) {
+      const audio = new Audio();
+      const url = typeof file === 'string' ? file : URL.createObjectURL(file);
+      const stop = () => {
+        if (!sounds.delete(stop)) return;
+        clearTimeout(timeout);
+        audio.onended = audio.onerror = null;
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+        if (typeof file !== 'string') URL.revokeObjectURL(url);
+      };
+      const timeout = setTimeout(stop, 35000);
+      audio.onended = audio.onerror = stop;
+      sounds.add(stop);
+      try {
+        audio.volume = Math.min(1, volume);
+        audio.src = url;
+        if (sinkId && audio.setSinkId) await audio.setSinkId(sinkId);
+        if (!sounds.has(stop)) return 0;
+        await audio.play();
+        return Number.isFinite(audio.duration) ? audio.duration : 0;
+      } catch (error) {
+        stop();
+        throw error;
+      }
+    },
+  };
 }
 
 class Tone {
@@ -77,47 +99,64 @@ class Tone {
   /** Повторяющийся сигнал: 'ring' — входящий, 'ringback' — исходящий. Свой звук (sounds.js) — вместо стандартного */
   loop(kind) {
     this.stop();
-    this.ctx = newAudioContext(this.sinkId);
-    const length = this.play(this.ctx, kind, 0.10);
-    const every = length ? Math.max(length * 1000 + 900, 2600) : kind === 'ring' ? 4200 : 3800;
-    this.timer = setInterval(() => this.play(this.ctx, kind, 0.10), every);
+    const ctx = this.ctx = signalOutput(this.sinkId);
+    const repeat = async () => {
+      const result = await this.play(ctx, kind, soundLevel(kind));
+      if (this.ctx !== ctx) return;
+      const interval = kind === 'ring' ? 4200 : 3800;
+      const delay = result.custom ? Math.max(result.duration * 1000 + 900, 2600) : interval;
+      this.timer = setTimeout(repeat, delay);
+    };
+    void repeat();
   }
 
-  /** Сыграть звук события: свой файл, если выбран, иначе стандартный. Возвращает длину своего (с) или 0 */
-  play(ctx, kind, volume) {
-    const custom = typeof customSounds !== 'undefined' && customSounds.get(kind);
-    if (!custom) {
-      playPattern(ctx, PATTERNS[kind], volume);
-      this.lastPlayed = `pattern:${kind}`;
-      return 0;
+  async play(ctx, kind, volume, previewPack) {
+    const custom = !previewPack && typeof customSounds !== 'undefined' && customSounds.get(kind);
+    const pack = previewPack || soundPack;
+    if (volume <= 0) return { duration: 0 };
+    try {
+      if (ctx.playFile) {
+        const file = custom?.buffer?.file || soundPath(pack, kind);
+        const duration = await ctx.playFile(file, typeof file === 'string' ? volume / soundLevel(kind) : volume * 6);
+        if (ctx.state !== 'closed' && duration) this.lastPlayed = `${typeof file === 'string' ? pack : 'custom'}:${kind}`;
+        return { duration, custom: typeof file !== 'string' };
+      }
+      const buffer = custom ? custom.buffer : await builtInSound(pack, kind);
+      if (ctx.state === 'closed') return { duration: 0 };
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      const gain = ctx.createGain();
+      gain.gain.value = custom ? Math.min(1, volume * 6) : volume / soundLevel(kind);
+      src.connect(gain).connect(ctx.destination);
+      src.start();
+      this.lastPlayed = `${custom ? 'custom' : pack}:${kind}`;
+      return { duration: buffer.duration, custom: !!custom };
+    } catch (error) {
+      if (ctx.state !== 'closed') console.warn('Не удалось воспроизвести сигнал', kind, error);
+      return { duration: 0 };
     }
-    const src = ctx.createBufferSource();
-    src.buffer = custom.buffer;
-    const gain = ctx.createGain();
-    gain.gain.value = Math.min(1, volume * 6); // свои файлы обычно уже нормальной громкости
-    src.connect(gain).connect(ctx.destination);
-    src.start();
-    this.lastPlayed = `custom:${kind}`;
-    return custom.buffer.duration;
   }
 
   stop() {
-    clearInterval(this.timer);
+    clearTimeout(this.timer);
     this.timer = null;
     this.ctx?.close();
     this.ctx = null;
   }
 
   /** Короткий одиночный звук: 'end', 'mute', 'unmute', 'join', 'leave', 'test' */
-  blip(kind, sinkId = this.sinkId, volume = 0.08) {
+  async blip(kind, sinkId = this.sinkId, volume = soundLevel(kind), previewPack) {
+    if (volume <= 0) return 0;
     if (this.effect?.sinkId !== sinkId || this.effect?.ctx.state === 'closed') this.stopEffects();
-    const effect = this.effect ??= { ctx: newAudioContext(sinkId), sinkId, until: 0 };
-    const seconds = this.play(effect.ctx, kind, volume);
-    const now = performance.now();
-    // A short beep must not cut off a longer custom sound already playing.
-    effect.until = Math.max(effect.until, now + Math.max(2000, seconds * 1000 + 500));
+    const effect = this.effect ??= { ctx: signalOutput(sinkId), sinkId, until: 0, pending: 0 };
     clearTimeout(effect.timer);
-    effect.timer = setTimeout(() => this.stopEffects(), effect.until - now);
+    effect.pending++;
+    const { duration } = await this.play(effect.ctx, kind, volume, previewPack);
+    if (effect !== this.effect) return 0;
+    // Короткое уведомление не должно оборвать длинный файл или ещё загружающийся сигнал.
+    effect.until = Math.max(effect.until, performance.now() + Math.max(2000, duration * 1000 + 500));
+    if (--effect.pending === 0) effect.timer = setTimeout(() => this.stopEffects(), effect.until - performance.now());
+    return duration;
   }
 
   stopEffects() {
@@ -134,8 +173,9 @@ let meterCtx = null;
 
 class LevelMeter {
   constructor(stream, onChange, onLevel) {
-    meterCtx ??= new AudioContext();
-    if (meterCtx.state === 'suspended') meterCtx.resume();
+    if (typeof AudioContext === 'undefined') return;
+    try { meterCtx ??= new AudioContext(); } catch { return; }
+    if (meterCtx.state === 'suspended') void meterCtx.resume().catch(() => {});
     const analyser = meterCtx.createAnalyser();
     analyser.fftSize = 512;
     this.source = meterCtx.createMediaStreamSource(stream);
@@ -159,7 +199,7 @@ class LevelMeter {
 
   stop() {
     clearInterval(this.timer);
-    this.source.disconnect();
+    this.source?.disconnect();
   }
 }
 
@@ -168,15 +208,34 @@ class LevelMeter {
 let rnnoiseWasm = null;
 async function noiseSuppressorNode(ctx) {
   const ns = await import('./vendor/noise/index.js');
-  rnnoiseWasm ??= ns.loadRnnoise({ url: 'vendor/noise/rnnoise.wasm', simdUrl: 'vendor/noise/rnnoise_simd.wasm' });
-  rnnoiseWasm.catch(() => (rnnoiseWasm = null));
-  await ctx.audioWorklet.addModule('vendor/noise/rnnoise/workletProcessor.js');
-  const node = new ns.RnnoiseWorkletNode(ctx, { wasmBinary: await rnnoiseWasm, maxChannels: 1 });
-  // Нейросеть чистит один канал: стерео с микрофона сводим в моно на входе, иначе правый канал выходит
-  // тишиной и собеседник слышит голос только в левом ухе
-  node.channelCount = 1;
-  node.channelCountMode = 'explicit';
-  node.channelInterpretation = 'speakers';
+  if (!rnnoiseWasm) {
+    rnnoiseWasm = ns.loadRnnoise({ url: 'vendor/noise/rnnoise.wasm', simdUrl: 'vendor/noise/rnnoise_simd.wasm' })
+      .then(binary => {
+        if (!WebAssembly.validate(binary)) throw Error('Не удалось загрузить модель шумоподавления');
+        return binary;
+      }).catch(error => {
+        rnnoiseWasm = null;
+        throw error;
+      });
+  }
+  const [wasmBinary] = await Promise.all([rnnoiseWasm, ctx.audioWorklet.addModule('voice-filter.js')]);
+  const node = new AudioWorkletNode(ctx, 'sozvon-voice-filter', {
+    processorOptions: { wasmBinary },
+    channelCount: 1, channelCountMode: 'explicit', outputChannelCount: [1],
+  });
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(failed, 3000);
+    function failed() {
+      clearTimeout(timeout);
+      reject(Error('Не запустился фильтр микрофона'));
+    }
+    node.onprocessorerror = failed;
+    node.port.onmessage = ({ data }) => {
+      if (data !== 'ready') return failed();
+      clearTimeout(timeout);
+      resolve();
+    };
+  });
   return node;
 }
 
@@ -187,55 +246,41 @@ async function denoiseTrack(raw, level = 2) {
     const node = await noiseSuppressorNode(ctx);
     const dest = ctx.createMediaStreamDestination();
     const source = ctx.createMediaStreamSource(new MediaStream([raw]));
-    // Срезаем низкий гул и выравниваем громкость до нейросети: так RNNoise
-    // не принимает вентилятор за голос и не оставляет «дыхание» комнаты.
     const hp = ctx.createBiquadFilter();
     hp.type = 'highpass';
-    hp.frequency.value = 85;
+    hp.frequency.value = 75;
     hp.Q.value = 0.7;
-    source.connect(hp);
-    // Интенсивность — доля очищенного звука в миксе. Среднее и сильное уже
-    // почти полностью нейросетевые: раньше 30% сырого фона шло в эфир.
-    const wetAmount = level >= 2 ? 1 : 0.75;
-    // После нейросети закрываем остаточный фон мягким гейтом: клавиатура и
-    // дыхание комнаты не проходят в эфир, а короткая атака не съедает слово.
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 512;
-    const gate = ctx.createGain();
-    const samples = new Float32Array(analyser.fftSize);
-    let holdUntil = 0;
-    const gateTimer = setInterval(() => {
-      analyser.getFloatTimeDomainData(samples);
-      let sum = 0;
-      for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
-      const rms = Math.sqrt(sum / samples.length);
-      const threshold = level >= 3 ? 0.018 : 0.024;
-      const now = performance.now();
-      if (rms >= threshold) holdUntil = now + 180;
-      const target = now < holdUntil ? 1 : 0.015;
-      gate.gain.setTargetAtTime(target, ctx.currentTime, target > 0.5 ? 0.006 : 0.08);
-    }, 35);
-    if (wetAmount >= 1) {
-      hp.connect(node).connect(analyser).connect(gate).connect(dest);
-    } else {
-      const wet = ctx.createGain();
-      wet.gain.value = wetAmount;
-      const dry = ctx.createGain();
-      dry.gain.value = 1 - wetAmount;
-      hp.connect(node).connect(analyser).connect(gate).connect(wet).connect(dest);
-      hp.connect(dry).connect(dest);
-    }
+    const setLevel = value => node.parameters.get('strength').setValueAtTime(value, ctx.currentTime);
+    setLevel(level);
+    source.connect(hp).connect(node).connect(dest);
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
     const track = dest.stream.getAudioTracks()[0];
-    return {
-      track,
+    const input = {
+      track, sourceTrack: raw, setLevel, onFallback: null,
       stop() {
-        clearInterval(gateTimer);
+        raw.onended = null;
+        input.onFallback = null;
+        node.onprocessorerror = null;
+        source.disconnect();
+        node.port.postMessage('stop');
+        node.disconnect();
         track.stop();
         raw.stop();
-        node.destroy?.();
         ctx.close().catch(() => {});
       },
     };
+    node.onprocessorerror = async () => {
+      // Keep the published track and mute state. A subsequent level change
+      // must start a fresh worklet instead of adjusting the disconnected one.
+      node.onprocessorerror = null;
+      input.setLevel = null;
+      node.disconnect();
+      hp.disconnect();
+      hp.connect(dest);
+      input.fallback = await enableBrowserFilter(raw);
+      input.onFallback?.(input.fallback);
+    };
+    return input;
   } catch (err) {
     ctx.close().catch(() => {});
     throw err;
@@ -245,22 +290,56 @@ async function denoiseTrack(raw, level = 2) {
 function micConstraints(settings) {
   return {
     audio: {
-      deviceId: settings.micId ? { ideal: settings.micId } : undefined,
+      deviceId: settings.micId ? { exact: settings.micId } : undefined,
       // Эхоподавление нужно всегда, иначе без наушников друзья слышат сами себя
       echoCancellation: true,
-      // Нейросеть и встроенное шумоподавление одновременно не нужны: портят голос дважды.
-      // Встроенное включаем только как запасной путь, если нейросеть не загрузилась
-      noiseSuppression: true,
+      noiseSuppression: false,
       autoGainControl: true,
-      voiceIsolation: true,
+      voiceIsolation: false,
     },
   };
+}
+
+async function enableBrowserFilter(raw) {
+  try {
+    await raw.applyConstraints({ ...raw.getConstraints?.(), echoCancellation: true, autoGainControl: true, noiseSuppression: true });
+  } catch {
+    // Older engines may support capture without optional processing constraints.
+  }
+  return raw.getSettings?.().noiseSuppression ? 'browser' : 'off';
+}
+
+// Share one capture policy with the meter, recording, direct calls and SFU rooms.
+async function openMicrophone(settings) {
+  const level = Number(settings.noiseLevel || 0);
+  if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('Микрофон недоступен', 'NotSupportedError');
+  const stream = await navigator.mediaDevices.getUserMedia(micConstraints(settings));
+  const raw = stream.getAudioTracks()[0];
+  if (!raw) throw new DOMException('Микрофон не найден', 'NotFoundError');
+  let input;
+  if (level > 0) {
+    try {
+      input = await denoiseTrack(raw, level);
+    } catch (error) {
+      console.warn('Локальное шумоподавление недоступно:', error.message);
+    }
+  }
+  if (!input) {
+    const fallback = level > 0 ? await enableBrowserFilter(raw) : undefined;
+    input = { track: raw, sourceTrack: raw, fallback, stop() { raw.onended = null; raw.stop(); } };
+  }
+  // The destination track can stay live after its physical source disappears.
+  if (raw.readyState === 'ended' || input.track.readyState === 'ended') {
+    input.stop();
+    throw new DOMException('Микрофон отключён', 'NotFoundError');
+  }
+  return input;
 }
 
 function cameraConstraints(settings) {
   return {
     video: {
-      deviceId: settings.camId ? { ideal: settings.camId } : undefined,
+      deviceId: settings.camId ? { exact: settings.camId } : undefined,
       width: { ideal: 1280 },
       height: { ideal: 720 },
       frameRate: { ideal: 30, max: 30 },
@@ -283,8 +362,24 @@ const screenMode = (id) => SCREEN_MODES[OLD_SCREEN_MODES[id] || id] ? OLD_SCREEN
 // Кодек для экрана: VP9 даёт картинку чище при той же скорости, H.264 — запасной (часто аппаратный)
 const SCREEN_REPEAT_MS = 1000;
 
+// One listener owns transferred frames, including late arrivals after stop.
+const nativeReceivers = new Map();
+window.addEventListener?.('message', (event) => {
+  if (event.source !== window) return;
+  const data = event.data;
+  if (data?.sozvonScreenEnded) {
+    nativeReceivers.get(data.sozvonScreenEnded)?.end();
+    return;
+  }
+  const frame = data?.sozvonScreenFrame;
+  if (!frame || !(frame instanceof VideoFrame)) return;
+  const receiver = nativeReceivers.get(data.captureId);
+  if (receiver) receiver.onFrame(frame);
+  else frame.close();
+});
+
 /** Дорожка из кадров своего захвата (их присылает preload); остановили дорожку — останавливаем и захват */
-function nativeScreenTrack(id) {
+function nativeScreenTrack(id, bridge = window.desktop.screen) {
   const track = new MediaStreamTrackGenerator({ kind: 'video' });
   const writer = track.writable.getWriter();
   const send = (frame) => {
@@ -297,9 +392,7 @@ function nativeScreenTrack(id) {
   let last = null;
   let lastAt = 0;
   let canvas = null;
-  const onFrame = (e) => {
-    const frame = e.source === window && e.data?.sozvonScreenFrame;
-    if (!frame) return;
+  const onFrame = (frame) => {
     last?.close();
     last = frame.clone();
     lastAt = performance.now();
@@ -313,16 +406,28 @@ function nativeScreenTrack(id) {
     canvas.getContext('2d').drawImage(last, 0, 0);
     send(new VideoFrame(canvas, { timestamp: last.timestamp + idle * 1000 }));
   }, SCREEN_REPEAT_MS);
-  window.addEventListener('message', onFrame);
   const stopTrack = track.stop.bind(track);
   track.stop = () => {
-    window.removeEventListener('message', onFrame);
+    if (!nativeReceivers.delete(id)) return;
     clearInterval(repeat);
     last?.close();
-    window.desktop.screen.nativeStop(id);
+    bridge.nativeStop(id).catch(error => console.warn('Остановка показа:', error.message));
     writer.close().catch(() => {});
     stopTrack();
   };
+  nativeReceivers.set(id, {
+    onFrame,
+    end() {
+      track.stop();
+      track.dispatchEvent(new Event('ended'));
+    },
+  });
+  try {
+    if (!bridge.nativeReady(id)) throw new Error('Показ экрана прерван. Выберите монитор ещё раз.');
+  } catch (error) {
+    track.stop();
+    throw error;
+  }
   return track;
 }
 
@@ -359,6 +464,7 @@ class LocalMedia {
   constructor(onChange) {
     this.tracks = { mic: null, cam: null, screen: null, screenAudio: null };
     this.muted = false;
+    this.micUnavailable = false;
     this.screenMode = DEFAULT_SCREEN_MODE;
     this.screenText = false;
     this.onChange = onChange;
@@ -367,45 +473,103 @@ class LocalMedia {
     this.screenOutRaw = null;
   }
 
-  async openMic(settings) {
-    // Пока старый микрофон открыт, Chrome отдаёт новый с той же обработкой звука —
-    // и шумоподавление не переключилось бы. Поэтому старый закрываем заранее
-    this.tracks.mic?.stop();
+  loseMic(error) {
+    this.micUnavailable = true;
+    this.muted = true;
     this.micChain?.stop();
     this.micChain = null;
-    const level = Number(settings.noiseLevel ?? 0);
-    const neural = level > 0;
-    const stream = await navigator.mediaDevices.getUserMedia(micConstraints({ ...settings, browserNoise: false }));
-    let track = stream.getAudioTracks()[0];
-    if (neural) {
-      try {
-        this.micChain = await denoiseTrack(track, level);
-        track = this.micChain.track;
-      } catch (err) {
-        // Нейросеть не загрузилась — хотя бы встроенное шумоподавление браузера
-        console.warn('Шумоподавление нейросетью недоступно:', err.message);
-        await track.applyConstraints({ ...micConstraints({ ...settings, browserNoise: true }).audio, deviceId: undefined }).catch(() => {});
-      }
+    this.micFallback = undefined;
+    this.replace('mic', null);
+    this.onMicAvailability?.(error);
+  }
+
+  async openMic(settings, joining = false) {
+    if (this.closed) return;
+    const request = Symbol();
+    this.micRequest = request;
+    const device = settings.micId || '';
+    const level = Number(settings.noiseLevel || 0);
+    if (this.micDevice === device && this.tracks.mic?.readyState === 'live' && level &&
+        this.micChain?.setLevel && this.micChain.sourceTrack.readyState === 'live') {
+      this.micChain.setLevel(level);
+      this.micLevel = level;
+      return;
     }
-    if (this.closed) return this.micChain?.stop() ?? track.stop();
-    track.enabled = !this.muted;
-    this.replace('mic', track);
+    let input;
+    try {
+      input = await openMicrophone(settings);
+    } catch (error) {
+      if (this.closed || request !== this.micRequest) return;
+      // A missing or denied microphone must not block listening or screen sharing.
+      if (joining && ['NotAllowedError', 'NotFoundError', 'NotReadableError', 'OverconstrainedError', 'NotSupportedError', 'AbortError'].includes(error.name)) {
+        return this.loseMic(error);
+      }
+      throw error;
+    }
+    if (this.closed || request !== this.micRequest) return input.stop();
+    const previous = this.micChain;
+    this.micChain = 'setLevel' in input ? input : null;
+    this.micFallback = input.fallback;
+    if (this.micChain) input.onFallback = fallback => {
+      this.micFallback = fallback;
+      this.onFilterChange?.();
+    };
+    const recovering = this.micUnavailable;
+    this.micUnavailable = false;
+    this.micLevel = level;
+    this.micDevice = device;
+    input.sourceTrack.onended = () => {
+      if (!this.closed && this.tracks.mic === input.track) this.loseMic(new DOMException('Микрофон отключён', 'NotFoundError'));
+    };
+    input.track.enabled = !this.muted;
+    this.replace('mic', input.track);
+    previous?.stop();
+    if (recovering) this.onMicAvailability?.();
   }
 
   async startCamera(settings) {
-    const stream = await navigator.mediaDevices.getUserMedia(cameraConstraints(settings));
-    const track = stream.getVideoTracks()[0];
-    track.contentHint = 'motion';
-    track.onended = () => this.replace('cam', null);
-    this.replace('cam', track);
+    if (this.closed) return;
+    const request = this.cameraRequest = Symbol();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(cameraConstraints(settings));
+      const [track] = stream.getVideoTracks();
+      if (this.closed || this.cameraRequest !== request) return track?.stop();
+      if (!track || track.readyState === 'ended') throw new DOMException('Камера отключена', 'NotFoundError');
+      track.contentHint = 'motion';
+      track.onended = () => {
+        if (this.tracks.cam === track) this.replace('cam', null);
+      };
+      this.replace('cam', track);
+    } catch (error) {
+      if (!this.closed && this.cameraRequest === request) throw error;
+    } finally {
+      if (this.cameraRequest === request) this.cameraRequest = null;
+    }
   }
 
   stopCamera() {
+    this.cameraRequest = null;
     this.replace('cam', null);
   }
 
   /** mode — один из SCREEN_MODES; text — держать чёткость (мелкий текст, код), а не плавность */
-  async startScreen({ mode = DEFAULT_SCREEN_MODE, text = false, audio = false } = {}) {
+  async startScreen({ mode = DEFAULT_SCREEN_MODE, text = false, audio = false, signal } = {}) {
+    if (this.closed || signal?.aborted) return;
+    this.screenRequest?.abort();
+    const request = this.screenRequest = new AbortController();
+    const cancel = () => request.abort();
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      await this.acquireScreen({ mode, text, audio }, request.signal);
+    } catch (error) {
+      if (!request.signal.aborted) throw error;
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+      if (request === this.screenRequest) this.screenRequest = null;
+    }
+  }
+
+  async acquireScreen({ mode, text, audio }, signal) {
     const id = screenMode(mode);
     const m = SCREEN_MODES[id];
     const limits = { width: { max: m.width }, height: { max: m.height }, frameRate: { ideal: m.frameRate, max: m.frameRate } };
@@ -414,6 +578,7 @@ class LocalMedia {
     // Целый монитор — своим захватом: ровные 60 к/с там, где Chromium даёт ~50. Окно приложения или не вышло — Chromium
     let video, audioTrack;
     const nativeTracks = await ScreenAcquire.nativeTracks({
+      signal,
       start: () => window.desktop?.screen.nativeStart?.({ width: m.width, height: m.height, fps: m.frameRate }),
       stop: (nativeId) => window.desktop?.screen.nativeStop?.(nativeId),
       createVideoTrack: nativeScreenTrack,
@@ -425,20 +590,51 @@ class LocalMedia {
       video = nativeTracks.video;
       audioTrack = nativeTracks.audioTrack;
     } else {
+      if (signal.aborted) return;
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: limits, audio: sound });
       video = stream.getVideoTracks()[0];
       audioTrack = stream.getAudioTracks()[0] || null;
     }
+    if (signal.aborted) {
+      video?.stop();
+      audioTrack?.stop();
+      return;
+    }
+    if (!video || video.readyState === 'ended') {
+      audioTrack?.stop();
+      throw new Error('Источник трансляции больше недоступен. Выберите его ещё раз.');
+    }
     video.contentHint = text ? 'detail' : 'motion';
     // «Остановить показ» из системы или закрытое окно — заканчиваем демонстрацию
-    video.onended = () => this.stopScreen();
+    video.onended = () => {
+      if (this.tracks.screen === video) this.releaseScreen();
+    };
     this.screenMode = id;
     this.screenText = text;
-    this.replace('screenAudio', this.prepareScreenAudio(audioTrack));
+    // Keep a presentation identity across quality changes and media-server reconnects.
+    if (!this.tracks.screen) this.presentationId = crypto.randomUUID();
+    const outgoing = this.prepareScreenAudio(audioTrack);
     this.replace('screen', video);
+    this.replace('screenAudio', outgoing);
+    if (audioTrack) {
+      audioTrack.onended = () => {
+        if (this.tracks.screen !== video || this.tracks.screenAudio !== outgoing) return;
+        this.stopScreenAudio();
+        this.replace('screenAudio', null);
+        this.onScreenAudioEnded?.();
+      };
+      if (audioTrack.readyState === 'ended') audioTrack.onended();
+    }
   }
 
   stopScreen() {
+    this.screenRequest?.abort();
+    this.screenRequest = null;
+    this.releaseScreen();
+  }
+
+  releaseScreen() {
+    this.presentationId = null;
     this.stopScreenAudio();
     this.replace('screenAudio', null);
     this.replace('screen', null);
@@ -450,22 +646,24 @@ class LocalMedia {
     if (!track) return null;
     try {
       const ctx = new AudioContext();
+      this.screenOutCtx = ctx;
       const source = ctx.createMediaStreamSource(new MediaStream([track]));
       const gain = ctx.createGain();
       const dest = ctx.createMediaStreamDestination();
       source.connect(gain).connect(dest);
       gain.gain.value = 1;
-      this.screenOutCtx = ctx;
       this.screenOutGain = gain;
       this.screenOutRaw = track;
       ctx.resume?.().catch(() => {});
       return dest.stream.getAudioTracks()[0];
     } catch {
+      this.stopScreenAudio();
       return track;
     }
   }
 
   stopScreenAudio() {
+    if (this.screenOutRaw) this.screenOutRaw.onended = null;
     this.screenOutRaw?.stop?.();
     this.screenOutRaw = null;
     this.screenOutGain = null;
@@ -487,12 +685,14 @@ class LocalMedia {
   }
 
   setMuted(muted) {
-    this.muted = muted;
-    if (this.tracks.mic) this.tracks.mic.enabled = !muted;
+    this.muted = this.micUnavailable || muted;
+    if (this.tracks.mic) this.tracks.mic.enabled = !this.muted;
   }
 
   close() {
     this.closed = true;
+    this.screenRequest?.abort();
+    this.stopScreenAudio();
     this.micChain?.stop();
     this.micChain = null;
     for (const slot of SLOTS) {
@@ -509,7 +709,7 @@ class PeerLink {
   constructor({ iceServers, certificate, initiator, local, send, onTrack, onState, onMedia, onFingerprint }) {
     this.initiator = initiator;
     this.local = local;
-    this.screenWanted = true; // смотрит ли собеседник нашу трансляцию; версии до 2.4 не говорят — значит, да
+    this.screenWanted = false; // Экран и его звук подключаются только по запросу зрителя.
     this.send = send;
     this.onMedia = onMedia;
     this.onFingerprint = onFingerprint;
@@ -653,9 +853,7 @@ class PeerLink {
       enc.maxFramerate = mode.frameRate;
       enc.scaleResolutionDownBy = 1;
       enc.priority = enc.networkPriority = 'high';
-      // Для трансляции важнее не потерять 1440p/1080p: при нехватке канала
-      // лучше просядет частота кадров, чем разрешение до 640p, как было раньше.
-      params.degradationPreference = 'maintain-resolution';
+      params.degradationPreference = this.local.screenText ? 'maintain-resolution' : 'maintain-framerate';
     } else {
       return;
     }
@@ -695,6 +893,7 @@ class PeerLink {
   }
 
   close() {
+    this.pc.ontrack = this.pc.onicecandidate = this.pc.onconnectionstatechange = this.pc.onnegotiationneeded = null;
     this.pc.close();
   }
 }
@@ -743,7 +942,7 @@ function qualityText(q) {
 // Звонок целиком: свои устройства плюс соединения со всеми собеседниками
 class MediaSession {
   // allowed(id) -> { speak, video }: что собеседнику разрешено в комнате; без права его не слышно и не видно
-  constructor({ settings, sendSignal, onChange, onSpeaking, onPeerState, onStats, volumeOf, screenVolumeOf, allowed, selfId }) {
+  constructor({ settings, sendSignal, onChange, onSpeaking, onPeerState, onStats, onFilterChange, onMicAvailability, onScreenAudioEnded, volumeOf, screenVolumeOf, allowed, selfId }) {
     this.settings = settings;
     this.volumeOf = volumeOf;
     // Громкость звука трансляции — своя, чтобы игру можно было прикрутить, не трогая голос
@@ -756,6 +955,9 @@ class MediaSession {
     this.onPeerState = onPeerState;
     this.onStats = onStats;
     this.local = new LocalMedia((slot) => this.onLocal(slot));
+    this.local.onFilterChange = onFilterChange;
+    this.local.onMicAvailability = onMicAvailability;
+    this.local.onScreenAudioEnded = onScreenAudioEnded;
     this.peers = new Map(); // id собеседника -> { link, tracks, media, audio, meter, speaking, state, quality }
     this.iceServers = [];
     this.deafened = false;
@@ -770,9 +972,6 @@ class MediaSession {
     // Звук трансляции по умолчанию тише голоса; усилим его отдельным GainNode,
     // чтобы ползунок «Громкость трансляции» реально менял громкость, а не упирался в 100%.
     this.screenAudioCtx = null;
-    this.screenOutCtx = null;
-    this.screenOutGain = null;
-    this.screenOutRaw = null;
     this.statsTimer = setInterval(() => this.collectStats(), 2000);
   }
 
@@ -784,7 +983,7 @@ class MediaSession {
       Promise.resolve()
         .then(() => RTCPeerConnection.generateCertificate({ name: 'ECDSA', namedCurve: 'P-256' }))
         .catch(() => null),
-      this.local.openMic(this.settings),
+      this.local.openMic(this.settings, true),
     ]);
     this.iceServers = iceServers;
     this.certificate = certificate;
@@ -821,7 +1020,10 @@ class MediaSession {
       const track = this.local.tracks.mic;
       this.meter = track && new LevelMeter(new MediaStream([track]), (s) => this.onSpeaking('me', s));
     }
-    for (const peer of this.peers.values()) peer.link.updateTrack(slot);
+    for (const peer of this.peers.values()) {
+      if (slot === 'screen' && !this.local.tracks.screen) peer.link.setScreenWanted(false);
+      else peer.link.updateTrack(slot);
+    }
     if (slot !== 'mic') this.broadcastMedia();
     this.onChange();
   }
@@ -862,7 +1064,7 @@ class MediaSession {
       onMedia: (media) => {
         peer.media = { ...peer.media, ...media };
         // Показ закончился — перестаём смотреть: начнётся снова — снова по желанию
-        if (!peer.media.screen) this.watching.delete(id);
+        if (!peer.media.screen && this.watching.has(id)) this.setWatching(id, false);
         this.onChange();
       },
     });
@@ -874,6 +1076,7 @@ class MediaSession {
     const peer = this.peers.get(id);
     if (!peer) return;
     this.peers.delete(id);
+    this.watching.delete(id);
     peer.link.close();
     peer.meter?.stop();
     peer.screenGain?.disconnect();
@@ -904,36 +1107,6 @@ class MediaSession {
     peer.link.signal(data);
   }
 
-  /** Свой звук трансляции: усиление до отправки, чтобы ползунок на своей
-   *  плитке менял громкость у зрителей, а не только на этом компьютере. */
-  prepareScreenAudio(track) {
-    this.stopScreenAudio();
-    if (!track) return null;
-    try {
-      const ctx = new AudioContext();
-      const source = ctx.createMediaStreamSource(new MediaStream([track]));
-      const gain = ctx.createGain();
-      const dest = ctx.createMediaStreamDestination();
-      source.connect(gain).connect(dest);
-      gain.gain.value = Math.max(0, this.screenVolumeOf?.(this.selfId) ?? 1) * 1.8;
-      this.screenOutCtx = ctx;
-      this.screenOutGain = gain;
-      this.screenOutRaw = track;
-      ctx.resume?.().catch(() => {});
-      return dest.stream.getAudioTracks()[0];
-    } catch {
-      return track;
-    }
-  }
-
-  stopScreenAudio() {
-    this.screenOutRaw?.stop?.();
-    this.screenOutRaw = null;
-    this.screenOutGain = null;
-    this.screenOutCtx?.close?.().catch(() => {});
-    this.screenOutCtx = null;
-  }
-
   /** Отдельная цепочка усиления для звука трансляции: элемент + GainNode.
    *  Через обычный HTMLMediaElement нельзя сделать громче 100%, а стримы часто тихие. */
   connectScreenAudio(peer, el) {
@@ -951,6 +1124,7 @@ class MediaSession {
   }
 
   onRemoteTrack(peer, slot, track) {
+    if (this.closed || this.peers.get(peer.id) !== peer) return;
     peer.tracks[slot] = track;
     if (SLOT_KIND[slot] === 'audio') {
       let el = peer.audio[slot];
@@ -1013,7 +1187,7 @@ class MediaSession {
   setScreenVolume(id, volume) {
     this.screenVolumes[id] = volume;
     if (id === this.selfId && this.local?.screenOutGain) {
-      this.local.screenOutGain.gain.value = Math.max(0, volume) * 1.8;
+      this.local.screenOutGain.gain.value = Math.max(0, volume);
     }
     const peer = this.peers.get(id);
     if (peer) this.applyPeerAudio(peer);
@@ -1044,12 +1218,15 @@ class MediaSession {
   }
 
   async toggleCamera() {
-    if (this.local.tracks.cam) this.local.stopCamera();
+    if (this.local.tracks.cam || this.local.cameraRequest) this.local.stopCamera();
     else await this.local.startCamera(this.settings);
   }
 
-  startScreen(options) {
-    return this.local.startScreen(options);
+  async startScreen(options) {
+    await this.local.startScreen(options);
+    if (this.local.screenOutGain) {
+      this.setScreenVolume(this.selfId, this.screenVolumes[this.selfId] ?? this.screenVolumeOf?.(this.selfId) ?? 1);
+    }
   }
 
   stopScreen() {
@@ -1080,6 +1257,8 @@ class MediaSession {
     clearInterval(this.statsTimer);
     this.meter?.stop();
     this.meter = null;
+    this.screenAudioCtx?.close().catch(() => {});
+    this.screenAudioCtx = null;
   }
 
   /** Самое плохое соединение — по нему показываем значок качества связи */
@@ -1098,5 +1277,7 @@ class MediaSession {
     for (const id of [...this.peers.keys()]) this.removePeer(id);
     this.meter?.stop();
     this.local.close();
+    this.screenAudioCtx?.close().catch(() => {});
+    this.screenAudioCtx = null;
   }
 }

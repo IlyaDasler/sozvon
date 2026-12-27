@@ -12,6 +12,7 @@ const MAX_IN_FLIGHT = 2; // окно не успевает — лишние ка
 
 let session = null;
 let sessionId = 0;
+let onStop = null;
 
 /** Монитор Windows для источника «screen:…» — по прямоугольнику в физических пикселях */
 function outputFor(source) {
@@ -37,8 +38,11 @@ function boost(frame) {
 }
 
 function stop() {
+  const notify = onStop;
+  onStop = null;
   session?.stop();
   session = null;
+  notify?.();
   for (const pid of boosted.splice(0)) capture.setPriority(pid, 'normal');
 }
 
@@ -54,32 +58,44 @@ function start(frame, source, mode) {
   return new Promise((resolve) => {
     let inFlight = 0;
     let first = true;
+    let transferErrors = 0;
     const done = (result) => {
       if (!first) return;
       first = false;
       clearTimeout(timer);
-      if (!result) stop();
+      if (!result && session === current) stop();
       resolve(result);
     };
     let current;
     try {
-      current = capture.start({ output: output.index, width: size.width, height: size.height, fps: mode.fps }, async (slot, handle, timestamp) => {
+      current = capture.start({ output: output.index, name: output.name, width: size.width, height: size.height, fps: mode.fps }, async (slot, handle, timestamp) => {
+        // The worker sends an empty callback if DXGI cannot resume this display.
+        if (slot === undefined) {
+          if (session === current) stop();
+          return;
+        }
         if (session !== current || inFlight >= MAX_IN_FLIGHT || frame.isDestroyed()) return current.release(slot);
         inFlight++;
+        let imported;
         try {
-          const imported = sharedTexture.importSharedTexture({
+          imported = sharedTexture.importSharedTexture({
             textureInfo: { pixelFormat: 'bgra', codedSize: size, visibleRect: { x: 0, y: 0, ...size }, timestamp, handle: { ntHandle: handle } },
             allReferencesReleased: () => current.release(slot),
           });
-          await sharedTexture.sendSharedTexture({ frame, importedSharedTexture: imported });
-          imported.release();
+          await sharedTexture.sendSharedTexture({ frame, importedSharedTexture: imported }, id);
+          transferErrors = 0;
+          if (session !== current || frame.isDestroyed()) return done(null);
           if (first) boost(frame);
           done({ ...size, id });
         } catch (err) {
-          current.release(slot);
-          console.warn('Свой захват: кадр не передан —', err.message);
-          done(null);
+          if (!imported) current.release(slot);
+          if (session !== current) return;
+          transferErrors++;
+          if (transferErrors === 1) console.warn('Свой захват: кадр не передан —', err.message);
+          if (first) done(null);
+          else if (transferErrors >= 3) stop();
         } finally {
+          imported?.release();
           inFlight--;
         }
       });
@@ -88,8 +104,18 @@ function start(frame, source, mode) {
     }
     session = current;
     const id = ++sessionId;
+    onStop = () => {
+      done(null);
+      if (!frame.isDestroyed()) {
+        try {
+          frame.send('screen:native-ended', id);
+        } catch (error) {
+          if (!frame.isDestroyed()) console.warn('Свой захват: окно недоступно —', error.message);
+        }
+      }
+    };
     const timer = setTimeout(() => {
-      console.warn('Свой захват: первый кадр не дошёл за', FIRST_FRAME_MS, 'мс');
+      if (session === current) console.warn('Свой захват: первый кадр не дошёл за', FIRST_FRAME_MS, 'мс');
       done(null);
     }, FIRST_FRAME_MS);
   });
@@ -99,6 +125,7 @@ function start(frame, source, mode) {
 function registerNativeScreen(chosenSource, ipc = ipcMain, onStarted = () => {}) {
   ipc.handle('screen:native-start', async (event, mode) => {
     const source = chosenSource();
+    if (!source) return null;
     const result = await start(event.senderFrame, source, mode);
     onStarted(result, source);
     return result;
@@ -107,4 +134,4 @@ function registerNativeScreen(chosenSource, ipc = ipcMain, onStarted = () => {})
   ipc.handle('screen:native-stop', (_event, id) => id === sessionId && stop());
 }
 
-module.exports = { registerNativeScreen };
+module.exports = { registerNativeScreen, stopNativeScreen: stop };

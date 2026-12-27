@@ -456,33 +456,36 @@ func (s *Store) CreateReport(reporterID int64, targetType string, targetID int64
 	return res.LastInsertId()
 }
 
-func (s *Store) ModerationReports(status string, limit int) ([]ModerationReport, error) {
+func (s *Store) ModerationReports(status string, limit, offset int) ([]ModerationReport, int, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
-	query := `SELECT id, COALESCE(reporter_id, 0), target_type, target_id, category, reason, status, created_at,
-		COALESCE(resolved_by, 0), COALESCE(resolved_at, 0), resolution FROM moderation_reports`
+	base := ` FROM moderation_reports`
 	args := []any{}
 	if status != "" {
-		query += ` WHERE status = ?`
+		base += ` WHERE status = ?`
 		args = append(args, status)
 	}
-	query += ` ORDER BY id DESC LIMIT ?`
-	args = append(args, limit)
-	rows, err := s.db.Query(query, args...)
+	var total int
+	if err := s.db.QueryRow("SELECT COUNT(*)"+base, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	query := `SELECT id, COALESCE(reporter_id, 0), target_type, target_id, category, reason, status, created_at,
+		COALESCE(resolved_by, 0), COALESCE(resolved_at, 0), resolution` + base + ` ORDER BY id DESC LIMIT ? OFFSET ?`
+	rows, err := s.db.Query(query, append(args, limit, offset)...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	var list []ModerationReport
 	for rows.Next() {
 		var item ModerationReport
 		if err := rows.Scan(&item.ID, &item.ReporterID, &item.TargetType, &item.TargetID, &item.Category, &item.Reason, &item.Status, &item.CreatedAt, &item.ResolvedBy, &item.ResolvedAt, &item.Resolution); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		list = append(list, item)
 	}
-	return list, rows.Err()
+	return list, total, rows.Err()
 }
 
 func (s *Store) ResolveReport(id int64, by int64, status, resolution string) error {

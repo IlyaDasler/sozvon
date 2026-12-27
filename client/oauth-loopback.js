@@ -1,6 +1,7 @@
 // Принимает ответ сервиса входа (Яндекс) на http://localhost:<порт>/callback.
 // Адрес берётся из параметра redirect_uri ссылки входа, которую выдал сервер.
 const http = require('node:http');
+const path = require('node:path');
 const { BrowserWindow, shell } = require('electron');
 const { openExternalSafely } = require('./external-open');
 const { isExpectedOAuthCallback } = require('./oauth-callback-policy');
@@ -83,6 +84,7 @@ const opensInApp = isInAppOAuthUrl;
 /** Окно входа внутри приложения: закрывается само, как только сервис вернул ответ */
 function openOAuthWindow(authUrl, pending, parent, { show = true } = {}) {
   const auth = new BrowserWindow({
+    icon: path.join(__dirname, 'renderer', 'app-icon.png'),
     parent,
     show,
     width: 520,

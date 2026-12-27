@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  activeDisplaySource,
   canGrantDisplayCapture,
   canGrantDisplayAudio,
   shouldClearDisplayChoiceAfterNativeCapture,
@@ -22,6 +23,14 @@ test('only the trusted top-level renderer may consume the user-selected display 
   assert.equal(canGrantDisplayAudio({ audioRequested: true }, { audio: true }), true);
   assert.equal(canGrantDisplayAudio({ audioRequested: false }, { audio: true }), false);
   assert.equal(canGrantDisplayAudio({ audioRequested: true }, { audio: false }), false);
+});
+
+test('native and browser capture share one source expiry deadline', () => {
+  const source = { id: 'screen:1' };
+  assert.equal(activeDisplaySource({ source, expiresAt: Date.now() + 10000 }), source);
+  assert.equal(activeDisplaySource({ source, expiresAt: Date.now() }), null);
+  assert.equal(activeDisplaySource({ source, expiresAt: Infinity }), null);
+  assert.equal(activeDisplaySource(null), null);
 });
 
 test('successful silent native capture discards the one-use source selection', () => {

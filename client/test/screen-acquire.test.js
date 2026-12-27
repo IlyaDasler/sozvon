@@ -43,3 +43,36 @@ test('successful native capture releases the picker video and keeps its audio tr
   assert.equal(result.audioTrack, audio);
   assert.deepEqual(stopped, ['picker-video', 'extra-audio']);
 });
+
+test('native approval arriving after cancellation never starts video or asks for audio', async () => {
+  const request = new AbortController();
+  const started = Promise.withResolvers();
+  const stopped = [];
+  const pending = nativeTracks({
+    signal: request.signal, start: () => started.promise, stop: id => stopped.push(id),
+    createVideoTrack: () => assert.fail('cancelled video started'),
+    audio: true, requestAudio: () => assert.fail('cancelled audio started'),
+  });
+  await Promise.resolve();
+  request.abort();
+  started.resolve({ id: 33 });
+  assert.equal(await pending, null);
+  assert.deepEqual(stopped, [33]);
+});
+
+test('cancellation stops native video immediately even if the OS audio chooser has not returned', async () => {
+  const request = new AbortController();
+  const picker = Promise.withResolvers();
+  const requested = Promise.withResolvers();
+  let stopped = false;
+  const pending = nativeTracks({
+    signal: request.signal, start: () => ({ id: 34 }), stop() {},
+    createVideoTrack: () => ({ stop() { stopped = true; } }),
+    audio: true, requestAudio: () => { requested.resolve(); return picker.promise; },
+  });
+  await requested.promise;
+  request.abort();
+  assert.ok(stopped);
+  picker.resolve(null);
+  await pending;
+});

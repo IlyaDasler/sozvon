@@ -6,23 +6,58 @@ const appVersion = process.argv.find((arg) => arg.startsWith('--sozvon-app-versi
 
 // Свой захват монитора (screen-native.js): кадр приходит общей текстурой видеокарты, отдаём его странице
 // как VideoFrame — там из кадров собирается дорожка трансляции
-sharedTexture?.setSharedTextureReceiver(async ({ importedSharedTexture }) => {
-  const frame = importedSharedTexture.getVideoFrame();
-  window.postMessage({ sozvonScreenFrame: frame }, '*', [frame]);
-  importedSharedTexture.release();
-});
+// The first texture arrives before nativeStart resolves. Hold only the most
+// recent frame until the renderer has installed that session's listener.
+let readyCapture = 0;
+let endedCapture = 0;
+let pendingFrame = null;
+
+function postFrame(id, frame) {
+  try {
+    window.postMessage({ sozvonScreenFrame: frame, captureId: id }, '*', [frame]);
+  } catch (error) {
+    frame.close();
+    throw error;
+  }
+}
+
+if (sharedTexture) {
+  ipcRenderer.on('screen:native-ended', (_, id) => {
+    endedCapture = Math.max(endedCapture, id);
+    if (pendingFrame?.id === id) {
+      pendingFrame.frame.close();
+      pendingFrame = null;
+    }
+    if (readyCapture === id) {
+      readyCapture = 0;
+      window.postMessage({ sozvonScreenEnded: id }, '*');
+    }
+  });
+  sharedTexture.setSharedTextureReceiver(async ({ importedSharedTexture }, id) => {
+    try {
+      if (!Number.isSafeInteger(id) || id <= endedCapture || id < readyCapture || (pendingFrame && id < pendingFrame.id)) return;
+      const frame = importedSharedTexture.getVideoFrame();
+      if (readyCapture === id) return postFrame(id, frame);
+      pendingFrame?.frame.close();
+      pendingFrame = { id, frame };
+    } finally {
+      importedSharedTexture.release();
+    }
+  });
+}
 
 // Небольшой мост между страницей и Windows: горячие клавиши и привлечение внимания к окну
 contextBridge.exposeInMainWorld('desktop', {
   // Версия приложения: сервер по ней решает, поддерживается ли клиент
   version: appVersion,
+  importStickers: slug => ipcRenderer.invoke('stickers:import', slug),
+  onStickerLink: callback => { ipcRenderer.on('stickers:link', (_, slug) => callback(slug)); },
+  requestStickerLink: () => ipcRenderer.send('stickers:ready'),
   onHotkey: (callback) => ipcRenderer.on('hotkey', (_event, name) => callback(name)),
   attention: () => ipcRenderer.send('attention'),
   focus: () => ipcRenderer.send('focus'),
-  // Цвета кнопок окна под тему: { color, symbolColor } в виде #rrggbb
   // Платформа нужна странице: на macOS у окна свои кнопки, и полоса заголовка сдвигается
   platform: process.platform,
-  titleBar: (colors) => ipcRenderer.send('window:titlebar', colors),
   // Давно не трогали мышь и клавиатуру (true) или вернулись (false) — для статуса «Неактивен»
   onIdle: (callback) => ipcRenderer.on('idle', (_event, idle) => callback(idle)),
   oauth: (authUrl) => ipcRenderer.invoke('oauth', authUrl),
@@ -80,6 +115,7 @@ contextBridge.exposeInMainWorld('desktop', {
     minimize: () => ipcRenderer.send('window:minimize'),
     toggleMaximize: () => ipcRenderer.send('window:toggle-maximize'),
     close: () => ipcRenderer.send('window:close'),
+    started: () => ipcRenderer.send('window:started'),
     authMode: (on) => ipcRenderer.send('window:auth-mode', Boolean(on)),
     onState: (callback) => ipcRenderer.on('window:state', (_event, state) => callback(state)),
   },
@@ -89,6 +125,14 @@ contextBridge.exposeInMainWorld('desktop', {
     choose: (id, audio) => ipcRenderer.invoke('screen:choose', id, audio),
     // Свой захват выбранного монитора: { width, height } или null — тогда снимаем через Chromium
     nativeStart: (mode) => ipcRenderer.invoke('screen:native-start', mode),
+    nativeReady: (id) => {
+      if (pendingFrame?.id !== id) return false;
+      const { frame } = pendingFrame;
+      pendingFrame = null;
+      readyCapture = id;
+      postFrame(id, frame);
+      return true;
+    },
     nativeStop: (id) => ipcRenderer.invoke('screen:native-stop', id),
   },
   // Рация: включить на клавише (или выключить — null), назначить клавишу, имена клавиш, нажата/отпущена

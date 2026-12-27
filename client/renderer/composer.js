@@ -158,6 +158,8 @@ class Composer {
   /** В поле — черновик чата key (null — никакого чата): текст, файлы и ответ не переезжают в чужой чат */
   openDraft(key) {
     if (key === this.draftKey) return;
+    window.mediaPicker?.close(this);
+    window.stickerSuggestions?.reset(this.area);
     if (editDraft && composerOf(editDraft.chat) === this) cancelEdit();
     if (this.draftKey) this.drafts.set(this.draftKey, this.takeDraft());
     this.draftKey = key;
@@ -169,6 +171,7 @@ class Composer {
     this.removedPreviews = draft.removedPreviews || new Set();
     clearTimeout(this.previewTimer);
     this.area.value = draft.text;
+    window.stickerSuggestions?.restore(this.area,key);
     autoGrow(this.area);
     if (draft.reply) [replyDraft, replyChat] = draft.reply;
     this.renderFiles();
@@ -259,12 +262,13 @@ class Composer {
   async sendFileNow(file) {
     const current = currentIdentitySession();
     const key = this.draftKey;
-    if (!key || this.area.disabled) return;
+    if (!key || this.area.disabled) return false;
     const reply = replyChat && composerOf(replyChat) === this ? replyDraft : null;
     const attachment = await uploadEncrypted(file, () => {}).done;
     if (!current()) return;
     await this.send({ text: '', files: [attachment], preview: null, reply }, key);
     if (reply && current()) this.clearSentReply(key, reply);
+    return current();
   }
 
   clearSentReply(key, reply) {
@@ -467,7 +471,7 @@ class Composer {
         autoGrow(this.area);
         this.renderFiles();
         this.renderPreview();
-        emojiPopover?.classList.add('hidden');
+        window.mediaPicker?.close(this);
       }
       if (reply) this.clearSentReply(key, reply);
     } catch (err) {
@@ -490,12 +494,31 @@ const draftsStoreKey = () => Api.base === DEFAULT_SERVER
 let draftSession = null;
 let draftWrites = Promise.resolve();
 
+// Browser storage is isolated by origin. Desktop profiles can connect to
+// unrelated servers, so an unscoped draft cannot be moved there by user ID.
+async function migrateWebDrafts(key, userId) {
+  const legacy = 'drafts:' + userId;
+  if (!isWeb || Api.base !== location.origin || key === legacy || localStorage.getItem(key) !== null) return;
+  const raw = localStorage.getItem(legacy);
+  if (!raw) return;
+  const texts = JSON.parse(raw);
+  if (!texts || typeof texts !== 'object' || Array.isArray(texts) || texts.vault) return;
+  const sealed = await secretVault().seal(raw, key);
+  if (!sealed) throw new Error('Не удалось защитить черновики');
+  // Another tab may have created or edited the draft while the vault was busy.
+  if (localStorage.getItem(key) !== null || localStorage.getItem(legacy) !== raw) return;
+  localStorage.setItem(key, JSON.stringify({ vault: sealed }));
+  localStorage.removeItem(legacy);
+}
+
 async function openDrafts() {
   const session = { key: draftsStoreKey(), texts: {}, writable: false, queued: false };
   draftSession = session;
   await draftWrites;
   if (draftSession !== session) return;
   try {
+    await migrateWebDrafts(session.key, state.me.id);
+    if (draftSession !== session) return;
     session.texts = await store.getSecret(session.key, {});
     session.writable = true;
   } catch {
@@ -599,8 +622,6 @@ const EMOJI_GROUPS = [
   ['Символы', '✅ ❌ ❓ ❗ ‼️ ⚠️ 🚫 ⛔ 🔞 💤 🆗 🆒 🆕 🔝 🎉 🎊 🎁 🎈 📌 📎 🔗 🔒 🔑 🔔 🔕 📣 💬 💭 🕐 ⏰ ⌛ 🚀 ✈️ 🚗 🏠 🌍 💰 💸 📈 📉'],
 ];
 
-let emojiPopover = null;
-let emojiTarget = null;
 
 function insertEmoji(composer, emoji) {
   const area = composer.area;
@@ -608,14 +629,14 @@ function insertEmoji(composer, emoji) {
   const end = area.selectionEnd ?? start;
   area.value = area.value.slice(0, start) + emoji + area.value.slice(end);
   area.selectionStart = area.selectionEnd = start + emoji.length;
-  area.dispatchEvent(new Event('input')); // высота поля, превью и черновик — как при наборе
   area.focus();
+  area.dispatchEvent(new Event('input')); // высота поля, превью и черновик — как при наборе
   const recent = [emoji, ...store.get('recentEmoji', []).filter((e) => e !== emoji)].slice(0, 16);
   store.set('recentEmoji', recent);
 }
 
 /** Смайлики канала открытой комнаты; в личных чатах их нет */
-const pickerHubEmojis = () => (emojiTarget === roomComposer ? hubById(roomById(state.selectedRoomId)?.hubId)?.emojis || [] : []);
+
 
 function insertHubEmoji(composer, name) {
   const area = composer.area;
@@ -623,79 +644,17 @@ function insertHubEmoji(composer, name) {
   const token = `:${name}: `;
   area.value = area.value.slice(0, at) + token + area.value.slice(area.selectionEnd ?? at);
   area.selectionStart = area.selectionEnd = at + token.length;
-  area.dispatchEvent(new Event('input'));
   area.focus();
-}
-
-function buildEmojiPopover() {
-  const pop = document.createElement('div');
-  pop.className = 'emoji-popover hidden';
-  pop.addEventListener('click', (e) => e.stopPropagation());
-  const tabs = document.createElement('div');
-  tabs.className = 'emoji-tabs';
-  const grid = document.createElement('div');
-  grid.className = 'emoji-grid';
-  const show = (name) => {
-    if (name === 'Канал') {
-      grid.replaceChildren();
-      for (const t of tabs.children) t.classList.toggle('active', t.dataset.group === name);
-      for (const e of pickerHubEmojis()) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'emoji';
-        b.title = `:${e.name}:`;
-        b.append(Object.assign(document.createElement('img'), { className: 'hub-emoji', src: `${Api.base}${e.url}`, alt: e.name }));
-        b.onclick = () => insertHubEmoji(emojiTarget, e.name);
-        grid.append(b);
-      }
-      return;
-    }
-    const group = name === 'Недавние' ? store.get('recentEmoji', []) : EMOJI_GROUPS.find(([n]) => n === name)[1].split(' ');
-    grid.replaceChildren();
-    for (const t of tabs.children) t.classList.toggle('active', t.dataset.group === name);
-    if (!group.length) grid.append(Object.assign(document.createElement('p'), { className: 'muted small emoji-empty', textContent: 'Отправьте смайлик — и он появится здесь' }));
-    for (const emoji of group) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'emoji';
-      b.textContent = emoji;
-      b.onclick = () => insertEmoji(emojiTarget, emoji);
-      grid.append(b);
-    }
-  };
-  for (const [name, list] of [['Канал', '⭐'], ['Недавние', '🕐'], ...EMOJI_GROUPS.map(([n, l]) => [n, l.split(' ')[0]])]) {
-    const t = document.createElement('button');
-    t.type = 'button';
-    t.className = 'emoji-tab';
-    t.dataset.group = name;
-    t.title = name;
-    t.textContent = list;
-    t.onclick = () => show(name);
-    tabs.append(t);
-  }
-  pop.append(tabs, grid);
-  pop.show = () => {
-    const own = pickerHubEmojis().length > 0;
-    tabs.querySelector('[data-group="Канал"]').classList.toggle('hidden', !own);
-    show(own ? 'Канал' : store.get('recentEmoji', []).length ? 'Недавние' : EMOJI_GROUPS[0][0]);
-  };
-  document.body.append(pop);
-  return pop;
+  area.dispatchEvent(new Event('input'));
 }
 
 function toggleEmojiPicker(composer) {
-  emojiPopover ??= buildEmojiPopover();
-  const open = !emojiPopover.classList.contains('hidden') && emojiTarget === composer;
-  if (open) return emojiPopover.classList.add('hidden');
-  emojiTarget = composer;
-  emojiPopover.show();
-  emojiPopover.classList.remove('hidden');
-  const r = composer.emojiBtn.getBoundingClientRect();
-  emojiPopover.style.right = `${Math.max(8, innerWidth - r.right)}px`;
-  emojiPopover.style.bottom = `${innerHeight - r.top + 8}px`;
+  window.mediaPicker.toggle(composer, 'emoji');
 }
 
-document.addEventListener('click', () => emojiPopover?.classList.add('hidden'));
+function toggleGifPicker(composer) {
+  window.mediaPicker.toggle(composer, 'gif');
+}
 
 // ---------- Ответ на сообщение: черновик и строка над полем ввода ----------
 

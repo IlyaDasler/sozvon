@@ -4,7 +4,14 @@
 // Запуск (сервер должен работать): npx electron scripts/e2e-hubs.js [адрес сервера]
 const { ACCEPT_DIALOGS, api, befriend, register, js, waitFor, sleep, openClient, closeClient, screenshot, runTest } = require('./e2e-lib');
 
-const THEMES = ['sozvon', 'midnight', 'light', 'forest', 'dusk'];
+async function organize(win) {
+  await js(win, `(() => {
+    if (!document.getElementById('directory').open) document.getElementById('all-hubs').click();
+    [...document.querySelectorAll('#hub-filters button')].find(b => b.textContent === 'Порядок и папки').click();
+    return true;
+  })()`);
+  await waitFor(win, "document.querySelector('#rail-list .rail-tile')?.getBoundingClientRect().height > 0", 'открытый список для перетаскивания');
+}
 
 // Перетаскивание в столбце каналов — теми же событиями, что шлёт браузер.
 // where: 'center' — на середину цели, 'before' — в её верхнюю часть, 'end' — в пустое место столбца
@@ -42,10 +49,10 @@ runTest(async () => {
   // Илья собирает канал через «+» внизу столбца
   await js(winA, `document.getElementById('rail-add').click(); true`);
   await waitFor(winA, `!document.getElementById('hub-create').classList.contains('hidden')`, 'окно «Создать канал»');
-  await js(winA, `document.getElementById('hub-name').value = 'Наш двор'; document.getElementById('hub-create-submit').click(); true`);
-  await waitFor(winA, `state.view !== 'home' && document.getElementById('hub-menu-name').textContent === 'Наш двор'`, 'канал открылась');
+  await js(winA, `document.getElementById('hub-name').value = 'Клуб походов'; document.getElementById('hub-create-submit').click(); true`);
+  await waitFor(winA, `state.view !== 'home' && document.getElementById('hub-menu-name').textContent === 'Клуб походов'`, 'канал открылся');
   const hubId = await js(winA, 'state.view');
-  await waitFor(winA, `document.querySelector('${tile(hubId)}')?.textContent === 'НД'`, 'иконка канала в столбце');
+  await waitFor(winA, `document.querySelector('${tile(hubId)}')?.textContent === 'КП'`, 'иконка канала в столбце');
   await waitFor(winA, `document.querySelectorAll('#room-list .room-row').length === 2`, 'две комнаты в канале');
   if (!(await js(winA, `document.getElementById('room-title').textContent === 'Общий чат'`))) throw new Error('Открылась не текстовая комната');
   if (await js(winA, `document.getElementById('members-panel').classList.contains('hidden')`)) throw new Error('Список участников не виден');
@@ -70,6 +77,48 @@ runTest(async () => {
   await waitFor(winA, `document.querySelectorAll('#members-list .member-item').length === 2`, 'Вася в списке участников у Ильи');
   console.log('✔ друг позван, вступил и видит комнаты');
 
+  // Обложка меняется только по подтверждению, иконка остаётся отдельной.
+  const staticUI = await winA.webContents.insertCSS('*{animation:none!important;transition:none!important}');
+  await js(winA, `openHubSettings(${hubId}); true`);
+  await waitFor(winA, `document.querySelectorAll('#hub-settings .hs-gallery img').length === 10 &&
+    [...document.querySelectorAll('#hub-settings .hs-gallery img')].every(img => img.naturalWidth > 0)`, 'десять обложек');
+  const coverChoice = `document.querySelector('#hub-settings .hs-gallery button[title="Лесной ручей"]').click(); true`;
+  await js(winA, coverChoice);
+  await waitFor(winA, `document.querySelector('.hs-cover-preview b').textContent === 'Лесной ручей' &&
+    document.querySelector('.hs-cover-options .muted').textContent.includes(currentHub().name)`, 'раздельные названия обложки и канала');
+  await js(winA, `document.querySelector('.hs-cover-options button:last-child').click(); true`);
+  await waitFor(winA, `document.querySelector('.hs-cover-preview b').textContent === currentHub().name`, 'отмена возвращает название канала');
+  if (await js(winA, '!!currentHub().coverUrl')) throw new Error('Отмена поменяла обложку');
+  await js(winA, coverChoice);
+  await waitFor(winA, `!$('toast').offsetHeight`, 'исчезновение подсказки');
+  await screenshot(winA, 'cover-selection');
+  await js(winA, `document.querySelector('.hs-cover-options .primary').click(); true`);
+  await waitFor(winB, `!!currentHub().coverUrl && !currentHub().iconUrl`, 'друг видит обложку и прежнюю иконку');
+  if (await js(winB, "currentHub().name !== 'Клуб походов'")) throw new Error('Изменилось имя канала');
+  await waitFor(winA, `!!currentHub().coverUrl && !currentHub().iconUrl`, 'у владельца обновлена только обложка');
+  await js(winA, `closeHubSettings(); true`);
+  await sleep(250);
+  const sky = "getComputedStyle($('landscape'), '::after').backgroundImage";
+  const tint = "document.documentElement.style.getPropertyValue('--cover-color')";
+  for (const win of [winA, winB])
+    await waitFor(win, `${tint}.startsWith('rgb(') && ${sky}.includes('horizon.svg')`, 'цвет из картинки канала');
+  const forest = await js(winA, sky);
+  if (forest !== await js(winB, sky)) throw new Error('Палитра канала различается у участников');
+  await waitFor(winA, "!$('toast').offsetHeight", 'подсказка закрылась');
+  await screenshot(winA, 'cover-applied');
+  await js(winA, "$('adapt').click(); true");
+  const original = await js(winA, sky);
+  if (original === forest) throw new Error('Подбор цвета не отключился');
+  await js(winA, "$('adapt').click(); true");
+  await waitFor(winA, `${sky} === ${JSON.stringify(forest)}`, 'повторное включение палитры');
+  await js(winA, "$('rail-home').click(); true");
+  await waitFor(winA, `state.view === 'home' && ${sky} === ${JSON.stringify(original)}`, 'исходная палитра дома');
+  await screenshot(winA, 'harbor-home');
+  await js(winA, `openHub(${hubId}); true`);
+  await waitFor(winA, `${sky} === ${JSON.stringify(forest)}`, 'палитра при возврате в канал');
+  await winA.webContents.removeInsertedCSS(staticUI);
+  console.log('✔ десять обложек, отмена и применение на двух клиентах');
+
   // Новая комната — сразу у обоих, в своём разделе
   await js(winA, `document.querySelector('#room-list [data-section="text"] .icon-btn').click(); true`);
   await js(winA, `document.getElementById('room-name').value = 'Мемы'; document.getElementById('room-create-submit').click(); true`);
@@ -85,7 +134,7 @@ runTest(async () => {
 
   // Колокольчик: открыл комнату — её уведомления прочитаны; уведомления без места («вас убрали») — когда вернулся в окно
   const badge = `document.getElementById('notif-badge')`;
-  await js(winA, `selectContact(null); localStorage.removeItem('notifications:' + state.me.id); renderNotifBadge(); true`);
+  await js(winA, `selectContact(null); saveNotifs([]); renderNotifBadge(); true`);
   await api('POST', `/rooms/${memes}/messages`, { text: 'Мем для колокольчика' }, b.token);
   await waitFor(winA, `${badge}.textContent === '1' && !${badge}.classList.contains('hidden')`, 'уведомление о сообщении в комнате');
   await js(winA, `selectRoom(${memes}); true`);
@@ -148,7 +197,19 @@ runTest(async () => {
   await api('POST', `/hub-invites/${second.id}/accept`, null, b.token);
   for (const win of [winA, winB]) await waitFor(win, `document.querySelector('${tile(second.id)}')`, 'вторая канал в столбце');
 
-  // Илья перетаскивает «Гаражи» на «Наш двор» — получается группа
+  await js(winA, `openHub(${second.id}); openHubSettings(${second.id}); true`);
+  await waitFor(winA, "document.querySelector('#hub-settings .hs-gallery button[title=Винил] img')?.naturalWidth > 0", 'загрузка второй обложки');
+  await js(winA, "document.querySelector('#hub-settings .hs-gallery button[title=Винил]').click(); document.querySelector('.hs-cover-options .primary').click(); true");
+  await waitFor(winA, `currentHub()?.id === ${second.id} && currentHub().coverUrl && ${tint}.startsWith('rgb(') && ${sky} !== ${JSON.stringify(forest)}`, 'другая обложка меняет цвет пейзажа');
+  await js(winA, 'closeHubSettings(); true');
+  await waitFor(winA, "!$('toast').offsetHeight", 'подсказка закрылась');
+  await screenshot(winA, 'harbor-vinyl');
+  await js(winA, `openHub(${hubId}); true`);
+  await waitFor(winA, `${sky} === ${JSON.stringify(forest)}`, 'восстановление палитры первого канала');
+  console.log('✔ Тихая гавань, две обложки и отключение подбора цветов');
+
+  for (const w of [winA, winB]) await organize(w);
+  // Илья перетаскивает «Гаражи» на «Клуб походов» — получается группа
   await drag(winA, `#rail-list [data-hub="${second.id}"]`, tile(hubId));
   await waitFor(winA, `document.querySelectorAll('#rail-list .rail-folder [data-hub]').length === 2`, 'группа из двух каналов');
   let layoutA = await layoutOf(winA);
@@ -161,19 +222,34 @@ runTest(async () => {
   await waitFor(winB, `JSON.parse(localStorage.getItem('rail:' + state.me.id)).items.join() === '${second.id},${hubId}'`, 'новый порядок у Васи');
   if (JSON.stringify(await layoutOf(winA)) !== JSON.stringify(layoutA)) throw new Error('Порядок Васи изменил раскладку Ильи');
   console.log('✔ группа перетаскиванием; раскладка у каждого своя');
+  const quickOrder = `[...document.querySelectorAll('#quick-hubs [data-hub]')].map(item => item.dataset.hub).join()`;
+  await waitFor(winB, `${quickOrder} === '${second.id},${hubId}'`, 'ручной порядок на верхней панели');
+  await js(winB, `document.querySelector('#quick-hubs [data-hub="${hubId}"] button').click(); true`);
+  await waitFor(winB, `document.querySelector('#quick-hubs .active')?.dataset.hub === '${hubId}'`, 'подсветка второго канала');
+  if (await js(winB, quickOrder) !== `${second.id},${hubId}`) throw new Error('Клик переставил каналы');
+  console.log('✔ открытие второго канала не переставляет его в начало');
+  const quickTile = id => `#quick-hubs [data-hub="${id}"]`;
+  await drag(winB, quickTile(hubId), quickTile(second.id));
+  await waitFor(winB, `${quickOrder} === '${hubId},${second.id}'`, 'перенос значка влево');
+  await drag(winB, quickTile(hubId), quickTile(second.id));
+  await waitFor(winB, `${quickOrder} === '${second.id},${hubId}'`, 'перенос значка вправо');
+  if (await js(winB, 'state.view') !== hubId) throw new Error('Перенос открыл другой канал');
+  if (JSON.stringify(await layoutOf(winA)) !== JSON.stringify(layoutA)) throw new Error('Перенос затронул чужую папку');
+  console.log('✔ перетаскивание значков в обе стороны без перехода между каналами');
 
   // Группу называем и сворачиваем
   const folderId = layoutA.items[0].folder;
-  await js(winA, `${ACCEPT_DIALOGS} document.querySelector('[data-folder="${folderId}"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 40, clientY: 120 })); true`);
+  await js(winA, `${ACCEPT_DIALOGS} document.querySelector('#rail-list [data-folder="${folderId}"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 40, clientY: 120 })); true`);
   await js(winA, `[...document.querySelectorAll('#popup-menu .popup-item')].find((b) => b.textContent.startsWith('Название')).click(); true`);
   await js(winA, `document.getElementById('folder-name').value = 'Свои'; document.getElementById('folder-form').requestSubmit(); true`);
-  await js(winA, `document.querySelector('[data-folder="${folderId}"] .rail-tile').click(); true`);
-  await waitFor(winA, `document.querySelectorAll('[data-folder="${folderId}"] .mini').length === 2`, 'свёрнутая группа с мозаикой');
+  await organize(winA);
+  await js(winA, `document.querySelector('#rail-list [data-folder="${folderId}"] .rail-tile').click(); true`);
+  await waitFor(winA, `document.querySelectorAll('#rail-list [data-folder="${folderId}"] .mini').length === 2`, 'свёрнутая группа с мозаикой');
   layoutA = await layoutOf(winA);
   if (layoutA.items[0].name !== 'Свои' || !layoutA.items[0].collapsed) throw new Error(`Группа не сохранилась: ${JSON.stringify(layoutA)}`);
   await screenshot(winA, 'hubs-folder-collapsed');
   // Разворачиваем и вытаскиваем «Гаражи» обратно в конец — группа распадается
-  await js(winA, `document.querySelector('[data-folder="${folderId}"] .rail-tile').click(); true`);
+  await js(winA, `document.querySelector('#rail-list [data-folder="${folderId}"] .rail-tile').click(); true`);
   await drag(winA, `#rail-list [data-hub="${second.id}"]`, null, 'end');
   await waitFor(winA, `!document.querySelector('#rail-list .rail-folder')`, 'группа распалась');
   layoutA = await layoutOf(winA);
@@ -184,6 +260,7 @@ runTest(async () => {
   await js(winA, `localStorage.setItem('rail:' + state.me.id, '{"items":[null,"x",{"folder":5},[1],${second.id},${second.id}]}'); renderRail(); true`);
   await waitFor(winA, `document.querySelectorAll('#rail-list [data-hub]').length === 2`, 'столбец после битой раскладки');
   console.log('✔ битая раскладка починилась');
+  for (const w of [winA, winB]) await js(w, "document.getElementById('directory-close').click(); true");
 
   // Список участников: скрыть и показать, состояние запоминается
   await js(winA, `openHub(${hubId}); true`);
@@ -241,13 +318,9 @@ runTest(async () => {
   await screenshot(winA, 'hubs-home');
   await js(winA, `openHub(${hubId}); true`);
 
-  // Вид во всех темах и в узком окне
+  // Проверяем ту же тему, с которой запускается клиент.
   await escape();
-  for (const theme of THEMES) {
-    await js(winA, `document.documentElement.dataset.theme = '${theme}'; true`);
-    await sleep(150);
-    await screenshot(winA, `hubs-theme-${theme}`);
-  }
+  await screenshot(winA, 'hubs-studio');
   winA.setSize(840, 560);
   await sleep(400);
   const fits = await js(winA, `(() => {
@@ -256,8 +329,40 @@ runTest(async () => {
   })()`);
   if (!fits) throw new Error('В узком окне поле ввода не помещается');
   await screenshot(winA, 'hubs-narrow');
-  await js(winA, `document.documentElement.dataset.theme = 'sozvon'; true`);
-  console.log('✔ темы и узкое окно');
+  console.log('✔ оформление и узкое окно');
+
+  const roomSearch = await js(winA, `(() => {
+    const hub = currentHub();
+    const groups = hub.groups;
+    const original = state.rooms;
+    const groupId = 900001;
+    const input = document.getElementById('local-find');
+    const template = roomsOfHub(hub.id).find(room => room.kind === 'text');
+    try {
+      state.rooms = new Map(original);
+      hub.groups = [{id:groupId, name:'Архив'}];
+      store.set(groupClosedKey(groupId), true);
+      for (let id = 10001; id <= 10120; id++)
+        state.rooms.set(id, {...template, id, groupId, name: 'Проект ' + id});
+      renderRooms();
+      const last = () => document.querySelector('#room-list [data-room-id="10120"]');
+      if (last() || input.classList.contains('hidden')) return false;
+      input.value = 'проект 10120';
+      input.dispatchEvent(new Event('input'));
+      if (!last() || document.querySelectorAll('#room-list .room-item').length !== 1) return false;
+      input.value = '';
+      input.dispatchEvent(new Event('input'));
+      return !last() && Boolean(document.querySelector('#room-list .room-group.closed'));
+    } finally {
+      input.value = '';
+      state.rooms = original;
+      hub.groups = groups;
+      localStorage.removeItem(groupClosedKey(groupId));
+      renderRooms();
+    }
+  })()`);
+  if (!roomSearch) throw new Error('Потеряны результаты или состояние свёрнутой группы');
+  console.log('✔ поиск по 120 комнатам в свёрнутой группе с восстановлением списка');
 
   // Удаление канала создателем: пропадает из столбца
   await js(winA, `${ACCEPT_DIALOGS} deleteHub(hubById(${second.id})); true`);

@@ -4,6 +4,6 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/opt/sozvon/deploy/vps/backup-offsite.sh
+ExecStart=/usr/bin/flock -w 3600 /var/backups/sozvon /opt/sozvon/deploy/vps/backup-offsite.sh
 Nice=10
 IOSchedulingClass=idle

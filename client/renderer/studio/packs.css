@@ -1,0 +1,62 @@
+.pack-actions { display:flex; flex-wrap:wrap; gap:10px; align-items:center }
+#sticker-packs .packs-card { width:min(556px,calc(100% - 32px)); display:flex; flex-direction:column; gap:14px; padding:22px }
+.packs-card .pack-actions h3 { font-size:20px; margin:0 auto 0 0; overflow-wrap:anywhere; flex:1 }
+.packs-card .pack-actions input { min-width:150px; flex:1; height:40px; border:1px solid #ffffff24; border-radius:13px; padding:0 12px; background:#141522b0; color:inherit }
+.packs-card .pack-actions:last-child .btn:first-child { margin-right:auto }
+.pack-hint { font-size:13px; line-height:1.45; overflow-wrap:anywhere }
+.pack-hint[role=status] { color:#ffd2af }
+.pack-hint:empty { display:none }
+.pack-list,.pack-grid { display:grid; overflow:auto; gap:8px; min-height:80px; max-height:50vh; padding:3px; align-content:start }
+.pack-grid { grid-template-columns:repeat(5,minmax(0,1fr)); background:#0b0b181f; border-radius:16px }
+.pack-grid button { display:grid; place-items:center; position:relative; border:none; background:none; padding:4px; aspect-ratio:1; border-radius:12px; min-width:0 }
+.pack-grid button:disabled { opacity:1; cursor:default }
+.pack-grid button:enabled:hover { background:#ffffff19; cursor:pointer }
+.pack-grid button span { position:absolute; right:1px; top:1px; color:white; background:#50243d; border-radius:50%; width:22px; line-height:22px }
+.pack-grid img { width:100%; height:100%; min-height:0; object-fit:contain; pointer-events:none }
+.pack-list .btn { display:flex; gap:12px; height:auto; padding:10px; border-radius:16px; text-align:left; justify-content:flex-start; min-width:0 }
+.pack-list .btn span { overflow-wrap:anywhere; white-space:normal; flex:1 }
+.pack-list img { width:48px; height:48px; object-fit:contain }
+.msg-images.n1:is(.pack-sticker,.pack-emoji) { width:168px; background:none; display:block }
+.msg-images.n1.pack-emoji { width:42px }
+.msg-images.n1:is(.pack-sticker,.pack-emoji) img { width:100%; height:auto; max-height:168px; aspect-ratio:1; object-fit:contain; background:none; border-radius:0 }
+.pack-grid.sovon-grid { grid-template-columns:repeat(6,minmax(0,1fr)); max-height:56vh }
+.sticker-entry { display:grid; gap:4px; min-width:0; align-content:start }
+.sticker-entry > button { width:100% }
+.packs-card .sticker-entry input {
+  box-sizing:border-box; width:100%; min-width:0; padding:4px; border-radius:10px;
+  height:32px; text-align:center; font-size:16px; background:#141522aa; border:1px solid #ffffff20;
+}
+.sticker-label[aria-invalid=true] { outline:2px solid var(--danger) }
+
+body:has(#sticker-suggestions:not(.hidden)) > #toast {
+  top:calc(var(--bar) + 10px); bottom:auto;
+}
+#sticker-suggestions {
+  position:fixed; z-index:42; border:var(--popup-edge); border-radius:19px;
+  box-shadow:var(--popup-shadow); background:var(--popup-surface); padding:7px;
+  display:flex; flex-direction:column; width:fit-content; gap:6px; overflow:hidden;
+}
+#sticker-suggestions button {
+  display:grid; place-items:center; padding:4px; border:0; border-radius:12px;
+  background:none; cursor:pointer; font-size:24px; color:inherit;
+}
+#sticker-suggestions button:is(:hover,.selected) { background:#ffffff19 }
+.suggest-emoji { display:flex; overflow:auto; flex:none; scrollbar-width:thin }
+.suggest-emoji button { flex:1 0 38px; height:40px }
+.suggest-grid {
+  display:grid; grid-template-columns:repeat(var(--cols),minmax(0,66px)); gap:2px;
+  min-height:0; overflow:auto; justify-content:center;
+  scrollbar-width:thin; overscroll-behavior:contain;
+}
+.suggest-emoji + .suggest-grid { padding-top:6px; border-top:1px solid #ffffff19 }
+.suggest-grid img { width:56px; max-width:100%; aspect-ratio:1; object-fit:contain; pointer-events:none }
+.suggest-emoji img { width:29px; height:29px; object-fit:contain; pointer-events:none }
+#main .composer textarea.has-draft-face, #thread-form textarea.has-draft-face {
+  background:var(--draft-face) left center / 28px 28px no-repeat;
+  -webkit-text-fill-color:transparent; caret-color:currentColor;
+}
+@media (prefers-reduced-motion:no-preference) {
+  html:not(.calm) #sticker-suggestions:not(.hidden) { animation:popup-enter 140ms var(--ease-out) }
+  html:not(.calm) :is(.suggest-grid, .media-tile) img { transition:transform 150ms var(--ease-out) }
+  html:not(.calm) :is(.suggest-grid button,.media-send):is(:hover,.selected) img { transform:scale(1.06) }
+}

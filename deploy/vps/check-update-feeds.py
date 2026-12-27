@@ -1,9 +1,62 @@
 """Verify electron-builder desktop payloads before upload and again on the VPS."""
 import base64
 import hashlib
+import http.client
+import json
+import os
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
+
+
+def check_server(version, port=3000, root=None):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("invalid desktop version")
+    if int(version.split(".")[0]) < 4:
+        return
+    check_client(version, port)
+    if root is None:
+        return
+    # The API's advertised latest version can change before either feed.
+    # Check the clients actually offered on both platforms during the switch.
+    checked = {version}
+    for platform in ("win", "mac"):
+        directory = root / platform
+        if not any(directory.iterdir()):
+            continue
+        current, _ = read_feed(directory, platform)
+        if current not in checked:
+            check_client(current, port)
+            checked.add(current)
+
+
+def check_client(version, port):
+    # Match the local service in setup.sh. Do not follow redirects or use a
+    # proxy: the public site may still have a cached response from another build.
+    api = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        api.request("GET", "/api/version", headers={
+            "X-Client-Version": version, "User-Agent": "Sozvon/" + version,
+        })
+        result = api.getresponse()
+        if result.status != 200:
+            raise ValueError(f"server version check failed (HTTP {result.status})")
+        raw = result.read(16385)
+        if len(raw) > 16384:
+            raise ValueError("oversized server version response")
+        policy = json.loads(raw)
+    finally:
+        api.close()
+    if not isinstance(policy, dict) or policy.get("current") != version or policy.get("updateRequired") is not False:
+        raise ValueError(f"running API did not accept desktop {version}")
+    features = policy.get("capabilities")
+    if not isinstance(features, list) or not all(isinstance(item, str) for item in features):
+        raise ValueError("deploy the 4.0 server before the desktop update")
+    missing = {"room-history-after", "hub-media-packs"} - set(features)
+    if missing:
+        raise ValueError("running API lacks desktop features: " + ", ".join(sorted(missing)))
 
 
 def assets(version, platform):
@@ -22,6 +75,9 @@ def field(text, key):
 
 def read_feed(directory, platform):
     manifest = directory / ("latest.yml" if platform == "win" else "latest-mac.yml")
+    # client/update-signature.js enforces this limit before parsing release notes.
+    if manifest.stat().st_size > 256 * 1024:
+        raise ValueError(f"manifest too large for desktop clients: {manifest}")
     text = manifest.read_text(encoding="utf-8")
     version = field(text, "version")
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
@@ -67,9 +123,16 @@ def verify(version, directory, platform):
     for path in directory.iterdir():
         if path.name not in expected or path.is_symlink() or not path.is_file():
             raise ValueError(f"unexpected file: {path}")
+    check_payloads(directory, entries)
+
+
+def check_payloads(directory, entries):
     for name, (size, digest) in entries.items():
         path = directory / name
-        if path.stat().st_size != size:
+        payload_stat = path.lstat()
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"invalid payload: {path}")
+        if payload_stat.st_size != size:
             raise ValueError(f"size mismatch: {path}")
         checksum = hashlib.sha512()
         with path.open("rb") as stream:
@@ -77,6 +140,32 @@ def verify(version, directory, platform):
                 checksum.update(chunk)
         if base64.b64encode(checksum.digest()).decode() != digest:
             raise ValueError(f"SHA-512 mismatch: {path}")
+
+
+def check_cutover(root, version, public_key):
+    """Read-only check of live, signed downloads before retiring desktop 3.x."""
+    if not re.fullmatch(r"4\.[0-9]+\.[0-9]+", version):
+        raise ValueError("expected stable desktop 4.x")
+    public_der = base64.b64decode(public_key, validate=True)
+    if len(public_der) != 44 or not public_der.startswith(bytes.fromhex("302a300506032b6570032100")):
+        raise ValueError("expected Ed25519 public key from desktop")
+    with tempfile.TemporaryDirectory() as work:
+        key = Path(work) / "public.der"
+        key.write_bytes(public_der)
+        sig = Path(work) / "signature"
+        for platform, manifest in (("win", "latest.yml"), ("mac", "latest-mac.yml")):
+            directory = root / platform
+            info = directory / manifest
+            signature = directory / (manifest + ".sig")
+            if info.is_symlink() or signature.is_symlink() or signature.stat().st_size > 4096:
+                raise ValueError(f"invalid metadata for {platform}")
+            current, entries = read_feed(directory, platform)
+            if current != version:
+                raise ValueError(f"{platform} still offers {current}")
+            sig.write_bytes(base64.b64decode(signature.read_bytes().strip(), validate=True))
+            subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER",
+                            "-inkey", key, "-in", info, "-sigfile", sig], check=True, capture_output=True)
+            check_payloads(directory, entries)
 
 
 def prune(root, incoming):
@@ -106,7 +195,13 @@ def prune(root, incoming):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--prune":
+    if sys.argv[1] == "--check-cutover":
+        root = Path(sys.argv[3] if len(sys.argv) > 3 else "/opt/sozvon-web/updates")
+        check_cutover(root, sys.argv[2], os.environ["SOZVON_UPDATE_PUBLIC_KEY"])
+        check_server(sys.argv[2], root=root)
+    elif sys.argv[1] == "--check-server":
+        check_server(sys.argv[2], root=Path(sys.argv[3] if len(sys.argv) > 3 else "/opt/sozvon-web/updates"))
+    elif sys.argv[1] == "--prune":
         prune(Path(sys.argv[2]), sys.argv[3])
     else:
         version, win_dir, mac_dir = sys.argv[1:]

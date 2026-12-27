@@ -64,6 +64,19 @@ runTest(async () => {
     `window.__e2eAdminUserTabRequests = 0; window.__e2eApiRequest = Api.request.bind(Api); Api.request = async (method, path, body, retry) => { if (method === 'GET' && path.startsWith('/moderation/users')) window.__e2eAdminUserTabRequests++; return window.__e2eApiRequest(method, path, body, retry); }; true`
   );
 
+  // Жалоба осталась открытой, но более свежие обращения сдвинули её за первую страницу.
+  await js(adminWin, `(() => {
+    const request = Api.request;
+    Api.request = async (...args) => {
+      if (args[1].startsWith('/moderation/reports?')) {
+        Api.request = request;
+        return { reports: [], total: 101, page: 1, limit: 100 };
+      }
+      return request(...args);
+    };
+    return true;
+  })()`);
+
   const notificationIndex = await js(
     adminWin,
     `bellNotifs().findIndex((item) => item.open?.moderationReport === ${report.id})`
@@ -128,4 +141,37 @@ runTest(async () => {
     'решение показано автору'
   );
   console.log('✔ уведомление модератору, переход к жалобе, решение и обратное уведомление прошли');
+
+  // Проверка навигации на синтетических списках без массового создания аккаунтов.
+  await js(adminWin, `(() => {
+    const request = Api.request;
+    Api.request = async (...args) => {
+      const url = new URL(args[1], Api.base);
+      const kind = url.pathname.split('/').pop();
+      if (args[0] !== 'GET' || !['users','channels','reports'].includes(kind)) return request(...args);
+      const page = Number(url.searchParams.get('page'));
+      const limit = Number(url.searchParams.get('limit'));
+      const total = 2501;
+      const rows = Array.from({length: Math.min(limit, total - (page - 1) * limit)}, (_, index) => {
+        const ID = total - (page - 1) * limit - index;
+        return { ID, Name:'Канал ' + ID, Username:'test' + ID, DisplayName:'Участник ' + ID,
+          Kind:'hub', Reason:'Обращение ' + ID, Category:'abuse', TargetType:'user', TargetID:ID };
+      });
+      return { [kind]:rows, page, total, limit };
+    };
+    return true;
+  })()`);
+  adminWin.setContentSize(960, 620);
+  for (const kind of ['users', 'channels', 'reports']) {
+    await js(adminWin, `openAdminTab('${kind}')`);
+    const list = `#mod-${kind}-list`;
+    const count = `document.querySelectorAll('${list} tbody tr').length`;
+    const pager = `document.querySelector('${list} .mod-pages')`;
+    await waitFor(adminWin, `${count} === 100 && ${pager}?.firstChild.disabled`, 'первая страница ' + kind);
+    await js(adminWin, `${pager}.lastChild.click(); true`);
+    await waitFor(adminWin, `${count} === 1 && ${pager}?.lastChild.disabled && ${pager}.textContent.includes('26 из 26')`, 'последняя страница ' + kind);
+    await js(adminWin, `${pager}.firstChild.click(); true`);
+    await waitFor(adminWin, `${count} === 100 && ${pager}?.firstChild.disabled`, 'возврат в начало ' + kind);
+  }
+  console.log('✔ по 2501 записи в пользователях, каналах и жалобах, переход к последней странице и обратно');
 });

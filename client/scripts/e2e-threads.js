@@ -60,7 +60,7 @@ runTest(async () => {
   });
   if (!reply || reply.threadRoot !== root) throw new Error('Ответ не привязался к треду');
 
-  await sleep(500);
+  await waitFor(win, `bellNotifs().some(item => item.open?.thread === ${root})`, 'ответ в колокольчике участника обсуждения');
   const aTitles = await notificationsOf(win);
   const cTitles = await notificationsOf(winC);
   if (!aTitles.some((t) => t.includes('ответил в обсуждении'))) throw new Error(`Участник треда не получил уведомление: ${JSON.stringify(aTitles)}`);
@@ -68,13 +68,22 @@ runTest(async () => {
 
   // Клик по уведомлению открывает не только комнату, но и сам тред
   await js(win, `(() => {
-    const n = loadNotifs().find((x) => x.open?.thread);
-    if (!n) throw new Error('уведомление без thread');
-    openNotifTarget(n.open);
+    const index = bellNotifs().findIndex((x) => x.open?.thread === ${root});
+    $('notif-btn').click();
+    $('notif-list').children[index].click();
     return true;
   })()`);
   await waitFor(win, `!document.getElementById('thread-panel').classList.contains('hidden') && Boolean(document.querySelector('#thread-list .thread-root'))`, 'тред открылся из уведомления');
   console.log('✔ уведомление треда открывает комнату и сам тред');
+  await js(win, "$('thread-gif').click();$('thread-emoji').click();document.querySelector('.media-tab[data-type=sticker]').click();true");
+  await waitFor(win,"!!document.querySelector('.media-picker[data-type=sticker]:not(.hidden) .media-pack[data-quick=star]')",'стикеры в обсуждении',3000);
+  await js(win,"document.body.click();true");
+
+  const pathReaction = '/rooms/'+room.id+'/messages/'+reply.id+'/reactions';
+  await api('POST',pathReaction,{emoji:'👍'},b.token);
+  await waitFor(win,"!!document.querySelector('#thread-list .reaction-chip:not(.mine)')",'реакция на ответ в открытом треде',5000);
+  await js(win,"document.querySelector('#thread-list .reaction-chip').click();true");
+  await waitFor(win,"document.querySelector('#thread-list .reaction-chip.mine')?.textContent.includes('2')",'своя реакция в треде',5000);
 
   // Упоминание в треде доставляется тому, кого тегнули, даже если он не писал в треде
   await api('POST', `/rooms/${room.id}/messages`, {
@@ -174,6 +183,18 @@ runTest(async () => {
   if (rowsAfter < 3) throw new Error(`Ответ из панели не добавился: строк ${rowsAfter}`);
 
   console.log('✔ тред: корень, ответ, панель и ответ из панели работают');
+
+  // Проверка большой ветки в настоящей комнате с тестовыми ответами.
+  await js(win, 'closeThread(); true');
+  for (let i = 1; i <= 300; i++) {
+    await api('POST', `/rooms/${room.id}/messages`, { text: 'Обсуждение ' + i, threadRootId: root }, i % 2 ? a.token : b.token);
+  }
+  await js(win, reopen);
+  await waitFor(win, `document.querySelectorAll('#thread-list .msg').length === ${replies.length + 300}
+    && document.querySelector('#thread-list .msg:last-child')?.textContent.includes('Обсуждение 300')`, 'все ответы длинного треда');
+  await js(win, "$('thread-origin').click(); true");
+  await waitFor(win, `document.querySelector('#room-messages [data-msg-id="${root}"]')?.classList.contains('msg-flash')`, 'переход к началу длинного треда');
+  console.log('✔ 300 дополнительных ответов и возврат к исходному сообщению');
 
   // A locked source message must not be readable indirectly through its discussion.
   await js(win, `(() => {

@@ -1,7 +1,7 @@
 // Раскладка столбца каналов: личный порядок и группы, починка сохранённых данных и перетаскивание
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { normalizeLayout, groupHubs, moveItem, updateFolder, ungroup, hubOrder } = require('../renderer/rail-layout');
+const { normalizeLayout, groupHubs, moveItem, updateFolder, ungroup, hubOrder, quickRail, railWindow, reorderRail } = require('../renderer/rail-layout');
 
 const folder = (id, hubs, extra = {}) => ({ folder: id, name: '', color: null, collapsed: false, hubs, ...extra });
 
@@ -9,6 +9,32 @@ test('новые каналы — в конец, ушедшие пропадаю
   assert.deepEqual(normalizeLayout({ items: [3, 1] }, [1, 2, 3]), { items: [3, 1, 2] });
   assert.deepEqual(normalizeLayout({ items: [3, folder('a', [1, 4]), 2] }, [1, 2, 3, 5]), { items: [3, 1, 2, 5] });
   assert.deepEqual(normalizeLayout(undefined, [2, 1]), { items: [2, 1] });
+});
+
+test('папка с закреплением занимает одно место, перетаскивание не меняет состав папок', () => {
+  const group = folder('a', [3, 5]);
+  const layout = { items: [4, group, 1, 2] };
+  const pins = [2, 3];
+  const { items, fixed } = quickRail(layout, pins);
+  assert.deepEqual(items, [group, 2, 4, 1]);
+  assert.equal(fixed, 2);
+  assert.deepEqual(reorderRail(layout, pins, items, 'a', 2).items, [4, 2, 1, group]);
+  assert.deepEqual(reorderRail(layout, pins, items, 1, 4).items, [1, group, 4, 2]);
+  assert.equal(reorderRail(layout, pins, items, 'a', 4), layout);
+  assert.equal(reorderRail(layout, pins, items, 2, 2), layout);
+  assert.deepEqual(hubOrder(layout), [4, 3, 5, 1, 2]);
+});
+
+test('тысяча каналов листается в обе стороны, перестановка на стыке не затрагивает скрытые каналы', () => {
+  const items = Array.from({ length: 1000 }, (_, i) => i + 1);
+  const visible = railWindow(items, -2, 10);
+  assert.deepEqual(visible, [999, 1000, 1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(railWindow(items, 1998, 10), visible);
+  assert.deepEqual(railWindow([1, 2], 1, 10), [1, 2]);
+  const next = reorderRail({ items }, [], visible, 999, 2);
+  assert.deepEqual(railWindow(next.items, -2, 10), [1000, 1, 2, 999, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(next.items.slice(2, 998), items.slice(2, 998));
+  assert.equal(reorderRail(next, [], visible, 4, 111), next);
 });
 
 test('битые данные не ломают столбец', () => {

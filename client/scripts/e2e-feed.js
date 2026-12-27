@@ -142,6 +142,8 @@ runTest(async () => {
   await js(winB, `(() => { const box = document.getElementById('messages'); const n = ${node('messages', 'Метка 3')}; box.scrollTop += n.getBoundingClientRect().top - box.getBoundingClientRect().top - 50; box.dispatchEvent(new Event('scroll')); window.mark = n; const r = document.createRange(); r.selectNodeContents(n); getSelection().removeAllRanges(); getSelection().addRange(r); return true; })()`);
   await sleep(300);
   const before = await js(winB, top('messages', 'Метка 3'));
+  // Model an active window without stealing focus from the desktop.
+  await js(winB, "Object.defineProperty(document, 'hasFocus', {configurable: true, value: () => true}); true");
   await js(winA, sendDm(b.user.id, 'НОВОЕ'));
   await waitFor(winB, `Boolean(${node('messages', 'НОВОЕ')})`, 'новое сообщение');
   await sleep(500);
@@ -150,7 +152,10 @@ runTest(async () => {
   if ((await js(winB, 'getSelection().toString()')) !== 'Метка 3') throw new Error('Выделение сбросилось');
   if (!(await js(winB, 'document.contains(window.mark)'))) throw new Error('Лента пересобрана целиком');
   if (!(await js(winB, `document.getElementById('messages').jumpBar.classList.contains('fresh')`))) throw new Error('Нет подсказки «Ниже новые сообщения»');
-  console.log('✔ новое сообщение не сбивает чтение и выделение');
+  if (!(await js(winB, `readOpenChat(); state.unread.get(${a.user.id}) === 1 && state.readMarks.has('dm:${a.user.id}')`)))
+    throw new Error('Видимое окно преждевременно пометило сообщение ниже экрана прочитанным');
+  await waitFor(winB, `Api.get('/unread').then(({dm}) => dm.some(c => c.peerId === ${a.user.id} && c.count === 1))`, 'счётчик на сервере');
+  console.log('✔ новое сообщение не сбивает чтение и выделение, остаётся непрочитанным ниже экрана');
 
   // Реакция на сообщение с картинкой: картинка не перезагружается
   const lastImg = `[...document.querySelectorAll('#messages .msg-images img')].at(-1)`;
@@ -163,6 +168,8 @@ runTest(async () => {
 
   // Внизу ленты новое сообщение видно сразу
   await js(winB, `document.getElementById('messages').jumpBar.click(); true`);
+  await waitFor(winB, `Api.get('/unread').then(({dm}) => !dm.some(c => c.peerId === ${a.user.id}))`, 'отметка после перехода вниз');
+  await js(winB, 'delete document.hasFocus');
   await js(winA, sendDm(b.user.id, 'ещё новее'));
   await waitFor(winB, `Boolean(${node('messages', 'ещё новее')})`, 'сообщение');
   await sleep(200);
@@ -184,6 +191,16 @@ runTest(async () => {
   await waitFor(winB, `Boolean(${node('messages', 'изменено в обрыве')}) && !${node('messages', 'удалят в обрыве')}`, 'правка и удаление', 8000);
   console.log('✔ после обрыва открытый чат догнал новое, правку и удаление');
 
+  const tail = await js(winA, sendDm(b.user.id, 'последнее перед обрывом'));
+  await waitFor(winB, `Boolean(${node('messages', 'последнее перед обрывом')})`, 'последнее сообщение');
+  await js(winB, 'socket.ws.close(); true');
+  await sleep(30);
+  await js(winA, `Api.del('/messages/${b.user.id}/${tail}').then(() => true)`);
+  await waitFor(winB, online, 'снова на связи');
+  await waitFor(winB, `!state.history.get(${a.user.id}).some(m => m.id === ${tail}) &&
+    !${node('messages', 'последнее перед обрывом')} && Boolean(${node('messages', 'ПОКА ТЕБЯ НЕ БЫЛО')})`, 'удаление последнего сообщения', 8000);
+  console.log('✔ после переподключения удалённое последнее сообщение исчезло из кэша и с экрана');
+
   await js(winB, 'selectContact(null); true');
   await js(winB, 'socket.ws.close(); true');
   await sleep(30);
@@ -201,6 +218,15 @@ runTest(async () => {
   await waitFor(winB, `state.roomHistory.get(${room.id})?.length === 50`, 'первая страница комнаты');
   await js(winB, scrollTo('room-messages', 0));
   await waitFor(winB, `state.roomHistory.get(${room.id}).length === 60`, 'вся комната');
+  await js(winB, "Object.defineProperty(document, 'hasFocus', {configurable: true, value: () => true}); true");
+  await js(winA, sendRoom(room.id, 'НИЖЕ ЭКРАНА'));
+  await waitFor(winB, `state.roomUnread.get(${room.id}) === 1`, 'новое в комнате ниже экрана');
+  await js(winB, 'readOpenChat(); true');
+  await waitFor(winB, `Api.get('/unread').then(({rooms}) => rooms.some(c => c.roomId === ${room.id} && c.count === 1))`, 'счётчик комнаты на сервере');
+  await js(winB, `document.getElementById('room-messages').jumpBar.click(); true`);
+  await waitFor(winB, `Api.get('/unread').then(({rooms}) => !rooms.some(c => c.roomId === ${room.id}))`, 'комната прочитана после перехода вниз');
+  await js(winB, 'delete document.hasFocus');
+  console.log('✔ счётчик комнаты сохраняется до перехода к последним сообщениям');
   await js(winB, 'socket.ws.close(); true');
   await sleep(30);
   await js(winA, sendRoom(room.id, 'В КОМНАТЕ ПОКА ТЕБЯ НЕ БЫЛО'));

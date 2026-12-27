@@ -1,0 +1,148 @@
+const assert = require('node:assert/strict');
+const { api, register, js, sleep, openClient, befriend, runTest, waitFor, screenshot } = require('./e2e-lib');
+
+runTest(async () => {
+  const a = await register('sova', 'Илья');
+  const b = await register('owls', 'Анна Морозова');
+  await befriend(a,b);
+  const hub = await api('POST','/hubs',{name:'Высота'},a.token);
+  const room = await api('POST','/rooms',{name:'Общий чат',kind:'text',hubId:hub.id},a.token);
+  const win = await openClient('owl',a);
+  const peer = await openClient('peer',b);
+  const run = script => js(win,script);
+  const wait = (expr,name) => waitFor(win,expr,name,4500);
+  const shot = async name => {
+    await sleep(350);
+    await screenshot(win,name);
+    if (!process.env.E2E_SHOTS) return;
+    const rect = await run(`(() => {
+      const panel=$('sticker-suggestions');
+      if(!panel.checkVisibility()) return null;
+      const r=panel.getBoundingClientRect();
+      return {x:Math.floor(r.x)-54,y:Math.floor(r.y)-18,width:Math.min(innerWidth-Math.floor(r.x)+54,Math.max(424,Math.ceil(r.width)+108)),height:innerHeight-Math.floor(r.y)+18};
+    })()`);
+    if (rect) {
+      const image=await win.webContents.capturePage(rect,{stayHidden:true});
+      require('node:fs').writeFileSync(require('node:path').join(process.env.E2E_SHOTS,name+'-detail.png'),image.toPNG());
+    }
+  };
+  const input = (value,field='message-input') => run(`(() => {
+    const area = $('${field}');
+    area.focus(); area.value = ${JSON.stringify(value)};
+    area.dispatchEvent(new Event('input',{bubbles:true}));
+    return true;
+  })()`);
+  const click = selector => run(`document.querySelector('${selector}').click();true`);
+  const count = "document.querySelectorAll('#sticker-suggestions img').length";
+  const visible = "!$('sticker-suggestions').classList.contains('hidden')";
+  win.setContentSize(1000,720);
+  for (const w of [win,peer]) await waitFor(w,'e2eeReady() && state.contacts.size','профиль');
+  await js(peer,`selectContact(${a.user.id});true`);
+  await run(`selectContact(${b.user.id});true`);
+  await sleep(500);
+  await run("dmComposer.emojiBtn.click();true");
+  await click('.media-tab[data-type=sticker]');
+  await wait("document.querySelectorAll('.media-stickers .media-send').length===24",'Совон');
+  assert(await run(`(async () => {
+    const [owl] = await stickerPacks.list(JSON.stringify(identityContext()));
+    for (const blob of owl.items) {
+      const bitmap = await createImageBitmap(blob);
+      if (bitmap.width !== 362 || bitmap.height !== 362) return false;
+      bitmap.close();
+    }
+    return true;
+  })()`));
+  await shot('sovon-pack');
+  await run("mediaPicker.close();stickerPacks.open('sticker',dmComposer); true");
+  await wait("!!document.querySelector('.pack-list button')",'библиотека');
+  await click('.pack-list button');
+  await shot('sovon-all');
+  await run('stickerPacks.close();true');
+  await input('ок');
+  await wait(count+'===2','ок');
+  assert.equal(await run("document.querySelector('.suggest-emoji').textContent"), '👌👍🫡🆗✅✔️');
+  await shot('sovon-ok');
+  await click('.suggest-emoji button:nth-child(2)');
+  assert.equal(await run('dmComposer.area.value'),'👍');
+  await wait(count+'===1','выбор эмодзи');
+  await input('спс');
+  await wait(count+'===3','спс');
+  await shot('sovon-thanks');
+  await input('спасибо большое!');
+  await wait(count+'===3','спасибо');
+  await input('спасибочки за подарок');
+  assert(!(await run(visible)));
+  await input('😂');
+  await wait(count+'===2','смех');
+  await shot('sovon-laugh');
+  await run("document.querySelector('.suggest-grid button:first-child').click();dmComposer.area.form.requestSubmit();true");
+  await waitFor(peer,"document.querySelector('#messages .pack-sticker img')?.naturalWidth===362",'получение стикера');
+  await wait("dmComposer.area.value===''",'поле очищено');
+  assert.equal(await js(peer,"document.querySelectorAll('#messages .msg').length"),1);
+  console.log('✔ 24 изображения, фразы, ввод эмодзи, получен один стикер');
+  await run(`(async () => {
+    const [owl] = await stickerPacks.list(JSON.stringify(identityContext()));
+    await stickerPacks.keep({id:'tea',type:'sticker',name:'Кофейня',labels:['🍵'],items:[owl.items[22]]});
+    await stickerPacks.keep({id:'sign',type:'emoji',name:'Знаки',labels:['👌'],items:[owl.items[23]]});
+    return true;
+  })()`);
+  await input('🍵');
+  await wait("!!document.querySelector('.suggest-grid [data-pack=copy-tea]')",'свой');
+  await input('OK!');
+  await wait("!!document.querySelector('.suggest-emoji [data-pack=copy-sign]')",'смайлик');
+  await run("dmComposer.area.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));true");
+  assert(!(await run(visible)));
+  assert.equal(await run('dmComposer.area.value'),'OK!');
+  await run("stickerPacks.open('sticker',dmComposer); true");
+  await wait("!!document.querySelector('.pack-list button')",'личная библиотека');
+  await click('.pack-list button');
+  await run("Array.from(document.querySelectorAll('.packs-card button')).find(b=>b.textContent==='Изменить').click();true");
+  await run(`(() => {
+    const field = document.querySelector('.sticker-label');
+    field.value='🍵 ☕';field.dispatchEvent(new Event('input'));
+    return true;
+  })()`);
+  await click('.packs-card .primary');
+  await wait("!!document.querySelector('.packs-card .danger-outline')",'сохранение метки');
+  await run("stickerPacks.close();true");
+  await input('☕');
+  await wait(count+'===2','свой и встроенный');
+  await input('👍🏾');
+  await wait(count+'===1','оттенок кожи');
+  await run(`openHub(${hub.id}); selectRoom(${room.id}); true`);
+  await sleep(350);
+  await input('😂','room-message-input');
+  await sleep(250);
+  assert(!(await run(visible)));
+  await input('ок','room-message-input');
+  await sleep(250);
+  assert(await run(visible));
+  assert.equal(await run(count),0);
+  await shot('channel-phrase');
+  await run(`openHubSettings(${hub.id},'emojis');true`);
+  await wait("Array.from(document.querySelectorAll('.hub-publish-row option')).some(o=>o.textContent.includes('Совон'))",'публикация');
+  await run(`(() => {
+    const select=document.querySelector('.hub-publish-row select');
+    select.value=Array.from(select.options).find(o=>o.textContent.includes('Совон')).value;
+    select.onchange(); document.querySelector('.hub-publish-row button').click();return true;
+  })()`);
+  await wait(`hubById(${hub.id}).packs[0]?.labels?.length===24`,'метки');
+  await run("closeHubSettings();true");
+  await input('😂','room-message-input');
+  await wait(count+'===2','канал');
+  assert(await run("document.querySelector('.suggest-grid button').dataset.pack.startsWith('channel-')"));
+  await input('Ок','room-message-input');
+  await run("roomComposer.area.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));true");
+  await wait(`state.roomHistory.get(${room.id})?.some(m=>m.plain?.text==='Ок')`,'текст по Enter');
+  await run(`openThread({id:state.roomHistory.get(${room.id})[0].id},{roomId:${room.id}}).then(()=>true)`);
+  await input('👋','thread-input');
+  await wait(count+'===1','тред');
+  await run("toast('Набор добавлен в канал',900);true");
+  assert(await run("$('toast').getBoundingClientRect().bottom < $('sticker-suggestions').getBoundingClientRect().top"));
+  await sleep(1300);
+  await shot('sovon-thread');
+  await run("$('thread-input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));true");
+  assert(!(await run(visible)));
+  assert(await run("$('thread-input').checkVisibility()"));
+  console.log('✔ Свои наборы, изоляция канала, публикация, тред, Escape и Enter');
+});

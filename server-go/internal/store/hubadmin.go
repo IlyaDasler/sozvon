@@ -432,14 +432,18 @@ func (s *Store) HubRoleByID(hubID, roleID int64) (*RoleRow, error) {
 	return &role, nil
 }
 
-// RoomPerms — итоговые права в комнате: права по умолчанию, роль канала или всё для создателя.
+// RoomPerms uses channel roles for channel rooms and local roles for standalone rooms.
 func (s *Store) RoomPerms(roomID, userID int64) (int64, error) {
 	var ownerID, perms int64
 	err := s.db.QueryRow(`
-		SELECT r.owner_id, COALESCE(hr.perms, r.default_perms)
+		SELECT r.owner_id, CASE WHEN h.owner_id = rm.user_id OR hm.manager = 1 THEN 511
+		    ELSE COALESCE(hr.perms, rr.perms, r.default_perms) END
 		FROM rooms r
-		LEFT JOIN hub_members hm ON hm.hub_id = r.hub_id AND hm.user_id = ?
-		LEFT JOIN hub_roles hr ON hr.id = hm.role_id
+		JOIN room_members rm ON rm.room_id = r.id AND rm.user_id = ?
+		LEFT JOIN hubs h ON h.id = r.hub_id
+		LEFT JOIN hub_members hm ON hm.hub_id = r.hub_id AND hm.user_id = rm.user_id
+		LEFT JOIN hub_roles hr ON hr.id = hm.role_id AND hr.hub_id = r.hub_id
+		LEFT JOIN room_roles rr ON r.hub_id IS NULL AND rr.id = rm.role_id AND rr.room_id = r.id
 		WHERE r.id = ? AND `+roomAvailable, userID, roomID).Scan(&ownerID, &perms)
 	if err != nil {
 		return 0, err

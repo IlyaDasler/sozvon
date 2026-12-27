@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"sozvon/server/internal/livekit"
 	"sozvon/server/internal/realtime"
 	"sozvon/server/internal/store"
 )
@@ -18,14 +17,17 @@ import (
 // Как идёт звук — p2p (каждый с каждым) или через LiveKit — решается при входе.
 
 type voiceParticipant struct {
-	conn     *realtime.Conn
-	muted    bool
-	deafened bool
-	video    bool
-	screen   bool
-	preview  string
-	joinedAt int64
-	timer    *time.Timer
+	conn       *realtime.Conn
+	sid        string
+	generation uint64
+	muted      bool
+	deafened   bool
+	video      bool
+	screen     bool
+	preview    string
+	joinedAt   int64
+	timer      *time.Timer
+	perms      int64
 }
 
 type voiceRoom struct {
@@ -35,15 +37,22 @@ type voiceRoom struct {
 }
 
 type voiceManager struct {
-	mu    sync.Mutex
-	rooms map[int64]*voiceRoom
+	// LiveKit адресует участника по userID. Новый вход должен дождаться
+	// удаления старого подключения, без удержания общей блокировки комнат.
+	transitions [256]sync.Mutex
+	mu          sync.Mutex
+	rooms       map[int64]*voiceRoom
 }
 
 func newVoiceManager() *voiceManager {
 	return &voiceManager{rooms: map[int64]*voiceRoom{}}
 }
 
-func (v *voiceManager) closeForModeration(roomID int64) string {
+func (v *voiceManager) transition(userID int64) *sync.Mutex {
+	return &v.transitions[uint64(userID)%uint64(len(v.transitions))]
+}
+
+func (v *voiceManager) closeRoom(roomID int64, reason string) string {
 	v.mu.Lock()
 	room := v.rooms[roomID]
 	if room == nil {
@@ -62,7 +71,7 @@ func (v *voiceManager) closeForModeration(roomID int64) string {
 	delete(v.rooms, roomID)
 	v.mu.Unlock()
 	for _, conn := range connections {
-		conn.Send(map[string]any{"type": "room:left", "roomId": roomID, "reason": "moderated"})
+		conn.Send(map[string]any{"type": "room:left", "roomId": roomID, "reason": reason})
 	}
 	return room.media
 }
@@ -149,7 +158,7 @@ func (v *voiceManager) since(roomID int64) any {
 }
 
 // join возвращает список тех, кто уже был в комнате (без новичка)
-func (v *voiceManager) join(roomID, userID int64, conn *realtime.Conn, media string, muted, deafened bool) []int64 {
+func (v *voiceManager) join(roomID, userID int64, conn *realtime.Conn, media string, muted, deafened bool, perms int64) []int64 {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	room, exists := v.rooms[roomID]
@@ -163,13 +172,17 @@ func (v *voiceManager) join(roomID, userID int64, conn *realtime.Conn, media str
 			peers = append(peers, id)
 		}
 	}
-	room.parts[userID] = &voiceParticipant{conn: conn, muted: muted, deafened: deafened, joinedAt: time.Now().UnixMilli()}
+	room.parts[userID] = &voiceParticipant{conn: conn, sid: conn.SID, generation: conn.Generation(), perms: perms, muted: muted, deafened: deafened, joinedAt: time.Now().UnixMilli()}
 	return peers
 }
 
 func (v *voiceManager) leave(roomID, userID int64) (conn *realtime.Conn, media string, removed bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	return v.leaveLocked(roomID, userID)
+}
+
+func (v *voiceManager) leaveLocked(roomID, userID int64) (conn *realtime.Conn, media string, removed bool) {
 	room := v.rooms[roomID]
 	if room == nil {
 		return nil, "", false
@@ -190,7 +203,7 @@ func (v *voiceManager) leave(roomID, userID int64) (conn *realtime.Conn, media s
 	return conn, media, true
 }
 
-func (v *voiceManager) pause(userID int64, conn *realtime.Conn, wait time.Duration, onGone func(roomID int64)) {
+func (v *voiceManager) pause(userID int64, conn *realtime.Conn, wait time.Duration, onGone func(roomID int64, media string)) {
 	v.mu.Lock()
 	for roomID, room := range v.rooms {
 		part, exists := room.parts[userID]
@@ -198,41 +211,63 @@ func (v *voiceManager) pause(userID int64, conn *realtime.Conn, wait time.Durati
 			continue
 		}
 		part.conn = nil
-		part.timer = time.AfterFunc(wait, func() {
-			if _, _, removed := v.leave(roomID, userID); removed {
-				onGone(roomID)
+		var timer *time.Timer
+		timer = time.AfterFunc(wait, func() {
+			// Stop не отменяет уже начатый callback. Проверяем, что ждём именно этот сеанс.
+			lock := v.transition(userID)
+			lock.Lock()
+			defer lock.Unlock()
+			v.mu.Lock()
+			current := v.rooms[roomID] == room && room.parts[userID] == part && part.timer == timer
+			if current {
+				v.leaveLocked(roomID, userID)
+			}
+			v.mu.Unlock()
+			if current {
+				onGone(roomID, room.media)
 			}
 		})
+		part.timer = timer
 	}
 	v.mu.Unlock()
 }
 
-func (v *voiceManager) resume(roomID, userID int64, conn *realtime.Conn) bool {
+func (v *voiceManager) resume(roomID, userID int64, conn *realtime.Conn) string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	room := v.rooms[roomID]
-	if room == nil {
-		return false
+	var part *voiceParticipant
+	if room := v.rooms[roomID]; room != nil {
+		part = room.parts[userID]
 	}
-	part, exists := room.parts[userID]
-	if !exists {
-		return false
+	if part == nil {
+		// A failed resume triggers an automatic join on older clients. Never
+		// let a stale request move the user out of a different room.
+		for _, room := range v.rooms {
+			if room.parts[userID] != nil {
+				return "elsewhere"
+			}
+		}
+		return "missing"
+	}
+	if part.sid != conn.SID || conn.Generation() < part.generation {
+		return "elsewhere"
 	}
 	if part.timer != nil {
 		part.timer.Stop()
 		part.timer = nil
 	}
-	if part.conn != nil && part.conn != conn {
-		return false
-	}
 	part.conn = conn
-	return true
+	part.generation = conn.Generation()
+	return "ok"
 }
 
 func (v *voiceManager) updateState(roomID, userID int64, conn *realtime.Conn, message map[string]any) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	room := v.rooms[roomID]
+	if room == nil {
+		return false
+	}
 	part := room.parts[userID]
 	if part == nil || part.conn != conn {
 		return false
@@ -252,19 +287,80 @@ func (v *voiceManager) updateState(roomID, userID int64, conn *realtime.Conn, me
 			}
 		}
 	}
+	if part.perms&2 == 0 {
+		part.muted = true
+	}
+	if part.perms&4 == 0 {
+		part.video = false
+		part.screen = false
+	}
 	if !part.screen {
 		part.preview = ""
 	}
 	return true
 }
 
-func (v *voiceManager) muteAll(roomID int64) {
+// Не держим блокировку голосовых комнат во время обращений к БД и LiveKit.
+func (v *voiceManager) activeIDs(roomID int64) []int64 {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	var ids []int64
 	if room := v.rooms[roomID]; room != nil {
-		for _, part := range room.parts {
-			part.muted = true
+		for id := range room.parts {
+			ids = append(ids, id)
 		}
+	}
+	return ids
+}
+
+func (v *voiceManager) changePermissions(roomID, userID, perms int64) (string, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	room := v.rooms[roomID]
+	if room == nil {
+		return "", false
+	}
+	part := room.parts[userID]
+	if part == nil || part.perms&6 == perms&6 {
+		return "", false
+	}
+	part.perms = perms
+	if perms&2 == 0 {
+		part.muted = true
+	}
+	if perms&4 == 0 {
+		part.video = false
+		part.screen = false
+		part.preview = ""
+	}
+	return room.media, true
+}
+
+func (a *server) refreshVoicePermissions(roomID int64) {
+	if a.voice == nil {
+		return
+	}
+	changed := false
+	for _, userID := range a.voice.activeIDs(roomID) {
+		perms, reason := a.voicePermissions(roomID, userID)
+		if reason != "" {
+			a.disconnectVoice(roomID, userID, reason)
+			continue
+		}
+		media, updated := a.voice.changePermissions(roomID, userID, perms)
+		if !updated {
+			continue
+		}
+		changed = true
+		if media == "sfu" {
+			if err := a.livekit.UpdateSources(roomID, userID, perms&2 != 0, perms&4 != 0); err != nil {
+				slogWarn("update LiveKit voice permissions", err)
+				a.disconnectVoice(roomID, userID, "disconnected")
+			}
+		}
+	}
+	if changed {
+		a.broadcastVoice(roomID)
 	}
 }
 
@@ -318,9 +414,52 @@ func (a *server) broadcastVoice(roomID int64) {
 	if err != nil {
 		return
 	}
-	for _, id := range ids {
-		a.hub.Send(id, event)
+	a.hub.SendMany(ids, event)
+}
+
+// Удаление должно остановить медиа даже при обрыве WebSocket у участника.
+func (a *server) disconnectVoice(roomID, userID int64, reason string) {
+	lock := a.voice.transition(userID)
+	lock.Lock()
+	defer lock.Unlock()
+	conn, media, removed := a.voice.leave(roomID, userID)
+	if !removed {
+		return
 	}
+	if media == "sfu" {
+		slogWarn("remove LiveKit participant", a.livekit.RemoveParticipant(roomID, userID))
+	}
+	if conn != nil {
+		conn.Send(map[string]any{"type": "room:left", "roomId": roomID, "reason": reason})
+	}
+	a.broadcastVoice(roomID)
+}
+
+func (a *server) disconnectHubVoice(hubID, userID int64, reason string) {
+	roomID := a.voice.roomOf(userID)
+	if roomID == 0 {
+		return
+	}
+	room, err := a.store.RoomByID(roomID)
+	if err == nil && room.HubID != nil && *room.HubID == hubID {
+		a.disconnectVoice(roomID, userID, reason)
+	}
+}
+
+func (a *server) voicePermissions(roomID, userID int64) (int64, string) {
+	member, err := a.store.IsRoomMember(roomID, userID)
+	if err != nil || !member {
+		return 0, "not-member"
+	}
+	until, err := a.store.RoomTimeout(roomID, userID)
+	if err != nil || until > time.Now().UnixMilli() {
+		return 0, "no-access"
+	}
+	perms, err := a.store.RoomPerms(roomID, userID)
+	if err != nil || perms&1 == 0 {
+		return 0, "no-access"
+	}
+	return perms, ""
 }
 
 func (a *server) roomJoin(conn *realtime.Conn, user *store.User, message map[string]any) {
@@ -328,6 +467,9 @@ func (a *server) roomJoin(conn *realtime.Conn, user *store.User, message map[str
 	if !ok || roomID == 0 {
 		return
 	}
+	lock := a.voice.transition(user.ID)
+	lock.Lock()
+	defer lock.Unlock()
 	room, err := a.store.RoomByID(roomID)
 	fail := func(reason string) {
 		conn.Send(map[string]any{"type": "room:error", "roomId": roomID, "reason": reason})
@@ -336,27 +478,24 @@ func (a *server) roomJoin(conn *realtime.Conn, user *store.User, message map[str
 		fail("not-member")
 		return
 	}
-	member, err := a.store.IsRoomMember(roomID, user.ID)
-	if err != nil || !member {
-		fail("not-member")
+	perms, reason := a.voicePermissions(roomID, user.ID)
+	if reason != "" {
+		fail(reason)
 		return
 	}
 	if a.calls.busy(user.ID) {
 		fail("in-call")
 		return
 	}
-	perms, _ := a.store.RoomPerms(roomID, user.ID)
-	if perms&1 == 0 {
-		fail("no-access")
-		return
-	}
 	if current := a.voice.roomOf(user.ID); current != 0 {
 		// Это же место со старого устройства: запоминаем его, чтобы честно сказать
 		// «вы подключились с другого устройства», а не оставлять призрак в комнате.
-		old := a.voice.participant(current, user.ID)
-		a.voice.leave(current, user.ID)
-		if old != nil && old.conn != nil && old.conn != conn {
-			old.conn.Send(map[string]any{"type": "room:left", "roomId": current, "reason": "moved"})
+		old, previousMedia, _ := a.voice.leave(current, user.ID)
+		if previousMedia == "sfu" {
+			slogWarn("remove previous LiveKit connection", a.livekit.RemoveParticipant(current, user.ID))
+		}
+		if old != nil && old != conn {
+			old.Send(map[string]any{"type": "room:left", "roomId": current, "reason": "moved"})
 		}
 		a.broadcastVoice(current)
 	}
@@ -384,7 +523,7 @@ func (a *server) roomJoin(conn *realtime.Conn, user *store.User, message map[str
 		muted = true
 	}
 	deafened, _ := message["deafened"].(bool)
-	peers := a.voice.join(roomID, user.ID, conn, media, muted, deafened)
+	peers := a.voice.join(roomID, user.ID, conn, media, muted, deafened, perms)
 	if available, err := a.store.ChannelAvailable("room", roomID); err != nil || !available {
 		a.voice.leave(roomID, user.ID)
 		fail("not-member")
@@ -393,7 +532,7 @@ func (a *server) roomJoin(conn *realtime.Conn, user *store.User, message map[str
 
 	var grant map[string]any
 	if media == "sfu" {
-		grant = a.livekit.JoinGrant(roomID, user.ID, user.DisplayName, true, true)
+		grant = a.livekit.JoinGrant(roomID, user.ID, user.DisplayName, perms&2 != 0, perms&4 != 0)
 	}
 	joined := map[string]any{"type": "room:joined", "roomId": roomID, "peers": peers, "media": media}
 	if grant != nil {
@@ -408,13 +547,17 @@ func (a *server) roomLeave(conn *realtime.Conn, user *store.User, message map[st
 	if !ok {
 		return
 	}
+	lock := a.voice.transition(user.ID)
+	lock.Lock()
+	defer lock.Unlock()
 	part := a.voice.participant(roomID, user.ID)
 	if part == nil || part.conn != conn {
 		return
 	}
 	if _, media, removed := a.voice.leave(roomID, user.ID); removed {
-		if media == "sfu" && len(a.voice.participants(roomID)) == 0 {
-			_ = a.livekit.DeleteRoom(roomID)
+		if media == "sfu" {
+			// Другой пользователь мог уже войти в пустую комнату.
+			_ = a.livekit.RemoveParticipant(roomID, user.ID)
 		}
 		a.broadcastVoice(roomID)
 	}
@@ -425,12 +568,20 @@ func (a *server) roomResume(conn *realtime.Conn, user *store.User, message map[s
 	if !ok {
 		return
 	}
-	if a.voice.resume(roomID, user.ID, conn) {
-		conn.Send(map[string]any{"type": "room:resumed", "roomId": roomID})
-		a.broadcastVoice(roomID)
+	if _, reason := a.voicePermissions(roomID, user.ID); reason != "" {
+		a.disconnectVoice(roomID, user.ID, reason)
+		conn.Send(map[string]any{"type": "room:left", "roomId": roomID, "reason": reason})
 		return
 	}
-	conn.Send(map[string]any{"type": "room:resume:failed", "roomId": roomID})
+	switch a.voice.resume(roomID, user.ID, conn) {
+	case "ok":
+		conn.Send(map[string]any{"type": "room:resumed", "roomId": roomID})
+		a.broadcastVoice(roomID)
+	case "elsewhere":
+		conn.Send(map[string]any{"type": "room:left", "roomId": roomID, "reason": "moved"})
+	default:
+		conn.Send(map[string]any{"type": "room:resume:failed", "roomId": roomID})
+	}
 }
 
 func (a *server) roomState(conn *realtime.Conn, user *store.User, message map[string]any) {
@@ -500,7 +651,10 @@ func (a *server) roomPreviewGet(conn *realtime.Conn, user *store.User, message m
 
 // voicePause — обрыв связи: держим место в комнате, пока идёт окно ожидания
 func (a *server) voicePause(conn *realtime.Conn, user *store.User) {
-	a.voice.pause(user.ID, conn, a.cfg.ReconnectWait, func(roomID int64) {
+	a.voice.pause(user.ID, conn, a.cfg.ReconnectWait, func(roomID int64, media string) {
+		if media == "sfu" {
+			slogWarn("remove expired LiveKit connection", a.livekit.RemoveParticipant(roomID, user.ID))
+		}
 		a.broadcastVoice(roomID)
 	})
 }
@@ -530,16 +684,4 @@ func (a *server) ice(w http.ResponseWriter, r *http.Request) {
 
 func hasPrefix(value, prefix string) bool {
 	return len(value) >= len(prefix) && value[:len(prefix)] == prefix
-}
-
-var _ = livekit.Options{}
-
-func (v *voiceManager) setMuted(roomID, userID int64, muted bool) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if room := v.rooms[roomID]; room != nil {
-		if part := room.parts[userID]; part != nil {
-			part.muted = muted
-		}
-	}
 }

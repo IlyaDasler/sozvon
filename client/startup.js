@@ -90,8 +90,13 @@ function runStartup(updater, { onStatus, timeoutMs = CHECK_TIMEOUT_MS, downloadT
     let timer = null;
     let settled = false;
     let candidateGeneration = 0;
+    let preparingMac = false;
+    const providerFailed = () => {
+      if (!preparingMac) finish('start');
+    };
     const handlers = {
       'update-available': async (info) => {
+        if (preparingMac) return;
         const generation = ++candidateGeneration;
         version = info.version;
         try {
@@ -108,6 +113,9 @@ function runStartup(updater, { onStatus, timeoutMs = CHECK_TIMEOUT_MS, downloadT
           // A rollback must reopen the previous app without immediately repeating
           // the failed install. The normal verified manual update remains available.
           if (recovered || typeof downloadMacUpdate !== 'function') return finish('start');
+          // Once handed to our ZIP downloader, only its own result and stall
+          // timer can finish startup. Native updater events can arrive late.
+          preparingMac = true;
           onStatus({ state: 'downloading', version, percent: 0 });
           timer = setTimeout(() => finish('start'), downloadTimeoutMs);
           try {
@@ -128,6 +136,7 @@ function runStartup(updater, { onStatus, timeoutMs = CHECK_TIMEOUT_MS, downloadT
         updater.downloadUpdate().catch(() => {}); // ошибка придёт событием 'error'
       },
       'download-progress': (p) => {
+        if (platform === 'darwin') return;
         onStatus({ state: 'downloading', version, percent: Math.round(p.percent) });
         clearTimeout(timer);
         timer = setTimeout(() => finish('start'), downloadTimeoutMs);
@@ -145,8 +154,8 @@ function runStartup(updater, { onStatus, timeoutMs = CHECK_TIMEOUT_MS, downloadT
           finish('start');
         }
       },
-      'update-not-available': () => finish('start'),
-      error: () => finish('start'),
+      'update-not-available': providerFailed,
+      error: providerFailed,
     };
     function finish(result) {
       if (settled) return;
@@ -163,9 +172,9 @@ function runStartup(updater, { onStatus, timeoutMs = CHECK_TIMEOUT_MS, downloadT
     // Some providers reject before emitting an error (for example during
     // initialisation). Do not leave an otherwise usable app on the splash.
     try {
-      Promise.resolve(updater.checkForUpdates()).catch(() => finish('start'));
+      Promise.resolve(updater.checkForUpdates()).catch(providerFailed);
     } catch {
-      finish('start');
+      providerFailed();
     }
   });
 }

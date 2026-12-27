@@ -18,8 +18,24 @@ case "$1" in
     printf '[sozvon-crypt]\ntype = %s\nfilename_encryption = %s\ndirectory_name_encryption = %s\nno_data_encryption = %s\n' \
       "${MOCK_TYPE:-crypt}" "${MOCK_FILENAME:-standard}" "${MOCK_DIRECTORY:-true}" "${MOCK_NO_DATA:-false}"
     ;;
-  copy|delete)
+  copy)
     printf '%s\n' "$*" >> "$MOCK_LOG"
+    if [[ "$*" == *"/sozvon-*.db"* ]]; then
+      [[ "${FAIL_AT:-}" != database ]]
+    else
+      [[ "${FAIL_AT:-}" != media ]]
+    fi
+    ;;
+  lsf)
+    printf '%s\n' "$*" >> "$MOCK_LOG"
+    cat "$MOCK_OLD"
+    [[ "${FAIL_AT:-}" != list ]]
+    ;;
+  delete)
+    printf '%s\n' "$*" >> "$MOCK_LOG"
+    while [[ $# -gt 0 && "$1" != --files-from-raw ]]; do shift; done
+    cat "$2" > "$MOCK_DELETED"
+    [[ "${FAIL_AT:-}" != delete ]]
     ;;
   *)
     echo "unexpected rclone command: $*" >&2
@@ -86,8 +102,48 @@ if grep -q '^copy ' "$MOCK_LOG" 2>/dev/null; then
   exit 1
 fi
 
+export MOCK_OLD="$tmp/old"
+export MOCK_DELETED="$tmp/deleted"
+export OFFSITE_KEEP_DAYS=14
+kept=files/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+touch "$BACKUP_DIR/$kept"
+cat > "$tmp/expected" <<'EXPIRED'
+sozvon-2025-01-02-00-00-00.123456789.db
+files/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+banners/cccccccccccccccccccccccccccccccc.gif
+EXPIRED
+cat "$tmp/expected" > "$MOCK_OLD"
+printf '%s\n' "$kept" 'sozvon-2026-11-27-04-00-00.db' 'other/notes' 'avatars/../important' 'files/foreign' >> "$MOCK_OLD"
+
+for stage in media database list; do
+  : > "$MOCK_LOG"
+  if FAIL_AT="$stage" bash "$script" >"$tmp/failure.log" 2>&1; then
+    echo "ignored $stage failure" >&2
+    exit 1
+  fi
+  if grep -q '^delete ' "$MOCK_LOG"; then exit 1; fi
+  case "$stage" in
+    media) [[ $(wc -l < "$MOCK_LOG") -eq 1 ]] ;;
+    database) [[ $(wc -l < "$MOCK_LOG") -eq 2 ]] ;;
+    list) [[ $(wc -l < "$MOCK_LOG") -eq 3 ]] ;;
+  esac
+done
+if OFFSITE_KEEP_DAYS=0 bash "$script" >"$tmp/retention.log" 2>&1; then exit 1; fi
 : > "$MOCK_LOG"
 bash "$script" >"$tmp/crypt.log" 2>&1
-grep -q "copy .*--exclude \*.partial.*$BACKUP_DIR sozvon-crypt:sozvon-backups" "$MOCK_LOG"
-grep -q "delete .*--min-age 14d sozvon-crypt:sozvon-backups" "$MOCK_LOG"
-echo 'offsite backup requires encrypted storage and a safe scoped path before upload or retention'
+mapfile -t calls < "$MOCK_LOG"
+[[ ${#calls[@]} -eq 4 ]]
+[[ ${calls[0]} == "copy "*"--filter - *.partial"*"--filter - ** $BACKUP_DIR $OFFSITE_REMOTE" ]]
+for folder in files avatars banners wallpapers; do
+  [[ ${calls[0]} == *"--filter + /$folder/*"* ]]
+done
+[[ ${calls[1]} == "copy "*"--include /sozvon-*.db $BACKUP_DIR $OFFSITE_REMOTE" ]]
+[[ ${calls[2]} == "lsf "*"--min-age 14d "* ]]
+[[ ${calls[3]} == "delete "*"--files-from-raw "* ]]
+cmp "$tmp/expected" "$MOCK_DELETED"
+if FAIL_AT=delete bash "$script" >"$tmp/delete.log" 2>&1; then exit 1; fi
+: > "$MOCK_LOG"
+printf '%s\n' "$kept" > "$MOCK_OLD"
+bash "$script" >"$tmp/kept.log" 2>&1
+if grep -q '^delete ' "$MOCK_LOG"; then exit 1; fi
+echo 'offsite backup checks encryption, scoped paths, media before databases, failures and safe retention'

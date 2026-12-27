@@ -2,6 +2,7 @@
 // Сервер уже умеет: ответы живут отдельными строками, лента комнаты их не показывает,
 // уведомления уходят только участникам треда, @all расширяет рассылку на всех.
 (() => {
+  let pendingSends = 0;
   let thread = null; // { rootId, roomId }
   let editing = null; // правка сообщения прямо в треде
   let savedWidth = ''; // ширина треда до разворота
@@ -35,6 +36,7 @@
     if (!thread || thread.locked || editing || !draftSession) return;
     const key = draftKey(thread);
     input().value = draftSession.texts[key] || '';
+    window.stickerSuggestions?.restore(input(),key);
     // Store only the ID. A deleted or unreadable quote must not reappear from disk.
     const id = draftSession.texts['quote:' + key];
     const quoted = id && rowCache.find(row => row.id === id && row.plain);
@@ -45,6 +47,7 @@
   function editThreadMessage(m, chat) {
     if (!thread || thread.locked) return;
     rememberReply();
+    window.stickerSuggestions?.reset(input());
     editing = { m, chat };
     const area = input();
     if (!area) return;
@@ -118,7 +121,6 @@
         chat: { kind: 'room', roomId },
         canDelete: (m) => m.fromId === state.me.id,
         remove: (m) => Api.del(`/rooms/${roomId}/messages/${m.id}`),
-        older: () => {},
       }
     );
   }
@@ -135,7 +137,7 @@
     const root = rows[0];
     // Кто участвует в треде — для аватарок под корневым сообщением
     const participants = [...new Set(rows.map((m) => m.fromId))];
-    const cachedRoot = (state.roomHistory.get(roomId) || []).find((m) => m.id === root.id);
+    const cachedRoot = historyMessage(state.roomHistory.get(roomId), root.id);
     if (cachedRoot) {
       cachedRoot.threadUsers = participants.slice(0, 5);
       cachedRoot.threadUserCount = participants.length;
@@ -237,14 +239,16 @@
     const btn = document.getElementById('thread-send');
     if (area) {
       area.disabled = !on;
-      area.placeholder = on ? 'Ответить в обсуждении' : unavailableReason;
+      area.placeholder = on ? 'Ответить…' : unavailableReason;
     }
     if (btn) btn.disabled = !on;
   }
 
   function lockThread() {
     rememberReply();
+    window.stickerSuggestions?.reset(input());
     thread.locked = true;
+    document.getElementById('thread-origin').disabled = true;
     thread.waitingForKey = true;
     rowCache = [];
     cancelThreadEdit();
@@ -267,6 +271,7 @@
     rowCache = [];
     setComposerEnabled(false, 'Загружаем обсуждение…');
     thread = activeThread;
+    document.getElementById('thread-origin').disabled = true;
     panel().classList.remove('hidden');
     panel().classList.add('thread-open');
     renderThreadReply();
@@ -279,7 +284,7 @@
     try {
       const rows = await Api.get(`/rooms/${roomId}/messages/${rootId}/thread`);
       if (thread !== activeThread) return;
-      const known = new Map((state.roomHistory.get(roomId) || []).map((m) => [m.id, m]));
+      const known = new Map((visibleHistory(state.roomHistory.get(roomId)) || []).map((m) => [m.id, m]));
       for (const m of rows) {
         const cached = known.get(m.id);
         if (cached?.plain && !m.plain && Number(cached.editedAt || 0) === Number(m.editedAt || 0)) m.plain = cached.plain;
@@ -317,6 +322,7 @@
       paint(rows, roomId);
       thread.unsupported = false;
       thread.locked = false;
+      document.getElementById('thread-origin').disabled = false;
       setComposerEnabled(true);
       restoreReply();
       input()?.focus();
@@ -337,6 +343,8 @@
   function closeThread() {
     if (!thread) return;
     rememberReply();
+    window.mediaPicker?.closeThread();
+    window.stickerSuggestions?.reset(input());
     thread = null;
     cancelThreadEdit();
     if (input()) input().value = '';
@@ -470,6 +478,7 @@
     const edit = editing;
     const quoted = threadReply;
     const current = currentIdentitySession();
+    pendingSends++;
     target.sending = true;
     try {
       if (edit) {
@@ -519,7 +528,7 @@
       // В общую ленту не добавляем: ответ живёт только в треде.
       // В список добавляем сразу, без перезагрузки — он не должен мигать
       appendThreadRow(msg);
-      const root = history?.find((m) => m.id === rootId);
+      const root = historyMessage(history, rootId);
       // Сервер уже вернул точное число ответов. Не прибавляем +1: это давало
       // 6 вместо 5, когда событие треда и ответ на запрос приходили оба.
       if (root && Number.isFinite(Number(saved.replies))) root.replies = Number(saved.replies);
@@ -527,6 +536,7 @@
     } catch (err) {
       if (thread === target) toast(err.message);
     } finally {
+      pendingSends--;
       target.sending = false;
     }
   }
@@ -553,6 +563,7 @@
     const target = thread;
     const { roomId, rootId } = target;
     const current = currentIdentitySession();
+    pendingSends++;
     try {
       for (const file of files) {
         if (!current() || target.locked) return;
@@ -569,12 +580,36 @@
         appendThreadRow({ ...saved, plain, roomId });
       }
       if (current() && thread === target && typeof renderRoomMessages === 'function') renderRoomMessages();
+      return current();
     } catch (err) {
       if (current()) toast(err.message);
+      return false;
+    } finally {
+      pendingSends--;
     }
   }
 
   function bind() {
+    document.getElementById('thread-origin')?.addEventListener('click', async () => {
+      if (!thread || thread.locked || thread.roomId !== state.selectedRoomId) return;
+      const feed = document.getElementById('room-messages');
+      const { rootId } = thread;
+      const anchor = historyAnchor(feed);
+      const offset = anchor?.getBoundingClientRect().top - feed.getBoundingClientRect().top;
+      closeThread();
+      if (!(await seekMessage(feed, rootId))) return;
+      if (!anchor || Number(anchor.dataset.msgId) === Number(rootId)) return;
+      document.getElementById('return-reading')?.remove();
+      const back = Object.assign(document.createElement('button'), { type: 'button', id: 'return-reading', textContent: 'К месту чтения ↓' });
+      const id = Number(anchor.dataset.msgId);
+      back.onclick = async () => {
+        back.remove();
+        if (!(await seekMessage(feed, id))) return;
+        const row = feed.feed?.rows.get(id)?.row;
+        if (row) feed.scrollTop += row.getBoundingClientRect().top - feed.getBoundingClientRect().top - offset;
+      };
+      feed.append(back);
+    });
     document.getElementById('thread-close')?.addEventListener('click', closeThread);
     document.getElementById('thread-expand')?.addEventListener('click', toggleThreadFull);
 
@@ -587,6 +622,7 @@
       await sendThreadFiles(files);
     });
     const threadComposer = {
+      get draftKey() { return thread && !thread.locked ? draftKey(thread) : null; },
       area: input(),
       emojiBtn: document.getElementById('thread-emoji'),
       gifBtn: document.getElementById('thread-gif'),
@@ -604,6 +640,7 @@
       e.preventDefault();
       sendReply();
     });
+    window.stickerSuggestions.bind(threadComposer, () => !!editing);
     input()?.addEventListener('input', rememberReply);
     input()?.addEventListener('input', updateMentions);
     input()?.addEventListener('click', updateMentions);
@@ -612,7 +649,7 @@
       if (mentionKey(e)) return;
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
-        sendReply();
+        form()?.requestSubmit();
       }
       if (e.key === 'Escape') { if (editing) cancelThreadEdit(); else closeThread(); }
     });
@@ -657,6 +694,7 @@
         const move = (ev) => {
           const w = Math.min(maxW, Math.max(minW, startW + (startX - ev.clientX)));
           p.style.width = `${w}px`;
+          p.parentElement.style.setProperty('--discussion-width', `${w}px`);
         };
         const up = () => {
           window.removeEventListener('pointermove', move);
@@ -672,7 +710,7 @@
   /** Перерисовать открытое обсуждение — например, после удаления сообщения в нём */
   function refreshOpenThread() {
     if (!thread) return;
-    const inList = (state.roomHistory.get(thread.roomId) || []).some((m) => m.id === thread.rootId);
+    const inList = historyMessage(state.roomHistory.get(thread.roomId), thread.rootId);
     // Корневое сообщение удалили — обсуждать больше нечего
     if (!inList) {
       closeThread();
@@ -684,7 +722,7 @@
   // Счётчик ответов обновляем по событию сервера
   function bumpReplies(rootId, roomId, data = {}) {
     const list = state.roomHistory.get(roomId);
-    const root = list?.find((m) => m.id === rootId);
+    const root = historyMessage(list, rootId);
     if (root) {
       root.replies = Number.isFinite(Number(data.replies)) ? Number(data.replies) : Number(root.replies || 0);
       if (Array.isArray(data.participants)) {
@@ -719,10 +757,20 @@
       if (row.plain && rowCache.includes(row)) updateThreadRow(row);
     }
   };
+  window.threadReactionChanged = (roomId,id,reactions) => {
+    if (!thread || thread.locked || thread.roomId !== roomId) return;
+    const message = rowCache.find(row=>row.id === id);
+    if (message) updateThreadRow({...message,reactions});
+  };
+  window.refreshThreadMedia = roomId => {
+    if (!thread || thread.locked || thread.roomId !== roomId) return;
+    for (const row of rowCache) if (row.reactions?.some(r=>/^(e|p):/.test(r.emoji))) updateThreadRow(row);
+  };
   window.openThread = openThread;
   window.closeThread = closeThread;
   window.editThreadMessage = editThreadMessage;
   window.replyInThread = replyInThread;
+  window.threadSendPending = () => pendingSends > 0;
   window.isThreadOpen = isThreadOpen;
   window.refreshOpenThread = refreshOpenThread;
   window.threadMessageRemoved = removeThreadRow;

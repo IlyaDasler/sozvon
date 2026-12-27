@@ -107,10 +107,12 @@ func (s *Store) DMHistory(a, b int64, beforeID int64, limit int) ([]*DMMessage, 
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
+	// SQLite объединяет два упорядоченных прохода по messages_pair без сортировки всего диалога.
 	rows, err := s.db.Query(`
-		SELECT `+dmColumns+` FROM messages
-		WHERE ((from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)) AND id < ?
-		ORDER BY id DESC LIMIT ?`, a, b, b, a, beforeID, limit)
+		SELECT `+dmColumns+` FROM messages WHERE from_id = ? AND to_id = ? AND id < ?
+		UNION ALL
+		SELECT `+dmColumns+` FROM messages WHERE from_id = ? AND to_id = ? AND id < ? AND ? <> ?
+		ORDER BY id DESC LIMIT ?`, a, b, beforeID, b, a, beforeID, a, b, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -139,9 +141,11 @@ func (s *Store) DMHistoryAfter(a, b, afterID int64, limit int) ([]*DMMessage, er
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.db.Query(`SELECT `+dmColumns+` FROM messages
-		WHERE ((from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)) AND id > ?
-		ORDER BY id ASC LIMIT ?`, a, b, b, a, afterID, limit)
+	rows, err := s.db.Query(`
+		SELECT `+dmColumns+` FROM messages WHERE from_id = ? AND to_id = ? AND id > ?
+		UNION ALL
+		SELECT `+dmColumns+` FROM messages WHERE from_id = ? AND to_id = ? AND id > ? AND ? <> ?
+		ORDER BY id ASC LIMIT ?`, a, b, afterID, b, a, afterID, a, b, limit)
 	if err != nil {
 		return nil, err
 	}

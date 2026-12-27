@@ -104,4 +104,41 @@ function ungroup(layout, folderId) {
 /** Все каналы по порядку, как в столбце */
 const hubOrder = (layout) => layout.items.flatMap((i) => (typeof i === 'number' ? [i] : i.hubs));
 
-if (typeof module !== 'undefined') module.exports = { normalizeLayout, groupHubs, moveItem, updateFolder, ungroup, hubOrder };
+// Папка занимает одно место. Закрепление канала поднимает всю папку.
+const railKey = item => typeof item === 'number' ? item : item.folder;
+function quickRail(layout, pins) {
+  const pinned = new Set(pins);
+  const first = [], rest = [];
+  for (const item of layout.items) {
+    const fixed = typeof item === 'number' ? pinned.has(item) : item.hubs.some(id => pinned.has(id));
+    (fixed ? first : rest).push(item);
+  }
+  return { items: first.concat(rest), fixed: first.length };
+}
+
+// Бесконечная лента без дубликатов и скрытых узлов в DOM.
+function railWindow(items, offset, count) {
+  if (items.length <= count) return items;
+  const start = ((offset % items.length) + items.length) % items.length;
+  return Array.from({ length: count }, (_, i) => items[(start + i) % items.length]);
+}
+
+// Сдвигаем только места, затронутые жестом, даже на стыке конца и начала.
+function reorderRail(layout, pins, visible, from, to) {
+  const keys = visible.map(railKey);
+  const start = keys.indexOf(from), end = keys.indexOf(to);
+  if (start < 0 || end < 0 || start === end) return layout;
+  const { items, fixed } = quickRail(layout, pins);
+  const positions = new Map(items.map((item, i) => [railKey(item), i]));
+  const segment = keys.slice(Math.min(start, end), Math.max(start, end) + 1);
+  if (segment.some(key => !positions.has(key) || (positions.get(key) < fixed) !== (positions.get(from) < fixed))) return layout;
+  const moved = segment.map(key => items[positions.get(key)]);
+  if (start < end) moved.push(moved.shift());
+  else moved.unshift(moved.pop());
+  const replacements = new Map(segment.map((key, i) => [key, moved[i]]));
+  return { items: layout.items.map(item => replacements.get(railKey(item)) ?? item) };
+}
+
+if (typeof module !== 'undefined') module.exports = {
+  normalizeLayout, groupHubs, moveItem, updateFolder, ungroup, hubOrder, quickRail, railWindow, reorderRail,
+};

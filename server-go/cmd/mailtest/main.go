@@ -27,7 +27,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "почта не включилась: проверьте SMTP_HOST/SMTP_USER/SMTP_PASS")
 		os.Exit(1)
 	}
-	if err := m.Send("register", cfg.SMTPUser); err != nil {
+	if err := m.Send("register", cfg.SMTPUser, ""); err != nil {
 		fmt.Fprintf(os.Stderr, "Письмо не отправлено: %v\n", err)
 		os.Exit(1)
 	}

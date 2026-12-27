@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { configureWindowsUpdater, shareCandidateCheck, canCheckForUpdates, canInstallStartupPayload, updaterErrorAction } = require('../update-state');
+const { configureWindowsUpdater, shareCandidateCheck, canCheckForUpdates, startWindowsInstaller, updaterErrorAction } = require('../update-state');
 const { snapshotDownload } = require('../download-verifier');
 
 test('NSIS can stage a verified download when the external app-update.yml is missing', async (t) => {
@@ -38,6 +38,10 @@ test('NSIS can stage a verified download when the external app-update.yml is mis
   });
   assert.equal(downloaded.downloadedFile, path.join(dir, 'sozvon-updater', 'pending', file.url));
   assert.deepEqual(fs.readFileSync(downloaded.downloadedFile), data);
+  const snapshot = snapshotDownload(downloaded);
+  fs.writeFileSync(downloaded.downloadedFile, 'replacement');
+  await assert.rejects(startWindowsInstaller(snapshot, info.version, () => assert.fail('changed file launched')),
+    { code: 'INVALID_INSTALLER' });
   assert.equal(fs.existsSync(app.appUpdateConfigPath), false);
 });
 
@@ -78,20 +82,6 @@ test('checks remain blocked while checking, downloading, or ready to install', (
   assert.equal(canCheckForUpdates({ state: 'latest' }), true);
 });
 
-test('startup auto-install requires the same verified file and current version at install time', (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-startup-install-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const file = path.join(dir, 'update.exe');
-  fs.writeFileSync(file, 'verified installer');
-  const snapshot = snapshotDownload({ version: '3.9.0', downloadedFile: file });
-  assert.equal(canInstallStartupPayload('win32', 'install', snapshot, '3.9.0'), true);
-  assert.equal(canInstallStartupPayload('darwin', 'install', snapshot, '3.9.0'), false);
-  assert.equal(canInstallStartupPayload('win32', 'start', snapshot, '3.9.0'), false);
-  assert.equal(canInstallStartupPayload('win32', 'install', snapshot, '3.9.1'), false);
-  fs.writeFileSync(file, 'replacement installer');
-  assert.equal(canInstallStartupPayload('win32', 'install', snapshot, '3.9.0'), false);
-});
-
 test('splash and settings share one signed check and a later check revalidates the feed', async () => {
   let checks = 0;
   const verify = shareCandidateCheck(async () => {
@@ -108,6 +98,80 @@ test('splash and settings share one signed check and a later check revalidates t
   assert.equal(checks, 4);
 });
 
+test('macOS ignores unrelated updater events during ZIP installation and after an authorization cancellation', async () => {
+  const { EventEmitter } = require('node:events');
+  const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const start = source.indexOf('function setupUpdater(');
+  const updater = new EventEmitter();
+  let resolveVerification;
+  const context = {
+    process: { platform: 'darwin' }, manualUpdate: () => true, autoUpdater: updater,
+    win: new EventEmitter(), powerMonitor: new EventEmitter(), setInterval() {}, UPDATE_EVERY_MS: 600000,
+    checkForUpdates() {}, configureUpdateFeed() {}, READ_ONLY_INSTALL: false, lastUpdateCheck: 0,
+    macDownload: null, macUpdateApp: null, updateStatus: { state: 'idle' },
+    updateCandidateGeneration: 0, updateRetried: false, quitting: false,
+    verifyUpdateCandidate: () => new Promise(resolve => { resolveVerification = resolve; }),
+    setUpdateStatus(next) { Object.assign(context.updateStatus, next); },
+    updaterErrorAction, releaseNotes: () => '', setTimeout() {},
+  };
+  require('node:vm').runInNewContext(source.slice(start, source.indexOf('\n}', start) + 2), context);
+  context.setupUpdater({ checkNow: false });
+  updater.emit('checking-for-update');
+  assert.ok(context.lastUpdateCheck > 0);
+  updater.emit('update-available', { version: '4.0.1' });
+  updater.emit('error', Error('connection reset'));
+  resolveVerification();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(context.updateStatus.state, 'error');
+  for (const stage of ['downloading', 'unpacking', 'ready', 'installing']) {
+    context.macDownload = ['downloading', 'unpacking'].includes(stage) ? {} : null;
+    context.macUpdateApp = context.macDownload ? null : 'prepared';
+    context.updateStatus = { state: stage, version: '4.0.1' };
+    updater.emit('checking-for-update');
+    updater.emit('update-not-available', {});
+    updater.emit('update-available', { version: '4.0.2' });
+    updater.emit('download-progress', { percent: 5 });
+    updater.emit('error', Error('late error'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(context.updateStatus, { state: stage, version: '4.0.1' });
+  }
+});
+
+test('closing the Mac splash during the installation delay releases the unclaimed ZIP', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const start = source.indexOf('async function startWithSplash()');
+  const exit = source.indexOf("app.on('will-quit'");
+  const callbacks = source.slice(start, source.indexOf("mainIpc.handle('update:status'", start)) +
+    source.slice(exit, source.indexOf('\n});', exit) + 4);
+  let onExit;
+  let resume;
+  const calls = [];
+  const ctx = {
+    process: { platform: 'darwin', argv: [] }, quitting: false,
+    app: { isPackaged: true, on: (_, fn) => { onExit = fn; } },
+    macUpdate: {
+      discardPendingDownloads: () => calls.push('downloads'),
+      discard: bundle => calls.push(bundle),
+      apply: () => assert.fail('Installation after quit'),
+    },
+    macUpdateApp: 'prepared', manualUpdate: () => true,
+    globalShortcut: { unregisterAll() {} }, ptt: null, tray: null,
+    autoUpdater: {}, READ_ONLY_INSTALL: false, CHECK_TIMEOUT_MS: 1, showSplashStatus() {},
+    updateStatus: { state: 'ready' }, setUpdateStatus(next) { Object.assign(ctx.updateStatus, next); },
+    runStartup: async () => 'install', canAutoInstall: () => true,
+    verifyUpdateCandidate() {}, setTimeout(done) { resume = done; },
+  };
+  require('node:vm').runInNewContext(callbacks, ctx);
+  const started = ctx.startWithSplash();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ctx.updateStatus.state, 'installing');
+  ctx.quitting = true;
+  onExit();
+  resume();
+  await started;
+  assert.deepEqual(calls, ['downloads', 'prepared']);
+});
+
 test('startup and manual installation hand off only once, even if the window closes', async () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const start = source.indexOf('async function startWithSplash()');
@@ -121,7 +185,9 @@ test('startup and manual installation hand off only once, even if the window clo
     let resume;
     let onQuit;
     let deny;
+    let busy = true;
     const context = {
+      profileArg: '--profile=work_2', profilePath: '/private/test/Sozvon-work_2',
       process: { platform, argv: [] }, quitting: false,
       app: { isPackaged: true, removeAllListeners() {}, quit() { exits++; } },
       win: { isDestroyed: () => true, destroy() { throw Error('Object has been destroyed'); } },
@@ -131,14 +197,21 @@ test('startup and manual installation hand off only once, even if the window clo
       manualUpdate: () => platform === 'darwin',
       macUpdateApp: 'prepared', macUpdate: {
         bundlePath: () => '/Applications/Sozvon.app',
-        apply(options) { swaps++; onQuit = options.onQuit; deny = options.onAuthorizationDenied; return { ok: true }; },
+        checkOtherProfiles: async () => busy ? 'Закройте другой профиль' : '',
+        apply(options) {
+          assert.equal(options.profileArg, '--profile=work_2');
+          swaps++;
+          onQuit = options.onQuit;
+          deny = options.onAuthorizationDenied;
+          return { ok: true };
+        },
       },
-      autoUpdater: { quitAndInstall() { exits++; } },
+      autoUpdater: {},
+      startWindowsInstaller: async () => ({ unref() { swaps++; } }),
       updateStatus: { state: 'ready', version: '4.0.0' },
       setUpdateStatus(next) { Object.assign(context.updateStatus, next); },
       runStartup: async () => 'install', canAutoInstall: () => true,
-      verifyUpdateCandidate() {}, canInstallStartupPayload: () => true,
-      canInstallVerifiedPayload: () => true, updateDownloadVerified: {}, fileSha512Base64() {},
+      verifyUpdateCandidate() {}, updateDownloadVerified: {},
       setTimeout(done) { resume = done; },
     };
     require('node:vm').runInNewContext(callbacks, context);
@@ -151,6 +224,13 @@ test('startup and manual installation hand off only once, even if the window clo
     await startup;
     if (platform === 'darwin' && manualFirst) assert.ok(context.revealed);
     if (platform === 'darwin') {
+      assert.equal(swaps, 0);
+      assert.equal(context.updateStatus.state, 'ready');
+      assert.equal(context.updateStatus.message, 'Закройте другой профиль');
+      assert.equal(context.macUpdateApp, 'prepared');
+      assert.equal(exits, 0);
+      busy = false;
+      await install();
       assert.equal(swaps, 1);
       assert.equal(exits, 0);
       deny();
@@ -158,11 +238,12 @@ test('startup and manual installation hand off only once, even if the window clo
       assert.ok(context.revealed);
       assert.equal(context.macUpdateApp, 'prepared');
       assert.equal(exits, 0);
-      install();
+      await install();
       assert.equal(swaps, 2);
       onQuit();
       onQuit();
     }
+    if (platform === 'win32') assert.equal(swaps, 1);
     assert.equal(exits, 1);
   }
 });

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -280,19 +281,24 @@ func slogWarn(message string, err error) {
 	}
 }
 
+func adminPage(r *http.Request, defaultLimit int) (int, int) {
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit < 1 || limit > 200 {
+		limit = defaultLimit
+	}
+	if page < 1 || page-1 > math.MaxInt/limit {
+		page = 1
+	}
+	return page, limit
+}
+
 func (a *server) adminUsers(w http.ResponseWriter, r *http.Request) {
 	if !a.requireAdminPermission(r, store.AdminPermUsersView) {
 		fail(http.StatusForbidden, "Нет права просмотра пользователей").write(w)
 		return
 	}
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	if page < 1 {
-		page = 1
-	}
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
+	page, limit := adminPage(r, 50)
 	list, total, err := a.store.AdminUsers(r.URL.Query().Get("q"), r.URL.Query().Get("status"), limit, (page-1)*limit)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Не удалось получить пользователей").write(w)
@@ -306,14 +312,7 @@ func (a *server) adminChannels(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, "Нет права просмотра каналов").write(w)
 		return
 	}
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	if page < 1 {
-		page = 1
-	}
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
+	page, limit := adminPage(r, 50)
 	list, total, err := a.store.AdminChannels(r.URL.Query().Get("q"), r.URL.Query().Get("kind"), limit, (page-1)*limit)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Не удалось получить каналы").write(w)
@@ -533,12 +532,13 @@ func (a *server) adminReports(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, "Нет права просмотра жалоб").write(w)
 		return
 	}
-	list, err := a.store.ModerationReports(r.URL.Query().Get("status"), 100)
+	page, limit := adminPage(r, 100)
+	list, total, err := a.store.ModerationReports(r.URL.Query().Get("status"), limit, (page-1)*limit)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Не удалось получить жалобы").write(w)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"reports": list})
+	writeJSON(w, http.StatusOK, map[string]any{"reports": list, "total": total, "page": page, "limit": limit})
 }
 
 func (a *server) adminReportByID(w http.ResponseWriter, r *http.Request) {

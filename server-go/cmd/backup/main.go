@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,9 @@ import (
 
 // Таблицы, наличие которых подтверждает, что копия содержит схему приложения.
 var checkedTables = []string{"users", "messages", "room_messages", "uploads", "key_backups", "conv_keys"}
+
+// Go stores new banners in avatars. Legacy profiles still use banners/<id>.<ext>.
+var mediaFolders = []string{"files", "avatars", "banners", "wallpapers"}
 
 func main() {
 	dataDir := os.Getenv("DATA_DIR")
@@ -93,7 +97,7 @@ func runBackup(dataDir, backupDir string, keepDays int) (string, int, error) {
 	// Offsite sync only sees a completed snapshot after every media directory
 	// has succeeded. Never rotate the last good backup after a partial run.
 	copied := 0
-	for _, folder := range []string{"files", "avatars", "wallpapers"} {
+	for _, folder := range mediaFolders {
 		n, err := copyNewFiles(dataDir, backupDir, folder)
 		copied += n
 		if err != nil {
@@ -282,7 +286,7 @@ func countRows(db *sql.DB) (map[string]int64, error) {
 
 // copyNewFiles — файлы не меняются (имя — случайный id), поэтому копируем только новые.
 func copyNewFiles(dataDir, backupDir, folder string) (int, error) {
-	if folder != "files" && folder != "avatars" && folder != "wallpapers" {
+	if !slices.Contains(mediaFolders, folder) {
 		return 0, errors.New("invalid backup media directory")
 	}
 	dataRoot, err := securefile.OpenDirectory(dataDir)
@@ -332,6 +336,12 @@ func copyNewFiles(dataDir, backupDir, folder string) (int, error) {
 		if targetInfo, err := destinationRoot.Lstat(name); err == nil {
 			if !targetInfo.Mode().IsRegular() {
 				return copied, fmt.Errorf("копия %q не является обычным файлом", name)
+			}
+			// IDs identify immutable content. A truncated source must never
+			// replace a larger retained copy, including profile images that
+			// lack an expected size in the database.
+			if targetInfo.Size() > sourceInfo.Size() {
+				return copied, fmt.Errorf("исходный файл %s/%q короче сохранённой копии", folder, name)
 			}
 			if targetInfo.Size() == sourceInfo.Size() {
 				if sourceBuf == nil {
@@ -480,7 +490,7 @@ func dropOld(dataDir, backupDir string, keepDays int) error {
 			}
 		}
 	}
-	for _, folder := range []string{"files", "avatars", "wallpapers"} {
+	for _, folder := range mediaFolders {
 		backupFolder, err := openChildDirectory(backupRoot, folder)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {

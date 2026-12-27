@@ -51,7 +51,7 @@ runTest(async () => {
   await screenshot(winB, 'status-friends');
 
   // Личное сообщение показывает непрочитанное на строке контакта, не дублируя его в колокольчике.
-  await js(winA, `selectContact(null); localStorage.removeItem('notifications:' + state.me.id); renderNotifBadge(); true`);
+  await js(winA, `selectContact(null); saveNotifs([]); renderNotifBadge(); true`);
   await js(winB, `Api.post('/messages/${a.user.id}', { text: 'Привет, ты тут?' }).then(() => true)`);
   const dmUnread = `document.querySelector('#contact-list .contact[data-contact="${b.user.id}"] .badge')?.textContent === '1'`;
   await waitFor(winA, dmUnread, 'счётчик непрочитанных у контакта');
@@ -79,6 +79,26 @@ runTest(async () => {
   await js(winA, `document.getElementById('nav-forward').click(); true`);
   await waitFor(winA, `state.selectedId === null && document.getElementById('nav-forward').disabled`, '«Вперёд» — снова «Друзья»');
   console.log('✔ кнопки «Назад» и «Вперёд» переходят между чатами');
+
+  // Программный .click() проходит даже сквозь невидимую подложку. Проверяем цель под курсором.
+  await js(winA, `document.getElementById('settings-btn').click(); document.querySelector('#set-nav [data-tab="look"]').click(); true`);
+  const arrow = async (direction, expected) => {
+    const result = await js(winA, `(() => {
+      const button = document.getElementById('nav-${direction}');
+      const { x, y, width, height } = button.getBoundingClientRect();
+      if (button.disabled || !button.contains(document.elementFromPoint(x + width / 2, y + height / 2))) return 'blocked';
+      button.click();
+      return settingsOpen() ? document.querySelector('#set-nav [data-tab].active').dataset.tab : 'main';
+    })()`);
+    if (result !== expected) throw new Error(`nav-${direction}: ${result}, ожидалось ${expected}`);
+  };
+  await arrow('back', 'profile');
+  await arrow('back', 'main');
+  await arrow('forward', 'profile');
+  await arrow('forward', 'look');
+  await js(winA, `document.getElementById('settings-close').click(); true`);
+  await waitFor(winA, `!settingsOpen() && document.getElementById('nav-forward').disabled`, 'выход из настроек');
+  console.log('✔ стрелки доступны поверх настроек и восстанавливают вкладки');
 
   // Один запрос оборвался в дороге, а связь с сервером живая: чтение повторяется само, а ошибка не пугает
   // «сервер недоступен» при зелёной точке

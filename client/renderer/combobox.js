@@ -116,7 +116,8 @@
   document.addEventListener('keydown', (event) => {
     const source = event.target.closest?.(SEARCH);
     if (!source) return;
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && menu) {
+      event.preventDefault();
       close();
       return;
     }
@@ -152,5 +153,6 @@
   }, true);
 
   window.addEventListener('scroll', close, { passive: true, capture: true });
+  document.addEventListener('popupchange', close);
   window.addEventListener('resize', close, { passive: true });
 })();

@@ -39,7 +39,7 @@ runTest(async () => {
   await js(winA, sendRoom(room.id, 'в комнате'));
   await restart(winB);
   await waitFor(winB, `state.unread.get(${a.user.id}) === 2`, 'счётчик личного чата после запуска');
-  await waitFor(winB, `state.roomUnread.get(${room.id}) === 1 && hubUnread(${hub.id})`, 'счётчик комнаты после запуска');
+  await waitFor(winB, `state.roomUnread.get(${room.id}) === 1 && Boolean(document.querySelector('#quick-hubs [data-hub="${hub.id}"].unread'))`, 'счётчик комнаты после запуска');
   await waitFor(winB, `[...document.querySelectorAll('#contact-list .contact')].some((l) => l.textContent.includes('2'))`, 'счётчик в списке');
   console.log('✔ непрочитанное видно после запуска');
 

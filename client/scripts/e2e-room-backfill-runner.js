@@ -12,10 +12,6 @@ const { e2eMissingPrerequisites, e2eSafetyHazards } = require('../e2e-safety-pol
 const clientDir = path.resolve(__dirname, '..');
 const repoDir = path.resolve(clientDir, '..');
 const serverDir = path.join(repoDir, 'server-go');
-const electron =
-  process.platform === 'win32'
-    ? path.join(clientDir, 'node_modules', 'electron', 'dist', 'electron.exe')
-    : path.join(clientDir, 'node_modules', 'electron', 'dist', 'electron');
 const scenarios = process.argv.slice(2);
 const webHistory = scenarios.length === 1 && scenarios[0] === '--web-history';
 if (webHistory) scenarios.pop();
@@ -82,7 +78,10 @@ async function main() {
   if (upgrade && (!process.env.E2E_OLD || scenarios.length !== 1)) {
     throw new Error('Запустите e2e-upgrade-history отдельно, указав E2E_OLD на client из тега v3.9.5 рядом с server-go');
   }
-  if (!webHistory && !fs.existsSync(electron)) throw new Error(`Нет Electron: ${electron}`);
+  if (!webHistory) {
+    const electron = require('electron');
+    if (!fs.existsSync(electron)) throw new Error(`Нет Electron: ${electron}`);
+  }
   for (const scenario of scenarios) {
     const script = path.join(clientDir, 'scripts', `${scenario}.js`);
     if (!/^e2e-[a-z0-9-]+$/.test(scenario) || !fs.existsSync(script)) {
@@ -144,8 +143,11 @@ async function main() {
     };
     fs.writeFileSync(env.MAIL_TEST_FILE, '', { mode: 0o600 });
     const serverExe = path.join(tempDir, process.platform === 'win32' ? 'sozvon-e2e-server.exe' : 'sozvon-e2e-server');
+    // The test servers generate their own disposable session secret.
+    delete env.JWT_SECRET;
     const buildServer = (cwd, output, target = '.') => {
-      const build = spawnSync('go', ['build', '-o', output, target], { cwd, env, encoding: 'utf8', timeout: 180_000 });
+      const tags = output === serverExe ? ['-tags=e2e'] : [];
+      const build = spawnSync('go', ['build', ...tags, '-o', output, target], { cwd, env, encoding: 'utf8', timeout: 180_000 });
       if (build.status !== 0)
         throw new Error(`Не удалось собрать временный E2E API: ${build.stderr || build.stdout || build.error?.message}`);
     };
@@ -213,6 +215,19 @@ async function main() {
       env.E2E_HISTORY_FILE = path.join(tempDir, 'history.json');
       server = startServer({ ...env, WEB_DIR: path.join(oldClient, 'renderer') }, oldExe);
       await waitForServer();
+      if (!env.E2E_LEGACY_ASAR) {
+        // Electron's utility process resolves dependencies beside its entry point.
+        // Keep the tagged checkout read-only and use the exact same pinned package.
+        const storage = path.join(tempDir, 'storage-395');
+        const dependency = path.join(clientDir, 'node_modules/hash-wasm');
+        if (require(path.join(oldClient, 'package.json')).dependencies['hash-wasm'] !== require(path.join(dependency, 'package.json')).version)
+          throw Error('Unexpected hash-wasm version for 3.9.5');
+        for (const name of ['identity-worker.js', 'identity-vault.js', 'identity-open-rate-limit.js', 'ratchet-mutation.js',
+          'device-key.js', 'vault.js', 'safe-storage.js', 'atomic-file.js', 'renderer/x3dh.js', 'renderer/ratchet-dh.js']) {
+          fs.cpSync(path.join(oldClient, name), path.join(storage, name));
+        }
+        fs.cpSync(dependency, path.join(storage, 'node_modules/hash-wasm'), { recursive: true });
+      }
       runScenarios({ ...env, E2E_HISTORY_STAGE: 'seed' });
       if (env.E2E_RESTORE_BACKUP === '1') {
         const backupExe = path.join(tempDir, 'backup-' + path.basename(serverExe));
@@ -226,24 +241,29 @@ async function main() {
         if (databases.length !== 1) throw new Error('Ожидалась ровно одна проверенная копия базы');
         env.DATA_DIR = path.join(tempDir, 'restored');
         fs.mkdirSync(env.DATA_DIR);
+        // The backup service never has access to the API's secret. Reprovision
+        // it separately unless we are explicitly testing session invalidation.
+        if (env.E2E_ROTATE_SESSION_SECRET !== '1') {
+          fs.copyFileSync(path.join(dataDir, 'secret.key'), path.join(env.DATA_DIR, 'secret.key'), fs.constants.COPYFILE_EXCL);
+        }
         fs.copyFileSync(path.join(backup, databases[0]), path.join(env.DATA_DIR, 'sozvon.db'));
-        for (const folder of ['files', 'avatars', 'wallpapers']) {
+        for (const folder of ['files', 'avatars', 'banners', 'wallpapers']) {
           const source = path.join(backup, folder);
           if (fs.existsSync(source)) fs.cpSync(source, path.join(env.DATA_DIR, folder), { recursive: true });
         }
         console.log('✔ Снимок работающей 3.9.5 восстановлен в отдельную пустую папку');
       }
       await stopServer();
+      // Exercise the real version policy between the last old-client session and its upgrade.
+      env.MIN_CLIENT_VERSION = '4.0.0';
+      env.LATEST_CLIENT_VERSION = require('../package.json').version;
       env.E2E_HISTORY_STAGE = 'verify';
     }
     server = startServer(env);
     await waitForServer();
 
-    if (webHistory) {
-      const { checkWebHistory } = require('./check-web-history');
-      await checkWebHistory(base, env.SOZVON_UPDATE_PUBLIC_KEY, env.E2E_INVITE, postApi);
-      return;
-    }
+    if (upgrade) runScenarios({ ...env, E2E_HISTORY_STAGE: 'required' });
+    if (webHistory) await require('./check-web-release').checkWebRelease(base);
 
     let e2eEnv = { ...env, SOZVON_E2E_SERVER: base, E2E_ARTIFACT_DIR: path.join(clientDir, 'e2e-logs', 'railplate') };
     if (scenarios.includes('e2e-moderation-notifications')) {
@@ -260,6 +280,64 @@ async function main() {
       server = startServer(env);
       await waitForServer();
       e2eEnv = { ...env, SOZVON_E2E_SERVER: base, E2E_ARTIFACT_DIR: path.join(clientDir, 'e2e-logs', 'railplate') };
+    }
+
+    if (scenarios.includes('e2e-large-account')) {
+      const account = await postApi(base, '/register', {
+        username: 'directory_reader', displayName: 'Directory', password: 'test-pass-1', inviteCode: env.E2E_INVITE
+      });
+      // Only write to this runner's disposable database while the API is stopped.
+      await stopServer();
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(path.join(dataDir, 'sozvon.db'));
+      try {
+        const { seedDirectory } = require('./directory-fixture');
+        e2eEnv.E2E_DIRECTORY = JSON.stringify(seedDirectory(db, account.user.id));
+      } finally {
+        db.close();
+      }
+      server = startServer(env);
+      await waitForServer();
+    }
+
+    let historyFixture;
+    if (webHistory || scenarios.includes('e2e-history-window')) {
+      const account = (username) => postApi(base, '/register', {
+        username, displayName: username, password: 'test-pass-1', inviteCode: env.E2E_INVITE
+      });
+      const a = await account('history_reader');
+      const b = await account('history_writer');
+      await postApi(base, '/contacts', { username: b.user.username }, a.token);
+      await postApi(base, '/friend-requests/' + a.user.id + '/accept', {}, b.token);
+      const hub = await postApi(base, '/hubs', { name: 'История' }, a.token);
+      const room = await postApi(base, '/rooms', { name: 'Архив', kind: 'text', hubId: hub.id }, a.token);
+      // Only seed the database created above by this runner, with the API stopped.
+      await stopServer();
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(path.join(dataDir, 'sozvon.db'));
+      try {
+        const seq = 'WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<100000) ';
+        const start = Date.now() - 100001000;
+        db.prepare(seq + "INSERT INTO messages(from_id,to_id,text,created_at) SELECT ?,?,'dm-' || i,? + i*1000 FROM seq")
+          .run(b.user.id, a.user.id, start);
+        db.prepare(seq + "INSERT INTO room_messages(room_id,from_id,text,created_at) SELECT ?,?,'room-' || i,? + i*1000 FROM seq")
+          .run(room.id, a.user.id, start);
+        historyFixture = {
+          dm: db.prepare('SELECT MIN(id) AS first FROM messages WHERE from_id=? AND to_id=?').get(b.user.id,a.user.id).first,
+          room: db.prepare('SELECT MIN(id) AS first FROM room_messages WHERE room_id=?').get(room.id).first,
+          peer: b.user.id, roomId: room.id
+        };
+        e2eEnv.E2E_HISTORY_ROWS = JSON.stringify(historyFixture);
+      } finally {
+        db.close();
+      }
+      server = startServer(env);
+      await waitForServer();
+    }
+    if (webHistory) {
+      const { checkWebHistory } = require('./check-web-history');
+      await checkWebHistory(base, env.SOZVON_UPDATE_PUBLIC_KEY, env.E2E_INVITE, postApi, env.MAIL_TEST_FILE, historyFixture);
+      return;
     }
 
     runScenarios(e2eEnv);

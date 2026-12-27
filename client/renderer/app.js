@@ -117,7 +117,7 @@ const store = {
   },
 };
 
-/** Старые настройки звука: галочка noiseSuppression превращается в уровень 2 (или 0, если была выключена) */
+/** Старые настройки звука: галочка noiseSuppression превращается в уровень 3 (или 0, если была выключена) */
 function migratedAudioSettings() {
   const saved = store.get('audio', {}) || {};
   if ('noiseLevel' in saved) return saved;
@@ -152,7 +152,7 @@ const state = {
   muted: store.get('muted', false),
   deafened: store.get('deafened', false),
   // noiseLevel: 0 — выкл, 1 — мягкое, 2 — среднее, 3 — сильное. Старая галочка noiseSuppression
-  // превращается в «среднее», чтобы у людей не поменялось поведение после обновления
+  // сохраняет выбор тех, кто уже выключил обработку.
   settings: { micId: '', speakerId: '', camId: '', noiseLevel: 3, ...migratedAudioSettings() },  registerMode: false,
   providers: [], // способы входа, включённые на сервере: [{ id, name }]
   inviteRequired: true, // требует ли сервер код приглашения при регистрации
@@ -213,6 +213,7 @@ function showScreen(name) {
   // На экране входа окно фиксированное, после входа — свободное
   window.desktop?.window?.authMode?.(name !== 'main');
   document.documentElement.classList.toggle('auth-screen', name === 'auth' || name === 'boot' || name === 'recovery');
+  renderNetOverlay();
 }
 
 const formatTime = (ts) => new Date(ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
@@ -310,11 +311,10 @@ function setAuthMode(mode) {
   state.authMode = mode;
   state.registerMode = mode === 'register';
   state.pendingSignup = null;
-  $('auth-code').value = '';
+  authCodeForm.clear();
   $('auth-totp').value = '';
   $('auth-totp').placeholder = mode === 'reset' ? '6 цифр' : '6 цифр или резервный код';
   $('totp-field').classList.add('hidden');
-  $('code-hint').textContent = '';
   $('auth-error').textContent = '';
   $('auth-password').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
   renderAuthFields();
@@ -351,10 +351,89 @@ function renderAuthFields() {
   renderOAuthButtons();
 }
 
-// Код на почту: для регистрации (если сервер подтверждает почту) и для смены пароля. Повторно — через минуту
-let codeTimer = null;
+// Each form owns its pending response and resend deadline. An edit or
+// navigation invalidates the response even if the same address is retyped.
+function emailCodeForm(sendId, emailId, codeId, hintId, errorId) {
+  const button = $(sendId);
+  let request = null;
+  const address = () => $(emailId).value.trim().toLowerCase();
+  function clear() {
+    clearInterval(request?.timer);
+    request?.controller?.abort();
+    request = null;
+    $(codeId).value = '';
+    $(hintId).textContent = '';
+    button.disabled = false;
+    button.textContent = 'Отправить код';
+  }
+  $(emailId).addEventListener('input', () => {
+    if (request?.address !== address()) {
+      clear();
+      $(errorId).textContent = '';
+    }
+  });
+  async function send(path, body, hint) {
+    if (request?.address === address() && request.path === path && request.base === Api.base) {
+      if (request.timer) $(codeId).focus();
+      return false;
+    }
+    if (request) clear();
+    const current = { address: address(), base: Api.base, path, controller: new AbortController() };
+    request = current;
+    button.disabled = true;
+    $(errorId).textContent = '';
+    const timeout = setTimeout(() => current.controller.abort(), 30_000);
+    button.textContent = 'Отправляем…';
+    $(hintId).textContent = 'Дождитесь отправки письма, затем подтвердите код.';
+    try {
+      await Api.post(path, body, current.controller.signal);
+    } catch (err) {
+      if (request === current) {
+        // The server may already have mailed the code. Keep what the user
+        // typed even when the response was lost or a resend was declined.
+        request = null;
+        button.disabled = false;
+        button.textContent = 'Отправить ещё раз';
+        $(hintId).textContent = '';
+        $(errorId).textContent = err.network || current.controller.signal.aborted
+          ? 'Нет ответа от сервера. Если письмо пришло, введите код из него. Иначе повторите отправку.'
+          : err.message;
+      }
+      return false;
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (request !== current) return false;
+    if (Api.base !== current.base || address() !== current.address) {
+      clear();
+      return false;
+    }
+    $(hintId).textContent = hint;
+    if ($(codeId).value) $(codeId).select();
+    else $(codeId).focus();
+    const until = Date.now() + 60_000;
+    const tick = () => {
+      if (request !== current) return;
+      const left = Math.ceil((until - Date.now()) / 1000);
+      button.textContent = left > 0 ? `Ещё раз через ${left} с` : 'Отправить ещё раз';
+      button.disabled = left > 0;
+      if (left <= 0) {
+        clearInterval(current.timer);
+        request = null;
+      }
+    };
+    current.timer = setInterval(tick, 1000);
+    tick();
+    return true;
+  }
+  return { send, clear, pending: () => Boolean(request && !request.timer) };
+}
+
+const authCodeForm = emailCodeForm('auth-send-code', 'auth-email', 'auth-code', 'code-hint', 'auth-error');
+const linkCodeForm = emailCodeForm('link-send', 'link-email', 'link-code', 'link-hint', 'settings-error');
 
 async function sendEmailCode() {
+  if ($('auth-submit').disabled) return false;
   const base = isWeb ? location.origin : normalizeServer($('server-url').value);
   const email = $('auth-email').value.trim();
   if (!email) {
@@ -369,33 +448,19 @@ async function sendEmailCode() {
       : 'Нажмите «Создать аккаунт», чтобы подтвердить номер в Telegram.';
     return false;
   }
-  const button = $('auth-send-code');
-  button.disabled = true;
-  $('auth-error').textContent = '';
-  Api.base = base;
-  Api.token = '';
-  try {
-    if (state.authMode === 'reset') await Api.post('/password/code', { email });
-    else await Api.post('/register/code', { email, inviteCode: $('auth-invite').value.trim() });
-  } catch (err) {
-    $('auth-error').textContent = err.message;
-    button.disabled = false;
+  if (!base) {
+    $('auth-error').textContent = 'Укажите адрес сервера';
     return false;
   }
-  $('code-hint').textContent = state.authMode === 'reset'
-    ? 'Код придёт на подтверждённую почту аккаунта. Проверьте папку «Спам» или попробуйте восстановление по привязанному телефону.'
-    : `Код отправлен на ${email}. Если письма нет, проверьте папку «Спам».`;
-  $('auth-code').focus();
-  let left = 60;
-  clearInterval(codeTimer);
-  const tick = () => {
-    button.textContent = left > 0 ? `Ещё раз через ${left} с` : 'Отправить ещё раз';
-    button.disabled = left > 0;
-    if (left-- <= 0) clearInterval(codeTimer);
-  };
-  tick();
-  codeTimer = setInterval(tick, 1000);
-  return true;
+  const mode = state.authMode;
+  if (!['reset', 'register'].includes(mode) || Api.token) return false;
+  Api.base = base;
+  if (mode === 'reset') {
+    return authCodeForm.send('/password/code', { email },
+      'Введите код из последнего письма на подтверждённую почту аккаунта. Проверьте «Спам» или попробуйте восстановление по телефону.');
+  }
+  return authCodeForm.send('/register/code', { email, inviteCode: $('auth-invite').value.trim() },
+    `Код отправлен на ${email}. Если письма нет, проверьте папку «Спам».`);
 }
 
 $('auth-send-code').onclick = sendEmailCode;
@@ -503,6 +568,7 @@ async function finishLogin(base, result, password = '') {
     await Api.revokeCurrentSession({ base, token }).catch(() => {});
     throw error;
   }
+  authCodeForm.clear();
   Api.token = token;
   if (remember) sessionStorage.removeItem('sozvon.tab');
   else sessionStorage.setItem('sozvon.tab', '1');
@@ -780,7 +846,9 @@ $('auth-toggle').onclick = (e) => {
   };
 
   async function startPhoneRegistration(base, phone, displayName, password, inviteCode) {
+    if ($('auth-submit').disabled) return;
     const revision = ++signupRevision;
+    $('auth-email').disabled = true;
     const button = $('auth-submit');
     button.disabled = true;
     $('auth-error').textContent = '';
@@ -795,7 +863,7 @@ $('auth-toggle').onclick = (e) => {
         inviteCode,
       });
       if (signupRevision !== revision) {
-        if (result?.id && result?.secret) await Api.post('/phone/signup/cancel', { id: result.id, secret: result.secret });
+        if (Api.base === base && !Api.token && result?.id && result?.secret) await Api.post('/phone/signup/cancel', { id: result.id, secret: result.secret });
         return;
       }
       const deepLink = window.SozvonTelegramLinks?.validateTelegramBotLink(result?.deepLink, result?.botUsername) || '';
@@ -818,6 +886,7 @@ $('auth-toggle').onclick = (e) => {
       phoneTimer = setTimeout(pollPhone, 1500);
     } catch (err) {
       if (revision !== signupRevision) return;
+      $('auth-email').disabled = false;
       button.disabled = false;
       $('auth-error').textContent = err.message || 'Не удалось начать регистрацию';
     }
@@ -872,7 +941,11 @@ $('auth-toggle').onclick = (e) => {
     const phone = looksLikePhone($('auth-email').value);
     $('code-field').classList.toggle('hidden', phone);
   };
-  $('auth-email').addEventListener('input', syncPhoneCodeVisibility);
+  $('auth-email').addEventListener('input', () => {
+    $('auth-totp').value = '';
+    $('totp-field').classList.add('hidden');
+    syncPhoneCodeVisibility();
+  });
   syncPhoneCodeVisibility();
 
 
@@ -881,15 +954,19 @@ $('auth-toggle').onclick = (e) => {
   let phoneResetSignup = null;
   let phoneResetTimer = null;
   let phoneResetStart = null;
+  let phoneResetRetry = null;
 
   const resetPhoneReset = () => {
     if (phoneResetTimer) clearTimeout(phoneResetTimer);
     phoneResetTimer = null;
     phoneResetSignup = null;
     phoneResetStart = null;
+    phoneResetRetry = null;
     $('phone-reset').classList.add('hidden');
     $('phone-reset-link').textContent = '';
     $('phone-reset-code').value = '';
+    $('auth-totp').value = '';
+    $('totp-field').classList.add('hidden');
     $('phone-reset-code-field').classList.add('hidden');
     showTelegramQR('phone-reset-qr', '');
     $('phone-reset-status').textContent = 'Ожидаем подтверждение…';
@@ -905,6 +982,13 @@ $('auth-toggle').onclick = (e) => {
     if (window.desktop?.openTelegram && (await window.desktop.openTelegram(link))?.ok) return;
     try { window.open(link, '_blank', 'noopener'); } catch {}
   };
+
+  function phoneResetExpired(signup, err) {
+    if (err.status !== 404 && Number(signup.expiresAt) * 1000 > Date.now()) return false;
+    resetPhoneReset();
+    $('auth-error').textContent = 'Запрос на сброс пароля больше не действует. Начните заново.';
+    return true;
+  }
 
   const finishPhoneReset = async (signup, code = '') => {
     if (phoneResetSignup !== signup || signup.submitting) return;
@@ -944,7 +1028,7 @@ $('auth-toggle').onclick = (e) => {
       $('auth-password').value = '';
       toast('Пароль изменён — войдите с новым паролем');
     } catch (err) {
-      if (phoneResetSignup !== signup) return;
+      if (phoneResetSignup !== signup || phoneResetExpired(signup, err)) return;
       $('auth-error').textContent = err.message;
       if (err.data?.needTotp) {
         $('totp-field').classList.remove('hidden');
@@ -981,16 +1065,14 @@ $('auth-toggle').onclick = (e) => {
       phoneResetTimer = setTimeout(pollPhoneReset, 2000);
     } catch (err) {
       if (phoneResetSignup !== signup || signup.submitting) return;
-      if (Number(signup.expiresAt) * 1000 <= Date.now()) {
-        resetPhoneReset();
-        $('auth-error').textContent = 'Срок подтверждения истёк. Начните заново.';
-        return;
-      }
+      if (phoneResetExpired(signup, err)) return;
       phoneResetTimer = setTimeout(pollPhoneReset, 4000);
     }
   };
 
   async function startPhoneReset(base, phone) {
+    if (phoneResetStart || phoneResetSignup) return;
+    $('auth-email').disabled = true;
     const request = {};
     phoneResetStart = request;
     const button = $('auth-submit');
@@ -999,9 +1081,23 @@ $('auth-toggle').onclick = (e) => {
     Api.base = base;
     Api.token = '';
     try {
-      const result = await Api.post('/password/phone/start', { phone, telegramCode: true });
-      if (phoneResetStart !== request || state.authMode !== 'reset') {
-        if (result?.id && result?.secret) await Api.post('/phone/signup/cancel', { id: result.id, secret: result.secret });
+      // Keep the same attempt if the server sent a code but the response was lost.
+      if (phoneResetRetry?.phone !== phone || phoneResetRetry.base !== base || Date.now() >= phoneResetRetry.until) {
+        const requestId = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => b.toString(16).padStart(2, '0')).join('');
+        phoneResetRetry = { base, phone, requestId, until: Date.now() + 60000 };
+      }
+      const body = { phone, telegramCode: true, requestId: phoneResetRetry.requestId };
+      const current = () => phoneResetStart === request && state.authMode === 'reset' && Api.base === base && !Api.token;
+      const send = () => Api.post('/password/phone/start', body, AbortSignal.timeout(12000));
+      let result;
+      try {
+        result = await send();
+      } catch (err) {
+        if (!current() || !(err.network || [502, 503, 504].includes(err.status))) throw err;
+        result = await send();
+      }
+      if (!current()) {
+        if (Api.base === base && !Api.token && result?.id && result?.secret) await Api.post('/phone/signup/cancel', { id: result.id, secret: result.secret });
         return;
       }
       const deepLink = window.SozvonTelegramLinks?.validateTelegramBotLink(result?.deepLink, result?.botUsername) || '';
@@ -1010,8 +1106,8 @@ $('auth-toggle').onclick = (e) => {
         $('auth-error').textContent = 'Не удалось начать восстановление по номеру. Проверьте номер или выберите почту.';
         return;
       }
+      phoneResetRetry = null;
       phoneResetSignup = { ...result, deepLink, phone, base };
-      $('auth-email').disabled = true;
       $('phone-reset-link').textContent = deepLink;
       showTelegramQR('phone-reset-qr', deepLink);
       $('phone-reset-code-field').classList.toggle('hidden', result.telegramCode !== true);
@@ -1022,10 +1118,12 @@ $('auth-toggle').onclick = (e) => {
       phoneResetTimer = setTimeout(pollPhoneReset, 1500);
     } catch (err) {
       if (phoneResetStart !== request) return;
+      if (err.status === 410) phoneResetRetry = null;
       $('auth-error').textContent = err.message;
     } finally {
       if (phoneResetStart === request) {
         phoneResetStart = null;
+        $('auth-email').disabled = !!phoneResetSignup;
         button.disabled = false;
       }
     }
@@ -1041,8 +1139,6 @@ $('auth-toggle').onclick = (e) => {
   $('phone-reset-cancel').onclick = async () => {
     const current = phoneResetSignup;
     resetPhoneReset();
-    $('auth-totp').value = '';
-    $('totp-field').classList.add('hidden');
     if (current && current.base === Api.base) {
       try { await Api.post('/phone/signup/cancel', { id: current.id, secret: current.secret }); } catch {}
     }
@@ -1055,6 +1151,7 @@ function newPasswordError(value) {
 
 $('auth-form').onsubmit = async (e) => {
   e.preventDefault();
+  if ($('auth-submit').disabled) return;
   const base = isWeb ? location.origin : normalizeServer($('server-url').value);
   const mode = state.authMode || 'login';
   const username = $('auth-username').value.trim();
@@ -1084,7 +1181,7 @@ $('auth-form').onsubmit = async (e) => {
       }
       return finishPhoneReset(phoneResetSignup, telegramCode);
     }
-    // Кода ещё нет — сначала отправляем его на почту
+    if (mode !== 'login' && authCodeForm.pending()) return;
     if (!code && mode !== 'login') return sendEmailCode();
   }
 
@@ -1144,11 +1241,13 @@ async function enterMain(user, password = '', keyBackup) {
   if (!state.providers.length) loadProviders(Api.base);
   applyAudioState();
   showScreen('main');
+  window.desktop?.requestStickerLink?.();
   selectContact(null);
   initialE2eeSetup = setupE2EE(password, keyBackup, { login: true });
   loadCustomSounds();
 
   socket = new ServerSocket({
+    inConversation: () => Boolean(state.room?.joined || state.call?.callId),
     onMessage: handleEvent,
     onStatus(ok) {
       net.socketOk = ok;
@@ -1161,7 +1260,7 @@ async function enterMain(user, password = '', keyBackup) {
         refreshUnread();
         refreshContacts();
         refreshHubs();
-        refreshRooms();
+        refreshRooms({ reconnect: Boolean(state.room?.reconnecting) });
         window.loadModerationNotifications?.();
         sendAutoStatus();
         resumeCall();
@@ -1217,13 +1316,16 @@ function clearSessionViews() {
   tone.stopEffects();
   clearCustomSounds();
   closeSettings();
+  window.resetNavigation?.();
   hideVisiblePasswords(document);
   closeDialog(false);
   for (const button of document.querySelectorAll('.ask-text-card [data-cancel]')) button.click();
   closePopovers();
+  window.stickerSuggestions?.logout();
   closeScreenPicker();
   closeImageViewer();
   if (cropOpen()) closeCrop(null);
+  window.stickerPacks?.close();
   for (const id of ['room-create', 'room-manage', 'room-invite', 'room-kick', 'call-add-modal',
     'event-create', 'event-view', 'nick-modal', 'delete-account-modal', 'toast', ...HUB_MODALS]) {
     $(id).classList.add('hidden');
@@ -1232,22 +1334,31 @@ function clearSessionViews() {
   lastRoomOf.clear();
   resetUnreadTracking();
   window.refreshModerationAccess?.();
+  $('contact-list').stopWindowing?.();
+  $('friends-list').stopWindowing?.();
   for (const id of ['messages', 'room-messages', 'chat-pinned', 'room-pinned', 'thread-list',
     'profile-card', 'popup-menu', 'notif-list', 'device-list', 'identity-list', 'members-list',
     'contact-list', 'room-list', 'rail-list', 'friends-list', 'me-avatar', 'me-name', 'me-username',
     'empty-username', 'peer-avatar', 'peer-name', 'peer-status', 'hs-body', 'rs-body', 'image-viewer-name',
     'incoming-avatar', 'incoming-name', 'room-title', 'room-sub', 'toast', 'admin-content', 'admin-error',
     'tf-secret', 'tf-qr', 'tf-recovery']) $(id).replaceChildren();
+  for (const box of [$('messages'), $('room-messages')]) {
+    box.feed = box.pendingSeek = box.older = box.seekHistory = null;
+    box.jumpBar?.classList.add('hidden');
+  }
+  for (const bar of [$('chat-pinned'), $('room-pinned')]) bar.pinRequest = bar.onclick = null;
   delete $('me-info').dataset.profile;
   $('image-viewer-img').attachment = null;
   $('image-viewer-open').removeAttribute('href');
   for (const id of ['auth-password', 'auth-email', 'auth-display', 'auth-invite', 'auth-username', 'link-email', 'link-code', 'link-phone', 'link-new-password',
     'link-phone-password', 'tf-code', 'tf-password', 'tf-off-code', 'delete-password',
-    'set-cur-pass', 'set-new-pass', 'set-display', 'set-bio', 'friend-search', 'friend-add-input']) $(id).value = '';
+    'set-cur-pass', 'set-new-pass', 'set-display', 'set-bio', 'friend-search', 'friend-add-input', 'local-find']) $(id).value = '';
 }
 
 function closeActiveProfile() {
   contactsLoading = null;
+  hubRefresh = null;
+  roomRefresh = null;
   window.closeThread?.();
   hideReactionWho();
   closeDrafts();
@@ -1264,6 +1375,7 @@ function closeActiveProfile() {
     me: null,
     selectedId: null,
     contacts: new Map(),
+    roomActions: null,
     history: new Map(),
     historyEnd: new Set(),
     readMarks: new Map(),
@@ -1314,54 +1426,69 @@ function renderMe() {
 }
 
 function renderContacts() {
-  const list = $('contact-list');
-  list.replaceChildren();
-  const sorted = [...state.contacts.values()].sort(
-    (a, b) => isAvailable(b) - isAvailable(a) || a.displayName.localeCompare(b.displayName, 'ru')
-  );
-  $('contact-count').textContent = sorted.length;
+  const sorted = sortedFriends();
+  renderContactList(sorted);
+  renderFriends(sorted);
+}
 
-  if (!sorted.length) {
+function sidebarSearch(count) {
+  const input = $('local-find');
+  const view = String(state.view);
+  if (input.dataset.view !== view) {
+    input.dataset.view = view;
+    input.value = '';
+    input.placeholder = state.view === 'home' ? 'Найти диалог' : 'Найти комнату';
+  }
+  input.classList.toggle('hidden', count < 12 && !input.value);
+  return input.value.trim().toLowerCase();
+}
+
+function renderContactList(sorted = sortedFriends()) {
+  const list = $('contact-list');
+  const term = state.view === 'home' ? sidebarSearch(sorted.length) : '';
+  const shown = filterPeople(sorted, term);
+  $('contact-count').textContent = shown.length;
+  renderPeople(list, shown, contactRow);
+  if (!shown.length) {
     const li = document.createElement('li');
     li.className = 'muted small pad';
-    li.textContent = 'Пока никого. Добавьте друга по логину в разделе «Друзья» выше.';
+    li.textContent = sorted.length ? 'Диалоги не найдены' : 'Пока никого. Добавьте друга по логину в разделе «Друзья» выше.';
     list.append(li);
   }
-  renderFriends();
+}
 
-  for (const c of sorted) {
-    const li = document.createElement('li');
-    li.className = `contact${c.id === state.selectedId ? ' active' : ''}${isAvailable(c) ? '' : ' offline'}`;
-    li.dataset.contact = c.id;
-    li.append(makeAvatar(c, presenceOf(c)));
+function contactRow(c) {
+  const li = document.createElement('li');
+  li.className = `contact${c.id === state.selectedId ? ' active' : ''}${isAvailable(c) ? '' : ' offline'}`;
+  li.dataset.contact = c.id;
+  li.append(makeAvatar(c, presenceOf(c)));
 
-    const name = document.createElement('div');
-    name.className = 'name';
-    const title = document.createElement('div');
-    title.className = 'ellipsis';
-    title.textContent = c.displayName;
-    const sub = document.createElement('div');
-    sub.className = 'muted ellipsis';
-    if (state.call?.peerId === c.id) {
-      sub.textContent = 'В звонке';
-      sub.classList.add('in-call-tag');
-    } else {
-      sub.textContent = STATUS[presenceOf(c)].sub;
-    }
-    name.append(title, sub);
-    li.append(name);
-
-    const unread = state.unread.get(c.id);
-    if (unread) {
-      const badge = document.createElement('span');
-      badge.className = 'badge';
-      badge.textContent = unread > 99 ? '99+' : unread;
-      li.append(badge);
-    }
-
-    li.onclick = () => selectContact(c.id);
-    list.append(li);
+  const name = document.createElement('div');
+  name.className = 'name';
+  const title = document.createElement('div');
+  title.className = 'ellipsis';
+  title.textContent = c.displayName;
+  const sub = document.createElement('div');
+  sub.className = 'muted ellipsis';
+  if (state.call?.peerId === c.id) {
+    sub.textContent = 'В звонке';
+    sub.classList.add('in-call-tag');
+  } else {
+    sub.textContent = STATUS[presenceOf(c)].sub;
   }
+  name.append(title, sub);
+  li.append(name);
+
+  const unread = state.unread.get(c.id);
+  if (unread) {
+    const badge = document.createElement('span');
+    badge.className = 'badge';
+    badge.textContent = unread > 99 ? '99+' : unread;
+    li.append(badge);
+  }
+
+  li.onclick = () => selectContact(c.id);
+  return li;
 }
 
 $('remove-contact-btn').onclick = async () => {
@@ -1397,6 +1524,8 @@ async function selectContact(id) {
   roomComposer.openDraft(null);
   dmComposer.openDraft(id ? `dm:${id}` : null);
   // Открыли чат — на последнем сообщении, даже если в прошлый раз листали вверх
+  $('messages').pendingSeek = null;
+  returnToLatest(state.history.get(id));
   $('messages').stick = true;
   renderContacts();
   renderRooms();
@@ -1449,7 +1578,7 @@ function renderMessages() {
       chat: { kind: 'dm', peerId },
       canDelete: (m) => m.fromId === state.me.id,
       remove: (m) => Api.del(`/messages/${peerId}/${m.id}`),
-      older: () => loadOlder(dmHistory(peerId)),
+      history: peerId ? dmHistory(peerId) : null,
     }
   );
   refreshPinned({ kind: 'dm', peerId });
@@ -1458,9 +1587,18 @@ function renderMessages() {
 /** Сообщение удалили (здесь или на другом устройстве) — убираем из истории и с экрана */
 function dropMessage(history, key, id) {
   const list = history.get(key);
-  const i = list ? list.findIndex((m) => m.id === id) : -1;
-  if (i >= 0) list.splice(i, 1);
-  return i >= 0;
+  if (!list) return false;
+  const visible = visibleHistory(list);
+  let removed = false;
+  for (const rows of new Set([list, visible])) {
+    const index = rows.findIndex(m => m.id === id);
+    if (index >= 0) {
+      rows.splice(index, 1);
+      removed = true;
+    }
+  }
+  if (!visible.length) returnToLatest(list);
+  return removed;
 }
 
 // ---------- Реакции, правка и закреп ----------
@@ -1509,6 +1647,11 @@ function openReactions(m, chat, anchor) {
   closeReactionPicker();
   const pop = document.createElement('div');
   pop.className = 'reaction-pop';
+  window.mediaPicker?.close();
+  if (chat.kind === 'room') hubMedia.reactions(pop,chat.roomId,token => {
+    closeReactionPicker();
+    toggleReaction(m,chat,token);
+  });
   for (const emoji of QUICK_REACTIONS) {
     const b = document.createElement('button');
     b.type = 'button';
@@ -1649,17 +1792,29 @@ async function togglePin(m, chat) {
 /** Текст сообщения из уже расшифрованной истории — для полосы закрепа */
 function loadedText(chat, id) {
   const list = chat.kind === 'dm' ? state.history.get(chat.peerId) : state.roomHistory.get(chat.roomId);
-  const found = list?.find((x) => x.id === id);
-  return found ? { fromId: found.fromId, text: found.plain?.text || '' } : null;
+  const found = historyMessage(list, id);
+  return found ? { fromId: found.fromId, text: messageView(found).text || '' } : null;
 }
 
 async function refreshPinned(chat) {
   const chatId = chat.kind === 'dm' ? Number(chat.peerId) : Number(chat.roomId);
   const bar = $(chat.kind === 'dm' ? 'chat-pinned' : 'room-pinned');
+  if (!bar) return;
+  const request = {};
+  const session = state.historyEnd;
+  const active = () => bar.pinRequest === request && session === state.historyEnd &&
+    (chat.kind === 'dm' ? state.selectedId : state.selectedRoomId) === chatId;
+  bar.pinRequest = request;
+  if (bar.dataset.chat !== chat.kind + ':' + chatId) {
+    bar.dataset.chat = chat.kind + ':' + chatId;
+    bar.classList.add('hidden');
+    bar.replaceChildren();
+    bar.onclick = null;
+  }
   if (!Number.isSafeInteger(chatId) || chatId <= 0) {
-    bar?.classList.add('hidden');
-    bar?.replaceChildren();
-    if (bar) bar.onclick = null;
+    bar.classList.add('hidden');
+    bar.replaceChildren();
+    bar.onclick = null;
     return;
   }
   const path = chat.kind === 'dm' ? `/messages/${chat.peerId}/pins` : `/rooms/${chat.roomId}/pins`;
@@ -1669,7 +1824,7 @@ async function refreshPinned(chat) {
   } catch {
     list = [];
   }
-  if (!bar) return;
+  if (!active()) return;
   if (!list.length) {
     bar.classList.add('hidden');
     bar.replaceChildren();
@@ -1695,10 +1850,10 @@ async function refreshPinned(chat) {
   };
   bar.replaceChildren(label, text, unpin);
   bar.classList.remove('hidden');
-  bar.onclick = () => jumpToMessage(bar.nextElementSibling, first.id) || toast(`${author.displayName}: ${known.text || 'сообщение'}`);
+  bar.onclick = () => jumpToMessage($(chat.kind === 'dm' ? 'messages' : 'room-messages'), first.id) || toast(`${author.displayName}: ${known.text || 'сообщение'}`);
 }
 
-/** Сообщения нет среди загруженных — листаем историю назад, пока не дойдём до него */
+/** Открываем фрагмент истории вокруг закрепа, цитаты или уведомления. */
 async function seekMessage(box, id) {
   return window.SozvonMessageSeek.seek(box, id, jumpToMessage, () => toast('Сообщение удалено'));
 }
@@ -1707,27 +1862,30 @@ async function seekMessage(box, id) {
 function jumpToMessage(box, id) {
   const row = box?.querySelector(`[data-msg-id="${id}"]`);
   if (!row) {
-    if (!box?.older) return false;
+    if (!box?.seekHistory) return false;
     seekMessage(box, id);
     return true;
   }
+  box.pendingSeek = null;
   const isMessageFeed = box.id === 'messages' || box.id === 'room-messages';
-  if (isMessageFeed) {
-    // Человек сам ушёл от низа — лента больше не держится внизу, видна плашка «Перейти к последним»
-    box.stick = false;
-    box.userScrolled = true;
-    syncJumpBar(box);
-  }
   // Прокручиваем только саму ленту. scrollIntoView мог утащить за собой
   // горизонтальную прокрутку всего окна, из-за чего интерфейс уезжал вбок.
   const boxRect = box.getBoundingClientRect();
   const rowRect = row.getBoundingClientRect();
   const target = box.scrollTop + (rowRect.top - boxRect.top) - (box.clientHeight - rowRect.height) / 2;
   box.scrollTop = Math.max(0, Math.min(target, box.scrollHeight - box.clientHeight));
+  if (isMessageFeed) {
+    // У короткой ленты scrollTop не меняется и событие scroll не придёт.
+    jumpBar(box);
+    box.stick = !box.feed?.detached && nearBottom(box);
+    box.userScrolled = true;
+    syncJumpBar(box);
+  }
   row.classList.remove('msg-flash');
   void row.offsetWidth;
   row.classList.add('msg-flash');
-  setTimeout(() => row.classList.remove('msg-flash'), 2000);
+  clearTimeout(row.flashTimeout);
+  row.flashTimeout = setTimeout(() => row.classList.remove('msg-flash'), 1800);
   return true;
 }
 
@@ -1788,7 +1946,12 @@ function forwardMark(origin) {
   return el;
 }
 
-function reactionsView(m) {
+function chatMediaVersion(chat) {
+  const hub = chat?.kind === 'room' && hubById(roomById(chat.roomId)?.hubId);
+  return hub ? [hub.packs?.map(p=>p.id),hub.emojis?.map(e=>e.id)] : null;
+}
+
+function reactionsView(m, chat) {
   if (!m.reactions?.length) return null;
   const row = document.createElement('div');
   row.className = 'msg-reactions';
@@ -1796,12 +1959,22 @@ function reactionsView(m) {
     const chip = document.createElement('button');
     chip.type = 'button';
     chip.className = `reaction-chip${r.mine ? ' mine' : ''}`;
-    chip.textContent = `${r.emoji} ${r.count}`;
+    const icon = chat?.kind === 'room' && /^(e|p):/.test(r.emoji)
+      ? hubMedia.reactionIcon(hubById(roomById(chat.roomId)?.hubId),r.emoji) : null;
+    if (chat?.kind === 'room' && /^(e|p):/.test(r.emoji) && !icon) continue;
+    chip.append(icon || r.emoji, ' ' + r.count);
     chip.setAttribute('aria-label', r.mine ? 'Убрать реакцию' : 'Поставить реакцию');
     chip.dataset.emoji = r.emoji;
+    chip.setAttribute('aria-pressed',String(!!r.mine));
+    if (chat) chip.onclick = event => {
+      event.stopPropagation();
+      hideReactionWho();
+      chip.disabled = true;
+      toggleReaction(m,chat,r.emoji).finally(() => { chip.disabled = false; });
+    };
     row.append(chip);
   }
-  return row;
+  return row.childElementCount ? row : null;
 }
 
 // ---------- Кто поставил реакцию ----------
@@ -1833,7 +2006,7 @@ async function showReactionWho(chip, chat) {
   const users = list?.find((r) => r.emoji === chip.dataset.emoji)?.users;
   if (!users?.length) return;
   const box = $('reaction-who');
-  box.textContent = `${chip.dataset.emoji} ${whoNames(users)}`;
+  box.textContent = `${chip.querySelector('img')?.alt || chip.dataset.emoji} ${whoNames(users)}`;
   box.classList.remove('hidden');
   const r = chip.getBoundingClientRect();
   const size = box.getBoundingClientRect();
@@ -1906,6 +2079,7 @@ function messageRow(m, prev, list, actions, shown, fresh) {
     m.createdAt,
     m.editedAt,
     m.reactions,
+    m.reactions?.some(r=>/^(e|p):/.test(r.emoji)) && chatMediaVersion(actions.chat),
     m.pinned,
     // Счётчик и участники обсуждения: без них строка кэшировалась со старым
     // «Обсуждение · 4», хотя в данных уже 5 ответов.
@@ -1967,7 +2141,7 @@ function messageRow(m, prev, list, actions, shown, fresh) {
     edited.textContent = '(изменено)';
     body.append(edited);
   }
-  const chips = reactionsView(m);
+  const chips = reactionsView(m, actions.chat);
   if (chips) body.append(chips);
   row.append(body);
   if (actions?.chat?.kind === 'room' && (Number(m.replies || 0) > 0 || m.threadUsers?.length)) {
@@ -2086,29 +2260,55 @@ function messageRow(m, prev, list, actions, shown, fresh) {
   return { row, look, text, content };
 }
 
-/** actions: { chat, canDelete(m), remove(m), older() } — чья лента, можно ли удалить сообщение, как, и как догрузить старое */
+/** Последние сообщения и выбранный участок истории используют одну ленту. */
 function renderMessageList(box, list, loaded, emptyText, actions) {
   jumpBar(box);
   const conv = `${actions.chat.kind}:${actions.chat.peerId ?? actions.chat.roomId}`;
   const same = box.feed?.conv === conv;
   if (!same) box.feed = { conv, rows: new Map(), days: new Map(), last: 0 };
   const feed = box.feed;
-  box.older = actions.older;
-  const isNew = (m) => same && m.id > feed.last;
+  const h = actions.history;
+  const live = list;
+  list = visibleHistory(live);
+  const reading = list !== live;
+  const paging = reading || feed.detached;
+  feed.detached = reading;
+  feed.history = h;
+  box.older = h ? () => loadOlder(h) : null;
+  box.seekHistory = h ? (target, active) => seekHistory(h, target, active) : null;
+  const isNew = (m) => same && !paging && m.id > feed.last;
   // Ту же переписку листают вверх — стоим на месте. Внизу ли человек, решает только его прокрутка (box.stick), а не
   // высота ленты: картинки и превью догружаются позже. Своё новое сообщение — всегда вниз, к нему
   const sentNow = list.some((m) => isNew(m) && m.fromId === state.me.id);
+  if (reading) {
+    box.stick = false;
+    box.userScrolled = true;
+  }
   const keepScroll = same && !box.stick && !sentNow;
 
   if (!list.length) {
     // Пустая переписка — Совон; пока грузим — просто «Загрузка…»
-    box.replaceChildren(loaded ? mascot('Здесь пока тихо', emptyText) : Object.assign(document.createElement('div'), { className: 'hint', textContent: 'Загрузка…' }));
+    if (!loaded) {
+      box.replaceChildren(Object.assign(document.createElement('div'), { className: 'hint', textContent: 'Загрузка…' }));
+    } else if (box.firstElementChild?.dataset.emptyChat !== conv) {
+      const empty = mascot('Здесь пока тихо', emptyText);
+      empty.dataset.emptyChat = conv;
+      box.replaceChildren(empty);
+    }
     box.feed = null;
     jumpBar(box).classList.add('hidden');
     return;
   }
 
+  // messageRow переносит содержимое из старых строк, в том числе картинки.
+  // Запоминаем положение до первого переноса, пока старая лента ещё цела.
+  const atTop = keepScroll && box.scrollTop === 0;
+  const height = atTop ? box.scrollHeight : 0;
+  const firstVisible = keepScroll && historyAnchor(box, new Set(list.map(m => m.id)));
+  const anchorId = firstVisible && Number(firstVisible.dataset.msgId);
+  const oldY = firstVisible && firstVisible.getBoundingClientRect().top;
   const nodes = [];
+  const days = new Map();
   const rows = new Map();
   let prev = null;
   // Линия «Новые сообщения» — перед первым непрочитанным, пока чат открыт
@@ -2121,6 +2321,7 @@ function renderMessageList(box, list, loaded, emptyText, actions) {
         dayRow.append(Object.assign(document.createElement('span'), { textContent: day }));
         feed.days.set(day, dayRow);
       }
+      days.set(day, feed.days.get(day));
       nodes.push(feed.days.get(day));
     }
     if (m === line) {
@@ -2134,13 +2335,13 @@ function renderMessageList(box, list, loaded, emptyText, actions) {
   }
   const bar = jumpBar(box);
   if (keepScroll && list.some(isNew)) bar.classList.add('fresh');
+  feed.days = days;
+  const returnButton = same && !box.stick && box.querySelector('#return-reading');
+  if (returnButton) nodes.push(returnButton);
   feed.rows = rows;
   feed.last = list.at(-1).id;
 
-  // Сверка: на месте остаётся всё, что не поменялось. Читающему браузер сам держит экран при вставке выше него, кроме самого верха
   box.style.overflowAnchor = keepScroll ? 'auto' : '';
-  const atTop = keepScroll && box.scrollTop === 0;
-  const height = box.scrollHeight;
   let at = box.firstChild;
   for (const node of nodes) {
     if (node === at) at = at.nextSibling;
@@ -2151,10 +2352,14 @@ function renderMessageList(box, list, loaded, emptyText, actions) {
     at.remove();
     at = next;
   }
-  if (atTop) box.scrollTop = box.scrollHeight - height;
+  const anchor = anchorId && rows.get(anchorId)?.row;
+  if (anchor) {
+    const delta = anchor.getBoundingClientRect().top - oldY;
+    if (delta) box.scrollTop += delta;
+  } else if (atTop) box.scrollTop = box.scrollHeight - height;
   if (!keepScroll) settleAtBottom(box);
   syncJumpBar(box);
-  if (box.scrollTop < OLDER_ZONE_PX) box.older?.(); // экран не заполнен — листать нечего, догружаем сами
+  if (!paging && box.scrollTop < OLDER_ZONE_PX) box.older?.(); // экран не заполнен — листать нечего, догружаем сами
 }
 
 // Столько пикселей до верха ленты — пора догружать старые сообщения
@@ -2199,8 +2404,16 @@ function jumpBar(box) {
   bar.className = 'jump-bar hidden';
   bar.innerHTML = '<span></span><b>Перейти к последним <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12l7 7 7-7"/></svg></b>';
   bar.onclick = () => {
+    box.pendingSeek = null;
+    const h = box.feed?.history;
+    if (h?.open() && box.feed.detached) {
+      returnToLatest(h.map.get(h.key));
+      box.stick = true;
+      h.render();
+    }
     stickToBottom(box);
     syncJumpBar(box);
+    if (document.hasFocus() && h?.open()) readOpenChat();
   };
   box.after(bar);
   box.stick = true;
@@ -2208,13 +2421,16 @@ function jumpBar(box) {
   // событие и на нашу собственную прокрутку, причём с опозданием: к нему лента могла вырасти (картинка узнала
   // размер раньше «load»). Лента стоит там, куда её поставили мы, — человек не листал, решение не меняем
   box.addEventListener('scroll', () => {
-    if (box.scrollTop === box.autoTop) return;
+    if (box.stick && box.scrollTop === box.autoTop) return;
     // Прокрутка не наша — значит человек листает сам, дожатие вниз прекращаем
     box.userScrolled = true;
-    box.stick = nearBottom(box);
+    box.stick = !box.feed?.detached && nearBottom(box);
     box.style.overflowAnchor = box.stick ? '' : 'auto'; // читает историю — картинки выше экрана не должны двигать текст
     syncJumpBar(box);
+    if (box.stick && document.hasFocus() && box.feed?.history?.open()) readOpenChat();
     if (box.scrollTop < OLDER_ZONE_PX) box.older?.();
+    else if (box.feed?.detached && box.scrollHeight - box.scrollTop - box.clientHeight < OLDER_ZONE_PX)
+      loadNewer(box.feed.history);
   });
   // Колесо, тач и клавиши — тоже «человек листает»
   for (const name of ['wheel', 'touchstart', 'touchmove', 'keydown']) {
@@ -2249,7 +2465,7 @@ function addMessage(m) {
     state.history.set(peerId, list);
   }
   // Ответы параллельных отправок могут приходить не по ID; сохраняем серверный порядок и дедупликацию.
-  m = insertMessageChronologically(list, m);
+  m = addLiveMessage(dmHistory(peerId), m, $('messages'));
   const history = state.history;
   decryptMessages([m], dmConvOf(peerId)).then(() => {
     if (state.me && history === state.history) showNewMessage(m, peerId);
@@ -2262,12 +2478,13 @@ function showNewMessage(m, peerId) {
     return;
   }
 
-  const visible = peerId === state.selectedId && document.hasFocus();
-  if (peerId === state.selectedId) renderMessages();
+  const viewing = peerId === state.selectedId;
+  if (viewing) renderMessages();
+  const inHistory = viewing && readingAboveLatest();
   if (m.id <= (readThrough.get(`dm:${peerId}`) || 0)) return;
-  if (visible) markRead(`dm:${peerId}`, m.id);
+  if (viewing && document.hasFocus() && !inHistory) markRead(`dm:${peerId}`, m.id);
   else {
-    if (peerId !== state.selectedId) state.unread.set(peerId, (state.unread.get(peerId) || 0) + 1);
+    if (!viewing || inHistory) state.unread.set(peerId, (state.unread.get(peerId) || 0) + 1);
     noteUnread(`dm:${peerId}`, m.id);
     renderContacts();
     renderRail();
@@ -2355,29 +2572,25 @@ function handleEvent(msg) {
     }
     case 'message:edited': {
       const peerId = msg.message.fromId === state.me.id ? msg.message.toId : msg.message.fromId;
-      const list = state.history.get(peerId) || [];
-      const i = list.findIndex((x) => x.id === msg.message.id);
-      if (i >= 0) {
-        // Новый конверт — старый расшифрованный текст не оставляем, иначе расшифровка его пропустит и видна старая версия
-        list[i] = { ...list[i], ...msg.message, plain: null };
-        decryptMessages([list[i]], dmConvOf(peerId)).then(() => {
+      const found = replaceEditedMessage(state.history.get(peerId), msg.message);
+      if (found) {
+        decryptMessages([found], dmConvOf(peerId)).then(() => {
           if (peerId === state.selectedId) renderMessages();
         });
       }
       return;
     }
     case 'message:reactions': {
-      const found = (state.history.get(msg.peerId) || []).find((x) => x.id === msg.id);
+      const found = historyMessage(state.history.get(msg.peerId), msg.id);
       if (found) found.reactions = msg.reactions;
       if (msg.peerId === state.selectedId) renderMessages();
       return;
     }
     case 'message:pinned': {
-      const found = (state.history.get(msg.peerId) || []).find((x) => x.id === msg.id);
+      const found = historyMessage(state.history.get(msg.peerId), msg.id);
       if (found) found.pinned = msg.pinned;
       if (msg.peerId === state.selectedId) {
         renderMessages();
-        refreshPinned({ kind: 'dm', peerId: msg.peerId });
       }
       return;
     }
@@ -2465,6 +2678,7 @@ async function startCall() {
   try {
     await call.session.start(audioFlags());
   } catch (err) {
+    if (state.call !== call) return;
     return finishCall(mediaErrorText(err));
   }
   if (state.call !== call) return; // отменили, пока ждали микрофон
@@ -2520,6 +2734,7 @@ async function acceptIncoming() {
   try {
     await call.session.start(audioFlags());
   } catch (err) {
+    if (state.call !== call) return;
     socket.send({ type: 'call:decline', callId: inc.callId });
     return finishCall(mediaErrorText(err));
   }
@@ -2663,6 +2878,7 @@ function finishCall(message) {
   clearTimeout(c.failTimer);
   clearTimeout(c.resumeTimer);
   c.session.close();
+  applyAudioState();
   $('call-add-modal').classList.add('hidden');
   renderRail();
   tone.stop();
@@ -2681,11 +2897,9 @@ function applyAudioState() {
   for (const id of ['mic-btn', 'call-mute']) {
     $(id).innerHTML = micOff ? ICONS.micOff : ICONS.mic;
     $(id).classList.toggle('off', micOff);
-    $(id).title = forcedMute()
-      ? 'В этой комнате вам нельзя говорить'
-      : micOff
-        ? 'Включить микрофон (Ctrl+Shift+M)'
-        : 'Выключить микрофон (Ctrl+Shift+M)';
+    if (forcedMute()) $(id).title = 'В этой комнате вам нельзя говорить';
+    else if (activeSession()?.local.micUnavailable) $(id).title = 'Подключить микрофон повторно (Ctrl+Shift+M)';
+    else $(id).title = micOff ? 'Включить микрофон (Ctrl+Shift+M)' : 'Выключить микрофон (Ctrl+Shift+M)';
   }
   for (const id of ['deafen-btn', 'call-deafen']) {
     $(id).innerHTML = deafened ? ICONS.soundOff : ICONS.sound;
@@ -2696,8 +2910,25 @@ function applyAudioState() {
   store.set('deafened', state.deafened);
 }
 
-function toggleMute() {
+async function toggleMute() {
   if (forcedMute()) return toast('В этой комнате вам нельзя говорить');
+  const session = activeSession();
+  if (session?.local.micUnavailable) {
+    const local = session.local;
+    if (local.retrying) return;
+    local.retrying = true;
+    try {
+      await session.switchMic(state.settings);
+      if (activeSession()?.local !== local || local.micUnavailable) return;
+      if (local.muted) toast('Микрофон подключён. Передача голоса по-прежнему выключена.');
+      else tone.blip('unmute');
+    } catch (error) {
+      if (activeSession()?.local === local) toast(mediaErrorText(error));
+    } finally {
+      local.retrying = false;
+    }
+    return;
+  }
   if (state.deafened) {
     state.deafened = false;
     state.muted = false;
@@ -2733,7 +2964,12 @@ function fillDeviceSelect(select, devices, kind, selected) {
     n++;
     select.append(new Option(d.label || (kind === 'videoinput' ? `Камера ${n}` : 'Устройство'), d.deviceId));
   }
-  select.value = [...select.options].some((o) => o.value === selected) ? selected : '';
+  if (selected && ![...select.options].some(o => o.value === selected)) {
+    if (select.id === 'set-mic') select.append(new Option('Выбранный микрофон недоступен', selected));
+    if (select.id === 'set-cam') select.append(new Option('Выбранная камера недоступна', selected));
+  }
+  select.value = selected || '';
+  if (select.selectedIndex < 0) select.value = '';
   if (select.id === 'set-cam') updateCamLabel();
 }
 
@@ -2767,13 +3003,8 @@ function readableText(hex) {
 }
 
 let colorResolve = null;
-let colorEscape = null;
 function closeColor(value) {
   $('color-modal').classList.add('hidden');
-  if (colorEscape) {
-    document.removeEventListener('keydown', colorEscape, true);
-    colorEscape = null;
-  }
   const done = colorResolve;
   colorResolve = null;
   done?.(value);
@@ -2781,6 +3012,7 @@ function closeColor(value) {
 
 /** Окно «Свой цвет»: палитра, поле HEX и системный выбор. Возвращает цвет или null */
 function askColor(current) {
+  if (colorResolve) closeColor(null);
   const start = normalizeHex(current) || normalizeHex(pickedColor) || '#7B6CFF';
   const input = $('color-hex');
   const native = $('color-native');
@@ -2797,14 +3029,7 @@ function askColor(current) {
   $('color-modal').classList.remove('hidden');
   setTimeout(() => { input.focus(); input.select(); }, 30);
   return new Promise((resolve) => {
-    if (colorResolve) closeColor(null);
     colorResolve = resolve;
-    const onEscape = (e) => {
-      if (e.key !== 'Escape') return;
-      closeColor(null);
-    };
-    colorEscape = onEscape;
-    document.addEventListener('keydown', onEscape, true);
   });
 }
 
@@ -2869,6 +3094,7 @@ function colorChoices(box, colors, current, onPick) {
 }
 
 function renderColorPicker() {
+  window.studio?.previewProfile();
   colorChoices($('color-picker'), COLORS, pickedColor, (color) => {
     pickedColor = color;
     renderColorPicker();
@@ -3137,8 +3363,7 @@ function emailIdentityRow() {
     if (!email) {
       const form = $('email-link');
       form.classList.toggle('hidden');
-      $('link-hint').textContent = '';
-      $('link-code').value = '';
+      linkCodeForm.clear();
       $('link-new-password').value = '';
       $('link-password-field').classList.toggle('hidden', Boolean(state.me?.hasPassword));
       if (!form.classList.contains('hidden')) $('link-email').focus();
@@ -3160,32 +3385,12 @@ function emailIdentityRow() {
   return row;
 }
 
-let linkTimer = null;
-
-$('link-send').onclick = async () => {
+$('link-send').onclick = () => {
+  if ($('link-confirm').disabled) return false;
   const email = $('link-email').value.trim();
   if (!email) return ($('settings-error').textContent = 'Введите почту');
-  const button = $('link-send');
-  button.disabled = true;
-  $('settings-error').textContent = '';
-  try {
-    await Api.post('/me/email/code', { email });
-  } catch (err) {
-    $('settings-error').textContent = err.message;
-    button.disabled = false;
-    return;
-  }
-  $('link-hint').textContent = `Код отправлен на ${email}. Если письма нет, проверьте папку «Спам».`;
-  $('link-code').focus();
-  let left = 60;
-  clearInterval(linkTimer);
-  const tick = () => {
-    button.textContent = left > 0 ? `Ещё раз через ${left} с` : 'Отправить ещё раз';
-    button.disabled = left > 0;
-    if (left-- <= 0) clearInterval(linkTimer);
-  };
-  tick();
-  linkTimer = setInterval(tick, 1000);
+  return linkCodeForm.send('/me/email/code', { email },
+    `Код отправлен на ${email}. Если письма нет, проверьте папку «Спам».`);
 };
 
 async function emailChangeCredentials() {
@@ -3209,6 +3414,7 @@ async function emailChangeCredentials() {
 }
 
 $('link-confirm').onclick = async () => {
+  if (linkCodeForm.pending() || $('link-confirm').disabled) return;
   const current = currentIdentitySession();
   const email = $('link-email').value.trim();
   const code = $('link-code').value.trim();
@@ -3226,6 +3432,7 @@ $('link-confirm').onclick = async () => {
     $('link-new-password').value = '';
     const backupSaved = !needsPassword || await setupFirstPassword(newPassword);
     if (!current()) return;
+    linkCodeForm.clear();
     $('email-link').classList.add('hidden');
     renderIdentities();
     if (backupSaved) toast('Почта привязана');
@@ -3241,35 +3448,32 @@ $('link-confirm').onclick = async () => {
 
 const AVATAR_SIZE = 256;
 
-// Человек выбирает квадрат, уменьшаем до 256×256 и сжимаем в WebP. null — передумал
-async function makeAvatarBlob(file, { title = 'Выберите область', round = true } = {}) {
-  let bitmap;
-  try {
-    bitmap = await createImageBitmap(file);
-  } catch {
-    throw new Error('Не получилось открыть картинку. Попробуйте JPG или PNG');
-  }
-  const area = await askCrop(bitmap, { title, round });
-  if (!area) {
-    bitmap.close();
-    return null;
-  }
+async function makeAvatarBlob(file, { title = 'Выберите область', round = true, width = AVATAR_SIZE, height = width, limit = 280 * 1024 } = {}) {
+  if (file.size > 15 * 1024 * 1024) throw Error('Выберите изображение до 15 МБ');
+  const bitmap = await createImageBitmap(file).catch(() => { throw Error('Не удалось открыть картинку. Выберите JPG, PNG или WebP'); });
   const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = AVATAR_SIZE;
-  const ctx = canvas.getContext('2d');
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(bitmap, area.x, area.y, area.side, area.side, 0, 0, AVATAR_SIZE, AVATAR_SIZE);
-  bitmap.close();
-  for (const quality of [0.85, 0.7, 0.5]) {
-    const blob = await new Promise((r) => canvas.toBlob(r, 'image/webp', quality));
-    if (blob && blob.size < 280 * 1024) return blob;
+  try {
+    const area = await askCrop(bitmap, { title, round, aspect: width / height });
+    if (!area) return null;
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(bitmap, area.x, area.y, area.width ?? area.side, area.height ?? area.side, 0, 0, width, height);
+  } finally {
+    bitmap.close();
   }
-  throw new Error('Картинка получилась слишком большой');
+  for (const quality of [0.92, 0.8, 0.6]) {
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/webp', quality));
+    if (blob && blob.size <= limit) return blob;
+  }
+  throw Error('Не удалось сжать изображение до нужного размера');
 }
 
 // Фон комнаты: уменьшаем до 1920 по большей стороне и сжимаем в WebP до 1,9 МБ
 const BACKGROUND_SIDE = 1920;
 async function makeBackgroundBlob(file) {
+  if (file.size > 15 * 1024 * 1024) throw Error('Выберите изображение до 15 МБ');
   let bitmap;
   try {
     bitmap = await createImageBitmap(file);
@@ -3304,15 +3508,20 @@ function renderAvatarEditor() {
   el.replaceChildren();
   fillAvatar(el, state.me);
   $('avatar-remove-btn').classList.toggle('hidden', !state.me.avatarUrl);
+  $('banner-remove-btn').classList.toggle('hidden', !state.me.bannerUrl);
+  if (settingsOpen()) window.studio?.previewProfile();
 }
 
 async function uploadAvatar(file) {
   $('settings-error').textContent = '';
+  const current = currentIdentitySession();
   $('avatar-upload-btn').disabled = true;
   try {
     const blob = await makeAvatarBlob(file, { title: 'Фото профиля' });
-    if (!blob) return;
-    applyMe(await Api.upload('PUT', '/me/avatar', blob));
+    if (!blob || !current()) return;
+    const saved = await Api.upload('PUT', '/me/avatar', blob);
+    if (!current()) return;
+    applyMe(saved);
     toast('Фото профиля обновлено');
   } catch (err) {
     $('settings-error').textContent = err.message;
@@ -3347,12 +3556,12 @@ const SETTINGS_TABS = {
   sound: 'Звук и видео',
   notify: 'Уведомления',
   account: 'Аккаунт',
-  privacy: 'Данные и конфиденциальность',
+  privacy: 'Данные и приватность',
   about: 'О приложении',
   admin: 'Администрирование',
 };
 
-function showSettingsTab(tab, { loadAdmin = true } = {}) {
+function showSettingsTab(tab, { loadAdmin = true, section } = {}) {
   if (!state.me) return;
   const current = SETTINGS_TABS[tab] ? tab : 'profile';
   $('set-title').textContent = SETTINGS_TABS[current];
@@ -3367,14 +3576,20 @@ function showSettingsTab(tab, { loadAdmin = true } = {}) {
   $('settings').querySelector('.set-body').scrollTop = 0;
   if (settingsOpen()) syncSettingsMedia();
   if (current === 'privacy') {
-    showPrivacyPage(window.privacyPage || 'data');
+    showPrivacyPage(section || window.privacyPage || 'data');
     renderPrivacySettings();
+    const nav = $('set-nav');
+    const subnav = $('privacy-subnav');
+    const parent = nav.querySelector('[data-tab="privacy"]');
+    const overflow = subnav.getBoundingClientRect().bottom - nav.getBoundingClientRect().bottom + 14;
+    if (overflow > 0) nav.scrollTop += Math.min(overflow, Math.max(0, parent.getBoundingClientRect().top - nav.getBoundingClientRect().top - 8));
   }
   if (current === 'account') {
     renderDevices();
     renderTwoFactor();
   }
-  if (current === 'admin' && loadAdmin) window.openAdminTab?.();
+  if (current === 'admin' && loadAdmin) window.openAdminTab?.(section);
+  window.syncSettingsNav?.();
 }
 
 for (const b of document.querySelectorAll('#set-nav [data-tab]')) b.onclick = () => showSettingsTab(b.dataset.tab);
@@ -3389,7 +3604,7 @@ async function openSettings(tab, options) {
   setTimeout(() => {
     window.initGlassControls?.();
   }, 0);
-  renderThemePicker();
+  window.studio?.syncAppearance();
   renderPttSettings();
   renderNotifySettings();
   renderSoundSettings();
@@ -3413,12 +3628,17 @@ async function openSettings(tab, options) {
   $('settings-error').textContent = '';
   $('set-speaker').closest('.field').classList.toggle('hidden', !HTMLMediaElement.prototype.setSinkId);
   $('settings').classList.remove('hidden');
+  window.syncSettingsNav?.();
   window.sozvonGlassTabs?.refresh('set-nav');
   await syncSettingsMedia();
 }
 
 function closeSettings() {
+  linkCodeForm.clear();
+  $('link-new-password').value = '';
+  window.studio?.resetCover();
   $('settings').classList.add('hidden');
+  window.endSettingsNav?.();
   hideVisiblePasswords($('settings'));
   $('set-cur-pass').value = '';
   $('set-new-pass').value = '';
@@ -3442,12 +3662,18 @@ async function refreshSoundDevices() {
     fillDeviceSelect($('set-mic'), devices, 'audioinput', soundSelection.micId);
     fillDeviceSelect($('set-speaker'), devices, 'audiooutput', soundSelection.speakerId);
     fillDeviceSelect($('set-cam'), devices, 'videoinput', soundSelection.camId);
+    if ($('camera-picker').open) renderCameraList();
   } catch (err) {
     if (request === devicesRequest) console.warn(err);
   }
 }
 
+navigator.mediaDevices?.addEventListener?.('devicechange', () => {
+  if (soundOpen()) void refreshSoundDevices();
+});
+
 function stopSettingsMedia() {
+  stopSoundPreview();
   mediaTabRequest++;
   devicesRequest++;
   stopMicMeter();
@@ -3473,21 +3699,35 @@ async function startMicMeter() {
   const listening = Boolean(micMonitor);
   stopMicMeter();
   const request = micTestRequest;
-  let stream;
+  let input;
   $('mic-test-hint').textContent = '';
   try {
-    stream = await navigator.mediaDevices.getUserMedia(micConstraints(formAudioSettings()));
-    if (request !== micTestRequest || !soundOpen()) return stream.getTracks().forEach((t) => t.stop());
+    const settings = formAudioSettings();
+    input = await openMicrophone(settings);
+    if (request !== micTestRequest || !soundOpen()) return input.stop();
+    const stream = new MediaStream([input.track]);
+    if (settings.noiseLevel) {
+      input.onFallback = fallback => {
+        if (request === micTestRequest) $('mic-test-hint').textContent = noiseFallbackHint(fallback);
+      };
+      if (input.fallback) input.onFallback(input.fallback);
+    }
     const fill = $('mic-meter');
     const meter = new LevelMeter(stream, null, (level) => {
       fill.style.width = `${Math.round(level * 100)}%`;
       fill.classList.toggle('loud', level > 0.9);
     });
-    micTest = { stream, meter };
+    micTest = { stream, meter, input };
+    input.sourceTrack.onended = () => {
+      if (micTest?.input !== input) return;
+      stopMicMeter();
+      $('mic-test-hint').textContent = 'Микрофон отключён. Подключите его или выберите другой.';
+      void refreshSoundDevices();
+    };
     void refreshSoundDevices();
     if (listening) startMicMonitor();
   } catch (err) {
-    if (stream && micTest?.stream !== stream) stream.getTracks().forEach((t) => t.stop());
+    if (input && micTest?.input !== input) input.stop();
     if (request === micTestRequest) $('mic-test-hint').textContent = mediaErrorText(err);
   }
 }
@@ -3499,7 +3739,7 @@ function stopMicMeter() {
   $('mic-test-btn').disabled = false;
   stopMicMonitor();
   micTest?.meter.stop();
-  micTest?.stream.getTracks().forEach((t) => t.stop());
+  micTest?.input.stop();
   micTest = null;
   $('mic-meter').style.width = '0';
 }
@@ -3509,6 +3749,10 @@ let micMonitor = null; // { ctx, source }
 
 function startMicMonitor() {
   if (!micTest) return;
+  if (typeof AudioContext === 'undefined') {
+    $('mic-test-hint').textContent = 'В этом браузере нет живого прослушивания. Попробуйте «Проверить микрофон».';
+    return;
+  }
   stopMicMonitor();
   const ctx = newAudioContext($('set-speaker').value);
   const source = ctx.createMediaStreamSource(micTest.stream);
@@ -3595,6 +3839,14 @@ async function startCameraPreview(deviceId = '') {
       stream.getTracks().forEach((t) => t.stop());
       return;
     }
+    const [track] = stream.getVideoTracks();
+    if (!track || track.readyState === 'ended') throw new DOMException('Камера отключена', 'NotFoundError');
+    track.onended = () => {
+      if (camPreview !== stream) return;
+      stopCamPreview();
+      $('camera-error').textContent = 'Камера отключена. Подключите её или выберите другую.';
+      void refreshSoundDevices();
+    };
     camPreview = stream;
     for (const id of ['cam-preview', 'camera-preview']) {
       const el = $(id);
@@ -3604,7 +3856,6 @@ async function startCameraPreview(deviceId = '') {
     }
     $('cam-test-btn').textContent = 'Закрыть камеру';
     await refreshSoundDevices();
-    if (request === camPreviewRequest) renderCameraList();
   } catch (err) {
     if (request !== camPreviewRequest) return;
     stopCamPreview();
@@ -3615,7 +3866,7 @@ async function startCameraPreview(deviceId = '') {
 
 function stopCamPreview() {
   camPreviewRequest++;
-  camPreview?.getTracks().forEach((t) => t.stop());
+  camPreview?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
   camPreview = null;
   for (const id of ['cam-preview', 'camera-preview']) {
     const el = $(id);
@@ -3680,7 +3931,6 @@ $('set-ns-level').oninput = () => {
 };
 $('set-ns-level').onchange = () => {
   setNoiseLevel(Number($('set-ns-level').value));
-  startMicMeter();
 };
 $('set-speaker').onchange = () => {
   soundSelection.speakerId = $('set-speaker').value;
@@ -3688,7 +3938,10 @@ $('set-speaker').onchange = () => {
 };
 $('mic-monitor-btn').onclick = toggleMicMonitor;
 $('mic-test-btn').onclick = recordMicTest;
-$('speaker-test-btn').onclick = () => tone.blip('test', $('set-speaker').value, 0.15);
+$('speaker-test-btn').onclick = () => {
+  stopSoundPreview();
+  soundPreview.blip('test', $('set-speaker').value, 0.15);
+};
 $('cam-test-btn').onclick = openCameraPicker;
 $('cam-picker-btn').onclick = openCameraPicker;
 $('camera-close').onclick = closeCameraPicker;
@@ -3726,9 +3979,6 @@ deleteAccountOpen.onclick = () => {
 };
 document.getElementById('delete-account-cancel').onclick = deleteAccountClose;
 deleteAccountModal.addEventListener('click', (event) => { if (event.target === deleteAccountModal) deleteAccountClose(); });
-document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !deleteAccountModal.classList.contains('hidden')) deleteAccountClose();
-});
 document.getElementById('delete-account-confirm').onclick = async () => {
   const button = document.getElementById('delete-account-confirm');
   const password = document.getElementById('delete-password').value;
@@ -3835,7 +4085,9 @@ $('settings-form').onsubmit = async (e) => {
   const micChanged = prev.micId !== state.settings.micId || prev.noiseLevel !== state.settings.noiseLevel;
   const session = activeSession();
   if (session) session.settings = state.settings;
-  if (micChanged && session) session.switchMic(state.settings).catch((err) => toast(mediaErrorText(err)));
+  if (session && micChanged && (!session.local.micUnavailable || prev.micId !== state.settings.micId)) {
+    void applyLiveMic(session, prev);
+  }
   closeSettings();
 };
 
@@ -3855,10 +4107,10 @@ const UPDATE_TEXT = {
   available: (s) => `Доступна версия ${s.version}`,
   downloading: (s) => `Скачивается версия ${s.version} (${s.percent ?? 0}%)`,
   unpacking: (s) => `Распаковываем версию ${s.version}…`,
-  ready: (s) => `Версия ${s.version} скачана и готова к установке`,
-  installing: () => 'Запрашиваем разрешение macOS…',
+  ready: (s) => s.message || `Версия ${s.version} скачана и готова к установке`,
+  installing: () => 'Устанавливаем обновление…',
   latest: () => 'У вас последняя версия',
-  error: () => 'Не удалось проверить обновления',
+  error: s => s.installFailed ? 'Не удалось установить обновление' : 'Не удалось проверить обновления',
   unsupported: () => 'Обновления работают только в установленной версии',
 };
 
@@ -3871,13 +4123,46 @@ let versionGateInfo = null;
 function showVersionGate(info = {}) {
   versionGateInfo = { ...info };
   const current = window.desktop?.version || info.current || '';
-  const min = info.minClient || '3.0.0';
-  $('version-gate-meta').textContent = current
-    ? `Ваша версия: ${current} · требуется: ${min}`
-    : `Требуется версия ${min} или новее`;
-  if (info.updateUrl) $('version-gate-link').href = info.updateUrl;
+  const min = info.minClient || '';
+  $('version-gate-meta').textContent = [
+    current && `Ваша версия — ${current}`,
+    min && `Требуется ${min} или новее`,
+  ].filter(Boolean).join(' · ');
+  // Several in-flight API calls can report 426 while the update dialog is open.
+  if (!$('updating').classList.contains('hidden')) return;
+  if (updateModalOpen()) {
+    if (!$('update-modal').classList.contains('latest')) {
+      $('update-modal').classList.add('required');
+      $('update-releases').classList.remove('hidden');
+      return;
+    }
+    $('update-modal').classList.add('hidden');
+  }
   $('version-gate').classList.remove('hidden');
   document.body.classList.add('version-blocked');
+  renderVersionGate();
+  if (!$('version-gate').contains(document.activeElement)) {
+    const button = $('version-gate-update');
+    (button.disabled ? $('version-gate-link') : button).focus({ preventScroll: true });
+  }
+}
+
+function renderVersionGate() {
+  const button = $('version-gate-update');
+  const { state: stage } = updateStatus;
+  if (!window.desktop?.update) {
+    button.textContent = 'Обновить страницу';
+    $('version-gate-hint').textContent = 'Перезагрузите страницу, чтобы получить актуальную версию.';
+    return;
+  }
+  button.disabled = ['checking', 'downloading', 'unpacking', 'installing'].includes(stage);
+  button.textContent = button.disabled ? UPDATE_TEXT[stage](updateStatus)
+    : stage === 'ready' ? 'Перезапустить и обновить'
+    : stage === 'latest' ? 'Проверить ещё раз' : 'Обновить Созвон';
+  $('version-gate-hint').textContent = stage === 'latest'
+    ? 'Нужной версии пока нет в ленте обновлений. Повторите проверку позже.'
+    : stage === 'ready' && updateStatus.message ? updateStatus.message
+    : stage === 'unsupported' ? UPDATE_TEXT.unsupported() : 'После установки Созвон откроется снова.';
 }
 
 function hideVersionGate() {
@@ -3886,31 +4171,10 @@ function hideVersionGate() {
 }
 
 function updateFromGate() {
-  const btn = $('version-gate-update');
-  if (!window.desktop?.update) {
-    $('version-gate-link').click();
-    return;
-  }
-  manualCheck = true;
-  if (updateStatus.state === 'ready') {
-    hideVersionGate();
-    startUpdate();
-    return;
-  }
-  if (updateStatus.state === 'available') {
-    openUpdateModal();
-    return;
-  }
-  btn.disabled = true;
-  btn.textContent = 'Проверяем обновление…';
-  updateStatus = { ...updateStatus, state: 'checking' };
-  renderUpdate();
-  window.desktop.update.check();
-  setTimeout(() => {
-    if (!versionGateInfo) return;
-    btn.disabled = false;
-    btn.textContent = 'Обновить Созвон';
-  }, 8000);
+  if (!window.desktop?.update) return location.reload();
+  if (updateStatus.state === 'ready') return startUpdate();
+  if (updateStatus.state === 'available') return openUpdateModal();
+  retryUpdateCheck();
 }
 
 // Описание релиза приходит в HTML — превращаем в простой текст, ничего из него не выполняя
@@ -3929,6 +4193,9 @@ function openUpdateModal(mode = 'available') {
   const s = updateStatus;
   const latest = mode === 'latest';
   const failed = mode === 'error';
+  const notes = failed ? '' : notesToText(s.notes);
+  const changed = $('update-notes').textContent !== notes;
+  const resetScroll = changed || !updateModalOpen();
   const required = Boolean(versionGateInfo);
   $('update-modal').classList.toggle('latest', latest);
   $('update-modal').classList.toggle('failed', failed);
@@ -3937,28 +4204,34 @@ function openUpdateModal(mode = 'available') {
   $('update-notes').classList.toggle('hidden', failed);
   $('update-notes-title').classList.toggle('hidden', failed);
   $('update-title').textContent = failed
-    ? 'Не удалось проверить обновления'
+    ? UPDATE_TEXT.error(s)
     : latest
       ? `У вас последняя версия ${s.current}`
       : `Доступно обновление ${s.version}`;
   $('update-current').textContent = failed
-    ? `Сейчас у вас версия ${s.current}. Проверьте интернет и попробуйте ещё раз — обновление выйдет, когда появится новая версия.`
+    ? s.installFailed ? `Вы продолжаете работать в версии ${s.current}.`
+      : `Сейчас у вас версия ${s.current}. Повторите проверку, когда соединение восстановится.`
     : latest
       ? 'Обновлений нет — вот что появилось в этой версии'
       : `Сейчас у вас версия ${s.current}`;
-  $('update-notes').textContent = failed ? '' : notesToText(s.notes);
+  if (changed) $('update-notes').textContent = notes;
   $('update-error').textContent = failed ? s.message || 'Проверьте интернет и попробуйте ещё раз' : '';
   // Кнопки: при ошибке вместо «Пропустить» — повтор проверки и ссылка на релизы
   $('update-skip').classList.toggle('hidden', failed);
-  $('update-releases').classList.toggle('hidden', !failed);
-  $('update-now').textContent = failed ? 'Повторить' : 'Обновить';
+  $('update-releases').classList.toggle('hidden', !failed && !required);
+  $('update-now').textContent = failed ? 'Повторить' : s.state === 'ready' ? 'Перезапустить и обновить' : 'Обновить';
   $('update-now').onclick = failed ? retryUpdateCheck : startUpdate;
   $('update-modal').classList.remove('hidden');
   renderUpdate();
+  if (resetScroll) {
+    $('update-notes').scrollTop = 0;
+    $('update-modal').querySelector('.update-card').scrollTop = 0;
+  }
 }
 
 /** Повторная проверка по кнопке из окна с ошибкой */
 function retryUpdateCheck() {
+  if (['checking', 'downloading', 'unpacking', 'installing'].includes(updateStatus.state)) return;
   $('update-error').textContent = '';
   manualCheck = true;
   updateStatus = { ...updateStatus, state: 'checking' };
@@ -3967,7 +4240,9 @@ function retryUpdateCheck() {
 }
 
 function closeUpdateModal() {
+  manualCheck = false;
   $('update-modal').classList.add('hidden');
+  if (versionGateInfo) showVersionGate(versionGateInfo);
   renderUpdate();
 }
 
@@ -3988,17 +4263,25 @@ window.addEventListener('resize', () => requestAnimationFrame(placeUpdateBar));
 
 function renderUpdate() {
   const s = updateStatus;
+  if (versionGateInfo) renderVersionGate();
+  $('update-now').disabled = s.state === 'checking';
+  $('update-skip').disabled = s.state !== 'available';
+  if (s.state === 'checking' && updateModalOpen()) {
+    $('update-title').textContent = UPDATE_TEXT.checking();
+    $('update-current').textContent = s.current ? `Сейчас у вас версия ${s.current}` : '';
+    $('update-error').textContent = '';
+  }
   const busy = ['downloading', 'unpacking', 'installing'].includes(s.state) || (s.state === 'ready' && updateRequested);
 
   // Окно обновления: во время загрузки вместо кнопок — прогресс
   $('update-progress').classList.toggle('hidden', !busy);
   $('update-actions').classList.toggle('hidden', busy);
   $('update-progress-fill').style.width = `${s.state === 'ready' ? 100 : (s.percent ?? 0)}%`;
-  $('update-progress-text').textContent = s.state === 'ready' ? 'Перезапускаем…' : `Скачиваем… ${s.percent ?? 0}%`;
+  $('update-progress-text').textContent = s.state === 'ready' ? 'Перезапускаем…' : UPDATE_TEXT[s.state]?.(s) || '';
 
   // Плашка внизу слева и точка на кнопке обновлений: вышла новая версия — само окно не выскакивает
   const pending =
-    !updateModalOpen() &&
+    !versionGateInfo && !updateModalOpen() &&
     ((s.state === 'available' && !isSkipped(s.version)) || s.state === 'downloading' || s.state === 'ready');
   $('update-bar').classList.toggle('hidden', !pending);
   document.body.classList.toggle('has-update', pending);
@@ -4006,7 +4289,7 @@ function renderUpdate() {
     s.state === 'downloading' ? `Обновление: ${s.percent ?? 0}%` : s.state === 'ready' ? 'Обновление готово' : `Вышла версия ${s.version}`;
   $('update-btn').classList.toggle('hidden', s.state === 'downloading');
   $('update-btn').textContent = 'Обновить';
-  $('update-bar').title = `Версия ${s.version ?? ''}`;
+  $('update-bar').title = s.state === 'ready' && s.message ? s.message : `Версия ${s.version ?? ''}`;
   $('update-later-bar').classList.toggle('hidden', s.state !== 'available');
   $('sidebar-update-check').classList.toggle('has-dot', pending);
   $('sidebar-update-check').title = pending ? `Вышла версия ${s.version}` : 'Проверить обновления';
@@ -4040,6 +4323,7 @@ function installUpdate() {
     return;
   }
   approvedCall = null;
+  if (versionGateInfo) hideVersionGate();
   hangup();
   leaveRoomVoice();
   for (const el of document.querySelectorAll('.modal')) el.classList.add('hidden');
@@ -4068,15 +4352,18 @@ function cancelUpdateInstall() {
   approvedCall = null;
   updateRequested = false;
   $('updating').classList.add('hidden');
+  if (versionGateInfo && !updateModalOpen()) showVersionGate(versionGateInfo);
   renderUpdate();
 }
 
 async function startUpdate() {
-  if (updateRequested || state.incoming) return;
+  if (updateRequested || state.incoming || !['available', 'ready'].includes(updateStatus.state)) return;
+  const version = updateStatus.version;
   const session = activeSession();
   if (session && !(await ask('После загрузки приложение перезапустится, и звонок завершится.', { title: 'Сейчас идёт звонок', ok: 'Обновить' })))
     return;
   if (updateRequested || state.incoming || (activeSession() && activeSession() !== session)) return;
+  if (version !== updateStatus.version || !['available', 'ready'].includes(updateStatus.state)) return;
   approvedCall = session;
   // На обеих платформах установка запускается после проверки загруженного файла.
   updateRequested = true;
@@ -4086,37 +4373,51 @@ async function startUpdate() {
   renderUpdate();
 }
 
-function onUpdateStatus(s) {
+function onUpdateStatus({ recovered, ...s }) {
+  if (recovered) {
+    toast(`Обновление не установлено. Восстановлена версия ${s.current}. Повторить можно в настройках «О приложении».`, 10000);
+  }
   const cancelled = updateStatus.state === 'installing' && s.state === 'ready';
-  updateStatus = { ...updateStatus, ...s };
+  updateStatus = { ...updateStatus, installFailed: false, ...s };
   if (cancelled) {
     cancelUpdateInstall();
-    if (versionGateInfo) showVersionGate(versionGateInfo);
+    if (s.message && !versionGateInfo) toast(s.message, 8000);
     return;
   }
-  const { state: st } = updateStatus;
-  // Окно «Что нового» само открывается только по кнопке; при запуске — плашка и точка (renderUpdate)
-  if (st === 'available' && manualCheck) openUpdateModal();
-  if (manualCheck && st === 'latest') openUpdateModal('latest');
-  // Не «проверьте интернет» всплывашкой, а окно с объяснением, кнопкой «Повторить» и ссылкой на релизы
-  if (manualCheck && st === 'error') openUpdateModal('error');
-  if (manualCheck && st === 'unsupported') toast('Обновления работают только в установленной версии');
-  if (['available', 'latest', 'error', 'unsupported'].includes(st)) manualCheck = false;
-  if (st === 'ready' && updateRequested) installUpdate();
-  if (st === 'error') {
-    if (updateRequested) {
-      cancelUpdateInstall();
-      openUpdateModal('error');
+  const stage = updateStatus.state;
+  const showResult = manualCheck || updateModalOpen() || updateRequested || s.installFailed;
+  const result = ['available', 'latest', 'error', 'unsupported', 'ready'].includes(stage);
+  if (result) manualCheck = false;
+  if (stage === 'ready' && updateRequested) {
+    installUpdate();
+  } else if (showResult && result) {
+    if (updateRequested) cancelUpdateInstall();
+    if (versionGateInfo && (stage === 'latest' || stage === 'unsupported')) {
+      closeUpdateModal();
+    } else if (stage === 'unsupported') {
+      closeUpdateModal();
+      toast(UPDATE_TEXT.unsupported());
+    } else {
+      openUpdateModal(stage === 'ready' ? 'available' : stage);
     }
+    return;
   }
   renderUpdate();
 }
 
+$('version-gate-update').onclick = updateFromGate;
 if (window.desktop?.update) {
   $('about-section').classList.remove('hidden');
-  $('version-gate-update').onclick = updateFromGate;
+  const initialStatus = updateStatus;
   window.desktop.update.onStatus(onUpdateStatus);
-  window.desktop.update.status().then(onUpdateStatus).catch(() => {});
+  window.desktop.update.status().then(snapshot => {
+    // An event may already have delivered a newer state during the IPC round trip.
+    if (updateStatus === initialStatus) onUpdateStatus(snapshot);
+    else if (!updateStatus.current && snapshot.current) {
+      updateStatus.current = snapshot.current;
+      renderUpdate();
+    }
+  }).catch(() => {});
 
   $('update-now').onclick = startUpdate;
   $('update-later').onclick = closeUpdateModal;
@@ -4137,9 +4438,7 @@ if (window.desktop?.update) {
     if (updateStatus.state === 'ready') return startUpdate();
     if (updateStatus.state === 'available') return openUpdateModal();
     if (['checking', 'downloading', 'unpacking', 'installing'].includes(updateStatus.state)) return;
-    manualCheck = true;
-    window.desktop.update.check();
-    renderUpdate();
+    retryUpdateCheck();
   };
   $('update-check-btn').onclick = checkUpdatesManually;
   $('sidebar-update-check').classList.remove('hidden');
@@ -4204,11 +4503,41 @@ const net = {
   timer: null,
 };
 
+let startupReported = false;
+let startupCheck;
+function reportStartup() {
+  if (startupReported || startupCheck || !window.desktop?.window?.started) return;
+  // Layout can still be changing while the window resizes after sign-in.
+  let attempts = 0;
+  function checkControl() {
+    startupCheck = null;
+    const screen = document.querySelector('.screen:not(.hidden)');
+    // The title bar owns the settings button after the shell is mounted.
+    const button = $('net-overlay').classList.contains('hidden')
+      ? $({ auth: 'auth-submit', main: 'settings-btn', recovery: 'recovery-btn' }[screen?.id])
+      : $('net-retry');
+    if (button && !button.disabled && button.checkVisibility()) {
+      const rect = button.getBoundingClientRect();
+      const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      if (target && button.contains(target)) {
+        startupReported = true;
+        window.desktop.window.started();
+        return;
+      }
+    }
+    if (++attempts < 12) startupCheck = setTimeout(() => requestAnimationFrame(checkControl), 100);
+  }
+  startupCheck = requestAnimationFrame(checkControl);
+}
+
 function renderNetOverlay() {
   const overlay = $('net-overlay');
   if (!overlay) return;
-  const checking = net.reachable === null;
-  overlay.classList.toggle('hidden', net.reachable === true);
+  // A healthy endpoint does not mean that providers and the saved session
+  // have loaded. Keep the spinner until there is a screen behind it.
+  const hasScreen = Boolean(document.querySelector('.screen:not(.hidden)'));
+  const checking = net.reachable !== false;
+  overlay.classList.toggle('hidden', net.reachable === true && hasScreen);
   $('net-title').textContent = checking ? 'Подключаемся к серверу' : 'Нет соединения с сервером';
   $('net-text').textContent = checking
     ? 'Проверяем соединение…'
@@ -4216,6 +4545,7 @@ function renderNetOverlay() {
   $('net-icon').classList.toggle('waiting', checking);
   $('net-spinner').classList.toggle('hidden', !checking);
   $('net-retry').classList.toggle('hidden', checking);
+  if (net.reachable === false || (net.reachable === true && hasScreen)) reportStartup();
 }
 
 function renderConnDot() {
@@ -4406,7 +4736,16 @@ async function bootAfterConnection() {
 async function resumeBoot() {
   if (!net.pendingBoot) return;
   net.pendingBoot = false;
-  await bootAfterConnection();
+  try {
+    await bootAfterConnection();
+  } catch (error) {
+    if (document.querySelector('.screen:not(.hidden)')) throw error;
+    // Keep saved credentials on disk if storage was temporarily unavailable.
+    if (state.me) closeActiveProfile();
+    Api.token = '';
+    $('auth-error').textContent = 'Не удалось восстановить вход. Перезапустите приложение или войдите снова.';
+    showScreen('auth');
+  }
 }
 
 async function boot() {
@@ -4430,9 +4769,6 @@ async function boot() {
       // Pending codes and credentials belong to the server that issued them.
       sessionWrite++;
       setAuthMode('login');
-      clearInterval(codeTimer);
-      $('auth-send-code').disabled = false;
-      $('auth-send-code').textContent = 'Отправить код';
       $('auth-submit').disabled = false;
       hideVisiblePasswords($('auth'));
       for (const id of ['auth-password', 'auth-email', 'auth-display', 'auth-invite', 'auth-username', 'phone-reset-code']) $(id).value = '';
@@ -4450,7 +4786,6 @@ async function boot() {
   // Пока не знаем, отвечает ли сервер, не показываем ни вход, ни приложение:
   // иначе при запуске без сети мелькает форма входа без кнопки Яндекса
   showScreen('boot');
-  renderNetOverlay();
   renderConnDot();
   net.pendingBoot = true;
   watchConnection();
@@ -4460,13 +4795,21 @@ async function boot() {
 window.addEventListener('DOMContentLoaded', boot);
 // ---------- Баннер профиля картинкой или GIF ----------
 
-async function uploadBanner(file) {
+async function uploadBanner(file, preset = false) {
+  const current = currentIdentitySession();
   $('settings-error').textContent = '';
   $('banner-upload-btn').disabled = true;
   try {
-    if (file.size > 2 * 1024 * 1024) throw new Error('Баннер — не больше 2 МБ');
-    applyMe(await Api.upload('PUT', '/me/banner', file));
+    const limit = 2 * 1024 * 1024;
+    const gif = file.type === 'image/gif';
+    if (gif && file.size > limit) throw Error('GIF — не больше 2 МБ');
+    const blob = gif || preset ? file : await makeAvatarBlob(file, { title:'Обложка профиля', round:false, width:1200, height:600, limit });
+    if (!blob || !current()) return;
+    const saved = await Api.upload('PUT', '/me/banner', blob);
+    if (!current()) return;
+    applyMe(saved);
     toast('Баннер профиля обновлён');
+    return true;
   } catch (err) {
     $('settings-error').textContent = err.message;
   } finally {

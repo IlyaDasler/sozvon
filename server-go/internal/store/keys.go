@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"time"
 )
 
@@ -31,41 +32,66 @@ func (s *Store) ConvKeyRecipientHash(conv string, userID, epoch int64) (string, 
 	return keyHash, err
 }
 
-func (s *Store) ConvKeyHolders(conv string, epoch int64) ([]int64, error) {
-	rows, err := s.db.Query(`SELECT user_id FROM conv_keys WHERE conv = ? AND epoch = ?`, conv, epoch)
+// Only return the public field needed to check the recipients. A single
+// bound JSON array also works for rooms larger than SQLite's parameter limit.
+func (s *Store) ConvPublicKeys(members []int64) (map[int64]string, error) {
+	ids, err := json.Marshal(members)
+	if err != nil {
+		return nil, err
+	}
+	return s.keyFields(`SELECT id, coalesce(public_key, '') FROM users WHERE id IN (SELECT value FROM json_each(?))`, string(ids))
+}
+
+func (s *Store) ConvKeyHolders(conv string, epoch int64) (map[int64]string, error) {
+	return s.keyFields(`SELECT user_id, recipient_key_hash FROM conv_keys WHERE conv = ? AND epoch = ?`, conv, epoch)
+}
+
+func (s *Store) keyFields(query string, args ...any) (map[int64]string, error) {
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var ids []int64
+	values := make(map[int64]string)
 	for rows.Next() {
 		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var value string
+		if err := rows.Scan(&id, &value); err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
+		values[id] = value
 	}
-	return ids, rows.Err()
+	return values, rows.Err()
 }
 
-func (s *Store) AddConvKeys(conv string, epoch int64, byID int64, sealed map[int64]string, recipientHashes map[int64]string) error {
+func (s *Store) AddConvKeys(conv string, epoch int64, byID int64, sealed map[int64]string, recipientHashes map[int64]string) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
+	changed := false
 	now := time.Now().UnixMilli()
 	for userID, envelope := range sealed {
 		keyHash := recipientHashes[userID]
-		if _, err := tx.Exec(`
+		result, err := tx.Exec(`
 			INSERT INTO conv_keys (conv, epoch, user_id, sealed, by_id, created_at, recipient_key_hash) VALUES (?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (conv, epoch, user_id) DO UPDATE SET sealed = excluded.sealed, recipient_key_hash = excluded.recipient_key_hash
 			WHERE conv_keys.recipient_key_hash != excluded.recipient_key_hash`,
-			conv, epoch, userID, envelope, byID, now, keyHash); err != nil {
-			return err
+			conv, epoch, userID, envelope, byID, now, keyHash)
+		if err != nil {
+			return false, err
 		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		changed = changed || n > 0
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return changed, nil
 }
 
 // ConvKeysMine — все версии ключа, запечатанные для этого человека: {epoch: sealed}

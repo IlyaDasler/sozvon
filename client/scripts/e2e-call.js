@@ -28,11 +28,23 @@ runTest(async () => {
   await waitFor(winB, `!document.getElementById('incoming').classList.contains('hidden')`, 'входящий звонок у Б');
   console.log('✔ у Б появился входящий звонок');
 
-  await js(winB, 'acceptIncoming()');
+  // A denied input must leave the call usable for listening.
+  await js(winB, `window.savedCapture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('Denied', 'NotAllowedError'); };
+    acceptIncoming()`);
   const connected = `state.call?.phase === 'connected'`;
   await waitFor(winA, connected, 'соединение у А');
   await waitFor(winB, connected, 'соединение у Б');
   console.log('✔ WebRTC-соединение установлено');
+  await waitFor(winB, `activeSession().local.micUnavailable && !activeSession().local.tracks.mic &&
+    $('call-mute').classList.contains('off') && $('call-mute').title.includes('повторно')`, 'режим слушателя');
+  await waitFor(winA, `activeSession().peers.get(${b.user.id}).media.muted`, 'у А виден выключенный микрофон Б');
+  await waitFor(winB, `activeSession().peers.get(${a.user.id}).tracks.mic?.readyState === 'live'`, 'входящий звук без микрофона');
+  await waitFor(winB, `activeSession().peers.get(${a.user.id}).speaking`, 'слышна речь в режиме слушателя', 10000);
+  await js(winB, `navigator.mediaDevices.getUserMedia = savedCapture; $('call-mute').click(); true`);
+  await waitFor(winB, `activeSession().local.tracks.mic?.enabled && !$('call-mute').classList.contains('off')`, 'повтор после отказа');
+  await waitFor(winA, `!activeSession().peers.get(${b.user.id}).media.muted`, 'у А виден подключённый микрофон Б');
+  console.log('✔ Звонок без доступа к микрофону и включение по кнопке после разрешения');
 
   // Simulate a download requested before the call. No installation IPC is sent.
   if (!(await js(winA, `updateRequested = true; onUpdateStatus({ state: 'ready', version: '9.9.9' });
@@ -68,6 +80,41 @@ runTest(async () => {
   // Тестовый микрофон пищит раз в секунду, а нейросеть приглушает писк как шум — громкость скачет; ловим тишину
   if (!(heardAgain > 0.01)) throw new Error('После выключения и включения шумоподавления Аню не слышно');
   console.log('✔ шумоподавление выключили и включили — собеседник слышит');
+
+  await js(winA, `window.originalCall = state.call;
+    window.lostSource = activeSession().local.micChain.sourceTrack;
+    lostSource.stop(); lostSource.dispatchEvent(new Event('ended')); true`);
+  await waitFor(winA, `activeSession().local.micUnavailable && !activeSession().local.tracks.mic &&
+    $('mic-btn').classList.contains('off') && !state.muted`, 'потеря источника за фильтром');
+  await waitFor(winB, `activeSession().peers.get(${a.user.id}).media.muted`, 'у Б видна потеря микрофона');
+  await js(winA, `$('mic-btn').click(); true`);
+  await waitFor(winA, `activeSession().local.tracks.mic?.enabled && activeSession().local.micChain?.sourceTrack !== lostSource &&
+    originalCall === state.call && state.call.phase === 'connected'`, 'замена микрофона без нового звонка');
+  await waitFor(winB, `!activeSession().peers.get(${a.user.id}).media.muted`, 'у Б виден возврат микрофона');
+  await sleep(900);
+  if (!(await loudness() > 0.01)) throw new Error('Голос не восстановился после потери микрофона');
+  console.log('✔ После отключения микрофона за фильтром собеседник снова слышит голос в том же звонке');
+
+  await js(winA, `window.beforeFailure = activeSession().local.tracks.mic;
+    window.savedCapture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('Busy', 'NotReadableError'); };
+    setNoiseLevel(0)`);
+  if (!await js(winA, `noiseLevelOf() === 3 && store.get('audio').noiseLevel === 3 &&
+      beforeFailure === activeSession().local.tracks.mic && beforeFailure.enabled && beforeFailure.readyState === 'live'`))
+    throw new Error('Сбой переключения оставил ложный уровень шумоподавления');
+  await js(winA, `navigator.mediaDevices.getUserMedia = savedCapture; openSettings('sound')`);
+  await waitFor(winA, '!!micTest', 'микрофон в настройках');
+  await js(winA, `{
+    const select = $('set-mic');
+    select.append(new Option('Отключённая гарнитура', 'missing-device'));
+    select.value = 'missing-device';
+    select.dispatchEvent(new Event('change'));
+  } true`);
+  await waitFor(winA, `!micTest && !!$('mic-test-hint').textContent`, 'предупреждение о пропавшем устройстве');
+  await js(winA, `$('settings-form').requestSubmit(); true`);
+  await waitFor(winA, `!settingsOpen() && !state.settings.micId && !store.get('audio').micId &&
+    beforeFailure === activeSession().local.tracks.mic && beforeFailure.enabled`, 'рабочий микрофон после неудачной замены');
+  console.log('✔ Недоступное устройство и ошибка переключения фильтра сохраняют рабочий микрофон и настройки');
 
   // Камера включается посреди разговора, без переподключения
   await js(winA, 'toggleCamera()');

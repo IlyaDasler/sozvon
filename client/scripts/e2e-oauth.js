@@ -40,6 +40,7 @@ function reservePort() {
 function testTelegram() {
   const updates = [];
   let resetCode;
+  let deliveries = 0;
   const chat = { id: 7001, type: 'private' };
   const from = { id: chat.id, is_bot: false };
   return {
@@ -54,6 +55,7 @@ function testTelegram() {
     async code() {
       for (let i = 0; i < 50 && !resetCode; i++) await sleep(100);
       if (!resetCode) throw new Error('Бот не прислал код для привязанного номера');
+      if (deliveries !== 1) throw new Error('Бот дублировал код сброса');
       return resetCode;
     },
     async handle(req, res) {
@@ -67,6 +69,7 @@ function testTelegram() {
         result = updates.filter(item => item.update_id >= params.offset);
       } else if (req.url.endsWith('/sendMessage')) {
         if (params.chat_id === chat.id && params.text.startsWith('Код сброса пароля')) {
+          deliveries++;
           resetCode = params.text.match(/\b\d{6}\b/)?.[0];
         }
         result = { message_id: 42 };
@@ -230,14 +233,31 @@ async function phoneJourney(win, telegram) {
   await js(`setAuthMode('reset');
     $('auth-email').value = '8 (999) 000-00-01';
     $('auth-password').value = 'second-phone-password';
+    (() => {
+      const original = window.fetch;
+      let first;
+      window.fetch = async (...args) => {
+        const response = await original(...args);
+        if (!String(args[0]).endsWith('/password/phone/start')) return response;
+        const {id, secret, deepLink, expiresAt} = await response.clone().json();
+        if (!first) {
+          first = {id, secret, deepLink, expiresAt};
+          throw new TypeError('simulated dropped reset response');
+        }
+        window.fetch = original;
+        window.resumedPhoneReset = id === first.id && secret === first.secret && deepLink === first.deepLink && expiresAt === first.expiresAt;
+        return response;
+      };
+    })();
     $('auth-form').requestSubmit(); true`);
   await waitFor(win, "phoneResetSignup && !$('phone-reset-code-field').classList.contains('hidden')", 'сброс через код бота');
+  if (!await js('window.resumedPhoneReset')) throw new Error('Повтор запроса заменил заявку Telegram');
   const code = await telegram.code();
   await js(`$('phone-reset-code').value = ${JSON.stringify(code)}; $('auth-form').requestSubmit(); true`);
   await waitFor(win, "state.me?.username === 'phone-one' && e2eeReady()", 'вход после сброса через Telegram');
   const key = await js('initialE2eeSetup.then(ok => ok && e2ee.identity.publicKey)');
   if (account.key !== key || account.id !== await js('state.me.id')) throw new Error('При сбросе ключ аккаунта изменился');
-  console.log('✔ тестовый Telegram, обрыв после регистрации, повторный вход и сброс по коду сохранили профиль и ключ');
+  console.log('✔ тестовый Telegram, обрывы при регистрации и запросе кода, повторный вход и сброс по коду сохранили профиль и ключ');
 }
 
 async function run(mailFile, serverUrl, telegram) {
@@ -335,7 +355,7 @@ async function run(mailFile, serverUrl, telegram) {
     await win.webContents.executeJavaScript(`document.getElementById('link-send').click(); true`);
     await waitFor(win, `document.getElementById('link-hint').textContent.includes('Код отправлен')`, 'письмо для привязки');
     const lines = fs.readFileSync(mailFile, 'utf8').trim().split('\n').map(JSON.parse);
-    await set('link-code', lines.filter((l) => l.purpose === 'register' && l.to === 'ivan@mail.ru').at(-1).code);
+    await set('link-code', lines.filter((l) => l.purpose === 'link' && l.to === 'ivan@mail.ru').at(-1).code);
     await set('link-new-password', 'secret-pass1');
     await win.webContents.executeJavaScript(`document.getElementById('link-confirm').click(); true`);
     await waitFor(win, `state.me.email === 'ivan@mail.ru' || Boolean(document.getElementById('settings-error').textContent)`, 'ответ привязки почты');

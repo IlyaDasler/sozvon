@@ -5,7 +5,7 @@ const { test } = require('node:test');
 const { verifyReleaseVersion } = require('../scripts/verify-release-version');
 
 test('branch and pull-request refs do not require a release version match', () => {
-  assert.deepEqual(verifyReleaseVersion('3.8.7', 'refs/heads/main'), { isReleaseTag: false });
+  assert.deepEqual(verifyReleaseVersion('3.8.7', 'refs/heads/master'), { isReleaseTag: false });
   assert.deepEqual(verifyReleaseVersion('3.8.7', ''), { isReleaseTag: false });
 });
 

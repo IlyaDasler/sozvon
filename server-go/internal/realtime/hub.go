@@ -3,6 +3,7 @@ package realtime
 import (
 	"encoding/json"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -14,12 +15,21 @@ type Hub struct {
 	users map[int64]map[*Conn]struct{}
 }
 
+var nextConnection atomic.Uint64
+
 type Conn struct {
-	UserID int64
-	SID    string
-	idle   bool // accessed under Hub.mu
-	ws     *websocket.Conn
-	mu     sync.Mutex
+	generation  uint64
+	UserID      int64
+	SID         string
+	idle        bool // accessed under Hub.mu
+	lastRevoked bool // pending offline notification, also under Hub.mu
+	ws          *websocket.Conn
+	// mu protects the queue only. No network operation holds it.
+	mu          sync.Mutex
+	pending     [][]byte
+	queuedBytes int
+	writing     bool
+	closed      bool
 }
 
 func NewHub() *Hub {
@@ -41,8 +51,12 @@ func (h *Hub) Add(conn *Conn) (first bool) {
 func (h *Hub) Remove(conn *Conn) (last bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	set, exists := h.users[conn.UserID]
-	if !exists {
+	set := h.users[conn.UserID]
+	if conn.lastRevoked {
+		conn.lastRevoked = false
+		return len(set) == 0
+	}
+	if _, exists := set[conn]; !exists {
 		return false
 	}
 	delete(set, conn)
@@ -93,15 +107,29 @@ func (h *Hub) Activity(userID int64) (connected, active bool) {
 }
 
 func (h *Hub) Send(userID int64, message any) {
+	h.SendMany([]int64{userID}, message)
+}
+
+// SendMany encodes a shared update once. Take a snapshot of the recipients
+// without holding the hub lock during JSON encoding or network writes.
+func (h *Hub) SendMany(ids []int64, message any) {
 	h.mu.Lock()
-	set := h.users[userID]
-	conns := make([]*Conn, 0, len(set))
-	for conn := range set {
-		conns = append(conns, conn)
+	var targets []*Conn
+	for _, id := range ids {
+		for c := range h.users[id] {
+			targets = append(targets, c)
+		}
 	}
 	h.mu.Unlock()
-	for _, conn := range conns {
-		conn.Send(message)
+	if len(targets) == 0 {
+		return
+	}
+	body, err := json.Marshal(message)
+	if err != nil {
+		return
+	}
+	for _, c := range targets {
+		c.sendJSON(body)
 	}
 }
 
@@ -146,27 +174,93 @@ func (c *Conn) Send(message any) {
 	if err != nil {
 		return
 	}
+	c.sendJSON(body)
+}
+
+// Allow bursts during reconnect, but never retain an unlimited history for a
+// device whose TCP connection has stalled. A single larger event can still be
+// written when the queue is empty. Overflow forces a normal client resync.
+const (
+	maxQueuedEvents = 512
+	maxQueuedBytes  = 8 << 20
+)
+
+func (c *Conn) sendJSON(body []byte) {
+	if c == nil || c.ws == nil {
+		return
+	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	_ = c.ws.WriteMessage(websocket.TextMessage, body)
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	if len(c.pending) >= maxQueuedEvents || (len(c.pending) > 0 && c.queuedBytes+len(body) > maxQueuedBytes) {
+		c.mu.Unlock()
+		c.CloseRaw()
+		return
+	}
+	if c.writing {
+		c.pending = append(c.pending, body)
+		c.queuedBytes += len(body)
+		c.mu.Unlock()
+		return
+	}
+	c.writing = true
+	c.mu.Unlock()
+	go c.writeLoop(body)
+}
+
+// Exactly one writer per busy connection. All sends use the same FIFO,
+// including direct call signals and shared room events.
+func (c *Conn) writeLoop(body []byte) {
+	for {
+		if c.ws.SetWriteDeadline(time.Now().Add(10*time.Second)) != nil ||
+			c.ws.WriteMessage(websocket.TextMessage, body) != nil {
+			c.CloseRaw()
+			return
+		}
+		c.mu.Lock()
+		if len(c.pending) == 0 {
+			c.writing = false
+			c.mu.Unlock()
+			return
+		}
+		body = c.pending[0]
+		c.pending[0] = nil
+		c.pending = c.pending[1:]
+		c.queuedBytes -= len(body)
+		c.mu.Unlock()
+	}
 }
 
 func (c *Conn) Close(code int, reason string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if c == nil || c.ws == nil {
+		return
+	}
 	_ = c.ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), deadline())
+	c.CloseRaw()
+}
+
+// Closing the socket interrupts a stalled write, including during revocation.
+func (c *Conn) CloseRaw() {
+	if c == nil || c.ws == nil {
+		return
+	}
+	c.mu.Lock()
+	c.closed = true
+	c.pending = nil
+	c.queuedBytes = 0
+	c.mu.Unlock()
 	_ = c.ws.Close()
 }
 
-// CloseRaw закрывает без сообщения (обрыв, мусор от клиента).
-func (c *Conn) CloseRaw() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_ = c.ws.Close()
-}
 func NewConn(userID int64, sid string, ws *websocket.Conn) *Conn {
-	return &Conn{UserID: userID, SID: sid, ws: ws}
+	return &Conn{UserID: userID, SID: sid, ws: ws, generation: nextConnection.Add(1)}
 }
+
+// Generation orders connections on this server, including when a new socket
+// is ready before the previous TCP connection has timed out.
+func (c *Conn) Generation() uint64 { return c.generation }
 
 func deadline() time.Time { return time.Now().Add(2 * time.Second) }
 
@@ -199,8 +293,11 @@ func (h *Hub) closeMatching(userID int64, match func(*Conn) bool) {
 			delete(set, conn)
 		}
 	}
-	if len(set) == 0 {
+	if len(set) == 0 && len(closing) > 0 {
 		delete(h.users, userID)
+		// Stop routing immediately. Let one socket's normal cleanup notify
+		// contacts unless a new device has connected in the meantime.
+		closing[0].lastRevoked = true
 	}
 	h.mu.Unlock()
 	for _, conn := range closing {

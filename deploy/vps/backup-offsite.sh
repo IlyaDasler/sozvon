@@ -35,6 +35,11 @@ if ! command -v rclone >/dev/null 2>&1; then
   exit 1
 fi
 
+if ! [[ "$KEEP_DAYS" =~ ^[1-9][0-9]{0,4}$ ]]; then
+  log "OFFSITE_KEEP_DAYS должен быть целым числом от 1 до 99999"
+  exit 1
+fi
+
 if [ ! -d "$BACKUP_DIR" ]; then
   log "нет локального каталога копий: $BACKUP_DIR"
   exit 1
@@ -74,14 +79,44 @@ if ! rclone config show --config "$CONF" "$REMOTE_NAME" 2>/dev/null |
   exit 1
 fi
 
-# Upload the full retained backup set (database snapshots and attachment/avatar files),
-# excluding only in-progress atomic-copy artifacts.
-if ! rclone copy --config "$CONF" --no-traverse --exclude '*.partial' "$BACKUP_DIR" "$REMOTE"; then
-  log "зашифрованная выгрузка не удалась; локальные копии оставлены без изменений"
+# Both systemd services hold the same directory lock. Publish databases
+# only after all referenced media have been transferred successfully.
+media=()
+for folder in files avatars banners wallpapers; do
+  media+=(--filter "+ /$folder/*")
+done
+if ! rclone copy --config "$CONF" --no-traverse --filter '- *.partial' \
+    "${media[@]}" --filter '- **' "$BACKUP_DIR" "$REMOTE"; then
+  log "не удалось выгрузить медиа, отправка баз отменена"
+  exit 1
+fi
+if ! rclone copy --config "$CONF" --no-traverse --include '/sozvon-*.db' "$BACKUP_DIR" "$REMOTE"; then
+  log "не удалось выгрузить базы, старые копии сохранены"
   exit 1
 fi
 log "зашифрованные локальные копии выгружены в $REMOTE"
 
-# Старые копии в хранилище чистим, чтобы не рос счёт
-rclone delete --config "$CONF" --min-age "${KEEP_DAYS}d" "$REMOTE" || log "не удалось почистить старые копии"
+# Age alone is insufficient. A long-lived attachment can still belong to
+# today's snapshot. Keep everything retained locally, even with a shorter
+# OFFSITE_KEEP_DAYS, and ignore unrelated objects in the remote directory.
+umask 077
+work=$(mktemp -d) || exit 1
+trap 'rm -f "$work/old" "$work/expired"; rmdir "$work"' EXIT
+if ! rclone lsf --config "$CONF" --recursive --files-only --min-age "${KEEP_DAYS}d" \
+    --filter '+ /sozvon-*.db' "${media[@]}" --filter '- **' "$REMOTE" >"$work/old"; then
+  log "не удалось проверить срок хранения, старые копии сохранены"
+  exit 1
+fi
+while IFS= read -r name; do
+  if [[ "$name" =~ ^sozvon-[0-9.-]+\.db$ || "$name" =~ ^files/[a-f0-9]{32}$ ||
+        "$name" =~ ^(avatars|banners|wallpapers)/[a-f0-9]{32}\.(webp|gif|png|jpg)$ ]]; then
+    if [[ ! -e "$BACKUP_DIR/$name" ]]; then
+      printf '%s\n' "$name" || exit 1
+    fi
+  fi
+done <"$work/old" >"$work/expired" || exit 1
+if [ -s "$work/expired" ] && ! rclone delete --config "$CONF" --files-from-raw "$work/expired" --no-traverse "$REMOTE"; then
+  log "не удалось удалить просроченные копии"
+  exit 1
+fi
 log "готово"

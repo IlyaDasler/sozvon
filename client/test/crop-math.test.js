@@ -32,3 +32,15 @@ test('уменьшение у края не выводит квадрат за �
   const { x, y, side } = cropRect(view);
   assert.ok(x + side <= 1000 && y + side <= 400 && x >= 0 && y >= 0);
 });
+
+test('прямоугольные обложки не выходят за границы даже на портрете', () => {
+  for (const aspect of [2, 1.6]) {
+    const view = startCrop(600, 1800, aspect);
+    for (const k of [1, 2, 4]) {
+      const area = cropRect(panCrop(zoomCrop(view, k), -5000, -5000, 480));
+      assert.equal(area.width / area.height, aspect);
+      assert.equal(area.x + area.width, 600);
+      assert.equal(area.y + area.height, 1800);
+    }
+  }
+});

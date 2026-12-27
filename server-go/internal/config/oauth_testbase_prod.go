@@ -3,3 +3,5 @@
 package config
 
 func oauthTestBase() string { return "" }
+
+func mailTestFile() string { return "" }

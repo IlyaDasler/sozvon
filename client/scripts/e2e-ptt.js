@@ -48,6 +48,17 @@ runTest(async () => {
   if (await micOn(winA)) throw new Error('Без нажатия микрофон включён');
   await waitFor(winB, `${seenMuted(winB, a.user.id)} === true`, 'Боря видит, что Аню не слышно');
 
+  await js(winA, `{
+    const local = activeSession().local;
+    const input = local.micChain?.sourceTrack || local.tracks.mic;
+    input.stop();
+    input.dispatchEvent(new Event('ended'));
+    $('mic-btn').click();
+  } true`);
+  await waitFor(winA, 'activeSession().local.tracks.mic?.readyState === "live"', 'повторный захват в режиме рации');
+  if (await micOn(winA)) throw new Error('Возврат устройства включил микрофон без нажатия');
+  console.log('✔ После подключения гарнитуры рация продолжает ждать нажатия');
+
   winA.webContents.send('ptt', true);
   await waitFor(winA, `activeSession().local.tracks.mic.enabled`, 'микрофон по нажатию');
   await waitFor(winB, `${seenMuted(winB, a.user.id)} === false`, 'Боря видит, что Аню слышно');

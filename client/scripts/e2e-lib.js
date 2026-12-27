@@ -1,4 +1,6 @@
-process.env.SOZVON_E2E = '1';
+// The upgrade fixture must reopen the device secret from disk, including on 3.9.5.
+const upgradeProfile = process.env.SOZVON_E2E_SCENARIO === 'e2e-upgrade-history';
+process.env.SOZVON_E2E = upgradeProfile ? '0' : '1';
 // Общее для сквозных тестов: окна приложения с виртуальными микрофоном и камерой, вход, ожидание условий
 const { app, BrowserWindow, desktopCapturer, ipcMain, safeStorage, session } = require('electron');
 const crypto = require('node:crypto');
@@ -19,12 +21,34 @@ for (const directory of [e2eProfile, e2eSessionData]) {
 }
 app.setPath('userData', e2eProfile);
 app.setPath('sessionData', e2eSessionData);
+// Explicit compatibility fixtures still take precedence over the package under test.
+const sourceRoot = path.resolve(__dirname, '..');
+const clientRoot = process.env.E2E_PACKAGED_ROOT || sourceRoot;
+function checkArchive(root, version) {
+  if (!path.isAbsolute(root) || path.basename(root) !== 'app.asar' || !require('original-fs').statSync(root).isFile())
+    throw new Error('Expected an absolute app.asar path');
+  const packagedVersion = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
+  if (packagedVersion !== version) throw new Error('Unexpected packaged client version ' + packagedVersion);
+  console.log('E2E renderer: app.asar ' + packagedVersion);
+}
+if (clientRoot !== sourceRoot) checkArchive(clientRoot, require('../package.json').version);
+const legacyArchive = process.env.E2E_LEGACY_ASAR;
+if (legacyArchive) checkArchive(legacyArchive, '3.9.5');
+
 const { applyPermissions } = require('../permissions');
 const { fetchPreview } = require('../link-preview');
 const { registerNativeScreen } = require('../screen-native');
-const { registerVault } = require('../vault');
-const { registerIdentityVault } = require('../identity-vault');
-const { registerDeviceKey } = require('../device-key');
+const vaultRoot = upgradeProfile && ['seed', 'required'].includes(process.env.E2E_HISTORY_STAGE)
+  ? legacyArchive || path.join(path.dirname(process.env.E2E_HISTORY_FILE), 'storage-395') : clientRoot;
+const { registerVault } = require(path.join(vaultRoot, 'vault'));
+const { registerIdentityVault } = require(path.join(vaultRoot, 'identity-vault'));
+const { registerDeviceKey } = require(path.join(vaultRoot, 'device-key'));
+function assertPackagedStorage(archive) {
+  for (const name of ['identity-vault', 'vault', 'device-key', 'safe-storage']) {
+    const file = require.resolve(path.join(archive, name));
+    if (!require.cache[file]) throw new Error('Вместо модуля пакета использован исходник: ' + name);
+  }
+}
 const { registerClipboardImage } = require('../clipboard-image');
 const { applyChromiumFlags } = require('../chromium-flags');
 
@@ -199,11 +223,17 @@ ipcMain.handle('preview:fetch', (_e, url) => {
   return fetchPreview(String(url));
 });
 
-// root — папка с preload.js и renderer/ (по умолчанию текущая версия; для проверки совместимости — старая)
 // opts.waitReady=false — не ждать подключения (тест запуска без сети)
 // opts.serverUrl — свой адрес сервера (localStorage customServer), если сессии ещё нет
-async function openClient(name, auth, root = path.join(__dirname, '..'), opts = {}) {
-  const ses = session.fromPartition(`e2e-${name}`);
+async function openClient(name, auth, root = clientRoot, opts = {}) {
+  const ses = opts.persistUpgrade && upgradeProfile ? session.defaultSession : session.fromPartition(`e2e-${name}`);
+  if (upgradeProfile) {
+    require('./e2e-target-policy').assertE2EServerAllowed(SERVER);
+    ses.webRequest.onBeforeRequest(({ url }, reply) => {
+      const target = new URL(url);
+      reply({ cancel: ['http:', 'https:', 'ws:', 'wss:'].includes(target.protocol) && target.host !== new URL(SERVER).host });
+    });
+  }
   const version = require(path.join(root, 'package.json')).version;
   applyPermissions(ses);
   ses.setDisplayMediaRequestHandler((_req, cb) => {
@@ -235,7 +265,7 @@ async function openClient(name, auth, root = path.join(__dirname, '..'), opts = 
     legacyIdentityByWebContents.delete(contentsId);
   });
   // Ошибки страницы — в вывод теста, иначе падение видно только как «не дождались»
-  const ownCode = root === path.join(__dirname, '..');
+  const ownCode = root === clientRoot || root === sourceRoot;
   win.webContents.on('console-message', (e) => {
     if (process.env.E2E_TRACE === '1' && e.message.startsWith('[feed-stage]')) console.log(`[${name}] ${e.message}`);
     if (e.level !== 'error') return;
@@ -307,7 +337,13 @@ const tilePlaying = (_win, key) =>
 async function screenshot(win, name) {
   if (!process.env.E2E_SHOTS) return;
   try {
-    const image = await win.webContents.capturePage();
+    // A hidden window can still have the previous frame in the compositor.
+    if (!win.isVisible()) {
+      win.webContents.invalidate();
+      await win.webContents.capturePage(undefined, { stayHidden: true });
+      await sleep(120);
+    }
+    const image = await win.webContents.capturePage(undefined, { stayHidden: true });
     fs.writeFileSync(path.join(process.env.E2E_SHOTS, `${name}.png`), image.toPNG());
   } catch (err) {
     // Пока идёт захват экрана, Electron иногда не может снять окно — тест от этого не падает
@@ -359,4 +395,4 @@ function runTest(run) {
 // Отвечать «да» на все вопросы «вы уверены?» в этом окне — нажимая кнопку, как человек
 const ACCEPT_DIALOGS = `window.acceptDialogs ??= new MutationObserver(() => { if (!document.getElementById('dialog').classList.contains('hidden')) document.getElementById('dialog-ok').click(); }); window.acceptDialogs.observe(document.getElementById('dialog'), { attributes: true });`;
 
-module.exports = { ACCEPT_DIALOGS, SERVER, api, befriend, register, js, waitFor, sleep, openClient, closeClient, showE2EWindow, received, tilePlaying, screenshot, runTest };
+module.exports = { assertPackagedStorage, ACCEPT_DIALOGS, SERVER, api, befriend, register, js, waitFor, sleep, openClient, closeClient, showE2EWindow, received, tilePlaying, screenshot, runTest };

@@ -1,7 +1,5 @@
 package store
 
-import "time"
-
 // Группы комнат и смайлики канала.
 
 func (s *Store) CreateRoomGroup(hubID int64, name string, roomIDs []int64) (int64, error) {
@@ -62,28 +60,26 @@ func (s *Store) DeleteRoomGroupIfEmpty(hubID, groupID int64) error {
 }
 
 func (s *Store) AddHubEmoji(hubID int64, name, file string, byID int64) error {
-	_, err := s.db.Exec(`INSERT INTO hub_emojis (hub_id, name, file, created_by) VALUES (?, ?, ?, ?)`, hubID, name, file, byID)
+	res, err := s.db.Exec(`INSERT INTO hub_emojis (hub_id,name,file,created_by)
+ SELECT ?,?,?,? WHERE EXISTS(`+packWriter+`) AND (SELECT COUNT(*) FROM hub_emojis WHERE hub_id=?)<50`, hubID, name, file, byID, hubID, byID, hubID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
 	return err
 }
 
-func (s *Store) DeleteHubEmoji(hubID int64, name string) (string, error) {
+func (s *Store) DeleteHubEmoji(hubID, user int64, name string) (string, error) {
 	var file string
-	err := s.db.QueryRow(`SELECT file FROM hub_emojis WHERE hub_id = ? AND name = ?`, hubID, name).Scan(&file)
-	if err != nil {
-		return "", err
-	}
-	_, err = s.db.Exec(`DELETE FROM hub_emojis WHERE hub_id = ? AND name = ?`, hubID, name)
+	err := s.db.QueryRow("DELETE FROM hub_emojis WHERE hub_id=? AND name=? AND EXISTS("+packWriter+") RETURNING file", hubID, name, hubID, user).Scan(&file)
 	return file, err
 }
 
-var _ = time.Now
-
-func (s *Store) DeleteHubEmojiByID(hubID, emojiID int64) (string, error) {
+func (s *Store) DeleteHubEmojiByID(hubID, user, emojiID int64) (string, error) {
 	var file string
-	err := s.db.QueryRow(`SELECT file FROM hub_emojis WHERE hub_id = ? AND id = ?`, hubID, emojiID).Scan(&file)
-	if err != nil {
-		return "", err
-	}
-	_, err = s.db.Exec(`DELETE FROM hub_emojis WHERE hub_id = ? AND id = ?`, hubID, emojiID)
+	err := s.db.QueryRow("DELETE FROM hub_emojis WHERE hub_id=? AND id=? AND EXISTS("+packWriter+") RETURNING file", hubID, emojiID, hubID, user).Scan(&file)
 	return file, err
 }

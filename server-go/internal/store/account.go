@@ -99,6 +99,7 @@ func (s *Store) MediaNames() (map[string]bool, error) {
 		`SELECT banner FROM users WHERE COALESCE(banner, '') <> ''`,
 		`SELECT background FROM rooms WHERE COALESCE(background, '') <> ''`,
 		`SELECT icon FROM hubs WHERE COALESCE(icon, '') <> ''`,
+		`SELECT cover FROM hubs WHERE COALESCE(cover, '') <> ''`,
 		`SELECT file FROM hub_emojis WHERE COALESCE(file, '') <> ''`,
 	} {
 		rows, err := s.db.Query(query)

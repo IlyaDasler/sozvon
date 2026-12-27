@@ -1,7 +1,5 @@
-// После подписи: подписанный установщик заменяет обычный, latest.yml описывает уже его. Иначе автообновление сверит хеш,
-// не совпадёт — и отбросит файл как испорченный. Карта для частичной загрузки (.blockmap) считалась по файлу без подписи:
-// убираем, обновление скачается целиком. Запуск в сборке: node scripts/use-signed-installer.js dist dist-signed
-const crypto = require('crypto');
+// После подписи заново строим карту частичной загрузки и latest.yml по итоговому файлу.
+const { buildBlockMap } = require('app-builder-lib/out/targets/blockmap/blockmap');
 const { execFileSync } = require('node:child_process');
 const fs = require('fs');
 const path = require('path');
@@ -29,7 +27,7 @@ function withInstaller(latest, { sha512, size }) {
     .replace(/^ +blockMapSize: .*\n/m, '');
 }
 
-function useSignedInstaller(distDir, signedDir, { verifySignature = verifyAuthenticodeSignature } = {}) {
+async function useSignedInstaller(distDir, signedDir, { verifySignature = verifyAuthenticodeSignature } = {}) {
   const latest = path.join(distDir, 'latest.yml');
   const manifest = fs.readFileSync(latest, 'utf8');
   const manifestPath = /^path:\s*(.+?)\s*$/m.exec(manifest)?.[1]?.replace(/^['"]|['"]$/g, '');
@@ -48,13 +46,17 @@ function useSignedInstaller(distDir, signedDir, { verifySignature = verifyAuthen
     throw new Error(`Подпись Authenticode установщика недействительна: ${error?.message || error}`);
   }
   const target = path.join(distDir, expectedName);
+  const stats = await buildBlockMap(signedFile, 'gzip', target + '.blockmap');
+  const next = withInstaller(manifest, stats);
   fs.copyFileSync(signedFile, target);
-  fs.rmSync(`${target}.blockmap`, { force: true });
-  const file = fs.readFileSync(target);
-  const sha512 = crypto.createHash('sha512').update(file).digest('base64');
-  fs.writeFileSync(latest, withInstaller(manifest, { sha512, size: file.length }));
+  fs.writeFileSync(latest, next);
 }
 
-if (require.main === module) useSignedInstaller(process.argv[2], process.argv[3]);
+if (require.main === module) {
+  useSignedInstaller(process.argv[2], process.argv[3]).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
 
 module.exports = { useSignedInstaller, verifyAuthenticodeSignature, withInstaller };

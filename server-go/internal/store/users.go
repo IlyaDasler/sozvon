@@ -63,14 +63,13 @@ type Identity struct {
 
 var ErrNotFound = errors.New("not found")
 
-// Только настоящие столбцы: строку подставляем и в одиночный SELECT, и в JOIN с префиксом
+// Полная запись аккаунта. Для списков пользователей используется publicProfileColumns.
 const userColumns = `id, username, password_hash, display_name, avatar_color, created_at,
 	avatar, email, email_shown, bio, banner_color, banner, game, name_color, status, public_key, totp_secret,
 	privacy_typing, privacy_read, privacy_game, friend_requests, invite_policy, deleted_at, phone_hmac,
 	last_login_at, banned_at, banned_by, ban_reason, suspended_at, suspended_by, suspended_reason, restored_at`
 
-// scanUserInto читает строку users с учётом NULL и добавляет поля из JOIN.
-func scanUserInto(row interface{ Scan(...any) error }, user *User, extra ...any) error {
+func scanUserInto(row interface{ Scan(...any) error }, user *User) error {
 	var avatar, email, emailShown, bio, bannerColor, banner, game, nameColor, status, publicKey, totp sql.NullString
 	var invitePolicy sql.NullString
 	var privacyTyping, privacyRead, privacyGame, friendRequests sql.NullInt64
@@ -84,7 +83,6 @@ func scanUserInto(row interface{ Scan(...any) error }, user *User, extra ...any)
 		&privacyTyping, &privacyRead, &privacyGame, &friendRequests, &invitePolicy, &deletedAt, &phoneHMAC,
 		&lastLoginAt, &bannedAt, &bannedBy, &banReason, &suspendedAt, &suspendedBy, &suspendedReason, &restoredAt,
 	}
-	args = append(args, extra...)
 	if err := row.Scan(args...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -525,40 +523,38 @@ func (s *Store) ChangeEmail(user *User, sessionID, email, firstPasswordHash stri
 	return tx.Commit()
 }
 
-// ResetPasswordAndRevokeSessions changes the password and invalidates all
-// existing sessions atomically, so a reset cannot succeed while old sessions survive.
-func (s *Store) ResetPasswordAndRevokeSessions(userID int64, hash string) error {
+// CompleteEmailPasswordReset rechecks the verified account in the same
+// transaction as consuming the second factor and revoking sessions.
+func (s *Store) CompleteEmailPasswordReset(user *User, hash string, step int64) error {
+	if user.Email == "" {
+		return ErrCredentialsChanged
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := resetPasswordTx(tx, userID, hash); err != nil {
-		return err
+	var lastStep int64
+	err = tx.QueryRow(`SELECT totp_last_step FROM users
+		WHERE id = ? AND email = ? AND password_hash = ?
+		AND coalesce(totp_secret, '') = ? AND coalesce(deleted_at, 0) = 0`,
+		user.ID, user.Email, user.PasswordHash, user.TotpSecret).Scan(&lastStep)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrCredentialsChanged
 	}
-	return tx.Commit()
-}
-
-// ResetPasswordAndRevokeSessionsWithTotpStep atomically consumes TOTP and revokes all sessions.
-func (s *Store) ResetPasswordAndRevokeSessionsWithTotpStep(userID int64, hash string, step int64) error {
-	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if err := resetPasswordTx(tx, userID, hash); err != nil {
-		return err
+	if user.TotpSecret != "" {
+		if step <= lastStep {
+			return ErrTotpStepAlreadyUsed
+		}
+		if _, err := tx.Exec(`UPDATE users SET totp_last_step = ? WHERE id = ?`, step, user.ID); err != nil {
+			return err
+		}
 	}
-	result, err := tx.Exec(`UPDATE users SET totp_last_step = ? WHERE id = ? AND totp_secret IS NOT NULL AND totp_last_step < ?`, step, userID, step)
-	if err != nil {
+	if err := resetPasswordTx(tx, user.ID, hash); err != nil {
 		return err
-	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if changed != 1 {
-		return ErrTotpStepAlreadyUsed
 	}
 	return tx.Commit()
 }

@@ -98,31 +98,57 @@
 }
 .admin-tabs button:hover { color: var(--text); background: color-mix(in srgb, var(--bg-4) 55%, transparent); }
 .admin-tabs button.active { color: var(--text); background: color-mix(in srgb, var(--bg-4) 80%, transparent); border-color: var(--line); }
-.admin-content { min-width: 0; overflow: auto; }
-.admin-content .moderation-toolbar { margin-top: 10px; }
-.admin-content .mod-table { table-layout: auto; min-width: 760px; }
-.admin-content #mod-users-list .mod-table { table-layout: fixed; min-width: 930px; }
-.admin-content .mod-table th, .admin-content .mod-table td {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  vertical-align: middle;
-  padding: 9px 7px;
+.admin-content { min-width: 0; container-type: inline-size; }
+.admin-content .mod-table { display:block; min-width:0 }
+.mod-table thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+.mod-table tbody { display:grid; gap:12px }
+.mod-table tbody tr, .mod-form, .mod-empty {
+  background:#10112052; border:1px solid var(--line); border-radius:20px; padding:18px;
 }
-.admin-content #mod-users-list .mod-table th:nth-child(1), .admin-content #mod-users-list .mod-table td:nth-child(1) { width: 146px; }
-.admin-content #mod-users-list .mod-table th:nth-child(2), .admin-content #mod-users-list .mod-table td:nth-child(2) { width: 40px; }
-.admin-content #mod-users-list .mod-table th:nth-child(3), .admin-content #mod-users-list .mod-table td:nth-child(3) { width: 132px; }
-.admin-content #mod-users-list .mod-table th:nth-child(4), .admin-content #mod-users-list .mod-table td:nth-child(4) { width: 132px; }
-.admin-content #mod-users-list .mod-table th:nth-child(5), .admin-content #mod-users-list .mod-table td:nth-child(5) { width: 82px; }
-.admin-content #mod-users-list .mod-table th:nth-child(6), .admin-content #mod-users-list .mod-table td:nth-child(6) { width: 128px; }
-.admin-content #mod-users-list .mod-table th:nth-child(7), .admin-content #mod-users-list .mod-table td:nth-child(7) { width: 78px; }
-.admin-content #mod-users-list .mod-table th:nth-child(8), .admin-content #mod-users-list .mod-table td:nth-child(8) { width: 154px; }
-.admin-content .mod-actions { flex-wrap: wrap; }
-.admin-content .mod-actions .btn { padding: 5px 7px; font-size: 11px; white-space: nowrap; }
-.admin-content .mod-user { display: block; }
-.admin-content .moderation-toolbar input { width: min(280px, 100%); }
-.admin-content .moderation-toolbar select { width: 150px; }
-@media (max-width: 760px) {
-  #settings.admin-mode .set-card { width: calc(100% - 16px); height: calc(100% - 16px); }
-  .admin-content .mod-table { min-width: 860px; }
+.mod-table tbody tr {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px;
+  min-width:0; align-items:start;
+}
+.mod-table tbody tr:hover { border-color:var(--line-strong) }
+.mod-table tbody tr:hover td { background:transparent }
+.mod-table tbody td {
+  display:block; padding:0; border:0; min-width:0; white-space:normal;
+  overflow-wrap:anywhere; font-size:14px; line-height:1.45;
+}
+.mod-table td::before, .mod-form label {
+  color:var(--muted); font-size:12px; font-weight:550; line-height:1.35;
+}
+.mod-table td::before { content:attr(data-label); display:block; margin-bottom:5px }
+.mod-table td:has(.mod-actions, [data-mod-action]) {
+  grid-column:1/-1; order:2; border-top:1px solid var(--line); padding-top:12px;
+}
+.mod-table td:has(.mod-actions, [data-mod-action])::before { display:none }
+.mod-table .mod-actions { gap:10px; align-items:center; color:var(--muted) }
+.mod-table td:has(.mod-actions):not(:has(button)) { display:none }
+.mod-table .mod-pill { font-size:12px; padding:3px 9px; white-space:normal }
+.mod-table code { font:inherit; font-variant-numeric:tabular-nums }
+#mod-users-list td:nth-child(5) { order:-3; font-size:16px }
+#mod-users-list td:nth-child(3) { order:-2 }
+#mod-users-list td:nth-child(6) { order:-1 }
+#mod-users-list td:nth-child(2) { order:1 }
+#mod-users-list td:nth-child(1):has(button) { grid-column:span 2; align-self:end; border:none; padding:0 }
+#mod-users-list .mod-actions { justify-content:flex-end }
+#admin-content .moderation-toolbar {
+  display:grid; grid-template-columns:minmax(0,1.4fr) minmax(160px,1fr) auto; gap:12px; align-items:center;
+}
+#admin-content .mod-form { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px }
+#admin-content .mod-form label { min-width:0 }
+#admin-content .mod-form label:nth-of-type(4) { grid-column:span 2 }
+#admin-content .mod-note { font-size:13px; margin:0 0 16px }
+#admin-tabs { gap:6px; flex-wrap:wrap; padding:0 0 16px; margin-bottom:18px; overflow:visible }
+#admin-tabs button { font-size:13px; font-weight:550; border-radius:16px; padding:9px 13px; cursor:pointer }
+#admin-error:empty { display:none }
+@container (max-width:660px) {
+  .mod-table tbody tr, #admin-content .mod-form { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #mod-users-list td:nth-child(1):has(button) { grid-column:1/-1 }
+  #mod-users-list .mod-actions { justify-content:flex-start }
+  #admin-content .mod-form label:nth-of-type(4) { grid-column:auto }
+}
+@container (max-width:490px) {
+  #admin-content .moderation-toolbar, .mod-table tbody tr, #admin-content .mod-form { grid-template-columns:minmax(0,1fr) }
 }

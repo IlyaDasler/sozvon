@@ -5,6 +5,7 @@
   const bits = Object.freeze({
     usersView: 1 << 0,
     usersBan: 1 << 1,
+    usersDelete: 1 << 2,
     channelsView: 1 << 3,
     channelsEdit: 1 << 4,
     reports: 1 << 5,

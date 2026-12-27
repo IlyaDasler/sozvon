@@ -51,6 +51,7 @@ require('node:assert/strict').deepEqual(
 );
 const updateConfigLines = updateConfig.split('\n').map((line) => line.trim());
 if (
+  !updateConfigLines.includes('updaterCacheDirName: sozvon-updater') ||
   !updateConfigLines.includes('provider: generic') ||
   !updateConfigLines.includes('url: https://135-106-226-12.sslip.io/updates/win')
 ) {
@@ -79,7 +80,7 @@ if (missing.length) {
   console.error(`✖ В установщик не попали файлы: ${missing.join(', ')}`);
   process.exit(1);
 }
-console.log(`✔ В установщике все нужные файлы (${required.size})`);
+console.log(`✔ В архиве приложения все нужные файлы (${required.size})`);
 
 const count = require('./verify-app-sources')(archive, root);
 console.log(`✔ Файлы app.asar совпадают с исходниками (${count})`);
@@ -110,7 +111,16 @@ if (
   console.error('✖ latest.yml не соответствует текущему установщику и версии приложения');
   process.exit(1);
 }
-console.log('✔ latest.yml совпадает с установщиком по версии, размеру и SHA-512');
+require('./prepare-release-notes').verifyReleaseNotes(info, packageVersion);
+console.log('✔ В latest.yml проверены версия, описание обновления, размер и SHA-512 установщика');
+
+require('./check-nsis-payload')
+  .checkNsisPayload(installerPath, unpackedApp)
+  .then((count) => console.log(`✔ Все файлы внутри установщика совпадают с win-unpacked (${count})`))
+  .catch((error) => {
+    console.error(`✖ Проверка содержимого установщика: ${error.message}`);
+    process.exitCode = 1;
+  });
 
 // Keep critical Electron fuses as an enforced package invariant, not a one-time manual inspection.
 const executable = path.join(unpackedApp, 'Sozvon.exe');

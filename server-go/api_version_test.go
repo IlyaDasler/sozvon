@@ -1,12 +1,39 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"sozvon/server/internal/config"
 )
+
+func TestDesktopCapabilitiesDoNotDependOnAdvertisedVersion(t *testing.T) {
+	app := &server{cfg: config.Config{LatestClientVersion: "3.9.5"}}
+	request := httptest.NewRequest(http.MethodGet, "/api/version", nil)
+	request.Header.Set("X-Client-Version", "4.0.0")
+	request.Header.Set("User-Agent", "Sozvon/4.0.0")
+	recorder := httptest.NewRecorder()
+	app.versionInfo(recorder, request)
+	var policy struct {
+		Latest, Current string
+		UpdateRequired  bool
+		Capabilities    []string
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &policy); err != nil {
+		t.Fatal(err)
+	}
+	if recorder.Code != http.StatusOK || policy.Latest != "3.9.5" || policy.Current != "4.0.0" || policy.UpdateRequired {
+		t.Fatalf("unexpected desktop policy: %+v", policy)
+	}
+	for _, feature := range []string{"room-history-after", "hub-media-packs"} {
+		if !slices.Contains(policy.Capabilities, feature) {
+			t.Errorf("missing desktop capability %s", feature)
+		}
+	}
+}
 
 // Политика версий должна совпадать с Node: блокируем только старые клиенты
 // по User-Agent «Sozvon/1.x», а запросы без версии (браузер, e2e, curl) проходят.

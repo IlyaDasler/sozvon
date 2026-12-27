@@ -3,18 +3,12 @@ package main
 import (
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
+
+	"sozvon/server/internal/version"
 )
 
-// Политика версий — как в серверной логике (client-version.js): блокируем только
-// старые Electron-клиенты по User-Agent «Sozvon/1.x». Браузер, веб-версия и любые
-// запросы без версии в UA проходят: иначе e2e-тесты, curl и OAuth-страницы
-// получали бы 426 на пустом месте.
-//
-// Заголовок X-Client-Version новый клиент присылает для информации — им можно
-// пользоваться в /api/version, но не как пропуском или запретом.
-
+// Версия нужна для совместимости. Права всегда проверяются отдельно.
 type versionPolicyBody struct {
 	Latest         string `json:"latest"`
 	MinClient      string `json:"minClient"`
@@ -23,33 +17,40 @@ type versionPolicyBody struct {
 }
 
 func (a *server) versionPolicy() versionPolicyBody {
+	minVersion := a.cfg.MinClientVersion
+	if minVersion == "4.0.0" && !a.requireDesktop4() {
+		minVersion = "2.0.0"
+	}
 	return versionPolicyBody{
 		Latest:    a.cfg.LatestClientVersion,
-		MinClient: a.cfg.MinClientVersion,
+		MinClient: minVersion,
 		UpdateURL: a.cfg.ClientUpdateURL,
 	}
 }
 
-// minClientMajor — самая старая поддерживаемая мажорная версия, как MIN_MAJOR в Node.
-const minClientMajor = 2
+var sozvonUserAgent = regexp.MustCompile(`(?i)\bSozvon/(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)`)
+var mobileUserAgent = regexp.MustCompile(`(?i)\b(Android|iPhone|iPad|iPod)\b`)
 
-var sozvonUserAgent = regexp.MustCompile(`(?i)\bSozvon/(\d+)\.\d+\.\d+`)
-
-// oldClientByUserAgent — «Sozvon/1.9.0» и старше; остальные запросы считаются новыми.
-func oldClientByUserAgent(userAgent string) bool {
-	match := sozvonUserAgent.FindStringSubmatch(userAgent)
-	if match == nil {
-		return false
-	}
-	major, err := strconv.Atoi(match[1])
-	if err != nil {
-		return false
-	}
-	return major < minClientMajor
+// Меняем минимум отдельно, после публикации и проверки обеих лент.
+func (a *server) requireDesktop4() bool {
+	return a.cfg.MinClientVersion == "4.0.0" && webVersion.MatchString(a.cfg.LatestClientVersion) && version.AtLeast(a.cfg.LatestClientVersion, "4.0.0")
 }
 
 func (a *server) clientVersionAllowed(r *http.Request) bool {
-	return !oldClientByUserAgent(r.UserAgent())
+	ua := r.UserAgent()
+	if mobileUserAgent.MatchString(ua) {
+		return true
+	}
+	minimum := "2.0.0"
+	if a.requireDesktop4() {
+		minimum = "4.0.0"
+		current := r.Header.Get("X-Client-Version")
+		if _, ok := version.Parse(current); ok && !version.AtLeast(current, minimum) {
+			return false
+		}
+	}
+	match := sozvonUserAgent.FindStringSubmatch(ua)
+	return match == nil || version.AtLeast(match[1], minimum)
 }
 
 func (a *server) versionInfo(w http.ResponseWriter, r *http.Request) {
@@ -61,6 +62,8 @@ func (a *server) versionInfo(w http.ResponseWriter, r *http.Request) {
 		"updateUrl":      body.UpdateURL,
 		"updateRequired": body.UpdateRequired,
 		"current":        strings.TrimSpace(r.Header.Get("X-Client-Version")),
+		// The configured latest desktop version says nothing about the running API.
+		"capabilities": []string{"room-history-after", "hub-media-packs"},
 	})
 }
 
@@ -69,11 +72,9 @@ func (a *server) versionInfo(w http.ResponseWriter, r *http.Request) {
 func (a *server) requireClientVersion(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimSuffix(r.URL.Path, "/")
-		if path == "/api/health" || path == "/api/version" || strings.HasPrefix(path, "/api/admin/") || path == "/api/admin" || path == "/api/appeals" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		if a.clientVersionAllowed(r) {
+		public := path == "/api/health" || path == "/api/version" || path == "/api/time"
+		legacy := strings.HasPrefix(path, "/api/admin/") || path == "/api/admin" || path == "/api/appeals"
+		if public || (legacy && !a.requireDesktop4()) || a.clientVersionAllowed(r) {
 			next.ServeHTTP(w, r)
 			return
 		}

@@ -41,8 +41,10 @@ test('E2E runner does not accept a zero exit code when a runTest scenario report
 
 test('a broken Electron test exits once and records a redacted failure instead of waiting for a dialog', () => {
   const script = fs.readFileSync(require.resolve('../scripts/e2e-entry.js'), 'utf8');
-  for (const event of ['require', 'uncaughtException', 'unhandledRejection']) {
+  for (const event of ['require', 'uncaughtException', 'unhandledRejection', 'stdout', 'stderr']) {
     const proc = new (require('node:events').EventEmitter)();
+    proc.stdout = new (require('node:events').EventEmitter)();
+    proc.stderr = new (require('node:events').EventEmitter)();
     proc.env = { SOZVON_E2E_SCENARIO: 'e2e-demo', E2E_RESULT_FILE: 'result' };
     const error = Error('test failed: Bearer secret-value');
     const exits = [];
@@ -53,6 +55,7 @@ test('a broken Electron test exits once and records a redacted failure instead o
       'node:fs': {
         writeSync: (_, message) => {
           output = message;
+          if (event === 'stderr' || event === 'stdout') throw Object.assign(Error('broken pipe'), { code: 'EPIPE' });
         }
       },
       '../diagnostic-text': require('../diagnostic-text'),
@@ -69,7 +72,11 @@ test('a broken Electron test exits once and records a redacted failure instead o
         if (event === 'require') throw error;
       }
     });
-    if (event !== 'require') proc.emit(event, error);
+    if (event === 'stdout' || event === 'stderr') {
+      proc[event].emit('error', Object.assign(error, { code: 'EPIPE' }));
+      proc[event].emit('error', error);
+    } else if (event !== 'require') proc.emit(event, error);
+    proc.emit('uncaughtException', error);
     assert.deepEqual(exits, [1]);
     assert.equal(result.status, 'failed');
     assert.match(result.error, /test failed/);

@@ -74,42 +74,111 @@ function fillHubIcon(tile, hub) {
 
 // ---------- Данные ----------
 
+let hubRefresh = null;
 async function refreshHubs() {
+  const request = { previous: state.hubs, changed: new Set(), invites: new Set() };
+  hubRefresh = request;
   try {
     const [list, invites] = await Promise.all([Api.get('/hubs'), Api.get('/hub-invites')]);
-    state.hubs = new Map(list.map((h) => [h.id, h]));
-    state.hubInvites = invites;
+    if (hubRefresh !== request || state.hubs !== request.previous) return;
+    const hubs = new Map(list.map(h => [h.id, h]));
+    for (const id of request.changed) {
+      if (state.hubs.has(id)) hubs.set(id, hubById(id));
+      else hubs.delete(id);
+    }
+    const updated = request.invites;
+    state.hubInvites = [
+      ...state.hubInvites.filter(i => updated.has(i.hub.id)),
+      ...invites.filter(i => !updated.has(i.hub.id) && !hubs.has(i.hub.id)),
+    ];
+    for (const id of request.previous.keys()) {
+      if (!hubs.has(id)) forgetHub(id);
+    }
+    state.hubs = hubs;
     state.hubsLoaded = true;
     if (state.view !== 'home' && !state.hubs.has(state.view)) selectContact(null);
     renderRooms();
     renderHubChrome();
+    // Refresh open controls too when a role changed while the socket was down.
+    if (settingsHubId && !$('hub-settings').classList.contains('hidden')) {
+      renderHubSettings({ refresh: true, mediaChanged: true });
+    }
+    if (inviteHubId && !$('hub-invite').classList.contains('hidden')) renderHubInvite();
+    if (state.selectedRoomId) renderRoomView();
+    if (state.room) applyRoomPerms();
+    if (manageRoomId && !$('room-manage').classList.contains('hidden')) renderRoomManage();
+    const hub = currentHub();
+    if (hub) {
+      const previous = request.previous.get(hub.id);
+      if (hub.reactionsVisible === false) hideReactionWho();
+      if (hubMediaChanged(previous, hub) || canManagePacks(previous) !== canManagePacks(hub)) {
+        window.mediaPicker?.refreshHub(hub.id);
+        window.stickerSuggestions?.refreshHub(hub.id);
+        closeReactionPicker();
+        if (state.selectedRoomId) {
+          renderRoomMessages();
+          window.refreshThreadMedia?.(state.selectedRoomId);
+        }
+      }
+    }
   } catch (err) {
-    toast(err.message);
+    if (hubRefresh === request && state.me) toast(err.message);
+  } finally {
+    if (hubRefresh === request) hubRefresh = null;
   }
+}
+
+function hubMediaChanged(previous, hub) {
+  return JSON.stringify([previous?.packs, previous?.emojis]) !== JSON.stringify([hub.packs, hub.emojis]);
 }
 
 /** Свежие данные канала: столбец, шапка, права в его комнатах и открытые окна */
 function applyHub(hub) {
+  hubRefresh?.changed.add(hub.id);
+  hubRefresh?.invites.add(hub.id);
   if (hub.reactionsVisible === false && roomById(state.selectedRoomId)?.hubId === hub.id) hideReactionWho();
+  const previous = hubById(hub.id);
+  const mediaChanged = hubMediaChanged(previous, hub);
   state.hubs.set(hub.id, hub);
+  if (mediaChanged || canManagePacks(previous) !== canManagePacks(hub)) {
+    window.mediaPicker?.refreshHub(hub.id);
+    window.stickerSuggestions?.refreshHub(hub.id);
+  }
   state.hubInvites = state.hubInvites.filter((i) => i.hub.id !== hub.id);
   renderRooms();
   if (state.view === hub.id) renderHubChrome();
-  if (roomById(state.selectedRoomId)?.hubId === hub.id) renderRoomView();
+  if (roomById(state.selectedRoomId)?.hubId === hub.id) {
+    renderRoomView();
+    if (mediaChanged) {
+      closeReactionPicker();
+      renderRoomMessages();
+      window.refreshThreadMedia?.(state.selectedRoomId);
+    }
+  }
   if (state.room && roomById(state.room.roomId)?.hubId === hub.id) applyRoomPerms();
-  if (settingsHubId === hub.id) renderHubSettings();
+  if (settingsHubId === hub.id) {
+    renderHubSettings({refresh:true,mediaChanged});
+  }
   if (inviteHubId === hub.id) renderHubInvite();
 }
 
 /** Канала больше нет (вышли, выгнали, удалили) */
 function forgetHub(id) {
+  hubRefresh?.changed.add(id);
+  roomRefresh?.removedHubs.add(id);
+  window.stickerSuggestions?.refreshHub(id);
   state.hubs.delete(id);
-  for (const room of roomsOfHub(id)) forgetRoom(room.id);
+  window.mediaPicker?.refreshHub(id);
+  for (const room of roomsOfHub(id)) {
+    roomRefresh?.changed.add(room.id);
+    state.rooms.delete(room.id);
+    clearRoomData(room.id);
+  }
   lastRoomOf.delete(id);
   if (settingsHubId === id) closeHubSettings();
   if (inviteHubId === id) $('hub-invite').classList.add('hidden');
   if (state.view === id) selectContact(null);
-  renderRail();
+  else renderRail();
 }
 
 // ---------- Что открыто: дом или канал ----------
@@ -130,6 +199,7 @@ function pulseRailTile(hubId) {
 }
 function openHub(id) {
   if (!hubById(id)) return;
+  $('directory').close();
   readNotifsOf({ hub: id });
   const rooms = roomsOfHub(id);
   const room = rooms.find((r) => r.id === lastRoomOf.get(id)) || rooms.find((r) => r.kind === 'text') || rooms[0];
@@ -153,6 +223,7 @@ const leaveSelectedRoom = () => (currentHub() ? openHub(state.view) : selectRoom
 
 /** Боковая панель и центр под то, что открыто: дом (друзья и личные сообщения) или канал */
 function renderHubChrome() {
+  window.studio?.refresh();
   const hub = currentHub();
   $('home-nav').classList.toggle('hidden', Boolean(hub));
   $('room-list').classList.toggle('hidden', !hub);
@@ -197,7 +268,14 @@ function saveLayout(layout) {
 let dragKey = null; // что тащим: id канала (число) или id группы (строка)
 let railDirty = false;
 
-const hubUnread = (hubId) => roomsOfHub(hubId).some((r) => state.roomUnread.get(r.id));
+function unreadHubs() {
+  const unread = new Set();
+  for (const [id, count] of state.roomUnread) {
+    const room = roomById(id);
+    if (room && count) unread.add(room.hubId);
+  }
+  return unread;
+}
 const hubInVoice = (hubId) => Boolean(state.room) && roomById(state.room.roomId)?.hubId === hubId;
 
 function renderRail() {
@@ -215,7 +293,9 @@ function renderRail() {
 
   renderRailCall();
 
+  window.studio?.refresh();
   const list = $('rail-list');
+  if (state.hubs.size > 60 && (!$('directory').open || list.classList.contains('hidden'))) return;
   // Плашка активного канала живёт внутри списка и не должна исчезать при перерисовке.
   const indicator = list.querySelector(':scope > .glass-tab-indicator');
   list.replaceChildren();
@@ -228,7 +308,8 @@ function renderRail() {
   const layout = currentLayout();
   // Битые или устаревшие сохранённые данные чиним сразу
   if (JSON.stringify(layout) !== JSON.stringify(store.get(layoutKey(), null))) store.set(layoutKey(), layout);
-  for (const item of layout.items) list.append(typeof item === 'number' ? hubItem(hubById(item)) : folderItem(item));
+  const unreadIds = unreadHubs();
+  for (const item of layout.items) list.append(typeof item === 'number' ? hubItem(hubById(item), [], unreadIds) : folderItem(item, null, unreadIds));
   window.sozvonGlassTabs?.refresh('rail');
 }
 
@@ -257,21 +338,23 @@ function railItem(tile, { active = false, unread = false, draggable = false } = 
   return item;
 }
 
-function hubItem(hub) {
+function hubItem(hub, actions, unreadIds) {
   const tile = document.createElement('button');
   tile.type = 'button';
   tile.className = 'rail-tile';
   tile.dataset.tip = hub.name;
   fillHubIcon(tile, hub);
   tile.onclick = () => openHub(hub.id);
-  const item = railItem(tile, { active: state.view === hub.id, unread: hubUnread(hub.id), draggable: true });
+  const item = railItem(tile, { active: state.view === hub.id, unread: unreadIds.has(hub.id), draggable: true });
   item.dataset.hub = hub.id;
+  item.dataset.name = hub.name;
   item.oncontextmenu = (e) => {
     e.preventDefault();
     showMenu(e.clientX, e.clientY, [
       { label: 'Открыть', onclick: () => openHub(hub.id) },
-      hubUnread(hub.id) && { label: 'Отметить прочитанным', onclick: () => markHubRead(hub.id) },
+      unreadHubs().has(hub.id) && { label: 'Отметить прочитанным', onclick: () => markHubRead(hub.id) },
       'sep',
+      ...actions,
       ...hubMenuItems(hub),
     ]);
   };
@@ -279,7 +362,7 @@ function hubItem(hub) {
   return item;
 }
 
-function folderItem(folder) {
+function folderItem(folder, open, unreadIds) {
   const hubs = folder.hubs.map(hubById);
   const box = document.createElement('div');
   box.className = `rail-folder${folder.collapsed ? '' : ' open'}`;
@@ -289,7 +372,7 @@ function folderItem(folder) {
   tile.type = 'button';
   tile.className = 'rail-tile folder-tile';
   tile.dataset.tip = folder.name || hubs.map((h) => h.name).join(', ');
-  if (folder.collapsed) {
+  if (open || folder.collapsed) {
     // Свёрнутая группа — мозаика из первых четырёх каналов
     for (const hub of hubs.slice(0, 4)) {
       const mini = document.createElement('span');
@@ -298,30 +381,37 @@ function folderItem(folder) {
       tile.append(mini);
     }
   } else tile.innerHTML = '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
-  tile.onclick = () => saveLayout(updateFolder(currentLayout(), folder.folder, { collapsed: !folder.collapsed }));
+  tile.onclick = open || (() => saveLayout(updateFolder(currentLayout(), folder.folder, { collapsed: !folder.collapsed })));
 
   const inside = folder.hubs.includes(state.view);
   // Выделенный раздел остаётся видимым в рейле и тогда, когда папка раскрыта:
   // указатель темы подсвечивает саму папку, а не только её свёрнутую иконку.
   const head = railItem(tile, {
     active: inside,
-    unread: folder.hubs.some(hubUnread),
+    unread: folder.hubs.some(id => unreadIds.has(id)),
     draggable: true,
   });
   head.classList.add('folder-head');
   head.dataset.folder = folder.folder;
+  head.dataset.name = folder.name || 'Папка';
   head.oncontextmenu = (e) => {
     e.preventDefault();
     showMenu(e.clientX, e.clientY, [
       { label: 'Название и цвет…', onclick: () => openFolderEdit(folder) },
-      { label: folder.collapsed ? 'Развернуть' : 'Свернуть', onclick: () => tile.click() },
-      folder.hubs.some(hubUnread) && { label: 'Отметить прочитанным', onclick: () => folder.hubs.forEach(markHubRead) },
+      open ? { label: 'Открыть папку', onclick: open } :
+        { label: folder.collapsed ? 'Развернуть' : 'Свернуть', onclick: () => tile.click() },
+      folder.hubs.some(id => unreadIds.has(id)) && { label: 'Отметить прочитанным', onclick: () => folder.hubs.forEach(markHubRead) },
       'sep',
       { label: 'Разгруппировать', onclick: () => saveLayout(ungroup(currentLayout(), folder.folder)) },
     ]);
   };
+  if (open) {
+    head.style.setProperty('--folder-color', folder.color || 'var(--accent-theme)');
+    tile.ariaLabel = 'Папка · ' + tile.dataset.tip;
+    return head;
+  }
   box.append(head);
-  if (!folder.collapsed) for (const hub of hubs) box.append(hubItem(hub));
+  if (!folder.collapsed) for (const hub of hubs) box.append(hubItem(hub, [], unreadIds));
   return box;
 }
 
@@ -332,10 +422,14 @@ function inviteItem(invite) {
   tile.className = 'rail-tile';
   tile.dataset.tip = `Приглашение: ${invite.hub.name}`;
   fillHubIcon(tile, invite.hub);
-  tile.onclick = () => openHubJoin(invite.hub.id);
+  tile.onclick = () => {
+    $('directory').close();
+    openHubJoin(invite.hub.id);
+  };
   const item = railItem(tile, { unread: true });
   item.classList.add('invite');
   item.dataset.invite = invite.hub.id;
+  item.dataset.name = tile.dataset.tip;
   return item;
 }
 
@@ -422,8 +516,8 @@ $('rail').addEventListener('mouseover', (e) => {
   tip.classList.remove('hidden');
   // Не даём подсказке уехать за правый/верхний край окна
   const half = tip.offsetHeight / 2;
-  const top = Math.min(innerHeight - half - 8, Math.max(half + 8, r.top + r.height / 2));
-  const left = Math.min(innerWidth - tip.offsetWidth - 8, r.right + 12);
+  const top = Math.min(innerHeight - half - 8, r.bottom + 12 + half);
+  const left = Math.min(innerWidth - tip.offsetWidth - 8, r.left + (r.width - tip.offsetWidth) / 2);
   tip.style.top = `${top}px`;
   tip.style.left = `${Math.max(8, left)}px`;
 });
@@ -432,9 +526,12 @@ $('rail').addEventListener('mouseleave', hideRailTip);
 // ---------- Группа: название и цвет ----------
 
 let editFolderId = null;
+let pendingFolder = null;
 let folderColor = null;
 
-function openFolderEdit(folder) {
+function openFolderEdit(folder, pair = null) {
+  $('directory').close();
+  pendingFolder = pair;
   editFolderId = folder.folder;
   folderColor = folder.color || COLORS[5];
   $('folder-name').value = folder.name;
@@ -452,7 +549,17 @@ function renderFolderColors() {
 
 $('folder-form').onsubmit = (e) => {
   e.preventDefault();
-  saveLayout(updateFolder(currentLayout(), editFolderId, { name: $('folder-name').value.trim(), color: folderColor }));
+  let layout = currentLayout();
+  if (pendingFolder) {
+    const [source, target] = pendingFolder;
+    pendingFolder = null;
+    if (!layout.items.includes(source) || !layout.items.includes(target)) {
+      $('folder-edit').classList.add('hidden');
+      return toast('Список каналов изменился. Выберите каналы заново.');
+    }
+    layout = groupHubs(layout, source, target, editFolderId);
+  }
+  saveLayout(updateFolder(layout, editFolderId, { name: $('folder-name').value.trim(), color: folderColor }));
   $('folder-edit').classList.add('hidden');
 };
 $('folder-cancel').onclick = () => $('folder-edit').classList.add('hidden');
@@ -724,7 +831,7 @@ let settingsHubId = null;
 const HUB_MEMBER_TABS = ['members', 'emojis']; // что видно участнику без управления каналом
 let settingsTab = 'overview';
 let hubMemberQuery = '';
-const HUB_TABS = { overview: 'Обзор', events: 'События', roles: 'Роли и права', emojis: 'Смайлики', members: 'Участники', bans: 'Баны' };
+const HUB_TABS = { overview: 'Обзор', events: 'События', roles: 'Роли и права', emojis: 'Медиа и реакции', members: 'Участники', bans: 'Баны' };
 
 function openHubSettings(id, tab = 'overview') {
   if (!hubById(id)) return;
@@ -741,7 +848,7 @@ function closeHubSettings() {
   settingsHubId = null;
 }
 
-function renderHubSettings() {
+function renderHubSettings({refresh = false, mediaChanged = false} = {}) {
   const hub = hubById(settingsHubId);
   if (!hub) return closeHubSettings();
   const manager = canManageHub(hub);
@@ -759,7 +866,15 @@ function renderHubSettings() {
   const body = $('hs-body');
   const focused = document.activeElement?.dataset?.keep;
   const draft = focused && document.activeElement.value;
-  body.replaceChildren(...{ overview: hubOverviewPane, events: hubEventsPane, roles: rolesPane, emojis: hubEmojisPane, members: hubMembersPane, bans: hubBansPane }[settingsTab](hub));
+  const panes = { overview: hubOverviewPane, events: hubEventsPane, roles: rolesPane, emojis: hubEmojisPane, members: hubMembersPane, bans: hubBansPane };
+  // Channel broadcasts can arrive while a user is editing a pack. Keep the form mounted.
+  const list = body.querySelector('.hub-media-list');
+  if (refresh && settingsTab === 'emojis' && list && !!body.querySelector('.hub-publisher') === canManagePacks(hub)) {
+    if (!mediaChanged) return;
+    list.replaceChildren(...hubMediaRows(hub));
+  } else {
+    body.replaceChildren(...panes[settingsTab](hub));
+  }
   if (focused) {
     const input = body.querySelector(`[data-keep="${focused}"]`);
     if (input) {
@@ -782,6 +897,77 @@ async function hubAction(promise, okText) {
   }
 }
 
+const HUB_COVERS = [
+  ['alpine', 'Горное озеро'], ['forest', 'Лесной ручей'], ['coast', 'Морской берег'], ['portal', 'Звёздный портал'], ['gamepad', 'Игровой вечер'],
+  ['racing', 'Ночная гонка'], ['workspace', 'Студия'], ['chip', 'Микрочип'], ['mars', 'База на Марсе'], ['vinyl', 'Винил'],
+];
+
+function hubCoverPicker(hub) {
+  const box = el('section', { className: 'hs-covers', ariaLabel: 'Обложка канала' });
+  const image = el('img', { alt: '', hidden: true });
+  const caption = el('b', { textContent: hub.name });
+  const preview = el('div', { className: 'hs-cover-preview' }, image, caption);
+  preview.style.backgroundColor = hub.iconColor;
+  const path = hub.coverUrl || hub.iconUrl;
+  if (AVATAR_URL_RE.test(path) || HUB_ICON_RE.test(path)) {
+    image.src = Api.base + path;
+    image.hidden = false;
+  }
+  const gallery = el('div', { className: 'hs-gallery' });
+  const label = el('span', { className: 'muted small', ariaLive: 'polite', textContent: 'JPG, PNG или WebP до 15 МБ. Кадр 1200 × 750.' });
+  const apply = smallButton('Применить', 'primary hidden', async () => {
+    apply.disabled = true;
+    try {
+      await image.decode();
+      if (!box.isConnected || hub.id !== settingsHubId) return;
+      await uploadHubCover(hub.id, image, box);
+    } catch (error) {
+      if (box.isConnected) $('hs-error').textContent = error.message || 'Не удалось прочитать обложку';
+    } finally {
+      apply.disabled = false;
+    }
+  });
+  const upload = smallButton('Своя обложка', '', () => $('hub-cover-input').click());
+  const remove = hub.coverUrl ? smallButton('Убрать', '', () => hubAction(Api.del(`/hubs/${hub.id}/cover`), 'Обложка убрана')) : null;
+  const cancel = smallButton('Отмена', 'hidden', () => box.replaceWith(hubCoverPicker(hub)));
+  for (const [id, title] of HUB_COVERS) {
+    const thumb = el('img', { src: 'studio/covers/' + id + '.webp', alt: '', draggable: false });
+    const pick = el('button', { type: 'button', title, ariaLabel: title, ariaPressed: 'false' }, thumb);
+    pick.onclick = () => {
+      if (apply.disabled) return;
+      for (const button of gallery.children) button.ariaPressed = String(button === pick);
+      image.src = thumb.src;
+      image.hidden = false;
+      caption.textContent = title;
+      label.textContent = 'Для канала «' + hub.name + '»';
+      for (const button of [apply, cancel]) button.classList.remove('hidden');
+      upload.classList.add('hidden');
+      remove?.classList.add('hidden');
+    };
+    gallery.append(pick);
+  }
+  const controls = el('div', { className: 'hs-cover-options' },
+    el('b', { textContent: 'Обложка канала' }), label,
+    el('div', { className: 'row' }, upload, remove, apply, cancel));
+  box.append(el('div', { className: 'hs-cover-top' }, preview, controls), gallery);
+  return box;
+}
+
+async function uploadHubCover(id, source, owner) {
+  const canvas = document.createElement('canvas');
+  const width = source.naturalWidth || source.width;
+  const height = source.naturalHeight || source.height;
+  const scale = Math.min(1, 1440 / width, 1080 / height);
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/webp', 0.90));
+  if (!blob) throw new Error('Не удалось подготовить обложку');
+  if (owner.isConnected && id === settingsHubId) {
+    await hubAction(Api.upload('PUT', `/hubs/${id}/cover`, blob), 'Обложка обновлена');
+  }
+}
+
 function hubOverviewPane(hub) {
   const icon = el('div', { className: 'hub-tile huge' });
   fillHubIcon(icon, hub);
@@ -796,7 +982,7 @@ function hubOverviewPane(hub) {
       paint();
     });
   paint();
-  const reactionsBox = el('input', { type: 'checkbox', id: 'hs-reactions-visible', checked: hub.reactionsVisible !== false });
+  const reactionsBox = el('input', { type: 'checkbox', id: 'hs-reactions-visible', className: 'switch', checked: hub.reactionsVisible !== false });
   const privacy = el('select', { id: 'hs-privacy' });
   for (const [value, label] of [['public', 'Публичный — виден в каталоге'], ['hidden', 'Скрытый — только по приглашению']]) {
     const option = el('option', { value, textContent: label });
@@ -807,9 +993,10 @@ function hubOverviewPane(hub) {
     el('div', { className: 'hs-icon-row' }, icon,
       el('div', { className: 'hs-icon-actions' },
         el('div', { className: 'row' },
-          smallButton('Загрузить картинку', 'primary', () => $('hub-icon-input').click()),
+          smallButton('Загрузить иконку', 'primary', () => $('hub-icon-input').click()),
           hub.iconUrl && smallButton('Убрать', '', () => hubAction(Api.del(`/hubs/${hub.id}/icon`), 'Картинка убрана'))),
-        el('p', { className: 'muted small', textContent: 'Загрузите картинку, чтобы канал отличался не только названием.' }))),
+        el('p', { className: 'muted small', textContent: 'JPG, PNG, WebP или GIF до 15 МБ. Кадр 256 × 256, у GIF берём первый кадр.' }))),
+    hubCoverPicker(hub),
     el('label', { className: 'field' }, el('span', { textContent: 'Название' }), name),
     el('div', { className: 'field' }, el('span', { textContent: 'Цвет' }), colors),
     el('label', { className: 'field' }, el('span', { textContent: 'Приватность канала' }), privacy),
@@ -830,8 +1017,25 @@ function hubOverviewPane(hub) {
 
 let emojiDraftName = '';
 
-/** Смайлики канала: добавляет любой участник, удаляет автор или управляющий */
+/** Наборы канала публикуют создатель и администраторы с правом управления медиа. */
+function canManagePacks(hub) {
+  if (!hub || !state.me) return false;
+  if (hub.ownerId === state.me.id) return true;
+  const member = hub.members.find(m => m.id === state.me.id);
+  const role = hub.roles?.find(r => r.id === member?.roleId);
+  const required = PERMS.admin | PERMS.packs;
+  return !!role && role.perms >= 0 && (role.perms & required) === required;
+}
+
 function hubEmojisPane(hub) {
+  const elements = [el('h4',{textContent:'Наборы канала'})];
+  if (canManagePacks(hub)) elements.push(hubMedia.publisher(hub));
+  elements.push(el('div',{className:'hub-media-list'},...hubMediaRows(hub)));
+  return elements;
+}
+
+function hubMediaRows(hub) {
+  const manage = canManagePacks(hub);
   const name = el('input', { id: 'hs-emoji-name', placeholder: 'Имя, например кот', maxLength: 24, value: emojiDraftName });
   name.dataset.keep = 'emoji-name';
   name.oninput = () => (emojiDraftName = name.value);
@@ -839,21 +1043,23 @@ function hubEmojisPane(hub) {
     if (!name.value.trim()) return ($('hs-error').textContent = 'Сначала придумайте имя');
     $('hub-emoji-input').click();
   }));
-  const hint = el('p', { className: 'muted small', textContent: `В сообщениях комнат этого канала: :имя:. Буквы, цифры и _, до 50 смайликов на канал. Сейчас: ${hub.emojis.length}.` });
+  const hint = el('p', { className: 'muted small', textContent: `В сообщениях комнат этого канала: :имя:. Буквы, цифры и _, до 50 смайликов на канал. JPG, PNG, WebP или GIF до 15 МБ, кадр 128 × 128 без анимации. Сейчас: ${hub.emojis.length}.` });
   const list = el('div', { className: 'hs-emojis' });
   for (const e of hub.emojis) {
     const row = el('div', { className: 'hs-emoji' },
       el('img', { src: `${Api.base}${e.url}`, alt: e.name }),
       el('b', { className: 'grow ellipsis', textContent: `:${e.name}:` }),
-      (e.createdBy === state.me.id || canManageHub(hub)) &&
+      manage &&
         smallButton('Удалить', '', () => hubAction(Api.del(`/hubs/${hub.id}/emojis/${e.id}`), 'Смайлик удалён')));
     list.append(row);
   }
-  return [add, hint, list];
+  return [...hubMedia.settings(hub), el('h4',{textContent:'Смайлики и реакции канала'}),
+    ...(manage ? [add,hint] : [el('p',{className:'muted small',textContent:'Смайлики канала доступны в сообщениях и реакциях.'})]), list];
 }
 
 /** Картинка смайлика: вписываем в квадрат 128×128, прозрачность сохраняем */
 async function emojiBlob(file) {
+  if (file.size > 15 * 1024 * 1024) throw Error('Выберите изображение до 15 МБ');
   const bitmap = await createImageBitmap(file).catch(() => {
     throw new Error('Не получилось открыть картинку');
   });
@@ -868,11 +1074,16 @@ async function emojiBlob(file) {
 
 async function addHubEmoji(file) {
   try {
-    const blob = await emojiBlob(file);
+    const current = currentIdentitySession();
+    const id = settingsHubId;
     const name = encodeURIComponent(emojiDraftName.trim());
-    await hubAction(Api.upload('PUT', `/hubs/${settingsHubId}/emojis/${name}`, blob), 'Смайлик добавлен');
-    if (!$('hs-error').textContent) emojiDraftName = '';
-    renderHubSettings();
+    const blob = await emojiBlob(file);
+    if (!current() || id !== settingsHubId || !canManagePacks(hubById(id))) return;
+    const added = await hubAction(Api.upload('PUT', `/hubs/${id}/emojis/${name}`, blob), 'Смайлик добавлен');
+    if (added && current() && settingsHubId === id && encodeURIComponent(emojiDraftName.trim()) === name) {
+      emojiDraftName = '';
+      if ($('hs-emoji-name')) $('hs-emoji-name').value = '';
+    }
   } catch (err) {
     $('hs-error').textContent = err.message;
   }
@@ -1538,13 +1749,30 @@ $('hs-leave').onclick = () => {
   const hub = hubById(settingsHubId);
   if (hub) (hub.ownerId === state.me.id ? deleteHub : leaveHub)(hub);
 };
+$('hub-cover-input').onchange = async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  const id = settingsHubId;
+  const owner = $('hs-body').querySelector('.hs-covers');
+  if (!file || !id || !owner) return;
+  try {
+    const current = currentIdentitySession();
+    const blob = await makeAvatarBlob(file, { title:'Обложка канала', round:false, width:1200, height:750, limit: 2 * 1024 * 1024 });
+    if (blob && current() && owner.isConnected && id === settingsHubId)
+      await hubAction(Api.upload('PUT', `/hubs/${id}/cover`, blob), 'Обложка обновлена');
+  } catch (error) {
+    if (owner.isConnected && id === settingsHubId) $('hs-error').textContent = error.message;
+  }
+};
+
 $('hub-icon-input').onchange = async (e) => {
   const file = e.target.files[0];
   e.target.value = '';
-  if (!file || !settingsHubId) return;
+  const id = settingsHubId;
+  if (!file || !id) return;
   try {
-    const blob = await makeAvatarBlob(file, { title: 'Картинка канала', round: false });
-    if (blob) await hubAction(Api.upload('PUT', `/hubs/${settingsHubId}/icon`, blob), 'Картинка канала обновлена');
+    const blob = await makeAvatarBlob(file, { title: 'Иконка канала', round: false });
+    if (blob && id === settingsHubId) await hubAction(Api.upload('PUT', `/hubs/${id}/icon`, blob), 'Иконка обновлена');
   } catch (err) {
     $('hs-error').textContent = err.message;
   }
@@ -1708,6 +1936,7 @@ $('hj-decline').onclick = async () => {
   try {
     await Api.del(`/hub-invites/${id}`);
   } catch {}
+  hubRefresh?.invites.add(id);
   state.hubInvites = state.hubInvites.filter((i) => i.hub.id !== id);
   $('hub-join').classList.add('hidden');
   renderRail();
@@ -1736,6 +1965,7 @@ function handleHubEvent(msg) {
     }
     case 'hub:invite': {
       const { invite } = msg;
+      hubRefresh?.invites.add(invite.hub.id);
       state.hubInvites = [invite, ...state.hubInvites.filter((i) => i.hub.id !== invite.hub.id)];
       renderRail();
       const text = `${invite.from.displayName} зовёт вас в канал «${invite.hub.name}»`;

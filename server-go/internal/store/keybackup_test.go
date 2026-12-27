@@ -43,7 +43,7 @@ func TestKeyBackupUpsertAndRead(t *testing.T) {
 
 func TestResetRetainsBackupUntilRewrappedByLoggedInDevice(t *testing.T) {
 	st := newStore(t)
-	user, err := st.CreateUser("recovery", "initial", "Recovery", "#0090ff")
+	user, err := st.CreateUserWithEmail("recovery", "initial", "Recovery", "#0090ff", "recovery@example.test", "recovery@example.test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestResetRetainsBackupUntilRewrappedByLoggedInDevice(t *testing.T) {
 	if err := st.PutKeyBackup(user, "old", before); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ResetPasswordAndRevokeSessions(user.ID, "new"); err != nil {
+	if err := st.CompleteEmailPasswordReset(user, "new", 0); err != nil {
 		t.Fatal(err)
 	}
 	backup, err := st.KeyBackup(user.ID)

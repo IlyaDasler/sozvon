@@ -5,6 +5,7 @@
 // JS:
 //   outputs() → [{ index, name, left, top, right, bottom }]  — мониторы в физических пикселях
 //   start({ output, width, height, fps }, onFrame(slot, handle, timestampUs)) → { release(slot), stop() }
+//   onFrame() без аргументов означает, что источник потерян.
 //   Кадр кладётся в одну из SLOTS текстур; пока окно её не вернуло (release), слот не переписываем.
 
 #include <napi.h>
@@ -126,7 +127,8 @@ class Capture : public Napi::ObjectWrap<Capture> {
     width_ = static_cast<int>(widthValue);
     height_ = static_cast<int>(heightValue);
     fps_ = static_cast<int>(fpsValue);
-    std::string err = Setup();
+    auto name = opts.Get("name");
+    std::string err = Setup(name.IsString() ? name.As<Napi::String>().Utf8Value() : "");
     if (!err.empty()) {
       Napi::Error::New(env, err).ThrowAsJavaScriptException();
       return;
@@ -142,8 +144,9 @@ class Capture : public Napi::ObjectWrap<Capture> {
       try {
         Loop();
       } catch (...) {
-        running_ = false;
+        // Report worker failures through the same terminal callback as DXGI errors.
       }
+      if (running_.exchange(false)) tsfn_.NonBlockingCall();
     });
   }
 
@@ -154,10 +157,11 @@ class Capture : public Napi::ObjectWrap<Capture> {
   }
 
  private:
-  std::string Setup() {
+  std::string Setup(const std::string& expectedName) {
     auto outputs = ListOutputs();
     if (outputIndex_ < 0 || outputIndex_ >= (int)outputs.size()) return "Нет такого монитора";
     auto& o = outputs[outputIndex_];
+    if (!expectedName.empty() && Utf8(o.desc.DeviceName) != expectedName) return "Изменился список мониторов";
     const auto& r = o.desc.DesktopCoordinates;
     srcW_ = r.right - r.left;
     srcH_ = r.bottom - r.top;
@@ -233,12 +237,13 @@ class Capture : public Napi::ObjectWrap<Capture> {
     using clock = std::chrono::steady_clock;
     const auto interval = std::chrono::microseconds(1000000 / fps_);
     auto next = clock::now();
-    bool dirty = false;
+    bool dirty = false, haveFrame = false;
+    auto lostAt = clock::time_point{};
     while (running_) {
-      // После DXGI_ERROR_ACCESS_LOST повторный DuplicateOutput может временно не сработать
-      // (например, пока меняется режим монитора). Не разыменовываем пустой duplication handle.
+      if (lostAt != clock::time_point{} && clock::now() - lostAt > std::chrono::seconds(3)) break;
       if (!dup_) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (!running_) break;
         if (FAILED(output_->DuplicateOutput(device_.Get(), &dup_)) || !dup_) continue;
       }
       auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(next - clock::now()).count();
@@ -246,19 +251,25 @@ class Capture : public Napi::ObjectWrap<Capture> {
       ComPtr<IDXGIResource> res;
       HRESULT hr = dup_->AcquireNextFrame(dirty ? (UINT)std::clamp<long long>(wait, 1, 100) : 100, &fi, &res);
       if (hr == DXGI_ERROR_ACCESS_LOST) {
-        // Сменился режим экрана или открылся UAC — пересоздаём захват
+        // Allow a short mode switch, but never keep streaming stale frames forever.
+        if (lostAt == clock::time_point{}) lostAt = clock::now();
         dup_.Reset();
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        if (FAILED(output_->DuplicateOutput(device_.Get(), &dup_)) || !dup_)
-          std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        dirty = haveFrame = pointerVisible_ = false;
         continue;
       }
       if (FAILED(hr) && hr != DXGI_ERROR_WAIT_TIMEOUT) break;
       if (SUCCEEDED(hr)) {
         if (fi.LastPresentTime.QuadPart != 0) {
           ComPtr<ID3D11Texture2D> frame;
-          res.As(&frame);
+          D3D11_TEXTURE2D_DESC desc{};
+          if (res && SUCCEEDED(res.As(&frame)) && frame) frame->GetDesc(&desc);
+          if (!frame || desc.Width != static_cast<UINT>(srcW_) || desc.Height != static_cast<UINT>(srcH_)) {
+            dup_->ReleaseFrame();
+            break;
+          }
           context_->CopyResource(desk_.Get(), frame.Get());
+          haveFrame = true;
+          lostAt = clock::time_point{};
           dirty = true;
         }
         if (fi.LastMouseUpdateTime.QuadPart != 0) {
@@ -268,12 +279,12 @@ class Capture : public Napi::ObjectWrap<Capture> {
         dup_->ReleaseFrame();
       }
       auto now = clock::now();
-      if (!dirty || now < next) continue;
+      if (!haveFrame || !dirty || now < next) continue;
       int slot = TakeSlot();
       if (slot < 0) continue;  // окно не успевает забирать — отправим, когда освободится слот
       dirty = false;
       next = std::max(next + interval, now);
-      Compose(slot);
+      if (!Compose(slot)) break;
       auto msg = new FrameMsg{slot, (double)std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count()};
       if (tsfn_.BlockingCall(msg, [this](Napi::Env env, Napi::Function cb, FrameMsg* m) {
             // Кадр ждал в очереди, а захват уже остановили: ручки текстур закрыты — не отдаём
@@ -286,7 +297,7 @@ class Capture : public Napi::ObjectWrap<Capture> {
   }
 
   // Кадр для отправки: экран + курсор → уменьшение видеопроцессором в слот; ждём, пока видеокарта закончит
-  void Compose(int slot) {
+  bool Compose(int slot) {
     context_->CopyResource(staging_.Get(), desk_.Get());
     if (pointerVisible_ && cursor_) {
       target_->BeginDraw();
@@ -297,10 +308,17 @@ class Capture : public Napi::ObjectWrap<Capture> {
     D3D11_VIDEO_PROCESSOR_STREAM stream = {};
     stream.Enable = TRUE;
     stream.pInputSurface = inView_.Get();
-    vctx_->VideoProcessorBlt(vproc_.Get(), outView_[slot].Get(), 0, 1, &stream);
+    if (FAILED(vctx_->VideoProcessorBlt(vproc_.Get(), outView_[slot].Get(), 0, 1, &stream))) return false;
     context_->End(done_.Get());
     context_->Flush();
-    while (context_->GetData(done_.Get(), nullptr, 0, 0) == S_FALSE && running_) std::this_thread::yield();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (running_) {
+      HRESULT hr = context_->GetData(done_.Get(), nullptr, 0, 0);
+      if (hr != S_FALSE) return hr == S_OK;
+      if (std::chrono::steady_clock::now() >= deadline) break;
+      std::this_thread::yield();
+    }
+    return false;
   }
 
   // Курсор: Desktop Duplication отдаёт его отдельно — где он и (при смене) как выглядит

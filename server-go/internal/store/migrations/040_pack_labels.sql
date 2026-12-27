@@ -1,0 +1,1 @@
+ALTER TABLE hub_packs ADD COLUMN labels TEXT NOT NULL DEFAULT '[]';

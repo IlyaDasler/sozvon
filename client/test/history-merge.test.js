@@ -32,6 +32,33 @@ test('latest short page drops stale cached messages that are no longer on the se
   assert.deepEqual(mergeLatestHistory(known, page, known), { list: [{ id: 5 }, { id: 6 }], older: false });
 });
 
+test('reconnect discards the deleted tail but retains arrivals during the refresh', () => {
+  const before = [{ id: 8 }, { id: 9 }, { id: 10 }];
+  const current = before.concat({ id: 11 });
+  assert.deepEqual(mergeLatestHistory(current, [{ id: 8 }], before).list, [{ id: 8 }, { id: 11 }]);
+});
+
+test('a socket arrival cannot bridge missing pages after a long disconnect', () => {
+  const before = [{ id: 5 }, { id: 6 }];
+  const page = Array.from({ length: 50 }, (_, n) => ({ id: n + 100 }));
+  for (const id of [149, 150]) {
+    const current = before.concat({ id });
+    assert.deepEqual(mergeLatestHistory(current, page, before), {
+      list: id === 149 ? page : page.concat({ id }), older: false
+    });
+  }
+  const joined = before.concat(page[0]);
+  assert.deepEqual(mergeLatestHistory(joined, page, joined), { list: before.concat(page), older: true });
+});
+
+test('edits and deletions received while decrypting survive a late page', () => {
+  const before = [{ id: 8 }, { id: 9 }];
+  const edited = { id: 9, editedAt: 12, plain: 'новая версия' };
+  const page = [{ id: 8 }, { id: 9, editedAt: 10 }];
+  assert.deepEqual(mergeLatestHistory([edited], page, before).list, [edited]);
+  assert.deepEqual(mergeLatestHistory([edited], [{ id: 9, editedAt: 14 }], before).list, [{ id: 9, editedAt: 14 }]);
+});
+
 test('a slow stale history response cannot replace a newer refresh', () => {
   const gate = createHistoryLoadGate();
   const first = gate.begin('dm:9-42');

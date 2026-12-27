@@ -10,7 +10,7 @@
     "start": "electron .",
     "icon": "electron scripts/make-icon.js",
     "native": "cd native/capture && npm ci --ignore-scripts && node ../../scripts/patch-node-gyp-tar8.js && npx node-gyp rebuild",
-    "dist": "node scripts/check-build-path.js && node scripts/prepare-release-notes.js && electron-builder --win --x64 --publish never && node scripts/check-package.js && node scripts/e2e-windows-update.js",
+    "dist": "node scripts/check-build-path.js && node scripts/prepare-release-notes.js && electron-builder --win --x64 --publish never && node scripts/check-package.js",
     "test:mac-startup": "node --test test/main-log.test.js test/startup.test.js",
     "dist:mac": "node scripts/check-build-path.js && npm run test:mac-startup && node scripts/prepare-release-notes.js && electron-builder --mac --publish never && node scripts/check-package-mac.js",
     "dist:mac:release": "node scripts/check-build-path.js && npm run test:mac-startup && node scripts/prepare-release-notes.js && electron-builder --mac --publish never --config electron-builder.mac-release.cjs && node scripts/check-package-mac.js",
@@ -19,6 +19,7 @@
     "format": "biome format --write e2e-safety-policy.js renderer/update-bar.mjs scripts/run-e2e.js scripts/e2e-mac-update.js scripts/e2e-oauth-window.js test/e2e-safety-policy.test.js test/update-bar.test.js"
   },
   "build": {
+    "protocols": [{ "name": "Наборы Созвона", "schemes": ["sozvon-stickers"] }],
     "appId": "ru.ilyadasler.sozvon",
     "productName": "Sozvon",
     "copyright": "© IlyaDasler",

@@ -69,6 +69,16 @@ func (s *Store) ReactionsFor(kind string, messageIDs []int64, viewer int64) (map
 
 // ToggleReaction — поставить или снять смайлик, возвращает новое состояние.
 func (s *Store) ToggleReaction(kind string, messageID, userID int64, emoji string) ([]map[string]any, error) {
+	view, err := s.ToggleReactionViews(kind, messageID, userID, emoji)
+	if err != nil {
+		return nil, err
+	}
+	return view(userID), nil
+}
+
+// ToggleReactionViews reads one snapshot and keeps voter identities on the server.
+// A broadcast must not use the sender's "mine" flag for other viewers.
+func (s *Store) ToggleReactionViews(kind string, messageID, userID int64, emoji string) (func(int64) []map[string]any, error) {
 	result, err := s.db.Exec(`INSERT INTO message_reactions (kind, message_id, user_id, emoji, created_at)
 		VALUES (?, ?, ?, ?, ?) ON CONFLICT(kind, message_id, user_id, emoji) DO NOTHING`,
 		kind, messageID, userID, emoji, time.Now().UnixMilli())
@@ -85,14 +95,27 @@ func (s *Store) ToggleReaction(kind string, messageID, userID int64, emoji strin
 			return nil, err
 		}
 	}
-	reactions, err := s.ReactionsFor(kind, []int64{messageID}, userID)
+	groups, err := s.ReactionUsers(kind, messageID)
 	if err != nil {
 		return nil, err
 	}
-	if list, ok := reactions[messageID]; ok {
-		return list, nil
+	byUser := make(map[int64]map[string]bool)
+	for _, group := range groups {
+		for _, id := range group["userIds"].([]int64) {
+			if byUser[id] == nil {
+				byUser[id] = make(map[string]bool)
+			}
+			byUser[id][group["emoji"].(string)] = true
+		}
 	}
-	return []map[string]any{}, nil
+	return func(viewer int64) []map[string]any {
+		list := make([]map[string]any, 0, len(groups))
+		for _, group := range groups {
+			key := group["emoji"].(string)
+			list = append(list, map[string]any{"emoji": key, "count": int64(len(group["userIds"].([]int64))), "mine": byUser[viewer][key]})
+		}
+		return list
+	}, nil
 }
 
 // ReactionUsers — кто поставил какие реакции (только для тех, кому видно).

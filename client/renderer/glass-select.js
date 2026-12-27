@@ -15,6 +15,8 @@
     current = null;
   }
 
+  document.addEventListener('popupchange', close);
+
   function onOutside(event) {
     if (!current) return;
     if (current.box.contains(event.target) || current.menu.contains(event.target)) return;
@@ -25,8 +27,9 @@
     if (!current) return;
     if (event.key === 'Escape') {
       event.preventDefault();
+      const box = current.box;
       close();
-      current?.box.focus();
+      box.focus({ preventScroll: true });
       return;
     }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -118,6 +121,7 @@
     const box = document.createElement('div');
     box.className = 'gs-select';
     box.setAttribute('role', 'combobox');
+    if (select.ariaLabel) box.ariaLabel = select.ariaLabel;
     box.setAttribute('aria-expanded', 'false');
     box.tabIndex = 0;
     box.innerHTML =
@@ -146,6 +150,9 @@
       }
     });
   }
+
+  // Forms that must be ready on the first frame can enhance their own select synchronously.
+  window.enhanceGlassSelect = enhance;
 
   function enhanceAll() {
     for (const select of document.querySelectorAll('select:not(.gs-native)')) enhance(select);

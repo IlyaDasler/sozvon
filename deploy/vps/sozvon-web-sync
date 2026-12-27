@@ -5,7 +5,7 @@ set -euo pipefail
 
 REPO=${SOZVON_REPO:-IlyaDasler/sozvon}
 WEB_ROOT=${WEB_ROOT:-/opt/sozvon-web}
-STAMP="$WEB_ROOT/.release"
+INSTALLER="$(dirname "$0")/web-release.py"
 API="https://api.github.com/repos/$REPO/releases/latest"
 LOCK=/run/sozvon-web-sync.lock
 TMP=$(mktemp -d)
@@ -13,28 +13,32 @@ trap 'rm -rf "$TMP"' EXIT
 
 exec 9>"$LOCK"
 flock -n 9 || exit 0
+python3 "$INSTALLER" --recover "$WEB_ROOT"
 
 TAG=$(curl -fsSL --max-time 20 -H 'User-Agent: sozvon-web-sync' "$API" |
   python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name", ""))' 2>/dev/null || true)
-if [ -z "$TAG" ] || [[ "$TAG" != v* ]]; then
+if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "нет тега последнего релиза — веб не трогаю" >&2
   exit 0
 fi
-if [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$TAG" ]; then
-  exit 0
-fi
+python3 "$INSTALLER" --check "$WEB_ROOT" "$TAG" || {
+  status=$?
+  if [ "$status" = 3 ]; then exit 0; fi
+  exit "$status"
+}
 
+# Resolve the published tag to a commit on master. Download by SHA so a tag
+# change between the check and download cannot substitute another revision.
+SHA=$(curl -fsSL --max-time 30 -H 'User-Agent: sozvon-web-sync' \
+  "https://api.github.com/repos/$REPO/compare/$TAG...master?per_page=1" |
+  python3 -c 'import json,sys
+data=json.load(sys.stdin)
+if data["status"] not in ("ahead", "identical"): sys.exit("release is not on master")
+print(data["base_commit"]["sha"])')
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
 echo "обновляю веб до $TAG"
 curl -fsSL --max-time 90 -H 'User-Agent: sozvon-web-sync' \
-  -o "$TMP/source.tar.gz" "https://codeload.github.com/$REPO/tar.gz/refs/tags/$TAG"
-tar -xzf "$TMP/source.tar.gz" -C "$TMP"
-SOURCE=$(find "$TMP" -type d -path '*/client/renderer' -print -quit)
-if [ -z "$SOURCE" ] || [ ! -f "$SOURCE/index.html" ]; then
-  echo "в исходниках $TAG нет client/renderer — оставляю старую веб-версию" >&2
-  exit 1
-fi
-
-# updates/ — большие архивы приложения; их веб-синк не трогает.
-rsync -a --delete --exclude 'updates/' "$SOURCE/" "$WEB_ROOT/"
-printf '%s\n' "$TAG" > "$STAMP"
-echo "веб обновлён до $TAG"
+  -o "$TMP/source.tar.gz" "https://codeload.github.com/$REPO/tar.gz/$SHA"
+tar -xzf "$TMP/source.tar.gz" --no-same-owner --no-same-permissions -C "$TMP" --strip-components=1 \
+  --wildcards '*/client/renderer' '*/client/package.json'
+python3 "$INSTALLER" "$TMP/client/renderer" "$WEB_ROOT" "$TAG"

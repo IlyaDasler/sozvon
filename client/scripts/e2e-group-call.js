@@ -1,7 +1,7 @@
 // Сквозной тест группового звонка: Аня звонит Боре, потом зовёт Вову. Код шифрования у всех одинаковый,
 // значок звонка в столбце, звук идёт между всеми, выход одного звонок не рвёт.
 // Запуск (сервер должен работать): npx electron scripts/e2e-group-call.js [адрес сервера]
-const { befriend, register, js, waitFor, sleep, openClient, received, screenshot, runTest } = require('./e2e-lib');
+const { befriend, register, js, waitFor, sleep, openClient, received, screenshot, tilePlaying, runTest } = require('./e2e-lib');
 
 const codeOf = (win) => js(win, `activeSession()?.code ? activeSession().code.emoji.join('') + ' ' + activeSession().code.digits : null`);
 
@@ -56,6 +56,35 @@ runTest(async () => {
     for (const id of Object.keys(after[i])) if (!(after[i][id].audio > before[i][id].audio)) throw new Error(`Звук не идёт: окно ${i}, от ${id}`);
   await screenshot(winA, 'group-call');
   console.log('✔ звук идёт между всеми троими');
+
+  // Тестовая дорожка проходит через WebRTC без захвата рабочего стола.
+  await waitFor(winA, `!document.getElementById('call-panel').offsetHeight &&
+    document.getElementById('call-add').offsetHeight && document.getElementById('call-code').offsetHeight`, 'чат во время разговора');
+  await js(winB, `(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 640;
+    canvas.height = 360;
+    const ctx = canvas.getContext('2d');
+    window.drawFrames = setInterval(() => {
+      ctx.fillStyle = '#235';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#fff';
+      ctx.fillText(String(performance.now()), 24, 24);
+    }, 90);
+    activeSession().local.replace('screen', canvas.captureStream(12).getVideoTracks()[0]);
+    return true;
+  })()`);
+  const offer = `document.querySelector('.tile[data-key="u${b.user.id}:screen"]')`;
+  await waitFor(winA, `${offer}?.querySelector('.tile-watch').offsetHeight > 0`, 'приглашение смотреть экран');
+  await js(winA, `${offer}.querySelector('.tile-watch').click(); true`);
+  await waitFor(winA, tilePlaying(winA, `u${b.user.id}:screen`), 'кадры получены после нажатия «Смотреть»', 20000);
+  const sends = (user) => `activeSession().peers.get(${user.id}).link.transceiver('screen').sender.track`;
+  await waitFor(winB, `Boolean(${sends(a.user)}) && !${sends(c.user)}`, 'видео уходит только зрителю');
+  await js(winA, `${offer}.querySelector('.tile-unwatch').click(); true`);
+  await waitFor(winB, `!${sends(a.user)}`, 'передача остановлена');
+  await js(winB, `clearInterval(window.drawFrames); document.querySelector('#stage .tile-stop').click(); true`);
+  await waitFor(winA, `!${offer} && !document.getElementById('call-panel').offsetHeight`, 'после эфира остаётся чат');
+  console.log('✔ видео только по запросу, остановка просмотра и возврат к чату');
 
   // Боря уходит — у Ани и Вовы звонок продолжается; Аня уходит — у Вовы звонок закончен
   await js(winB, 'hangup()');

@@ -17,7 +17,13 @@ runTest(async () => {
   await js(winB, `selectContact(${a.user.id})`);
   console.log('✔ оба вошли и открыли чат');
   // Пустой чат — Совон с подсказкой, а не голый текст
-  await waitFor(winA, `Boolean(document.querySelector('#messages .mascot .sovon')) && document.querySelector('#messages .mascot-title').textContent === 'Здесь пока тихо'`, 'Совон в пустом чате');
+  await waitFor(winA, `document.querySelector('#messages .mascot .studio-owl')?.naturalWidth > 0 && document.querySelector('#messages .mascot-title').textContent === 'Здесь пока тихо'`, 'Совон в пустом чате');
+  check(await js(winA, `(() => {
+    const owl = document.querySelector('#messages .sovon');
+    if (!owl?.querySelector('.sovon-wing') || owl.querySelectorAll('.sovon-upper').length !== 2) return false;
+    renderMessages();
+    return owl.isConnected && document.querySelector('#messages .sovon') === owl;
+  })()`), 'Повторный показ пустого чата прервал приветствие Совона');
   await screenshot(winA, 'chat-empty-sovon');
   console.log('✔ в пустом чате — Совон');
 
@@ -123,7 +129,7 @@ runTest(async () => {
   );
   await waitFor(winA, `state.me.bio === 'Играю в **CS2** по вечерам' && Boolean(state.me.bannerColor)`, 'профиль сохранён');
   await waitFor(winB, `state.contacts.get(${a.user.id})?.bio === 'Играю в **CS2** по вечерам'`, 'профиль Ани дошёл до Бори без перезахода');
-  await js(winB, `setTheme('glass'); true`);
+  await waitFor(winB, `document.documentElement.dataset.theme === 'studio'`, 'оформление Созвона');
   await sleep(350);
   const mainBefore = await js(winB, `document.querySelector('.main').getBoundingClientRect().height`);
   await js(winB, `[...document.querySelectorAll('#messages .msg:not(.cont) .avatar[data-profile]')].at(-1).click(); true`);
@@ -139,10 +145,12 @@ runTest(async () => {
   );
   await js(winB, `(() => { const n = document.querySelector('.pc-note'); n.value = 'знакомы с универа'; n.dispatchEvent(new Event('input')); return true; })()`);
   // Карточка — fixed-слой: не сжимает каркас окна и не вылезает за края
+  await waitFor(winB, `!document.getElementById('profile-card').getAnimations().length`, 'завершение появления карточки');
   const cardLayout = await js(winB, `(() => {
     const card = document.getElementById('profile-card');
     const r = card.getBoundingClientRect();
     return {
+      bounds: [r.left, r.top, r.right, r.bottom, innerWidth, innerHeight],
       position: getComputedStyle(card).position,
       main: document.querySelector('.main').getBoundingClientRect().height,
       inside: r.left >= 8 && r.top >= 8 && r.right <= innerWidth - 8 && r.bottom <= innerHeight - 8,
@@ -151,7 +159,7 @@ runTest(async () => {
   })()`);
   check(cardLayout.position === 'fixed', 'карточка выпала из fixed-слоя: ' + cardLayout.position);
   check(Math.abs(cardLayout.main - mainBefore) < 1, `карточка сжала каркас: ${mainBefore} → ${cardLayout.main}`);
-  check(cardLayout.inside, 'карточка вышла за края окна');
+  check(cardLayout.inside, 'карточка вышла за края окна ' + cardLayout.bounds);
   check(cardLayout.opacity === '1', 'карточка осталась прозрачной');
   await screenshot(winB, 'profile-card');
   await js(winB, `document.body.click(); true`);

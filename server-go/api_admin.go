@@ -124,23 +124,28 @@ func (a *server) hubRoomsOrder(w http.ResponseWriter, r *http.Request) {
 
 // ---------- приглашения в канал ----------
 
-// broadcastHub — полный объект канала всем участникам (как notifyHub в Node)
 // broadcastHubRooms — свежие комнаты канала всем участникам (как notifyRoom в Node)
 func (a *server) broadcastHubRooms(hubID int64) {
 	rooms, err := a.store.RoomsOfHub(hubID)
 	if err != nil {
 		return
 	}
+	policies := make(map[int64]roomPolicy)
 	for _, room := range rooms {
-		body := a.roomJSON(room)
+		if room.Kind == "voice" {
+			a.refreshVoicePermissions(room.ID)
+		}
+		policy, err := a.roomPolicy(room, policies)
+		if err != nil {
+			continue
+		}
+		body := a.roomWithPolicy(room, policy)
 		// Приватную комнату видят только её участники, а не весь канал.
 		ids, err := a.store.RoomMemberIDs(room.ID)
 		if err != nil {
 			continue
 		}
-		for _, id := range ids {
-			a.hub.Send(id, map[string]any{"type": "room:updated", "room": body})
-		}
+		a.hub.SendMany(ids, map[string]any{"type": "room:updated", "room": body})
 	}
 }
 func (a *server) broadcastHub(hubID int64) {
@@ -148,10 +153,11 @@ func (a *server) broadcastHub(hubID int64) {
 	if err != nil {
 		return
 	}
-	body := a.hubJSON(hub)
+	ids := make([]int64, 0, len(hub.Members))
 	for _, member := range hub.Members {
-		a.hub.Send(member.User.ID, map[string]any{"type": "hub:updated", "hub": body})
+		ids = append(ids, member.User.ID)
 	}
+	a.hub.SendMany(ids, map[string]any{"type": "hub:updated", "hub": a.hubJSON(hub)})
 }
 func (a *server) hubInvite(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
@@ -311,6 +317,7 @@ func (a *server) hubMember(w http.ResponseWriter, r *http.Request) {
 	if memberID == user.ID {
 		reason = "left"
 	}
+	a.disconnectHubVoice(hubID, memberID, reason)
 	a.hub.Send(memberID, map[string]any{"type": "hub:removed", "hubId": hubID, "reason": reason})
 	a.broadcastHubRooms(hubID)
 	a.broadcastHub(hubID)
@@ -322,7 +329,7 @@ func (a *server) hubMember(w http.ResponseWriter, r *http.Request) {
 func (a *server) hubMemberManager(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
 	hubID, err := parseInt64(chi.URLParam(r, "id"))
-	if err != nil || !a.hubManager(hubID, user.ID) {
+	if err != nil || !a.store.OwnsHub(hubID, user.ID) {
 		fail(http.StatusForbidden, "Нет прав").write(w)
 		return
 	}
@@ -362,6 +369,7 @@ func (a *server) hubMemberManager(w http.ResponseWriter, r *http.Request) {
 	}
 	// Новые права управляющего видят все участники канала, включая его самого
 	a.broadcastHub(hubID)
+	a.broadcastHubRooms(hubID)
 	if hub := a.hubOr404(w, hubID); hub != nil {
 		writeJSON(w, http.StatusOK, a.hubJSON(hub))
 	}
@@ -466,6 +474,10 @@ func (a *server) hubMemberRole(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !a.store.OwnsHub(hubID, user.ID) && (memberID == user.ID || !a.mayEditHubRole(hubID, user.ID, request.RoleID, nil) || a.store.IsHubAdminRole(hubID, memberID)) {
+		fail(403, "Назначать администраторов может только создатель").write(w)
+		return
+	}
 	if err := a.store.AssignHubRole(hubID, memberID, request.RoleID); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
@@ -532,6 +544,7 @@ func (a *server) hubBan(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
+	a.disconnectHubVoice(hubID, request.UserID, "banned")
 	a.hub.Send(request.UserID, map[string]any{"type": "hub:removed", "hubId": hubID, "reason": "banned"})
 	a.broadcastHubRooms(hubID)
 	a.broadcastHub(hubID)
@@ -561,6 +574,10 @@ func (a *server) hubRole(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusBadRequest, "Неверный цвет роли").write(w)
 			return
 		}
+		if !a.mayEditHubRole(hubID, user.ID, 0, &request.Perms) {
+			fail(403, "Управлять правами администратора может только создатель").write(w)
+			return
+		}
 		if _, err := a.store.CreateHubRole(hubID, request.Name, request.Color, request.Perms); err != nil {
 			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 			return
@@ -572,6 +589,10 @@ func (a *server) hubRole(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method == http.MethodDelete {
+			if !a.mayEditHubRole(hubID, user.ID, roleID, nil) {
+				fail(403, "Управлять правами администратора может только создатель").write(w)
+				return
+			}
 			if err := a.store.DeleteHubRole(hubID, roleID); err != nil {
 				if errors.Is(err, store.ErrNotFound) {
 					fail(http.StatusNotFound, "Роль канала не найдена").write(w)
@@ -592,6 +613,10 @@ func (a *server) hubRole(w http.ResponseWriter, r *http.Request) {
 			}
 			if request.Color != nil && *request.Color != "" && !isHexColor(*request.Color) {
 				fail(http.StatusBadRequest, "Неверный цвет роли").write(w)
+				return
+			}
+			if !a.mayEditHubRole(hubID, user.ID, roleID, request.Perms) {
+				fail(403, "Управлять правами администратора может только создатель").write(w)
 				return
 			}
 			if err := a.store.UpdateHubRole(hubID, roleID, request.Name, request.Color, request.Perms); err != nil {
@@ -628,9 +653,6 @@ func (a *server) roomDelete(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, "Нет прав").write(w)
 		return
 	}
-	if room.HubID != nil && room.Kind == "voice" {
-		_ = a.livekit.DeleteRoom(roomID)
-	}
 	var roomMemberIDs []int64
 	if room.HubID != nil {
 		roomMemberIDs, _ = a.store.RoomMemberIDs(roomID)
@@ -638,6 +660,10 @@ func (a *server) roomDelete(w http.ResponseWriter, r *http.Request) {
 	if err := a.store.DeleteRoom(roomID); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
+	}
+	if room.Kind == "voice" {
+		a.voice.closeRoom(roomID, "deleted")
+		slogWarn("delete LiveKit room", a.livekit.DeleteRoom(roomID))
 	}
 	if room.HubID != nil {
 		// Если это была последняя комната группы — группа больше не нужна.
@@ -726,6 +752,7 @@ func (a *server) roomAdminAction(w http.ResponseWriter, r *http.Request, action 
 					fail(http.StatusInternalServerError, "Не удалось заблокировать пользователя").write(w)
 					return
 				}
+				a.disconnectHubVoice(*room.HubID, request.UserID, "banned")
 				a.hub.Send(request.UserID, map[string]any{"type": "hub:removed", "hubId": *room.HubID, "reason": "banned"})
 				a.broadcastHubRooms(*room.HubID)
 				a.broadcastHub(*room.HubID)
@@ -735,14 +762,10 @@ func (a *server) roomAdminAction(w http.ResponseWriter, r *http.Request, action 
 					fail(http.StatusInternalServerError, "Не удалось заблокировать пользователя").write(w)
 					return
 				}
+				a.disconnectVoice(roomID, request.UserID, "banned")
 				a.hub.Send(request.UserID, map[string]any{"type": "room:removed", "roomId": roomID, "reason": "banned"})
 				a.notifyRoom(roomID)
 			}
-			if part := a.voice.participant(roomID, request.UserID); part != nil && part.conn != nil {
-				part.conn.Send(map[string]any{"type": "room:left", "roomId": roomID, "reason": "banned"})
-			}
-			a.voice.leave(roomID, request.UserID)
-			a.broadcastVoice(roomID)
 		}
 	case "members":
 		userID, err := parseInt64(chi.URLParam(r, "userId"))
@@ -767,12 +790,8 @@ func (a *server) roomAdminAction(w http.ResponseWriter, r *http.Request, action 
 			fail(http.StatusInternalServerError, "Не удалось удалить участника комнаты").write(w)
 			return
 		}
-		if part := a.voice.participant(roomID, userID); part != nil {
-			a.voice.setMuted(roomID, userID, true)
-		}
-		a.voice.leave(roomID, userID)
+		a.disconnectVoice(roomID, userID, "kicked")
 		a.hub.Send(userID, map[string]any{"type": "room:removed", "roomId": roomID, "reason": "kicked"})
-		a.broadcastVoice(roomID)
 		a.notifyRoom(roomID)
 	case "role":
 		userID, err := parseInt64(chi.URLParam(r, "userId"))
@@ -802,9 +821,8 @@ func (a *server) roomAdminAction(w http.ResponseWriter, r *http.Request, action 
 			return
 		}
 		if room.HubID != nil {
-			var role *store.RoleRow
 			if request.RoleID != 0 {
-				role, err = a.store.HubRoleByID(*room.HubID, request.RoleID)
+				_, err = a.store.HubRoleByID(*room.HubID, request.RoleID)
 				if err != nil {
 					if errors.Is(err, sql.ErrNoRows) {
 						fail(http.StatusNotFound, "Роль канала не найдена").write(w)
@@ -814,17 +832,17 @@ func (a *server) roomAdminAction(w http.ResponseWriter, r *http.Request, action 
 					return
 				}
 			}
+			if !a.store.OwnsHub(*room.HubID, user.ID) && (userID == user.ID || !a.mayEditHubRole(*room.HubID, user.ID, request.RoleID, nil) || a.store.IsHubAdminRole(*room.HubID, userID)) {
+				fail(403, "Назначать администраторов может только создатель").write(w)
+				return
+			}
 			if err := a.store.AssignHubRole(*room.HubID, userID, request.RoleID); err != nil {
 				fail(http.StatusInternalServerError, "Не удалось назначить роль").write(w)
 				return
 			}
-			if role != nil && role.Perms&2 != 0 {
-				a.voice.setMuted(roomID, userID, false)
-			}
 		} else {
-			var role *store.RoleRow
 			if request.RoleID != 0 {
-				role, err = a.store.RoomRoleByID(roomID, request.RoleID)
+				_, err = a.store.RoomRoleByID(roomID, request.RoleID)
 				if err != nil {
 					if errors.Is(err, sql.ErrNoRows) {
 						fail(http.StatusNotFound, "Роль комнаты не найдена").write(w)
@@ -838,11 +856,11 @@ func (a *server) roomAdminAction(w http.ResponseWriter, r *http.Request, action 
 				fail(http.StatusInternalServerError, "Не удалось назначить роль").write(w)
 				return
 			}
-			if role != nil && role.Perms&2 != 0 {
-				a.voice.setMuted(roomID, userID, false)
-			}
 		}
-		a.broadcastVoice(roomID)
+		if room.HubID != nil {
+			a.broadcastHubRooms(*room.HubID)
+			a.broadcastHub(*room.HubID)
+		}
 	case "roles":
 		if room.HubID != nil {
 			if err := a.hubRoomRoles(r, roomID, *room.HubID, user); err != nil {
@@ -1019,6 +1037,9 @@ func (a *server) hubRoomRoles(r *http.Request, roomID, hubID int64, user *store.
 		if request.Color != "" && !isHexColor(request.Color) {
 			return &apiError{status: http.StatusBadRequest, body: map[string]any{"error": "Неверный цвет роли"}}
 		}
+		if !a.mayEditHubRole(hubID, user.ID, 0, &request.Perms) {
+			return fail(403, "Управлять правами администратора может только создатель")
+		}
 		if _, err := a.store.CreateHubRole(hubID, request.Name, request.Color, request.Perms); err != nil {
 			return &apiError{status: http.StatusInternalServerError, body: map[string]any{"error": "Внутренняя ошибка сервера"}}
 		}
@@ -1026,6 +1047,9 @@ func (a *server) hubRoomRoles(r *http.Request, roomID, hubID int64, user *store.
 		roleID, err := parseInt64(chi.URLParam(r, "roleId"))
 		if err != nil || roleID <= 0 {
 			return &apiError{status: http.StatusBadRequest, body: map[string]any{"error": "Неверная роль"}}
+		}
+		if !a.mayEditHubRole(hubID, user.ID, roleID, nil) {
+			return fail(403, "Управлять правами администратора может только создатель")
 		}
 		if err := a.store.DeleteHubRole(hubID, roleID); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -1048,6 +1072,9 @@ func (a *server) hubRoomRoles(r *http.Request, roomID, hubID int64, user *store.
 		}
 		if request.Color != nil && *request.Color != "" && !isHexColor(*request.Color) {
 			return &apiError{status: http.StatusBadRequest, body: map[string]any{"error": "Неверный цвет роли"}}
+		}
+		if !a.mayEditHubRole(hubID, user.ID, roleID, request.Perms) {
+			return fail(403, "Управлять правами администратора может только создатель")
 		}
 		if err := a.store.UpdateHubRole(hubID, roleID, request.Name, request.Color, request.Perms); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -1130,12 +1157,7 @@ func (a *server) roomTimeouts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Из голоса — сразу, с причиной
-	if part := a.voice.participant(roomID, request.UserID); part != nil && part.conn != nil {
-		part.conn.Send(map[string]any{"type": "room:left", "roomId": roomID, "reason": "kicked"})
-	}
-	a.voice.setMuted(roomID, request.UserID, true)
-	a.voice.leave(roomID, request.UserID)
-	a.broadcastVoice(roomID)
+	a.disconnectVoice(roomID, request.UserID, "kicked")
 	a.notifyRoom(roomID)
 	updated, err := a.store.RoomByID(roomID)
 	if err != nil {
@@ -1218,20 +1240,16 @@ func (a *server) addRoomMember(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	a.notifyRoom(roomID)
-	updated, err := a.store.RoomByID(roomID)
-	if err != nil {
+	body := a.notifyRoom(roomID)
+	if body == nil {
 		fail(http.StatusInternalServerError, "Не удалось обновить комнату").write(w)
 		return
-	}
-	for _, id := range ids {
-		a.hub.Send(id, map[string]any{"type": "room:updated", "room": a.roomJSON(updated)})
 	}
 	// Вернувшемуся нужен весь канал: комнаты в его списке могло уже не быть
 	if room.HubID != nil {
 		a.broadcastHub(*room.HubID)
 	}
-	writeJSON(w, http.StatusOK, a.roomJSON(updated))
+	writeJSON(w, http.StatusOK, body)
 }
 
 // disconnectMember — модератор отключает человека от голоса, не выгоняя из комнаты.
@@ -1258,11 +1276,7 @@ func (a *server) disconnectMember(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
 	}
-	if part := a.voice.participant(roomID, request.UserID); part != nil && part.conn != nil {
-		part.conn.Send(map[string]any{"type": "room:left", "roomId": roomID, "reason": "kicked"})
-	}
-	a.voice.leave(roomID, request.UserID)
-	a.broadcastVoice(roomID)
+	a.disconnectVoice(roomID, request.UserID, "kicked")
 	updated, err := a.store.RoomByID(roomID)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Не удалось обновить комнату").write(w)
@@ -1291,11 +1305,7 @@ func (a *server) voiceKick(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный пользователь").write(w)
 		return
 	}
-	if part := a.voice.participant(roomID, targetID); part != nil && part.conn != nil {
-		part.conn.Send(map[string]any{"type": "room:left", "roomId": roomID, "reason": "kicked"})
-	}
-	a.voice.leave(roomID, targetID)
-	a.broadcastVoice(roomID)
+	a.disconnectVoice(roomID, targetID, "kicked")
 	updated, err := a.store.RoomByID(roomID)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Не удалось обновить комнату").write(w)

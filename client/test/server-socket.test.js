@@ -185,3 +185,42 @@ test('pending deletion stops reconnecting even when the device was offline at de
   assert.deepEqual(notices, [123, 456]);
   socket.close();
 });
+
+test('active voice gets one short retry only after a healthy socket and successful session check', async t => {
+  const { Api, ServerSocket } = await import('../renderer/api.mjs');
+  const previous = global.WebSocket;
+  global.WebSocket = class {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    close() {}
+  };
+  t.after(() => { global.WebSocket = previous; });
+  t.mock.method(Api, 'post', async () => ({ ticket: 'ticket' }));
+  let offline = false;
+  t.mock.method(Api, 'get', async () => {
+    if (offline) throw Error('offline');
+    return {};
+  });
+  const delays = [];
+  t.mock.method(global, 'setTimeout', (_, delay) => { delays.push(delay); return null; });
+  let active = false;
+  const socket = new ServerSocket({ onStatus() {}, inConversation: () => active });
+  const disconnect = async (opened = true) => {
+    await socket.connect();
+    if (opened) socket.ws.onopen();
+    await socket.ws.onclose();
+  };
+  await disconnect();
+  active = true;
+  await disconnect(false);
+  offline = true;
+  await disconnect();
+  offline = false;
+  await disconnect();
+  await disconnect();
+  await disconnect(false);
+  assert.deepEqual(delays.slice(0, 3), [1000, 2000, 1000]);
+  assert.ok(delays[3] >= 120 && delays[3] <= 220);
+  assert.deepEqual(delays.slice(4), [1000, 2000]);
+  socket.close();
+});

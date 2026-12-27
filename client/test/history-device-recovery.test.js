@@ -157,6 +157,120 @@ test('storage quota errors do not hide messages or remove the only copy', async 
   assert.deepEqual([...records.values()], ['old']);
 });
 
+test('a busy voice room only opens changed envelopes and never reuses a removed or replaced one', async () => {
+  const { ctx, identity } = session();
+  const conv = 'room:1';
+  const mine = Object.fromEntries(Array.from({ length: 180 }, (_, i) => [i + 1, 'item-' + (i + 1)]));
+  let opens = 0;
+  ctx.E2EEShareRetry = { sendTracked: async () => {} };
+  ctx.SfuSession = class {};
+  vm.runInContext('e2ee.privateKey = true', ctx);
+  ctx.Api.get = async () => ({ mine: { ...mine }, epoch: 180 });
+  identity.open = async (_, sealed) => {
+    opens++;
+    return 'opened-' + sealed;
+  };
+  await ctx.loadConv(conv);
+  ctx.refreshConv(conv);
+  await ctx.loadConv(conv);
+  assert.equal(opens, 180);
+  mine[180] = 'changed';
+  delete mine[1];
+  ctx.refreshConv(conv);
+  const updated = await ctx.loadConv(conv);
+  assert.equal(opens, 181);
+  assert.equal(updated.keys.get(180), 'opened-changed');
+  assert.equal(updated.keys.has(1), false);
+  mine[1] = 'item-1';
+  ctx.refreshConv(conv);
+  await ctx.loadConv(conv);
+  assert.equal(opens, 182);
+  ctx.resetE2EE();
+  vm.runInContext("e2ee.identity = { publicKey: 'replacement' }", ctx);
+  await ctx.loadConv(conv);
+  assert.equal(opens, 362);
+});
+
+function reconnectingVoice() {
+  const { ctx, identity } = session();
+  const calls = [];
+  const sfu = { keyEpoch: 5, setKey: async ({ epoch }) => { calls.push('applied ' + epoch); } };
+  const voice = ctx.state.room = { roomId: 18, session: sfu, reconnecting: true };
+  vm.runInContext('e2ee.privateKey = true', ctx);
+  ctx.leaveRoomVoice = () => { calls.push('left'); ctx.state.room = null; };
+  ctx.Api.get = async path => {
+    calls.push(path);
+    return { epoch: 6, rotate: false, mine: { 5: 'previous', 6: 'current' } };
+  };
+  identity.open = async (_, sealed) => { calls.push(sealed); return 'opened'; };
+  return { ctx, identity, calls, voice, sfu, recover: () => ctx.recoverVoiceKey(voice, sfu) };
+}
+
+test('voice recovery opens only our newer envelope and bounds concurrent and repeated lookups', async () => {
+  const { recover, calls } = reconnectingVoice();
+  await Promise.all(Array.from({ length: 60 }, recover));
+  await recover();
+  assert.deepEqual(calls, ['/keys/room:18', 'current', 'applied 6']);
+});
+
+test('voice recovery never issues new keys while chat membership may be stale', async () => {
+  for (const data of [
+    { epoch: 5, mine: { 5: 'old' } },
+    { epoch: 6, mine: { 5: 'old' } },
+    { epoch: 6, rotate: true, mine: { 6: 'rotate' } }
+  ]) {
+    const { ctx, recover, calls } = reconnectingVoice();
+    ctx.Api.get = async () => data;
+    await recover();
+    assert.deepEqual(calls, []);
+  }
+  for (const status of [401, 403, 404]) {
+    const { ctx, recover, calls } = reconnectingVoice();
+    ctx.Api.get = async () => { throw Object.assign(Error('unavailable'), { status }); };
+    await recover();
+    assert.deepEqual(calls, ['left']);
+  }
+});
+
+test('voice recovery retries one failed read unless chat resumes or the user leaves', async () => {
+  for (const mode of ['success', 'offline', 'leave', 'resume']) {
+    const { ctx, recover, calls, voice } = reconnectingVoice();
+    const read = ctx.Api.get;
+    let attempts = 0;
+    ctx.setTimeout = (done, ms) => {
+      assert.equal(ms, 250);
+      if (mode === 'leave') ctx.state.room = null;
+      if (mode === 'resume') voice.reconnecting = false;
+      done();
+    };
+    ctx.Api.get = async path => {
+      attempts++;
+      if (mode === 'offline') throw Object.assign(Error('offline'), { network: true });
+      if (attempts === 1) throw Object.assign(Error('unavailable'), { status: 503 });
+      return read(path);
+    };
+    await Promise.all([recover(), recover()]);
+    assert.equal(attempts, ['leave', 'resume'].includes(mode) ? 1 : 2);
+    assert.deepEqual(calls, mode === 'success' ? ['/keys/room:18', 'current', 'applied 6'] : []);
+  }
+});
+
+test('voice recovery discards late results after leave, resume, replacement or logout', async () => {
+  for (const change of ['leave', 'resume', 'replace', 'logout', 'identity']) {
+    const { ctx, identity, recover, calls, voice } = reconnectingVoice();
+    identity.open = async () => {
+      if (change === 'leave') ctx.state.room = null;
+      if (change === 'resume') voice.reconnecting = false;
+      if (change === 'replace') voice.session = {};
+      if (change === 'logout') ctx.resetE2EE();
+      if (change === 'identity') vm.runInContext('e2ee.identity = {}', ctx);
+      return 'opened';
+    };
+    await recover();
+    assert.deepEqual(calls, ['/keys/room:18'], change);
+  }
+});
+
 test('vault throttling retries once, resumes long histories and cancels on logout', async () => {
   const { ctx, identity } = session();
   const callbacks = [];

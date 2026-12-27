@@ -162,6 +162,21 @@ func (o Options) twirp(method string, body map[string]any) error {
 	return nil
 }
 
+// UpdateSources applies changed roles to an existing call without reconnecting.
+func (o Options) UpdateSources(roomID, userID int64, speak, video bool) error {
+	sources := []string{}
+	if speak {
+		sources = append(sources, "MICROPHONE")
+	}
+	if video {
+		sources = append(sources, "CAMERA", "SCREEN_SHARE", "SCREEN_SHARE_AUDIO")
+	}
+	return o.twirp("UpdateParticipant", map[string]any{
+		"room": o.Room(roomID), "identity": itoa(userID),
+		"permission": map[string]any{"canSubscribe": true, "canPublish": len(sources) > 0, "canPublishData": false, "canPublishSources": sources},
+	})
+}
+
 // RemoveParticipant — человека выгнали из голоса, убираем и с медиасервера.
 func (o Options) RemoveParticipant(roomID, userID int64) error {
 	return o.twirp("RemoveParticipant", map[string]any{"room": o.Room(roomID), "identity": itoa(userID)})

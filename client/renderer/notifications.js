@@ -126,9 +126,17 @@ const NOTIF_ICONS = {
   moderation: '⚑',
 };
 
-const notifKey = () => `notifications:${state.me?.id}`;
-const loadNotifs = () => store.get(notifKey(), []);
-const saveNotifs = (list) => store.set(notifKey(), list.slice(0, NOTIF_LIMIT));
+// У прежних записей без адреса сервера нельзя надёжно определить владельца.
+const notifKey = () => state.me && Api.base ? `notifications:${encodeURIComponent(Api.base)}:${state.me.id}` : null;
+function loadNotifs() {
+  const key = notifKey();
+  const items = key && store.get(key, []);
+  return Array.isArray(items) ? items.filter(n => n && typeof n === 'object').slice(0, NOTIF_LIMIT) : [];
+}
+function saveNotifs(list) {
+  const key = notifKey();
+  if (key) store.set(key, list.slice(0, NOTIF_LIMIT));
+}
 
 // Личные сообщения не дублируем в колокольчике: их показывает бейдж
 // у иконки приложения в рейле.
@@ -143,6 +151,7 @@ function renderNotifBadge() {
 function renderNotifPanel() {
   const list = $('notif-list');
   list.replaceChildren();
+  const owner = notifKey();
   const items = bellNotifs();
   $('notif-empty').classList.toggle('hidden', items.length > 0);
   for (const n of items) {
@@ -166,6 +175,7 @@ function renderNotifPanel() {
     body.append(title, text);
     row.append(icon, body, time);
     row.onclick = () => {
+      if (!owner || owner !== notifKey()) return;
       markNotifsRead((item) => item.id === n.id);
       if (n.serverNoticeId != null) void markModerationNotifsRead([n.serverNoticeId]);
       closeNotifPanel();
@@ -291,20 +301,35 @@ document.addEventListener('click', (e) => {
 
 // ---------- Уведомить ----------
 
+let panelRefreshPending = false;
+function scheduleNotifPanel() {
+  if (panelRefreshPending || $('notif-panel').classList.contains('hidden')) return;
+  panelRefreshPending = true;
+  requestAnimationFrame(() => {
+    panelRefreshPending = false;
+    if (!$('notif-panel').classList.contains('hidden')) renderNotifPanel();
+  });
+}
+
 /**
  * Событие для человека: попадает в центр уведомлений; если окно не в фокусе — ещё и на рабочий стол со звуком.
  * kind: message, room, missed, friend, room-invite, room-removed, hub-invite, hub-removed;
  * open: { contact }, { room } или { hub } — куда перейти по щелчку
  */
 function notify(title, body, { kind = 'message', open = null, hub = null, serverNoticeId = null, silent = false } = {}) {
-  const list = loadNotifs();
-  if (serverNoticeId != null && list.some((item) => item.serverNoticeId === Number(serverNoticeId))) return;
+  const owner = notifKey();
+  if (!owner) return;
+  const list = kind === 'message' ? null : loadNotifs();
+  if (serverNoticeId != null && list?.some((item) => item.serverNoticeId === Number(serverNoticeId))) return;
   const item = { id: serverNoticeId == null ? `${Date.now()}-${Math.random().toString(36).slice(2, 6)}` : `moderation-${serverNoticeId}`, kind, title, body, open, at: Date.now(), read: false };
   if (serverNoticeId != null) item.serverNoticeId = Number(serverNoticeId);
-  list.unshift(item);
-  saveNotifs(list);
-  renderNotifBadge();
-  if (!$('notif-panel').classList.contains('hidden')) renderNotifPanel();
+  // Личные сообщения уже есть в чате. Не записываем их текст в историю колокольчика.
+  if (list) {
+    list.unshift(item);
+    saveNotifs(list);
+    renderNotifBadge();
+    scheduleNotifPanel();
+  }
 
   if (silent) return;
   const s = notifySettings();
@@ -316,10 +341,14 @@ function notify(title, body, { kind = 'message', open = null, hub = null, server
   if (document.hasFocus()) return;
   window.desktop?.attention();
   if (!s.desktop || !('Notification' in window)) return;
+  const session = Api.token;
+  const current = () => owner === notifKey() && session === Api.token;
   const show = () => {
+    if (!current()) return;
     const n = new Notification(title, { body: s.preview || (kind !== 'message' && kind !== 'room') ? body : 'Новое сообщение', silent: true });
     n.onclick = () => {
-      markNotifsRead((entry) => entry.id === item.id);
+      if (!current()) return;
+      if (list) markNotifsRead((entry) => entry.id === item.id);
       if (serverNoticeId != null) void markModerationNotifsRead([serverNoticeId]);
       void openNotifTarget(open, { kind, title, body, open });
     };
@@ -338,8 +367,11 @@ function receiveModerationNotification(raw, { silent = false } = {}) {
 
 async function loadModerationNotifications() {
   if (!state.me || !window.Api?.token) return;
+  const owner = notifKey();
+  const session = Api.token;
   try {
     const result = await Api.request('GET', '/moderation-notifications');
+    if (owner !== notifKey() || session !== Api.token) return;
     for (const item of [...(result.notifications || [])].reverse()) {
       receiveModerationNotification(item, { silent: true });
       if (item.readAt) saveNotifs(loadNotifs().map((row) => row.serverNoticeId === Number(item.id) ? { ...row, read: true } : row));

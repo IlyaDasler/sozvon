@@ -31,7 +31,7 @@ function createStore(vault, isWeb = false) {
   };
   context.globalThis = context;
   vm.runInNewContext(`const isWeb = location.protocol.startsWith('http');\n${app.slice(start, end)}\nglobalThis.testStore = store;`, context);
-  return { store: context.testStore, values, tab };
+  return { store: context.testStore, values, tab, context };
 }
 
 test('desktop does not save a new session in plaintext if vault encryption fails', async () => {
@@ -107,6 +107,60 @@ test('desktop seals legacy per-server drafts only after a successful vault write
   assert.equal((await store.getSecret(key, {}))['dm:7'], 'unfinished');
   assert.deepEqual(JSON.parse(values.get(key)), { vault: 'sealed' });
   assert.equal(store.get(key, null), null);
+});
+
+function draftFixture(isWeb, vault, base = 'https://other.test') {
+  const { values, context } = createStore(vault, isWeb);
+  context.Api = { base };
+  context.location.origin = 'https://other.test';
+  context.DEFAULT_SERVER = 'https://default.test';
+  context.state = { me: { id: 42 } };
+  context.toast = () => {};
+  const code = fs.readFileSync(path.join(__dirname, '../renderer/composer.js'), 'utf8');
+  vm.runInContext(code.slice(code.indexOf('const draftsStoreKey ='), code.indexOf('function setDraftText(')), context);
+  return { values, open: () => context.openDrafts(), session: () => vm.runInContext('draftSession', context) };
+}
+
+test('legacy drafts stay isolated by browser origin, desktop server and user', async () => {
+  const raw = JSON.stringify({ 'dm:7': 'unfinished' });
+  const vault = { seal: async () => 'protected' };
+  for (const [web, base] of [[false, 'https://other.test'], [true, 'https://another.test']]) {
+    const f = draftFixture(web, vault, base);
+    f.values.set('drafts:42', raw);
+    await f.open();
+    assert.equal(f.session().texts['dm:7'], undefined);
+    assert.equal(f.values.get('drafts:42'), raw);
+  }
+  const f = draftFixture(false, vault, 'https://default.test');
+  f.values.set('drafts:42', raw);
+  f.values.set('drafts:43', raw);
+  await f.open();
+  assert.equal(f.session().texts['dm:7'], 'unfinished');
+  assert.equal(JSON.parse(f.values.get('drafts:42')).vault, 'protected');
+  assert.equal(f.values.get('drafts:43'), raw);
+});
+
+test('web draft migration keeps the source on failure and favours a newer edit in another tab', async () => {
+  const legacy = 'drafts:42';
+  const raw = JSON.stringify({ 'dm:7': 'unfinished' });
+  const vault = { seal: async () => null };
+  const f = draftFixture(true, vault);
+  f.values.set(legacy, raw);
+  await f.open();
+  assert.equal(f.session().writable, false);
+  assert.equal(f.values.get(legacy), raw);
+  const target = f.session().key;
+  assert.equal(f.values.has(target), false);
+  vault.seal = async (_, key) => {
+    assert.equal(key, target);
+    f.values.set(target, JSON.stringify({ vault: 'newer' }));
+    return 'older';
+  };
+  vault.open = async value => ({ ok: true, value: JSON.stringify({ 'dm:7': value }) });
+  await f.open();
+  assert.equal(f.session().texts['dm:7'], 'newer');
+  assert.equal(JSON.parse(f.values.get(target)).vault, 'newer');
+  assert.equal(f.values.get(legacy), raw);
 });
 
 test('a delayed vault write cannot restore a session after logout or overwrite another tab', async () => {

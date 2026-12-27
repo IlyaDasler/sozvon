@@ -20,6 +20,61 @@ import (
 	"sozvon/server/internal/store"
 )
 
+func TestProfileGIFServedFromLegacyWebPName(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "avatars"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	name := "12345678901234567890123456789012.webp"
+	content := []byte("GIF89a\x01\x00\x01\x00")
+	if err := os.WriteFile(filepath.Join(root, "avatars", name), content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	app := &server{cfg: config.Config{DataDir: root}}
+	resp := httptest.NewRecorder()
+	app.serveImageFrom(resp, httptest.NewRequest(http.MethodGet, "/", nil), "avatars", name)
+	if resp.Code != 200 || resp.Header().Get("Content-Type") != "image/gif" || !bytes.Equal(resp.Body.Bytes(), content) {
+		t.Fatalf("profile GIF changed: %d %q", resp.Code, resp.Header().Get("Content-Type"))
+	}
+}
+
+func TestHubCoverIsIndependentFromIcon(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.Open(filepath.Join(root, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := st.CreateUser("cover-owner", "", "Owner", "#336699")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := st.CreateHub(owner.ID, "Cover", "#336699")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetHubIcon(hub.ID, "existing"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetHubCover(hub.ID, "landscape"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.HubByID(hub.ID)
+	if err != nil || got.Cover != "landscape" || got.Icon != "existing" {
+		t.Fatalf("cover update: %v, %v", got, err)
+	}
+	if err := st.SetHubCover(hub.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err = st.HubByID(hub.ID)
+	if err != nil || got.Icon != "existing" || got.Cover != "" {
+		t.Fatalf("cover removal: %v, %v", got, err)
+	}
+}
+
 func TestPrivateMediaStorageTightensDirectoryAndCreatesExclusivePrivateFiles(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX permission bits are not enforced on Windows")

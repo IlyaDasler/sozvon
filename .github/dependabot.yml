@@ -2,7 +2,7 @@ version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
-    # Review routine Actions upgrades on main. Security updates use a separate limit.
+    # Review routine Actions upgrades on stage. Security updates use a separate limit.
     open-pull-requests-limit: 0
     schedule:
       interval: weekly

@@ -2,9 +2,9 @@
 # Установка сервера «Созвон» на VPS с Ubuntu без Docker: Go + coturn + LiveKit + systemd.
 # Docker Hub ограничивает доступ с российских IP, поэтому всё ставится из репозиториев Ubuntu.
 #
-#   curl -fsSL https://raw.githubusercontent.com/IlyaDasler/sozvon/main/deploy/vps/setup.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/IlyaDasler/sozvon/master/deploy/vps/setup.sh | sudo bash
 #   или: sudo INVITE_CODE=код bash deploy/vps/setup.sh
-#   Другая ветка репозитория: sudo SOZVON_BRANCH=main bash deploy/vps/setup.sh
+#   Другая ветка репозитория: sudo SOZVON_BRANCH=master bash deploy/vps/setup.sh
 #   (база, настройки и секреты сохраняются при повторном запуске)
 #
 # Повторный запуск обновляет код и сохраняет базу, код приглашения и секреты.
@@ -15,7 +15,7 @@ APP_DIR=/opt/sozvon
 DATA_DIR=/var/lib/sozvon
 ENV_FILE=/etc/sozvon.env
 export DEBIAN_FRONTEND=noninteractive
-SOZVON_BRANCH=${SOZVON_BRANCH:-main}
+SOZVON_BRANCH=${SOZVON_BRANCH:-master}
 
 log() { printf '\n\033[1;32m==> %s\033[0m\n' "$*"; }
 
@@ -108,7 +108,7 @@ if [ -e "$DATA_DIR/secret.key" ] || [ -L "$DATA_DIR/secret.key" ]; then
   chown sozvon:sozvon "$DATA_DIR/secret.key"
   chmod 600 "$DATA_DIR/secret.key"
 fi
-for folder in files avatars wallpapers; do
+for folder in files avatars banners wallpapers; do
   path="$DATA_DIR/$folder"
   if [ -e "$path" ] || [ -L "$path" ]; then
     if [ ! -d "$path" ] || [ -L "$path" ]; then
@@ -338,7 +338,7 @@ Environment=DATA_DIR=$DATA_DIR
 Environment=BACKUP_DIR=$BACKUP_DIR
 Environment=BACKUP_KEEP_DAYS=14
 WorkingDirectory=/opt
-ExecStart=/usr/local/bin/sozvon-backup
+ExecStart=/usr/bin/flock -w 3600 $BACKUP_DIR /usr/local/bin/sozvon-backup
 NoNewPrivileges=true
 PrivateNetwork=true
 RestrictAddressFamilies=AF_UNIX
@@ -414,7 +414,7 @@ Description=Sozvon: зашифрованная выгрузка резервны
 After=network-online.target
 [Service]
 Type=oneshot
-ExecStart=$APP_DIR/deploy/vps/backup-offsite.sh
+ExecStart=/usr/bin/flock -w 3600 $BACKUP_DIR $APP_DIR/deploy/vps/backup-offsite.sh
 Nice=10
 UMask=0077
 Environment=HOME=/var/cache/sozvon-offsite

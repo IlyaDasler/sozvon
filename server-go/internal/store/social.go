@@ -24,7 +24,7 @@ type BlockRow struct {
 
 func (s *Store) ContactsOf(userID int64) ([]ContactRow, error) {
 	rows, err := s.db.Query(`
-		SELECT `+prefixed("u.", userColumns)+`, c.created_at, COALESCE(c.chat_theme, ''), COALESCE(c.wallpaper, '')
+		SELECT `+publicProfileColumns+`, c.created_at, COALESCE(c.chat_theme, ''), COALESCE(c.wallpaper, '')
 		FROM contacts c JOIN users u ON u.id = c.contact_id
 		WHERE c.user_id = ? ORDER BY c.created_at`, userID)
 	if err != nil {
@@ -35,7 +35,7 @@ func (s *Store) ContactsOf(userID int64) ([]ContactRow, error) {
 	for rows.Next() {
 		var item ContactRow
 		var chatTheme, wallpaper string
-		user, err := scanUserWith(rows, &item.CreatedAt, &chatTheme, &wallpaper)
+		user, err := scanPublicProfile(rows, &item.CreatedAt, &chatTheme, &wallpaper)
 		if err != nil {
 			return nil, err
 		}
@@ -47,33 +47,24 @@ func (s *Store) ContactsOf(userID int64) ([]ContactRow, error) {
 	return list, rows.Err()
 }
 
-// prefixed добавляет префикс к каждому столбцу списка: "id, name" → "u.id, u.name"
-func prefixed(prefix, columns string) string {
-	out := ""
-	depth := 0
-	start := 0
-	for i, r := range columns {
-		switch r {
-		case '(':
-			depth++
-		case ')':
-			depth--
-		case ',':
-			if depth == 0 {
-				out += prefix + columns[start:i] + ", "
-				start = i + 1
-			}
-		}
-	}
-	return out + prefix + columns[start:]
-}
+// Directory listings need only the fields used by publicUser and presence.
+// Keep authentication, contact details and moderation records out of these joins.
+const publicProfileColumns = `u.id, u.username, u.display_name, u.avatar_color, u.created_at,
+ COALESCE(u.avatar, ''), COALESCE(u.bio, ''), COALESCE(u.banner_color, ''), COALESCE(u.banner, ''),
+ COALESCE(u.name_color, ''), COALESCE(u.status, ''), COALESCE(u.public_key, ''),
+ COALESCE(u.privacy_game, 1) <> 0, CASE WHEN COALESCE(u.privacy_game, 1) <> 0 THEN COALESCE(u.game, '') ELSE '' END`
 
-func scanUserWith(row interface{ Scan(...any) error }, extra ...any) (*User, error) {
-	var user User
-	if err := scanUserInto(row, &user, extra...); err != nil {
+func scanPublicProfile(rows *sql.Rows, extra ...any) (*User, error) {
+	var u User
+	fields := []any{&u.ID, &u.Username, &u.DisplayName, &u.AvatarColor, &u.CreatedAt,
+		&u.Avatar, &u.Bio, &u.BannerColor, &u.Banner, &u.NameColor, &u.Status, &u.PublicKey, &u.PrivacyGame, &u.Game}
+	if err := rows.Scan(append(fields, extra...)...); err != nil {
 		return nil, err
 	}
-	return &user, nil
+	if u.Status == "" {
+		u.Status = "online"
+	}
+	return &u, nil
 }
 
 func (s *Store) AreFriends(a, b int64) (bool, error) {
@@ -108,7 +99,7 @@ func (s *Store) FriendRequestFrom(from, to int64) (bool, error) {
 
 func (s *Store) IncomingRequests(userID int64) ([]RequestRow, error) {
 	rows, err := s.db.Query(`
-		SELECT `+prefixed("u.", userColumns)+`, r.created_at
+		SELECT `+publicProfileColumns+`, r.created_at
 		FROM friend_requests r JOIN users u ON u.id = r.from_id
 		WHERE r.to_id = ? ORDER BY r.created_at DESC`, userID)
 	if err != nil {
@@ -120,7 +111,7 @@ func (s *Store) IncomingRequests(userID int64) ([]RequestRow, error) {
 
 func (s *Store) OutgoingRequests(userID int64) ([]RequestRow, error) {
 	rows, err := s.db.Query(`
-		SELECT `+prefixed("u.", userColumns)+`, r.created_at
+		SELECT `+publicProfileColumns+`, r.created_at
 		FROM friend_requests r JOIN users u ON u.id = r.to_id
 		WHERE r.from_id = ? ORDER BY r.created_at DESC`, userID)
 	if err != nil {
@@ -135,7 +126,7 @@ func collectRequests(rows *sql.Rows) ([]RequestRow, error) {
 	for rows.Next() {
 		var item RequestRow
 		var at int64
-		user, err := scanUserWith(rows, &at)
+		user, err := scanPublicProfile(rows, &at)
 		if err != nil {
 			return nil, err
 		}
@@ -175,7 +166,7 @@ func (s *Store) RemoveContact(a, b int64) error {
 
 func (s *Store) BlocksOf(userID int64) ([]BlockRow, error) {
 	rows, err := s.db.Query(`
-		SELECT `+prefixed("u.", userColumns)+`, b.created_at
+		SELECT `+publicProfileColumns+`, b.created_at
 		FROM blocks b JOIN users u ON u.id = b.blocked_id
 		WHERE b.user_id = ? ORDER BY b.created_at DESC`, userID)
 	if err != nil {
@@ -186,7 +177,7 @@ func (s *Store) BlocksOf(userID int64) ([]BlockRow, error) {
 	for rows.Next() {
 		var item BlockRow
 		var at int64
-		user, err := scanUserWith(rows, &at)
+		user, err := scanPublicProfile(rows, &at)
 		if err != nil {
 			return nil, err
 		}

@@ -37,17 +37,26 @@ type Options struct {
 }
 
 type Mailer struct {
-	opts    Options
-	mu      sync.Mutex
-	codes   map[string]entry
-	sending map[string]bool
+	opts        Options
+	mu          sync.Mutex
+	codes       map[string]entry
+	sending     map[string]*delivery
+	nextCleanup time.Time
+}
+
+type delivery struct {
+	binding string
+	done    chan struct{}
+	err     error
 }
 
 type entry struct {
-	code    string
-	expires time.Time
-	sentAt  time.Time
-	tries   int
+	binding  string
+	code     string
+	expires  time.Time
+	sentAt   time.Time
+	tries    int
+	reserved bool
 }
 
 func New(opts Options) *Mailer {
@@ -57,7 +66,7 @@ func New(opts Options) *Mailer {
 	if opts.From == "" {
 		opts.From = opts.User
 	}
-	return &Mailer{opts: opts, codes: map[string]entry{}, sending: map[string]bool{}}
+	return &Mailer{opts: opts, codes: map[string]entry{}, sending: map[string]*delivery{}}
 }
 
 func (m *Mailer) Enabled() bool {
@@ -74,22 +83,46 @@ type SMTPError struct {
 func (e *SMTPError) Error() string { return "SMTP " + e.Stage + ": " + e.Err.Error() }
 func (e *SMTPError) Unwrap() error { return e.Err }
 
-func (m *Mailer) Send(purpose, email string) error {
+// Binding identifies the account credentials at issue time. It stays in
+// memory and is never included in the message or the test outbox.
+func (m *Mailer) Send(purpose, email, binding string) (result error) {
 	if !m.Enabled() {
 		return errors.New("почта не настроена")
 	}
 	key := purpose + ":" + email
 	m.mu.Lock()
+	now := time.Now()
+	if !now.Before(m.nextCleanup) {
+		for k, item := range m.codes {
+			if !item.reserved && !now.Before(item.expires) {
+				delete(m.codes, k)
+			}
+		}
+		m.nextCleanup = now.Add(time.Minute)
+	}
 	prev, sent := m.codes[key]
-	if m.sending[key] || (sent && time.Since(prev.sentAt) < resendIn) {
+	if pending := m.sending[key]; pending != nil {
+		m.mu.Unlock()
+		if purpose != "reset" || pending.binding != binding {
+			return ErrResend
+		}
+		// A second request must not announce delivery before SMTP accepts
+		// the first one. Wait without holding the other recipients' lock.
+		<-pending.done
+		return pending.err
+	}
+	if sent && (prev.reserved || now.Sub(prev.sentAt) < resendIn) {
 		m.mu.Unlock()
 		return ErrResend
 	}
-	m.sending[key] = true
+	pending := &delivery{binding: binding, done: make(chan struct{})}
+	m.sending[key] = pending
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
+		pending.err = result
 		delete(m.sending, key)
+		close(pending.done)
 		m.mu.Unlock()
 	}()
 
@@ -101,6 +134,7 @@ func (m *Mailer) Send(purpose, email string) error {
 	subjects := map[string]string{
 		"register": "Код для регистрации в Созвоне",
 		"reset":    "Код для смены пароля в Созвоне",
+		"link":     "Код для привязки почты к аккаунту в Созвоне",
 	}
 	subject := subjects[purpose]
 	if subject == "" {
@@ -126,7 +160,7 @@ func (m *Mailer) Send(purpose, email string) error {
 	}
 
 	m.mu.Lock()
-	m.codes[key] = entry{code: code, expires: time.Now().Add(codeTTL), sentAt: time.Now()}
+	m.codes[key] = entry{binding: binding, code: code, expires: time.Now().Add(codeTTL), sentAt: time.Now()}
 	m.mu.Unlock()
 	return nil
 }
@@ -144,7 +178,11 @@ func (m *Mailer) sendSMTP(to, subject, body string) error {
 	if err := conn.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
 		return err
 	}
-	tlsConfig := &tls.Config{ServerName: m.opts.Host, MinVersion: tls.VersionTLS12}
+	config := &tls.Config{ServerName: m.opts.Host, MinVersion: tls.VersionTLS12}
+	return m.deliverSMTP(conn, config, from, recipient, message)
+}
+
+func (m *Mailer) deliverSMTP(conn net.Conn, tlsConfig *tls.Config, from, recipient string, message []byte) error {
 	if m.opts.Port == "465" {
 		conn = tls.Client(conn, tlsConfig)
 	}
@@ -178,6 +216,9 @@ func (m *Mailer) sendSMTP(to, subject, body string) error {
 	if err := writer.Close(); err != nil {
 		return &SMTPError{Stage: "message acceptance", Err: err}
 	}
+	// DATA has already been accepted. Don't keep the code unavailable
+	// for the entire SMTP timeout if the server stalls on QUIT.
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
 	_ = client.Quit()
 	return nil
 }
@@ -220,24 +261,69 @@ func wrapBase64(body string) string {
 	return out.String()
 }
 
-// Check — ok / wrong / expired; верный код одноразовый.
-func (m *Mailer) Check(purpose, email, code string) string {
+// Check consumes a matching code immediately.
+func (m *Mailer) Check(purpose, email, binding, code string) string {
 	key := purpose + ":" + email
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	result := m.checkLocked(key, binding, code)
+	if result == "ok" {
+		delete(m.codes, key)
+	}
+	return result
+}
+
+// ReserveReset holds only this challenge while the second factor and password
+// transaction run. The caller must finish it even if the transaction fails.
+func (m *Mailer) ReserveReset(email, binding, code string) (string, func(committed bool)) {
+	key := "reset:" + email
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if result := m.checkLocked(key, binding, code); result != "ok" {
+		return result, nil
+	}
+	current := m.codes[key]
+	current.reserved = true
+	m.codes[key] = current
+	var once sync.Once
+	return "ok", func(committed bool) {
+		once.Do(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.codes[key] != current {
+				return
+			}
+			if committed || !time.Now().Before(current.expires) {
+				delete(m.codes, key)
+			} else {
+				current.reserved = false
+				m.codes[key] = current
+			}
+		})
+	}
+}
+
+func (m *Mailer) checkLocked(key, binding, code string) string {
+	// Don't let delivery overwrite a reserved reset or charge an attempt
+	// while a replacement code is in flight.
+	if m.sending[key] != nil {
+		return "sending"
+	}
 	current, ok := m.codes[key]
-	if !ok || time.Now().After(current.expires) {
+	if !ok || current.binding != binding {
 		return "expired"
 	}
-	current.tries++
-	if current.tries > maxTries {
+	if current.reserved {
+		return "busy"
+	}
+	if !time.Now().Before(current.expires) || current.tries >= maxTries {
 		delete(m.codes, key)
 		return "expired"
 	}
-	m.codes[key] = current
 	if strings.TrimSpace(code) != current.code {
+		current.tries++
+		m.codes[key] = current
 		return "wrong"
 	}
-	delete(m.codes, key)
 	return "ok"
 }

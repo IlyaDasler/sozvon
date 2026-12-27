@@ -7,7 +7,7 @@
   const EYES = `<span class="owl-eye owl-eye--l">${LID}</span><span class="owl-eye owl-eye--r">${LID}</span>`;
 
   const fill = () => {
-    for (const owl of document.querySelectorAll('.owl:not([data-owl])')) {
+    for (const owl of document.querySelectorAll('.owl:not(.studio-owl-icon):not([data-owl])')) {
       owl.dataset.owl = 'ready';
       owl.innerHTML = EYES;
     }

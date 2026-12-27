@@ -61,6 +61,7 @@ document.getElementById('privacy-subnav')?.addEventListener('click', (event) => 
   const button = event.target.closest('[data-privacy]');
   if (!button) return;
   showPrivacyPage(button.dataset.privacy);
+  window.syncSettingsNav?.();
 });
 
 window.renderPrivacySettings = renderPrivacySettings;

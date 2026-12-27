@@ -674,7 +674,7 @@ func TestBindSessionDeviceKeyIsFirstWriterWins(t *testing.T) {
 
 func TestResetPasswordAndRevokeSessionsIsAtomic(t *testing.T) {
 	st := newStore(t)
-	user, err := st.CreateUser("password-reset-atomic", "old-hash", "Reset", "#0090ff")
+	user, err := st.CreateUserWithEmail("password-reset-atomic", "old-hash", "Reset", "#0090ff", "reset@example.test", "reset@example.test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -684,7 +684,7 @@ func TestResetPasswordAndRevokeSessionsIsAtomic(t *testing.T) {
 	if err := st.CreateAdminSession("reset-admin-session", user.ID, time.Now().Add(time.Hour).UnixMilli(), "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ResetPasswordAndRevokeSessions(user.ID, "new-hash"); err != nil {
+	if err := st.CompleteEmailPasswordReset(user, "new-hash", 0); err != nil {
 		t.Fatal(err)
 	}
 	updated, err := st.UserByID(user.ID)
@@ -702,7 +702,7 @@ func TestResetPasswordAndRevokeSessionsIsAtomic(t *testing.T) {
 
 func TestPasswordResetWithTotpStepIsAtomic(t *testing.T) {
 	st := newStore(t)
-	user, err := st.CreateUser("password-reset-totp-atomic", "old-hash", "Reset", "#0090ff")
+	user, err := st.CreateUserWithEmail("password-reset-totp-atomic", "old-hash", "Reset", "#0090ff", "second@example.test", "second@example.test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -715,15 +715,85 @@ func TestPasswordResetWithTotpStepIsAtomic(t *testing.T) {
 	if err := st.CreateAdminSession("totp-reset-admin-session", user.ID, time.Now().Add(time.Hour).UnixMilli(), "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ResetPasswordAndRevokeSessionsWithTotpStep(user.ID, "new-hash", 1); err != nil {
+	if err := st.CompleteEmailPasswordReset(user, "unexpected", 0); err != ErrCredentialsChanged {
+		t.Fatalf("changed second factor: %v", err)
+	}
+	user, err = st.UserByID(user.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ResetPasswordAndRevokeSessionsWithTotpStep(user.ID, "replayed-hash", 1); err != ErrTotpStepAlreadyUsed {
+	if err := st.CompleteEmailPasswordReset(user, "new-hash", 1); err != nil {
+		t.Fatal(err)
+	}
+	user, err = st.UserByID(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CompleteEmailPasswordReset(user, "replayed-hash", 1); err != ErrTotpStepAlreadyUsed {
 		t.Fatalf("replayed TOTP error = %v", err)
 	}
 	updated, err := st.UserByID(user.ID)
 	if err != nil || updated.PasswordHash != "new-hash" {
 		t.Fatalf("replayed step changed password: user=%+v err=%v", updated, err)
+	}
+}
+
+func TestCredentialsChangeCancelsOutstandingPhoneResets(t *testing.T) {
+	st := openBeforeMigration(t, t.TempDir(), "041_")
+	u, err := st.CreateUserWithEmail("pending-reset", "before", "Test", "#0090ff", "first@example.test", "first@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession("current", u.ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := st.CreateUser("unchanged", "initial", "Other", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	for _, p := range []PhoneSignup{
+		{ID: "original", Purpose: "reset", UserID: u.ID},
+		{ID: "second-reset", Purpose: "reset", UserID: u.ID},
+		{ID: "unrelated", Purpose: "reset", UserID: other.ID},
+		{ID: "registration", Purpose: "signup"},
+	} {
+		p.TokenHash, p.Username, p.ExpiresAt = p.ID, p.ID, now+600
+		if err := st.CreatePhoneSignup(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ChangeEmail(u, "current", "second@example.test", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CompleteEmailPasswordReset(u, "unexpected", 0); err != ErrCredentialsChanged {
+		t.Fatalf("stale email: %v", err)
+	}
+	if _, err := st.PhoneSignupByID("original"); err != nil {
+		t.Fatal("unrelated edit cancelled pending reset")
+	}
+	u, err = st.UserByID(u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ChangePasswordAndRevokeOtherSessions(u, "current", "after", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"original", "second-reset"} {
+		if _, err := st.PhoneSignupByID(id); err != ErrPhoneSignupNotFound {
+			t.Fatalf("%s still active", id)
+		}
+	}
+	for _, id := range []string{"unrelated", "registration"} {
+		if _, err := st.PhoneSignupByID(id); err != nil {
+			t.Fatalf("%s unexpectedly removed", id)
+		}
 	}
 }
 

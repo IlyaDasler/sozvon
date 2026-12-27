@@ -17,6 +17,9 @@ async function checkApp(app, arch, dir) {
   if (!fs.lstatSync(app).isDirectory() || bundleVersion(app) !== version) {
     throw new Error(`${dir}: неверное приложение или версия в архиве`);
   }
+  // 3.9.2 cannot repair missing signatures on Apple Silicon. Verify the
+  // contents of the actual ZIP before any updater can modify the bundle.
+  execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', app], { stdio: 'inherit' });
   const resources = path.join(app, 'Contents', 'Resources');
   require('./check-identity-worker')(path.join(resources, 'app.asar.unpacked'));
   const archive = path.join(resources, 'app.asar');
@@ -31,7 +34,7 @@ async function checkApp(app, arch, dir) {
   }
   const packed = new Set(asar.listPackage(archive).map((f) => f.replace(/\\/g, '/').replace(/^\//, '')));
 
-  const required = new Set(['main.js', 'package.json']);
+  const required = new Set(['main.js', 'package.json', 'assets/tray-mac@2x.png']);
   for (const file of ['main.js', 'preload.js', ...fs.readdirSync(root).filter((f) => f.endsWith('.js'))]) {
     required.add(file);
     const source = fs.readFileSync(path.join(root, file), 'utf8');

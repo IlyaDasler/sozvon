@@ -6,12 +6,15 @@
   let last;
 
   async function sync() {
+    const session = window.Api?.token;
+    if (!session) return;
     try {
       const list = await window.desktop.games.running();
+      if (Api.token !== session) return;
       const game = Array.isArray(list) && list.length ? list[0] : null;
       if (game === last) return;
-      last = game;
       await Api.put('/me/game', { game });
+      if (Api.token === session) last = game;
     } catch {
       // Тихо: детект игр не должен мешать работе приложения
     }

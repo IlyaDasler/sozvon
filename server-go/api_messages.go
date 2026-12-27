@@ -121,7 +121,14 @@ func (a *server) roomMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var list []*store.Message
-	if r.URL.Query().Get("includeThreads") == "1" {
+	if value := r.URL.Query().Get("after"); value != "" {
+		after, parseErr := parseInt64(value)
+		if parseErr != nil || after < 0 || before != nil || r.URL.Query().Get("includeThreads") == "1" {
+			fail(http.StatusBadRequest, "Неверный курсор истории").write(w)
+			return
+		}
+		list, err = a.store.RoomMessagesAfter(roomID, after, limit)
+	} else if r.URL.Query().Get("includeThreads") == "1" {
 		list, err = a.store.RoomMessagesForHistory(roomID, limit, before)
 	} else {
 		list, err = a.store.RoomMessages(roomID, limit, before)

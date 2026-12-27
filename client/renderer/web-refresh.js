@@ -5,21 +5,35 @@
   if (window.desktop) return;
   const KEY = 'sozvonWebRelease';
   let checking = false;
+  const valid = value => /^v\d+\.\d+\.\d+$/.test(value);
+
+  function busy() {
+    if (state.call || state.room || state.incoming || window.threadSendPending?.()) return true;
+    if (document.querySelector('.modal:not(.hidden), #recovery:not(.hidden)')) return true;
+    if (document.getElementById('thread-input')?.value || document.activeElement?.matches('input, textarea, [contenteditable="true"]')) return true;
+    if (document.querySelector('#auth:not(.hidden)') && [...document.querySelectorAll('#auth input')].some(el => el.value && el.type !== 'checkbox')) return true;
+    for (const composer of [dmComposer, roomComposer]) {
+      if (composer.area.value || composer.files.length || composer.pending.size) return true;
+      for (const draft of composer.drafts.values()) if (draft.files?.length) return true;
+    }
+    return false;
+  }
 
   async function check() {
     if (checking) return;
     checking = true;
     try {
-      const res = await fetch(`/.release?t=${Date.now()}`, { cache: 'no-store' });
-      if (!res.ok) return;
+      const res = await fetch(`/.release?t=${Date.now()}`, { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+      if (!res.ok || res.redirected || Number(res.headers.get('content-length')) > 64 ||
+          res.headers.get('content-type')?.includes('text/html')) return;
       const release = (await res.text()).trim();
-      if (!release) return;
+      if (release.length > 64 || !valid(release)) return;
       const seen = sessionStorage.getItem(KEY);
-      if (!seen) {
+      if (!valid(seen)) {
         sessionStorage.setItem(KEY, release);
         return;
       }
-      if (seen !== release) {
+      if (seen !== release && !busy()) {
         sessionStorage.setItem(KEY, release);
         location.reload();
       }

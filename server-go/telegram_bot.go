@@ -52,9 +52,34 @@ type telegramUpdate struct {
 }
 
 type telegramResponse struct {
-	OK          bool            `json:"ok"`
-	Description string          `json:"description"`
-	Result      json.RawMessage `json:"result"`
+	OK         *bool `json:"ok"`
+	ErrorCode  int   `json:"error_code"`
+	Parameters struct {
+		RetryAfter int `json:"retry_after"`
+	} `json:"parameters"`
+	Result json.RawMessage `json:"result"`
+}
+
+// Only an explicit rejection is safe to retry. A network failure may have
+// happened after Telegram accepted the message.
+type telegramRejection struct {
+	method     string
+	code       int
+	retryAfter int
+}
+
+func (e *telegramRejection) Error() string {
+	return fmt.Sprintf("telegram %s: API error %d", e.method, e.code)
+}
+
+var telegramClient = &http.Client{
+	Timeout: 40 * time.Second,
+	Transport: &http.Transport{
+		DialContext:     (&net.Dialer{Timeout: 15 * time.Second}).DialContext,
+		IdleConnTimeout: time.Minute,
+	},
+	// The bot token is embedded in the request URL.
+	CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 }
 
 func (a *server) getTelegramBotUsername() string {
@@ -81,21 +106,12 @@ func (a *server) telegramHTTP(method string, payload any) (json.RawMessage, erro
 	endpoint := strings.TrimRight(a.telegramAPIBase, "/") + "/bot" + a.telegramToken + "/" + method
 	req, err := http.NewRequest(http.MethodPost, endpoint, body)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("telegram %s: invalid endpoint", method)
 	}
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	// На этом VPS IPv6 до api.telegram.org не маршрутизируется, а Go иногда
-	// выбирает AAAA и ждёт таймаут. Telegram работает по IPv4 — фиксируем tcp4.
-	transport := &http.Transport{DialContext: (&net.Dialer{Timeout: 15 * time.Second}).DialContext}
-	client := &http.Client{
-		Timeout:   40 * time.Second,
-		Transport: transport,
-		// The bot token is embedded in the request URL; never forward it to a redirect target.
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	res, err := client.Do(req)
+	res, err := telegramClient.Do(req)
 	if err != nil {
 		detail := err.Error()
 		detail = strings.ReplaceAll(detail, a.telegramToken, "<token>")
@@ -108,11 +124,14 @@ func (a *server) telegramHTTP(method string, payload any) (json.RawMessage, erro
 		return nil, err
 	}
 	var answer telegramResponse
-	if err := json.Unmarshal(data, &answer); err != nil {
+	if err := json.Unmarshal(data, &answer); err != nil || answer.OK == nil || (res.StatusCode >= 300 && res.StatusCode < 400) {
 		return nil, fmt.Errorf("telegram %s: HTTP %d", method, res.StatusCode)
 	}
-	if !answer.OK {
-		return nil, fmt.Errorf("telegram %s: %s", method, answer.Description)
+	if !*answer.OK {
+		return nil, &telegramRejection{method: method, code: answer.ErrorCode, retryAfter: answer.Parameters.RetryAfter}
+	}
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("telegram %s: HTTP %d", method, res.StatusCode)
 	}
 	return answer.Result, nil
 }

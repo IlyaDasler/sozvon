@@ -35,7 +35,10 @@ function uninstallList(root) {
 }
 
 if (require.main === module) {
-  fs.writeFileSync(process.argv[2], uninstallList(path.join(__dirname, '../dist/win-unpacked')));
+  // APP_64 points to the current x64 archive, even with a custom output directory.
+  const [list, archive] = process.argv.slice(2);
+  if (!archive || !path.isAbsolute(archive)) throw Error('Expected the NSIS APP_64 path');
+  fs.writeFileSync(list, uninstallList(path.join(path.dirname(archive), 'win-unpacked')));
 }
 
 module.exports = { uninstallList };

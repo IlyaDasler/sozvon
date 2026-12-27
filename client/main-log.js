@@ -22,6 +22,13 @@ function writeUpdateStatus(logPath, { state, version, percent, message }) {
   return appendLog(logPath, JSON.stringify(entry), 1024 * 1024);
 }
 
+function writeStartupReady(logPath, version, args = process.argv) {
+  const launch = args.find(arg => /^--sozvon-update-launch=[a-f0-9]{32}$/.test(arg));
+  const launchId = launch?.split('=')[1];
+  const recovered = args.includes('--sozvon-update-recovered') || undefined;
+  return appendLog(logPath, JSON.stringify({ state: 'window-ready', version, pid: process.pid, launchId, recovered }), 1024 * 1024);
+}
+
 function appendLog(logPath, line, limit = Infinity) {
   let descriptor;
   try {
@@ -143,4 +150,4 @@ function guardConsoleMethods(consoleObject, methods = ['log', 'info', 'warn', 'e
   return true;
 }
 
-module.exports = { guardConsoleMethods, guardConsoleStream, guardUncaughtConsoleEpipe, isConsoleWriteEpipe, writeMainError, writeUpdateStatus };
+module.exports = { guardConsoleMethods, guardConsoleStream, guardUncaughtConsoleEpipe, isConsoleWriteEpipe, writeMainError, writeUpdateStatus, writeStartupReady };

@@ -10,7 +10,7 @@ const PERM_INFO = [
   ['kick', 'Кикать и отключать', 'Кик на время, отключение от голоса и удаление из комнаты'],
   ['ban', 'Банить', 'Убрать из комнаты насовсем — вернуть можно, только сняв бан'],
   ['manage', 'Настраивать комнату', 'Название, роли и права'],
-  ['admin', 'Администратор', 'Может всё перечисленное; раздаёт только создатель'],
+  ['admin', 'Администратор', 'Полный доступ к комнате. Назначает создатель канала'],
 ];
 
 // Варианты кика на время: [секунды, подпись]
@@ -137,7 +137,7 @@ function overviewPane(room) {
 
 // Свой фон: картинка под перепиской и разговором (приглушённая, чтобы текст читался)
 function backgroundBlock(room, manage) {
-  const preview = el('div', { className: `rs-bg-preview${room.backgroundUrl ? '' : ' empty'}`, textContent: room.backgroundUrl ? '' : 'Фон по теме оформления' });
+  const preview = el('div', { className: `rs-bg-preview${room.backgroundUrl ? '' : ' empty'}`, textContent: room.backgroundUrl ? '' : 'Стандартный фон' });
   if (room.backgroundUrl) preview.style.backgroundImage = `url("${Api.base}${room.backgroundUrl}")`;
   if (!manage) return el('div', { className: 'rs-bg' }, preview);
   const pick = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', hidden: true });
@@ -150,7 +150,7 @@ function backgroundBlock(room, manage) {
       el('button', { type: 'button', className: 'btn danger-outline', id: 'rm-bg-remove', textContent: 'Убрать фон', onclick: () => roomAction(Api.del(`/rooms/${room.id}/background`), 'Фон убран') }),
     pick
   );
-  return el('div', { className: 'rs-bg' }, preview, actions, el('span', { className: 'hint-text', textContent: 'Фон видят все в комнате. Подойдёт широкая картинка — она подстроится под окно.' }));
+  return el('div', { className: 'rs-bg' }, preview, actions, el('span', { className: 'hint-text', textContent: 'Фон видят все. JPG, PNG, WebP или GIF до 15 МБ. Лучше 1920 × 1080, без анимации.' }));
 }
 
 async function uploadRoomBackground(room, file) {
@@ -253,11 +253,25 @@ function roleEditor(hub, role, editable) {
     boxes[key] = cb;
     toggles.append(el('label', { className: 'perm-item' }, el('div', { className: 'grow' }, el('div', { textContent: label }), el('div', { className: 'muted small', textContent: hint })), cb));
   }
-  // Администратор и так может всё — остальные переключатели не нужны
+  if (role) {
+    const cb = boxes.packs = el('input', { type:'checkbox', className:'switch', checked:Boolean(perms & PERMS.packs) });
+    cb.dataset.perm = 'packs';
+    toggles.prepend(boxes.admin.closest('label'));
+    boxes.admin.closest('label').after(el('label', { className:'perm-item' }, el('div', { className:'grow' },
+      el('div', { textContent:'Управлять наборами канала' }),
+      el('div', { className:'muted small', textContent:'Добавлять и удалять стикеры, смайлики, реакции и GIF' })), cb));
+  }
   const syncAdmin = () => {
-    for (const [key, cb] of Object.entries(boxes)) if (key !== 'admin') cb.closest('label').classList.toggle('dim', Boolean(boxes.admin?.checked));
+    if (boxes.packs) {
+      boxes.packs.disabled = !editable || !isOwner || !boxes.admin.checked;
+      boxes.packs.closest('label').classList.toggle('hidden', !boxes.admin.checked);
+    }
+    for (const [key, cb] of Object.entries(boxes)) if (key !== 'admin' && key !== 'packs') cb.closest('label').classList.toggle('dim', Boolean(boxes.admin?.checked));
   };
-  boxes.admin?.addEventListener('change', syncAdmin);
+  boxes.admin?.addEventListener('change', () => {
+    boxes.packs.checked = boxes.admin.checked;
+    syncAdmin();
+  });
   syncAdmin();
   form.append(el('h4', { textContent: 'Права' }), toggles);
 
@@ -293,7 +307,7 @@ function roleEditor(hub, role, editable) {
   form.onsubmit = async (e) => {
     e.preventDefault();
     let value = 0;
-    for (const [key, cb] of Object.entries(boxes)) if (cb.checked) value |= PERMS[key];
+    for (const [key, cb] of Object.entries(boxes)) if (cb.checked && (key !== 'packs' || boxes.admin.checked)) value |= PERMS[key];
     const body = role ? { name: nameInput.value.trim(), color: colorInput.dataset.color, perms: value } : { defaultPerms: value };
     await hubAction(role ? Api.patch(`/hubs/${hub.id}/roles/${role.id}`, body) : Api.patch(`/hubs/${hub.id}`, body), 'Права сохранены');
   };

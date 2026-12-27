@@ -417,9 +417,9 @@ runTest(async () => {
     await js(winB, `selectContact(null); true`);
     await js(winA, `selectRoom(${h.text}); true`);
     await js(winA, say('room-message-input', 'в канале новое'));
-    await waitFor(winB, `hubUnread(${h.id}) && state.roomUnread.get(${h.text}) === 1`, 'непрочитанное у Бори');
+    await waitFor(winB, `unreadHubs().has(${h.id}) && state.roomUnread.get(${h.text}) === 1`, 'непрочитанное у Бори');
     await js(winB, `markHubRead(${h.id}); renderRail(); true`);
-    await waitFor(winB, `!hubUnread(${h.id})`, 'отметка снята');
+    await waitFor(winB, `!unreadHubs().has(${h.id})`, 'отметка снята');
   });
 
   await story('канал: участники, поиск, управляющий создаёт комнату', async () => {
@@ -648,16 +648,15 @@ runTest(async () => {
 
   // ---------- Настройки и аккаунт ----------
 
-  await story('настройки: тема запоминается', async () => {
-    await js(winA, `openSettings(); showSettingsTab('look'); true`);
-    await js(winA, `(() => { const t = [...document.querySelectorAll('#theme-grid > *')].find((x) => !x.classList.contains('active')); window.pickedTheme = t.dataset.theme || t.dataset.id; t.click(); return true; })()`);
-    const theme = await js(winA, `document.documentElement.dataset.theme`);
-    await js(winA, `closeSettings(); true`);
+  await story('настройки: размер текста сохраняется при перезапуске', async () => {
+    await js(winA, `openSettings('look'); true`);
+    await waitFor(winA, "$('type-size').offsetWidth > 0", 'настройки оформления');
+    await js(winA, `$('type-size').value = '17'; $('type-size').dispatchEvent(new Event('input')); closeSettings(); true`);
     await js(winA, 'location.reload()').catch(() => {});
     await sleep(1500);
     await waitFor(winA, 'e2eeReady()', 'перезапуск');
     await js(winA, ACCEPT_DIALOGS);
-    expect((await js(winA, `document.documentElement.dataset.theme`)) === theme, 'тема не сохранилась');
+    expect(await js(winA, `$('type-size').value === '17' && document.documentElement.style.getPropertyValue('--fs-body') === '17px'`), 'размер текста не сохранился');
     await js(winA, `(() => { window.toasts = []; return true; })()`);
   });
 
@@ -922,15 +921,31 @@ runTest(async () => {
 
   await story('проверка динамиков: звук идёт на выбранное устройство', async () => {
     await js(winB, "openSettings(); showSettingsTab('sound'); true");
-    const played = await js(winB, `(() => { let got = null; const blip = tone.blip; tone.blip = function (...args) { got = args; }; document.getElementById('speaker-test-btn').click(); tone.blip = blip; return got; })()`);
-    expect(played?.[0] === 'test', `звук не запущен: ${played}`);
-    await js(winB, "document.getElementById('speaker-test-btn').click(); closeSettings(); true");
-    await sleep(100);
+    const played = await js(winB, `(() => {
+      const field = $('set-speaker');
+      const output = new Option('Тестовый выход', 'qa-speaker');
+      const previous = field.value;
+      const blip = soundPreview.blip;
+      const calls = [];
+      try {
+        field.add(output);
+        field.value = output.value;
+        soundPreview.blip = (...args) => calls.push(args);
+        $('speaker-test-btn').click();
+        return calls;
+      } finally {
+        soundPreview.blip = blip;
+        output.remove();
+        field.value = previous;
+        closeSettings();
+      }
+    })()`);
+    expect(played.length === 1 && played[0][0] === 'test' && played[0][1] === 'qa-speaker', 'неверный выход проверки динамиков');
   });
 
-  await story('все темы: текст читается', async () => {
-    const themes = await js(winB, 'THEMES.map((t) => t.id)');
-    const start = await js(winB, 'currentTheme()');
+  await story('оформление: контраст текста и подписей с адаптацией и без неё', async () => {
+    const start = await js(winB, "$('adapt').checked");
+    const adapt = value => js(winB, `$('adapt').checked = ${value}; $('adapt').dispatchEvent(new Event('input')); true`);
     const lum = (c) => {
       const [r, g, b] = c.map((v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
       return 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -939,27 +954,29 @@ runTest(async () => {
       const [hi, lo] = [lum(x), lum(y)].sort((p, q) => q - p);
       return (hi + 0.05) / (lo + 0.05);
     };
-    for (const id of themes) {
-      await js(winB, `setTheme('${id}'); true`);
-      await sleep(700);
-      const look = await js(winB, `(() => {
-        const nums = (c) => c.match(/[\\d.]+/g).slice(0, 3).map(Number);
-        const shown = getComputedStyle(document.querySelector('#friends-view, .main, #app'));
-        const css = getComputedStyle(document.documentElement);
-        const probe = document.createElement('i');
-        document.body.append(probe);
-        const rgb = (name) => { probe.style.color = css.getPropertyValue(name).trim(); return nums(getComputedStyle(probe).color); };
-        const out = { text: rgb('--text'), muted: rgb('--muted'), bg: rgb('--bg') };
-        probe.remove();
-        return out;
-      })()`);
-      const main = contrast(look.text, look.bg);
-      const soft = look.muted ? contrast(look.muted, look.bg) : 99;
-      console.log(`  тема ${id}: текст ${main.toFixed(1)}, приглушённый ${soft.toFixed(1)}`);
-      expect(main >= 7, `тема ${id}: контраст текста ${main.toFixed(1)}`);
-      expect(soft >= 3, `тема ${id}: контраст приглушённого текста ${soft.toFixed(1)}`);
+    try {
+      for (const id of [true, false]) {
+        await adapt(id);
+        await sleep(700);
+        const look = await js(winB, `(() => {
+          const nums = (c) => c.match(/[\\d.]+/g).slice(0, 3).map(Number);
+          const css = getComputedStyle(document.documentElement);
+          const probe = document.createElement('i');
+          document.body.append(probe);
+          const rgb = (name) => { probe.style.color = css.getPropertyValue(name).trim(); return nums(getComputedStyle(probe).color); };
+          const out = { text: rgb('--text'), muted: rgb('--muted'), bg: rgb('--bg') };
+          probe.remove();
+          return out;
+        })()`);
+        const main = contrast(look.text, look.bg);
+        const soft = look.muted ? contrast(look.muted, look.bg) : 99;
+        console.log(`  адаптация ${id}: текст ${main.toFixed(1)}, приглушённый ${soft.toFixed(1)}`);
+        expect(main >= 7, `адаптация ${id}: контраст текста ${main.toFixed(1)}`);
+        expect(soft >= 3, `адаптация ${id}: контраст приглушённого текста ${soft.toFixed(1)}`);
+      }
+    } finally {
+      await adapt(start);
     }
-    await js(winB, `setTheme('${start}'); true`);
   });
 
   if (process.env.E2E_ALLOW_UNSAFE_DESKTOP_TESTS === '1') {

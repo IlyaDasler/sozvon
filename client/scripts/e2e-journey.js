@@ -1,6 +1,6 @@
 // Путь новых людей от начала до конца, только через интерфейс: регистрация по почте, заявка в друзья, переписка, свой канал
 // с приглашением, фото с выбором области, смена имени, звонок, голосовая комната, выход и вход обратно.
-// Нужен сервер с почтой в файл: MAIL_TEST_FILE=<файл> node src/index.js. Запуск: MAIL_TEST_FILE=<тот же файл> npx electron scripts/e2e-journey.js
+// Из client: node scripts/e2e-room-backfill-runner.js e2e-journey
 const fs = require('fs');
 const { randomBytes } = require('node:crypto');
 const { SERVER, register, js, waitFor, sleep, openClient, screenshot, runTest } = require('./e2e-lib');
@@ -28,10 +28,133 @@ const dragCrop = (dx) => `(() => { const s = document.getElementById('crop-stage
 const centerColor = (url) => `(async () => { const b = await createImageBitmap(await (await fetch(Api.base + ${url})).blob()); const c = document.createElement('canvas'); c.width = b.width; c.height = b.height; const g = c.getContext('2d'); g.drawImage(b, 0, 0); return [...g.getImageData(b.width / 2, b.height / 2, 1, 1).data].slice(0, 3); })()`;
 
 function mailCode(address) {
-  const contents = fs.readFileSync(process.env.MAIL_TEST_FILE, 'utf8').trim();
+  // Before the first successful signup the mail sink may not exist yet.
+  let contents;
+  try {
+    contents = fs.readFileSync(process.env.MAIL_TEST_FILE, 'utf8').trim();
+  } catch (error) {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  }
   if (!contents) return undefined;
   const lines = contents.split('\n').map((line) => JSON.parse(line));
   return lines.filter((l) => l.to === address).at(-1)?.code;
+}
+
+async function checkCodeRequests(win) {
+  const failures = await js(win, `(async () => {
+    const post = Api.post;
+    const errors = [];
+    const input = (value) => {
+      $('auth-email').value = value;
+      $('auth-email').dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const check = (ok, label) => { if (!ok) errors.push(label); };
+    const button = $('auth-send-code');
+    try {
+      setAuthMode('reset');
+      let calls = 0, release, sentSignal;
+      const response = new Promise(resolve => { release = resolve; });
+      Api.post = (_path, _body, signal) => { calls++; sentSignal = signal; return response; };
+      input('first@example.test');
+      const pending = sendEmailCode();
+      $('auth-password').value = 'temporary';
+      $('auth-form').requestSubmit();
+      check(calls === 1, 'двойной запрос при Enter');
+      $('auth-code').value = '123456';
+      $('auth-form').requestSubmit();
+      check(calls === 1, 'проверка кода до завершения отправки');
+      input('second@example.test');
+      check(sentSignal?.aborted && !$('auth-code').value, 'смена адреса не отменила отправку');
+      check(!button.disabled, 'заблокирован исправленный адрес');
+      release({});
+      await pending;
+      check(!$('code-hint').textContent && !button.disabled, 'подсказка от старого адреса');
+      $('auth-code').value = '123456';
+      Api.post = async () => { throw new Error('тестовый отказ доставки'); };
+      await sendEmailCode();
+      check(!button.disabled && $('auth-code').value === '123456', 'код пропал после ошибки доставки');
+      $('auth-code').value = '';
+      Api.post = async () => { calls++; return {}; };
+      await sendEmailCode();
+      const before = calls;
+      $('auth-form').requestSubmit();
+      check(calls === before, 'кнопка формы повторяет отправку во время таймера');
+      $('auth-code').value = '123456';
+      $('auth-totp').value = '654321';
+      $('totp-field').classList.remove('hidden');
+      input('third@example.test');
+      check(!button.disabled && !$('auth-code').value && !$('auth-totp').value &&
+        $('totp-field').classList.contains('hidden'), 'смена получателя оставляет поля старого аккаунта');
+      await sendEmailCode();
+      setAuthMode('register');
+      check(!button.disabled && !$('code-hint').textContent, 'таймер сброса пароля перешёл в регистрацию');
+      setAuthMode('reset');
+      input('+79990000001');
+      Api.post = () => new Promise((resolve, reject) => { release = reject; });
+      const starting = startPhoneReset(Api.base, $('auth-email').value);
+      check($('auth-email').disabled, 'можно изменить номер во время запроса');
+      release(new Error('тестовый отказ доставки'));
+      await starting;
+      check(!$('auth-email').disabled && !$('auth-submit').disabled, 'номер заблокирован после ошибки');
+      const attempts = [];
+      Api.post = async (_path, body, signal) => {
+        attempts.push(body.requestId);
+        check(signal instanceof AbortSignal, 'нет таймаута у запроса Telegram');
+        throw Object.assign(new Error('тестовый обрыв'), { network: true });
+      };
+      await startPhoneReset(Api.base, $('auth-email').value);
+      await startPhoneReset(Api.base, $('auth-email').value);
+      check(attempts.length === 4 && attempts[0]?.length === 48 && new Set(attempts).size === 1,
+        'повтор после обрыва заменил заявку или не ограничен');
+      input('+79990000002');
+      Api.post = async (_path, body) => {
+        attempts.push(body.requestId);
+        throw Object.assign(new Error('тестовое ограничение'), { status: 429 });
+      };
+      await startPhoneReset(Api.base, $('auth-email').value);
+      check(attempts.length === 5 && attempts[4] !== attempts[0], 'повтор после отказа или заявка другого номера');
+      setAuthMode('register');
+      check(!phoneResetRetry, 'заявка осталась в памяти после выхода из восстановления');
+      Api.post = () => new Promise((resolve, reject) => { release = reject; });
+      const signup = startPhoneRegistration(Api.base, $('auth-email').value, 'Тест', 'test-1234', '');
+      check($('auth-email').disabled, 'можно изменить номер при регистрации');
+      release(new Error('тестовый отказ регистрации'));
+      await signup;
+      check(!$('auth-email').disabled && !$('auth-submit').disabled, 'номер заблокирован после отказа регистрации');
+      setAuthMode('reset');
+      Api.post = async () => { throw Object.assign(new Error('заявка недоступна'), { status: 404 }); };
+      phoneResetSignup = { base: Api.base, expiresAt: Date.now() / 1000 + 300 };
+      $('auth-email').disabled = true;
+      $('auth-totp').value = '654321';
+      $('phone-reset-code').value = '123456';
+      await pollPhoneReset();
+      check(!phoneResetSignup && !phoneResetTimer && !$('auth-email').disabled &&
+        !$('auth-totp').value && !$('phone-reset-code').value, 'отменённая заявка продолжает опрос');
+      $('link-email').value = 'first@example.test';
+      const linkPending = $('link-send').onclick();
+      $('link-email').value = 'next@example.test';
+      $('link-email').dispatchEvent(new Event('input'));
+      await linkPending;
+      check(!$('link-send').disabled && !$('settings-error').textContent, 'предыдущая ошибка привязки');
+      $('link-code').value = '123456';
+      await $('link-send').onclick();
+      check(!$('link-send').disabled && $('link-code').value === '123456', 'потерян код привязки');
+      Api.post = async () => ({});
+      await $('link-send').onclick();
+      $('link-code').value = '123456';
+      closeSettings();
+      check(!$('link-send').disabled && !$('link-code').value && !$('link-hint').textContent,
+        'закрытие настроек оставляет код привязки');
+      $('link-email').value = '';
+    } finally {
+      Api.post = post;
+      setAuthMode('register');
+    }
+    return errors;
+  })()`);
+  if (failures.length) throw Error(failures.join(', '));
+  console.log('✔ при смене адреса и режима запроса нет старых кодов и таймеров, Enter не дублирует отправку');
 }
 
 async function signUp(name, email, displayName) {
@@ -41,6 +164,7 @@ async function signUp(name, email, displayName) {
   await waitFor(win, shown('auth-form'), 'экран входа');
   await js(win, fill('server-url', SERVER));
   await js(win, `document.getElementById('server-url').onchange(); setAuthMode(true); true`);
+  if (name === 'jna') await checkCodeRequests(win);
   await js(win, fill('auth-email', email));
   await js(win, fill('auth-display', displayName));
   await js(win, fill('auth-invite', process.env.E2E_INVITE || ''));
@@ -51,7 +175,10 @@ async function signUp(name, email, displayName) {
   await js(win, fill('auth-password', PASSWORD));
   await js(win, submit('auth-form'));
   for (let i = 0; i < 40 && !mailCode(email); i++) await sleep(100);
-  await js(win, fill('auth-code', mailCode(email)));
+  const code = mailCode(email);
+  if (!code) throw new Error('В тестовую почту не пришёл код регистрации');
+  await waitFor(win, '!authCodeForm.pending()', 'сервер подтвердил отправку кода');
+  await js(win, fill('auth-code', code));
   await js(win, submit('auth-form'));
   await waitFor(win, `Boolean(state.me) && e2eeReady() && document.getElementById('conn-dot').classList.contains('ok')`, `${displayName}: вход после регистрации`);
   return win;

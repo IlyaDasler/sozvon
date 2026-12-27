@@ -14,6 +14,11 @@ const VOICE_LEFT = {
   moved: 'Вы подключились к голосу с другого устройства',
   'no-access': 'У вас больше нет права заходить в этот голосовой канал',
   disconnected: 'Вас отключили от голосового канала',
+  'not-member': 'Вы больше не участник этой комнаты',
+  kicked: 'Вас отключили от голосового канала',
+  banned: 'Вам закрыли доступ к голосовой комнате',
+  deleted: 'Голосовая комната удалена',
+  moderated: 'Доступ к комнате ограничен',
 };
 
 const roomIcon = (room) => (room.kind === 'voice' ? ICONS.speaker : ICONS.hash);
@@ -23,7 +28,7 @@ const ROOM_TOOLS = {
 
 // ---------- Права (те же числа, что на сервере) ----------
 
-const PERMS = { connect: 1, speak: 2, video: 4, write: 8, invite: 16, kick: 32, ban: 64, manage: 128, admin: 256 };
+const PERMS = { connect: 1, speak: 2, video: 4, write: 8, invite: 16, kick: 32, ban: 64, manage: 128, admin: 256, packs: 512 };
 const ALL_PERMS = 511;
 const memberOf = (room, userId) => room?.members.find((m) => m.id === userId);
 
@@ -84,16 +89,61 @@ const noteServerNow = (now) => {
 };
 const serverNow = () => Date.now() + serverClockOffset;
 
-async function refreshRooms() {
+// Only keep deltas for the current request. A late HTTP snapshot must not
+// undo a newer WebSocket update or restore access to a removed channel.
+let roomRefresh = null;
+async function refreshRooms({ reconnect = false } = {}) {
+  const voice = (reconnect || roomRefresh?.voice === state.room) ? state.room : null;
+  const request = { previous: state.rooms, changed: new Set(), removedHubs: new Set(), voices: new Map(), voice };
+  roomRefresh = request;
+  let list;
   try {
-    const list = await Api.get('/rooms');
+    list = await Api.get('/rooms');
+    if (roomRefresh !== request || state.rooms !== request.previous) return;
+  } catch (err) {
+    if (roomRefresh !== request || state.rooms !== request.previous) return;
+    if (voice && state.room === voice && voice.session instanceof SfuSession) {
+      leaveRoomVoice();
+      return toast('Не удалось проверить доступ к комнате после обрыва связи. Подключитесь снова.', 6000);
+    }
+    return toast(err.message);
+  } finally {
+    if (roomRefresh === request) roomRefresh = null;
+  }
+  try {
     noteServerNow(list[0]?.now);
-    state.rooms = new Map(list.map((r) => [r.id, r]));
+    const rooms = new Map(list.filter(r => !request.removedHubs.has(r.hubId)).map(r => [r.id, r]));
+    for (const id of request.changed) {
+      if (state.rooms.has(id)) rooms.set(id, roomById(id));
+      else rooms.delete(id);
+    }
+    for (const [id, voiceState] of request.voices) {
+      if (rooms.has(id)) Object.assign(rooms.get(id), voiceState);
+    }
+    state.rooms = rooms;
+    for (const id of request.previous.keys()) if (!rooms.has(id)) clearRoomData(id);
+    // Медиасервер мог оставаться на связи, пока события состава и ключей были недоступны.
+    if (voice && state.room === voice) {
+      const room = roomById(voice.roomId);
+      if (!room || !can(room, PERMS.connect)) {
+        leaveRoomVoice();
+        toast('У вас больше нет доступа к голосовой комнате');
+      } else {
+        applyRoomPerms();
+        if (voice.session instanceof SfuSession) {
+          if (Array.isArray(room.voice)) voice.session.applyVoiceState(room.voice);
+          refreshConv(roomConvOf(room.id));
+        }
+      }
+    }
     scheduleRoomHistoryBackfill();
     renderRooms();
     scheduleKickExpiry();
     if (state.selectedRoomId && !state.rooms.has(state.selectedRoomId)) leaveSelectedRoom();
     else if (state.selectedRoomId) renderRoomView();
+    if (manageRoomId && !$('room-manage').classList.contains('hidden')) renderRoomManage();
+    if (inviteRoomId && !$('room-invite').classList.contains('hidden')) renderRoomInvite();
+    renderMembers();
   } catch (err) {
     toast(err.message);
   }
@@ -224,16 +274,27 @@ function renderRooms() {
   const hub = currentHub();
   if (!hub) return;
   // Порядок — как человек расставил перетаскиванием (новые комнаты в конце)
-  const sorted = roomsOfHub(hub.id).sort(
+  const rooms = roomsOfHub(hub.id);
+  const term = sidebarSearch(rooms.length);
+  const sorted = rooms.filter(r => !term || r.name.toLowerCase().includes(term)).sort(
     (a, b) => (a.position ?? a.id) - (b.position ?? b.id) || a.name.localeCompare(b.name, 'ru')
   );
 
+  if (term && !sorted.length) {
+    const empty = document.createElement('li');
+    empty.className = 'muted small pad';
+    empty.textContent = 'Комнаты не найдены';
+    list.append(empty);
+    return;
+  }
   const groups = hub.groups || [];
   const groupIds = new Set(groups.map((g) => g.id));
   const inGroup = (r) => groupIds.has(r.groupId);
 
   // Разделы «Голосовые» и «Текстовые»; кто управляет каналом, создаёт комнаты прямо отсюда
   for (const [kind, title] of [['voice', 'Голосовые'], ['text', 'Текстовые']]) {
+    const loose = sorted.filter(r => r.kind === kind && !inGroup(r));
+    if (term && !loose.length) continue;
     const head = document.createElement('li');
     head.className = 'list-title with-action room-section';
     head.dataset.section = kind;
@@ -248,7 +309,6 @@ function renderRooms() {
       head.append(add);
     }
     list.append(head);
-    const loose = sorted.filter((r) => r.kind === kind && !inGroup(r));
     if (!loose.length && !groups.length) {
       const li = document.createElement('li');
       li.className = 'muted small pad room-none';
@@ -260,7 +320,7 @@ function renderRooms() {
   for (const group of groups) {
     const groupRooms = sorted.filter((r) => r.groupId === group.id);
     if (!groupRooms.length) continue;
-    renderRoomGroup(list, hub, group, groupRooms);
+    renderRoomGroup(list, hub, group, groupRooms, Boolean(term));
   }
 }
 
@@ -268,8 +328,8 @@ function renderRooms() {
 
 const groupClosedKey = (id) => `roomGroup:closed:${id}`;
 
-function renderRoomGroup(list, hub, group, rooms) {
-  const closed = Boolean(store.get(groupClosedKey(group.id), false));
+function renderRoomGroup(list, hub, group, rooms, searching) {
+  const closed = !searching && Boolean(store.get(groupClosedKey(group.id), false));
   const head = document.createElement('li');
   head.className = `list-title with-action room-section room-group${closed ? ' closed' : ''}`;
   head.dataset.group = group.id;
@@ -278,6 +338,7 @@ function renderRoomGroup(list, hub, group, rooms) {
   title.className = 'room-group-title';
   title.innerHTML = '<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>';
   title.append(Object.assign(document.createElement('span'), { className: 'ellipsis', textContent: group.name }));
+  title.disabled = searching;
   title.onclick = () => {
     store.set(groupClosedKey(group.id), !closed);
     renderRooms();
@@ -480,8 +541,14 @@ function roomItem(room) {
 }
 
 /** Свежие данные комнаты: список, страница, голос и открытые окна */
-function applyRoomUpdate(room) {
+function rememberRoom(room) {
+  roomRefresh?.changed.add(room.id);
+  roomRefresh?.voices.delete(room.id);
   state.rooms.set(room.id, room);
+}
+
+function applyRoomUpdate(room) {
+  rememberRoom(room);
   renderRooms();
   if (state.selectedRoomId === room.id) {
     renderRoomView();
@@ -496,15 +563,24 @@ function applyRoomUpdate(room) {
   scheduleKickExpiry();
 }
 
-/** Комнаты больше нет (вышли, убрали, удалили) */
-function forgetRoom(id) {
+function forgetRoomKeys(id) {
   e2ee.convs.delete(roomConvOf(id));
-  state.rooms.delete(id);
-  state.roomHistory.delete(id);
-  state.roomUnread.delete(id);
-  if (state.room?.roomId === id) finishRoomVoice();
+  e2ee.openedEnvelopes.delete(roomConvOf(id));
+}
+
+function clearRoomData(id) {
+  forgetRoomKeys(id);
+  discardRoomHistory(id);
+  if (state.room?.roomId === id) leaveRoomVoice();
   if (manageRoomId === id) closeRoomManage();
   if (inviteRoomId === id) $('room-invite').classList.add('hidden');
+}
+
+/** Комнаты больше нет (вышли, убрали, удалили) */
+function forgetRoom(id) {
+  roomRefresh?.changed.add(id);
+  state.rooms.delete(id);
+  clearRoomData(id);
   if (state.selectedRoomId === id) leaveSelectedRoom();
   renderRooms();
   renderMembers();
@@ -556,6 +632,8 @@ function selectRoom(id) {
   } else state.newLine = null;
   dmComposer.openDraft(null);
   roomComposer.openDraft(room ? `room:${id}` : null);
+  $('room-messages').pendingSeek = null;
+  returnToLatest(state.roomHistory.get(id));
   $('room-messages').stick = true; // открыли комнату — на последнем сообщении
   renderContacts();
   renderRooms();
@@ -646,26 +724,19 @@ function renderRoomView() {
 function renderRoomMessages() {
   const id = state.selectedRoomId;
   const room = roomById(id);
+  state.roomActions = {
+    chat: { kind: 'room', roomId: id },
+    canDelete: (m) => m.fromId === state.me.id || (can(room, PERMS.manage) && outranks(room, m.fromId)),
+    remove: (m) => Api.del(`/rooms/${id}/messages/${m.id}`),
+  };
   renderMessageList(
     $('room-messages'),
     state.roomHistory.get(id) || [],
     state.roomHistory.has(id),
     'Сообщений пока нет. Напишите первым!',
-    // Своё — всегда, чужое — тот, кто настраивает комнату и старше автора (как решает сервер)
-    {
-      chat: { kind: 'room', roomId: id },
-      canDelete: (m) => m.fromId === state.me.id || (can(room, PERMS.manage) && outranks(room, m.fromId)),
-      remove: (m) => Api.del(`/rooms/${id}/messages/${m.id}`),
-      older: () => loadOlder(roomHistory(id)),
-    }
+    { ...state.roomActions, history: id ? roomHistory(id) : null }
   );
-  refreshPinned({ kind: 'room', roomId: id });
-  state.roomActions = {
-    chat: { kind: 'room', roomId: id },
-    canDelete: (m) => m.fromId === state.me.id || (can(room, PERMS.manage) && outranks(room, m.fromId)),
-    remove: (m) => Api.del(`/rooms/${id}/messages/${m.id}`),
-    older: () => loadOlder(roomHistory(id)),
-  };
+  refreshPinned(state.roomActions.chat);
 }
 
 function addRoomMessage(m) {
@@ -682,7 +753,7 @@ function addRoomMessage(m) {
     list = [];
     state.roomHistory.set(m.roomId, list);
   }
-  m = insertMessageChronologically(list, m);
+  m = addLiveMessage(roomHistory(m.roomId), m, $('room-messages'));
   const history = state.roomHistory;
   decryptMessages([m], roomConvOf(m.roomId)).then(() => {
     if (state.me && history === state.roomHistory) showNewRoomMessage(m);
@@ -694,9 +765,10 @@ function showNewRoomMessage(m) {
   if (viewing) renderRoomMessages();
   if (m.fromId === state.me.id) return;
   if (m.id <= (readThrough.get(`room:${m.roomId}`) || 0)) return;
-  if (viewing && document.hasFocus()) markRead(`room:${m.roomId}`, m.id);
+  const inHistory = viewing && readingAboveLatest();
+  if (viewing && document.hasFocus() && !inHistory) markRead(`room:${m.roomId}`, m.id);
   else {
-    if (!viewing) state.roomUnread.set(m.roomId, (state.roomUnread.get(m.roomId) || 0) + 1);
+    if (!viewing || inHistory) state.roomUnread.set(m.roomId, (state.roomUnread.get(m.roomId) || 0) + 1);
     noteUnread(`room:${m.roomId}`, m.id);
     renderRooms();
     renderRail();
@@ -820,7 +892,7 @@ function handleRoomEvent(msg) {
         notify(
           mentioned ? `${who} упоминает вас в обсуждении` : `${who} ответил в обсуждении`,
           room?.name || 'Комната',
-          { kind: 'message', open: { room: msg.roomId, thread: msg.rootId, message: msg.message.id }, hub: room?.hubId }
+          { kind: 'room', open: { room: msg.roomId, thread: msg.rootId, message: msg.message.id }, hub: room?.hubId }
         );
       }
       return;
@@ -831,12 +903,9 @@ function handleRoomEvent(msg) {
       if (typeof window.threadMessageRemoved === 'function') window.threadMessageRemoved(msg.id);
       return;
     case 'room:message:edited': {
-      const list = state.roomHistory.get(msg.message.roomId) || [];
-      const i = list.findIndex((x) => x.id === msg.message.id);
-      if (i >= 0) {
-        // Новый конверт — старый расшифрованный текст не оставляем, иначе расшифровка его пропустит и видна старая версия
-        list[i] = { ...list[i], ...msg.message, plain: null };
-        decryptMessages([list[i]], roomConvOf(msg.message.roomId)).then(() => {
+      const found = replaceEditedMessage(state.roomHistory.get(msg.message.roomId), msg.message);
+      if (found) {
+        decryptMessages([found], roomConvOf(msg.message.roomId)).then(() => {
           if (msg.message.roomId === state.selectedRoomId) renderRoomMessages();
         });
       }
@@ -847,17 +916,17 @@ function handleRoomEvent(msg) {
       return;
     }
     case 'room:message:reactions': {
-      const found = (state.roomHistory.get(msg.roomId) || []).find((x) => x.id === msg.id);
+      const found = historyMessage(state.roomHistory.get(msg.roomId), msg.id);
       if (found) found.reactions = msg.reactions;
+      window.threadReactionChanged?.(msg.roomId,msg.id,msg.reactions);
       if (msg.roomId === state.selectedRoomId) renderRoomMessages();
       return;
     }
     case 'room:message:pinned': {
-      const found = (state.roomHistory.get(msg.roomId) || []).find((x) => x.id === msg.id);
+      const found = historyMessage(state.roomHistory.get(msg.roomId), msg.id);
       if (found) found.pinned = msg.pinned;
       if (msg.roomId === state.selectedRoomId) {
         renderRoomMessages();
-        refreshPinned({ kind: 'room', roomId: msg.roomId });
       }
       return;
     }
@@ -873,6 +942,8 @@ function handleRoomEvent(msg) {
       const v = state.room;
       if (v?.roomId !== msg.roomId) return;
       v.reconnecting = false;
+      v.sentState = '';
+      sendRoomState();
       renderVoice();
       return;
     }
@@ -902,6 +973,7 @@ function handleRoomEvent(msg) {
 }
 
 function onRoomVoice({ roomId, participants, since = null, now = null }) {
+  roomRefresh?.voices.set(roomId, { voice: participants, voiceSince: since });
   noteServerNow(now);
   const room = roomById(roomId);
   if (room) {
@@ -946,7 +1018,8 @@ async function joinRoomVoice(roomId) {
   try {
     await v.session.start(audioFlags());
   } catch (err) {
-    return finishRoomVoice(mediaErrorText(err));
+    if (state.room === v) finishRoomVoice(mediaErrorText(err));
+    return;
   }
   if (state.room !== v) return;
   if (!sendRoomJoin(roomId)) finishRoomVoice('Нет связи с сервером');
@@ -966,12 +1039,17 @@ function dropP2pPeers(v) {
 async function onRoomJoined({ roomId, peers, media, livekit }) {
   const v = state.room;
   if (!v || v.roomId !== roomId) return;
+  if (v.connectingSfu) return;
   if (media === 'sfu' && !(v.session instanceof SfuSession)) {
+    v.connectingSfu = true;
     try {
       await startSfu(v, livekit);
     } catch (err) {
-      if (state.room === v) leaveRoomVoice();
+      if (state.room !== v) return;
+      leaveRoomVoice();
       return toast(err.message, 6000);
+    } finally {
+      v.connectingSfu = false;
     }
     if (state.room !== v) return;
   }
@@ -982,6 +1060,8 @@ async function onRoomJoined({ roomId, peers, media, livekit }) {
   v.lastIds = null;
   v.sentState = '';
   for (const id of peers) v.session.addPeer(id, true);
+  const participants = roomById(roomId)?.voice;
+  if (Array.isArray(participants)) v.session.applyVoiceState(participants);
   applyAudioState();
   sendRoomState();
   tone.blip('join');
@@ -992,11 +1072,17 @@ async function onRoomJoined({ roomId, peers, media, livekit }) {
 /** Голос через медиасервер, зашифрованный ключом комнаты (его же ключом шифруется переписка комнаты) */
 async function startSfu(v, grant) {
   if (!e2eeReady()) throw new Error('Для голоса в большой комнате нужен ключ шифрования — перенесите его на это устройство (Настройки → Аккаунт)');
-  const { key } = await sendKey(roomConvOf(v.roomId));
   const session = new SfuSession(sessionOptions(), v.session);
   session.onDisconnected = () => state.room === v && finishRoomVoice('Связь с медиасервером прервалась');
+  session.onKeyMismatch = () => { if (v.reconnecting) recoverVoiceKey(v, session); };
+  session.onPublishError = slot => {
+    if (state.room !== v || v.session !== session) return;
+    if (slot === 'screenAudio') toast('Звук трансляции недоступен. Чтобы повторить, запустите показ заново.', 6000);
+    else if (slot === 'screen') toast('Не удалось передать экран. Запустите показ ещё раз.', 6000);
+    else toast('Не удалось передать видео. Включите камеру ещё раз.', 6000);
+  };
   v.session = session;
-  await session.connect(grant, key);
+  await session.connect(grant, () => sendKey(roomConvOf(v.roomId)));
 }
 
 function leaveRoomVoice() {
@@ -1025,10 +1111,13 @@ function applyRoomPerms() {
   const session = v?.session;
   if (!session) return;
   const mine = voiceAllowed(state.me.id);
-  if (!mine.video && (session.local.tracks.cam || session.local.tracks.screen)) {
+  if (!mine.video) {
+    const { tracks, cameraRequest, screenRequest } = session.local;
+    const wasSharing = tracks.cam || tracks.screen || cameraRequest || screenRequest || screenPickerSession === session;
+    if (screenPickerSession === session) closeScreenPicker();
     session.local.stopCamera();
     session.stopScreen();
-    toast('В этой комнате вам больше нельзя включать камеру и показывать экран');
+    if (wasSharing) toast('В этой комнате вам больше нельзя включать камеру и показывать экран');
   }
   applyAudioState();
   session.applyAllowed();
@@ -1093,7 +1182,7 @@ $('room-create-form').onsubmit = async (e) => {
   try {
     const isPrivate = $('room-private').checked;
     const room = await Api.post('/rooms', { hubId: createHubId, groupId: createGroupId, name, kind, private: isPrivate });
-    state.rooms.set(room.id, room);
+    rememberRoom(room);
     $('room-create').classList.add('hidden');
     selectRoom(room.id);
   } catch (err) {

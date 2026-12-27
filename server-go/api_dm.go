@@ -422,12 +422,12 @@ func (a *server) dmReactions(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusTooManyRequests, "Слишком много реакций, попробуйте позже").write(w)
 		return
 	}
-	list, err := a.store.ToggleReaction("dm", messageID, user.ID, request.Emoji)
+	view, err := a.store.ToggleReactionViews("dm", messageID, user.ID, request.Emoji)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	a.hub.Send(user.ID, map[string]any{"type": "message:reactions", "id": messageID, "peerId": peerID, "reactions": list})
-	a.hub.Send(peerID, map[string]any{"type": "message:reactions", "id": messageID, "peerId": user.ID, "reactions": list})
-	writeJSON(w, http.StatusOK, list)
+	a.hub.Send(user.ID, map[string]any{"type": "message:reactions", "id": messageID, "peerId": peerID, "reactions": view(user.ID)})
+	a.hub.Send(peerID, map[string]any{"type": "message:reactions", "id": messageID, "peerId": user.ID, "reactions": view(peerID)})
+	writeJSON(w, http.StatusOK, view(user.ID))
 }

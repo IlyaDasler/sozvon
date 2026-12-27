@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -200 1254 1454">
+  <defs>
+    <linearGradient id="knit" x2=".95" y2=".3">
+      <stop stop-color="#ffb28e"/><stop offset=".18" stop-color="#fc5156"/><stop offset=".56" stop-color="#de203e"/>
+      <stop offset=".83" stop-color="#a2133a"/><stop offset="1" stop-color="#670c37"/>
+    </linearGradient>
+    <linearGradient id="trim" x1=".56" y1=".1" x2=".53" y2="1">
+      <stop stop-color="#ffffef"/><stop offset=".45" stop-color="#fff5eb"/><stop offset=".8" stop-color="#e4d4e4"/><stop offset="1" stop-color="#b89fbc"/>
+    </linearGradient>
+    <radialGradient id="pom" cx=".35" cy=".29" r=".72">
+      <stop stop-color="#fffff8"/><stop offset=".58" stop-color="#fff0de"/><stop offset="1" stop-color="#c9b2cf"/>
+    </radialGradient>
+    <linearGradient id="shade" x2=".05" y2="1"><stop stop-color="#52102e" stop-opacity="0"/><stop offset="1" stop-color="#580b32" stop-opacity=".55"/></linearGradient>
+    <pattern id="rib" width="17" height="20" patternUnits="userSpaceOnUse" patternTransform="rotate(10)">
+      <path d="M1 0Q1 8 8 12Q16 6 16 0M8 12v8" stroke="#fff4dd" opacity=".14" fill="none" stroke-width="3"/>
+    </pattern>
+    <path id="cap" d="M318 202C361 69 501-135 671-139C801-144 958-49 995 92C955 99 929 97 891 71Q893 136 934 251Q671 211 318 202Z"/>
+    <path id="brim" d="M297 210C300 168 334 148 387 137C546 105 781 139 921 202C973 224 984 263 963 311C950 342 925 354 888 336C737 265 517 248 348 283C311 290 288 255 297 210Z"/>
+    <path id="scarf" d="M335 765Q485 827 699 826Q834 819 928 775Q991 806 941 865Q658 1009 327 860Q293 819 335 765Z"/>
+    <path id="tail" d="M755 876Q817 858 856 865Q823 951 913 1007Q872 1055 786 1060Q701 981 755 876Z"/>
+    <path id="flake" d="M0 -32V32M-28 -16L28 16M28 -16L-28 16M-10 -25L0 -16L10 -25M-10 25L0 16L10 25M-25 -5L-14 -8L-16 -20M25 5L14 8L16 20M-25 5L-14 8L-16 20M25 -5L14 -8L16 -20" stroke="#fff1d2" stroke-width="5" stroke-linecap="round" fill="none"/>
+  </defs>
+  <use href="#cap" fill="url(#knit)"/>
+  <path d="M733-86Q832-48 891 71Q893 136 934 251L790 195Q848 68 733-86" fill="url(#shade)"/>
+  <use href="#cap" fill="url(#rib)"/>
+  <use href="#flake" transform="translate(579 37) rotate(-13) scale(1.38)"/>
+  <path d="M326 296Q594 251 907 356L945 326Q595 180 317 259Z" fill="#270e48" opacity=".28"/>
+  <use href="#brim" fill="url(#trim)"/>
+  <path d="M323 205Q358 132 615 155Q857 176 928 230" fill="none" stroke="#fff" opacity=".45" stroke-width="10" stroke-linecap="round"/>
+  <circle cx="986" cy="93" r="95" fill="url(#pom)"/>
+  <use href="#tail" fill="url(#knit)"/>
+  <use href="#tail" fill="url(#rib)"/>
+  <path d="M774 1041Q846 1038 898 996" stroke="#ffe0bb" stroke-width="16" fill="none"/>
+  <path d="M805 1061l13 26m16-35 15 27m14-36 17 26m8-40 20 24m1-41 22 20" fill="none" stroke-width="17" stroke-linecap="round" stroke="#c91e44"/>
+  <use href="#scarf" fill="url(#knit)"/>
+  <use href="#scarf" fill="url(#shade)"/>
+  <use href="#scarf" fill="url(#rib)"/>
+  <path d="M386 791Q354 827 367 875M417 799Q386 836 398 886" fill="none" stroke="#ffdfbc" stroke-width="13"/>
+  <use href="#flake" transform="translate(800 863) scale(.91)"/>
+</svg>

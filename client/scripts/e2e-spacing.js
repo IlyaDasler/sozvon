@@ -1,5 +1,5 @@
 // Аудит отступов и слипаний: ищем элементы, вылезающие за родителя, слишком близкие
-// друг к другу и текст, который не по центру своей кнопки. Работает в теме стекла.
+// друг к другу и текст, который не по центру своей кнопки.
 const { api, register, js, sleep, openClient, showE2EWindow, runTest } = require('./e2e-lib');
 
 const AUDIT = `(() => {
@@ -63,7 +63,8 @@ const AUDIT = `(() => {
     for (let i = 1; i < kids.length; i++) {
       const prev = rect(kids[i - 1]);
       const cur = rect(kids[i]);
-      if (cur.top < prev.bottom - 1.5)
+      if (Math.min(cur.bottom, prev.bottom) - Math.max(cur.top, prev.top) > 1.5 &&
+          Math.min(cur.right, prev.right) - Math.max(cur.left, prev.left) > 1.5)
         issues.push('наложение блоков: ' + (kids[i - 1].className || '?') + ' и ' + (kids[i].className || '?'));
     }
   }
@@ -79,14 +80,14 @@ runTest(async () => {
   win.setSize(1400, 860);
   await sleep(300);
   showE2EWindow(win);
-  await js(win, `document.documentElement.dataset.theme='glass'; applyGlass(); applyUiShape(); openHub(${hub.id}); openRoom(${room.id}); true`);
+  await js(win, `openHub(${hub.id}); openRoom(${room.id}); true`);
   await sleep(700);
 
   const screens = [
     ['чат', `openRoom(${room.id})`],
     ['настройки: оформление', `openSettings('look')`],
     ['настройки: профиль', `openSettings('profile')`],
-    ['настройки: план', `openSettings('plan')`],
+    ['настройки: аккаунт', `openSettings('account')`],
   ];
   for (const [name, open] of screens) {
     await js(win, `document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden')); ${open}; true`);

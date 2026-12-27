@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   publish-update-feeds:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/master'
     concurrency:
       group: desktop-production-feeds
       cancel-in-progress: false
@@ -31,17 +31,19 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Verify the original release belongs to main
+      - name: Verify the original release belongs to master
+        id: source
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ "$GITHUB_SHA" == "$(git rev-parse --verify refs/remotes/origin/main)" ]]
+          [[ "$GITHUB_SHA" == "$(git rev-parse --verify refs/remotes/origin/master)" ]]
           source_sha="$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")"
           git merge-base --is-ancestor "$source_sha" "$GITHUB_SHA"
           version="$(git show "$source_sha:client/package.json" | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version")"
           [[ "$RELEASE_TAG" == "v$version" ]]
+          echo "sha=$source_sha" >> "$GITHUB_OUTPUT"
       - name: Download updater payloads from the existing release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -59,6 +61,7 @@ jobs:
           node -e "const fs=require('node:fs');const s=fs.readFileSync('update-signature.js','utf8');const m=/const PUBLIC_KEY = '([^']+)'/.exec(s);if(!m)process.exit(1);fs.appendFileSync(process.env.GITHUB_ENV,'SOZVON_UPDATE_PUBLIC_KEY='+m[1]+'\\n');"
       - name: Publish signed update feeds to the VPS
         env:
+          VERIFIED_RELEASE_SHA: ${{ steps.source.outputs.sha }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           VPS_HOST: 135.106.226.12
           VPS_USER: root
@@ -69,16 +72,4 @@ jobs:
         working-directory: client
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          node - <<'NODE'
-          const { fetchSignedManifest, signedManifestUpdateInfo } = require('./update-signature');
-          const expected = process.env.RELEASE_TAG.replace(/^v/, '');
-          (async () => {
-            for (const [platform, manifest] of [['win', 'latest.yml'], ['mac', 'latest-mac.yml']]) {
-              const text = await fetchSignedManifest(`https://135-106-226-12.sslip.io/updates/${platform}`, manifest);
-              const info = signedManifestUpdateInfo(text);
-              if (info.version !== expected) throw new Error(`${platform} feed points to ${info.version}, expected ${expected}`);
-              console.log(`✔ ${platform} feed signature and version ${info.version}`);
-            }
-          })().catch((error) => { console.error(error); process.exitCode = 1; });
-          NODE
+        run: node scripts/check-published-updates.js "${{ runner.temp }}/updates"

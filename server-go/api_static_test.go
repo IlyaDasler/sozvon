@@ -59,6 +59,68 @@ func TestStaticWebDir(t *testing.T) {
 	}
 }
 
+func TestStaticRelease(t *testing.T) {
+	client := filepath.Join(t.TempDir(), "client")
+	dir := filepath.Join(client, "renderer")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, value string) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte(value), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := &server{cfg: config.Config{WebDir: dir, LatestClientVersion: "9.0.0"}, limits: newLimiter()}
+	check := func(handler http.Handler, method string, code int, body string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(method, "/.release?t=42", nil))
+		if rec.Code != code || rec.Header().Get("Cache-Control") != "no-store" ||
+			(code == 200 && (rec.Body.String() != body || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain"))) {
+			t.Fatalf("release: %d %q %v", rec.Code, rec.Body.String(), rec.Header())
+		}
+	}
+	pkg := filepath.Join(client, "package.json")
+	check(app.routes(), http.MethodGet, 404, "")
+	for _, invalid := range []string{`{"name":"other","version":"4.0.0"}`, `{"name":"sozvon","version":"dev"}`, "{"} {
+		write(pkg, invalid)
+		check(app.routes(), http.MethodGet, 404, "")
+	}
+	write(pkg, `{"name":"sozvon","version":"4.0.0"}`)
+	handler := app.routes()
+	check(handler, http.MethodGet, 200, "v4.0.0\n")
+	check(handler, http.MethodHead, 200, "")
+	check(handler, http.MethodPost, 405, "")
+	write(filepath.Join(dir, ".release"), "v4.0.1\n")
+	check(handler, http.MethodGet, 200, "v4.0.1\n")
+}
+
+func TestStaticWebAssets(t *testing.T) {
+	dir := t.TempDir()
+	app := &server{cfg: config.Config{WebDir: dir}, limits: newLimiter()}
+	handler := app.routes()
+	for file, mimeType := range map[string]string{
+		"index.html": "text/html", "styles.css": "text/css", "voice-filter.js": "text/javascript",
+		"rnnoise.wasm": "application/wasm", "font.woff2": "font/woff2", "ring.wav": "audio/wav",
+		"logo.svg": "image/svg+xml", "cover.webp": "image/webp",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		url := "/" + file
+		if file == "index.html" {
+			url = "/"
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, url, nil))
+		typ, _, err := mime.ParseMediaType(rec.Header().Get("Content-Type"))
+		if err != nil || rec.Code != 200 || typ != mimeType || rec.Header().Get("Cache-Control") != "no-cache" {
+			t.Fatalf("%s: %d %v", file, rec.Code, rec.Header())
+		}
+	}
+}
+
 func TestStaticModuleIgnoresHostMIME(t *testing.T) {
 	// Some Windows hosts register .mjs as text/plain. Browsers reject such modules.
 	original := mime.TypeByExtension(".mjs")

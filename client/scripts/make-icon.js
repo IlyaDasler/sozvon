@@ -1,45 +1,34 @@
-// Иконка установщика рисуется из renderer/logo.svg; трей использует сову без подложки из logo-owl.png.
-//   npm run icon   (то же, что npx electron scripts/make-icon.js)
-// Готовые PNG лежат в репозитории; перерисовать нужно, только если поменяли logo.svg.
-const { app, BrowserWindow, nativeImage } = require('electron');
+// npm run icon — один исходник для упаковщика, окон, вкладки и трея.
+const { app, nativeImage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const root = path.join(__dirname, '..');
-const svg = fs.readFileSync(path.join(root, 'renderer', 'logo.svg'), 'utf8');
-
-async function render(size) {
-  const win = new BrowserWindow({
-    show: false,
-    width: size,
-    height: size,
-    useContentSize: true,
-    frame: false,
-    backgroundColor: '#00000000', // углы иконки прозрачные
-    webPreferences: { offscreen: true },
-  });
-  await win.loadURL('about:blank');
-  await win.webContents.executeJavaScript(`new Promise((done) => {
-    document.body.style.cssText = 'margin:0;background:transparent';
-    const img = new Image(${size}, ${size});
-    img.style.display = 'block';
-    img.onload = () => requestAnimationFrame(() => requestAnimationFrame(done));
-    img.src = 'data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}';
-    document.body.append(img);
-  })`);
-  const image = await win.webContents.capturePage({ x: 0, y: 0, width: size, height: size });
-  win.destroy();
-  // Экран с масштабом 125% и т. п. даёт снимок крупнее — приводим к нужной стороне
-  return image.getSize().width === size ? image : image.resize({ width: size, height: size, quality: 'best' });
-}
-
-app.whenReady().then(async () => {
-  // Иконка приложения — из SVG с подложкой.
-  const big = await render(512);
-  fs.writeFileSync(path.join(root, 'build', 'icon.png'), big.toPNG());
-  console.log('build/icon.png — 512×512');
-  const owl = nativeImage.createFromPath(path.join(root, 'renderer', 'logo-owl.png'));
-  fs.writeFileSync(path.join(root, 'assets', 'tray.png'), owl.resize({ width: 32, height: 32, quality: 'best' }).toPNG());
-  console.log('assets/tray.png — 32×32');
+app.whenReady().then(() => {
+  const root = path.join(__dirname, '..');
+  const owl = nativeImage.createFromPath(path.join(root, 'build', 'sovon.png'));
+  const { width, height } = owl.getSize();
+  if (owl.isEmpty() || Math.max(width, height) < 1024) throw Error('Нужен исходник Совона от 1024 px');
+  for (const [file, size] of [
+    ['build/icon.png', 1024],
+    ['renderer/app-icon.png', 256],
+    ['renderer/favicon.png', 48],
+    ['assets/tray.png', 32],
+    ['assets/tray-mac.png', 18],
+    ['assets/tray-mac@2x.png', 36],
+  ]) {
+    const ratio = size / Math.max(width, height);
+    const w = Math.round(width * ratio);
+    const h = Math.round(height * ratio);
+    const pixels = owl.resize({ width: w, height: h, quality: 'best' }).toBitmap();
+    const square = Buffer.alloc(size * size * 4);
+    const inset = Math.floor((size - h) / 2) * size + Math.floor((size - w) / 2);
+    for (let y = 0; y < h; y++) pixels.copy(square, (inset + y * size) * 4, y * w * 4, (y + 1) * w * 4);
+    const icon = nativeImage.createFromBitmap(square, { width: size, height: size });
+    fs.writeFileSync(path.join(root, file), icon.toPNG());
+    console.log(file, size);
+  }
   app.exit(0);
+}).catch(error => {
+  console.error(error);
+  app.exit(1);
 });

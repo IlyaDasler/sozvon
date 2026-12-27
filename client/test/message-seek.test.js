@@ -63,3 +63,14 @@ test('seek rejects invalid ids without loading history', async () => {
   );
   assert.equal(loads, 0);
 });
+
+test('seek stops silently if the conversation changes during a request', async () => {
+  const box = boxWith([100], async () => {
+    box.feed = { conv: 'room:2' };
+    box.ids = [50];
+    return true;
+  });
+  box.feed = { conv: 'room:1' };
+  const unexpected = () => assert.fail('must not affect the new conversation');
+  assert.equal(await seek(box, 50, unexpected, unexpected), false);
+});

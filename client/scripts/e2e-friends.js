@@ -73,4 +73,27 @@ runTest(async () => {
   await press(winB, 'Аня', 'Удалить из друзей');
   await waitFor(winA, `!state.contacts.has(${b.user.id})`, 'дружба пропала у Ани');
   console.log('✔ удаление из друзей видно обоим');
+
+  // Только в памяти тестового клиента, без создания учётных записей на сервере.
+  await js(winA, `
+    state.contacts = new Map(Array.from({length: 5000}, (_, i) => {
+      const id = 10000 + i;
+      return [id, {id, displayName:'Друг ' + id, username:'friend' + id, online:false}];
+    }));
+    showFriendsTab('all');
+    renderContacts();
+    for (const el of document.querySelectorAll('.friends-body, .sidebar-scroll')) el.scrollTop = el.scrollHeight;
+    true`);
+  const last = id => `document.querySelector('#friends-list [data-user="${id}"]') && !!document.querySelector('#contact-list [data-contact="${id}"]')`;
+  await waitFor(winA, last(14999), 'последний из 5000 друзей и диалогов');
+  await js(winA, 'renderContacts(); true');
+  await waitFor(winA, `(${last(14999)}) && document.querySelectorAll('#contact-list li, #friends-list .friend-row').length < 100`, 'позиция сохранилась после обновления статусов');
+  await js(winA, `
+    for (const input of document.querySelectorAll('#local-find, #friend-search')) {
+      input.value = '@friend11234';
+      input.dispatchEvent(new Event('input'));
+    }
+    true`);
+  await waitFor(winA, `(${last(11234)}) && document.querySelectorAll('#contact-list li, #friends-list .friend-row').length === 2`, 'поиск вне видимой области');
+  console.log('✔ 5000 друзей и диалогов, прокрутка до конца, обновление и поиск по логину');
 });

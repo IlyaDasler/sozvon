@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -40,6 +41,7 @@ func (a *server) passwordPhoneStart(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Phone        string `json:"phone"`
 		TelegramCode bool   `json:"telegramCode"`
+		RequestID    string `json:"requestId"`
 	}
 	if err := decode(r, &body); err != nil {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
@@ -50,54 +52,149 @@ func (a *server) passwordPhoneStart(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Введите номер в формате +7 999 123-45-67").write(w)
 		return
 	}
-	phoneHMAC := a.phoneDigest(phone)
-	user, err := a.store.UserByPhoneHMAC(phoneHMAC)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	if body.RequestID != "" && (!body.TelegramCode || len(body.RequestID) != 48 || strings.Trim(body.RequestID, "0123456789abcdef") != "") {
+		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
+		return
+	}
+	start, err := a.startPhoneRecovery(a.phoneDigest(phone), body.RequestID, body.TelegramCode)
+	if errors.Is(err, errResetExpired) {
+		fail(http.StatusGone, "Запрос на сброс пароля больше не действует. Начните заново.").write(w)
+		return
+	}
+	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id": start.id, "secret": start.poll,
+		"deepLink":     "https://t.me/" + botUsername + "?start=" + url.QueryEscape(start.token),
+		"botUsername":  botUsername,
+		"expiresAt":    start.expiresAt,
+		"telegramCode": body.TelegramCode,
+	})
+}
+
+var errResetExpired = errors.New("phone reset expired")
+
+type phoneRecoveryStart struct {
+	id, token, poll string
+	expiresAt       int64
+}
+
+// A retry can recover the same response without keeping the link or polling
+// secret in storage. A new random signup ID invalidates both after cancellation.
+func (a *server) recoveryStart(id, requestID string, expiresAt int64) phoneRecoveryStart {
+	if requestID == "" {
+		return phoneRecoveryStart{id, randomURLToken(24), randomURLToken(24), expiresAt}
+	}
+	secret := func(label string) string {
+		mac := hmac.New(sha256.New, a.secret)
+		fmt.Fprintf(mac, "phone-reset-retry-v1|%s|%s|%s", label, id, requestID)
+		return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:24])
+	}
+	return phoneRecoveryStart{id, secret("link"), secret("poll"), expiresAt}
+}
+
+func (a *server) startPhoneRecovery(phoneHMAC, requestID string, telegramCode bool) (phoneRecoveryStart, error) {
+	username := "reset-" + randomURLToken(9)
+	if requestID != "" {
+		// Reset rows use a reserved, uniquely indexed placeholder instead of a login.
+		username = "reset-" + tokenHash(phoneHMAC+"|"+requestID)
+		// Charge the delivery limit only once, even when two requests overlap.
+		a.resetStartMu.Lock()
+		defer a.resetStartMu.Unlock()
+		current, err := a.store.PhoneSignupByUsername(username)
+		if err == nil {
+			if current.Purpose != "reset" || current.PhoneHMAC != phoneHMAC || current.UsedAt != 0 || current.ExpiresAt <= time.Now().Unix() {
+				return phoneRecoveryStart{}, errResetExpired
+			}
+			start := a.recoveryStart(current.ID, requestID, current.ExpiresAt)
+			if tokenHash(start.poll) != current.PollHash || tokenHash(start.token) != current.TokenHash {
+				return phoneRecoveryStart{}, errResetExpired
+			}
+			return start, nil
+		}
+		if !errors.Is(err, store.ErrPhoneSignupNotFound) {
+			return phoneRecoveryStart{}, err
+		}
+	}
+	user, err := a.store.UserByPhoneHMAC(phoneHMAC)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return phoneRecoveryStart{}, err
+	}
 	now := time.Now().Unix()
-	id := randomURLToken(18)
-	token := randomURLToken(24)
-	poll := randomURLToken(24)
+	start := a.recoveryStart(randomURLToken(18), requestID, now+int64(phoneSignupTTL/time.Second))
 	signup := store.PhoneSignup{
-		ID: id, PhoneHMAC: phoneHMAC, Purpose: "reset",
-		Username:  "reset-" + randomURLToken(9),
-		TokenHash: tokenHash(token), PollHash: tokenHash(poll),
-		CreatedAt: now, ExpiresAt: now + int64(phoneSignupTTL/time.Second),
+		ID: start.id, PhoneHMAC: phoneHMAC, Purpose: "reset",
+		Username:  username,
+		TokenHash: tokenHash(start.token), PollHash: tokenHash(start.poll),
+		CreatedAt: now, ExpiresAt: start.expiresAt,
 	}
 	var chatID int64
 	var code string
 	if user != nil && user.DeletedAt == 0 {
 		signup.UserID = user.ID
-		if body.TelegramCode && a.userLimit(user.ID, "telegram-reset-send", 1, time.Minute) {
+		if telegramCode && a.userLimit(user.ID, "telegram-reset-send", 1, time.Minute) {
 			chatID, err = a.store.TelegramRecoveryChat(user.ID, phoneHMAC)
 			if err == nil && chatID > 0 {
 				if value, err := rand.Int(rand.Reader, big.NewInt(1_000_000)); err == nil {
 					code = fmt.Sprintf("%06d", value.Int64())
-					signup.ResetCodeHash = a.telegramResetCodeHash(id, code)
+					signup.ResetCodeHash = a.telegramResetCodeHash(start.id, code)
 				}
 			}
 		}
 	}
 	if err := a.store.CreatePhoneSignup(signup); err != nil {
-		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-		return
+		return phoneRecoveryStart{}, err
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id": id, "secret": poll,
-		"deepLink":     "https://t.me/" + botUsername + "?start=" + url.QueryEscape(token),
-		"botUsername":  botUsername,
-		"expiresAt":    signup.ExpiresAt,
-		"telegramCode": body.TelegramCode,
-	})
 	if code != "" {
 		go func() {
-			if err := a.telegramSend(chatID, "Код сброса пароля в Созвоне: "+code+". Действует 10 минут. Никому его не сообщайте.", false); err != nil {
+			if err := a.sendTelegramResetCode(signup, chatID, code); err != nil {
 				slog.Warn("Telegram: не удалось отправить код сброса")
 			}
 		}()
 	}
+	return start, nil
+}
+
+func (a *server) sendTelegramResetCode(signup store.PhoneSignup, chatID int64, code string) error {
+	text := "Код сброса пароля в Созвоне: " + code + ". Действует 10 минут с момента запроса. Никому его не сообщайте."
+	err := a.telegramSend(chatID, text, false)
+	var rejection *telegramRejection
+	if !errors.As(err, &rejection) {
+		return err
+	}
+	delay := rejection.retryAfter
+	if rejection.code >= 500 && rejection.code < 600 {
+		if delay == 0 {
+			delay = 1
+		}
+	} else if rejection.code != http.StatusTooManyRequests {
+		return err
+	}
+	if delay <= 0 || delay > 30 || time.Now().Unix()+int64(delay) >= signup.ExpiresAt {
+		return err
+	}
+	time.Sleep(time.Duration(delay) * time.Second)
+	current, err := a.store.PhoneSignupByID(signup.ID)
+	if errors.Is(err, store.ErrPhoneSignupNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if current.Purpose != "reset" || current.UsedAt != 0 || current.VerifiedAt != 0 || current.ExpiresAt <= time.Now().Unix() ||
+		current.UserID != signup.UserID || current.PhoneHMAC != signup.PhoneHMAC || current.ResetCodeHash != signup.ResetCodeHash {
+		return nil
+	}
+	activeChat, err := a.store.TelegramRecoveryChat(current.UserID, current.PhoneHMAC)
+	if err != nil {
+		return err
+	}
+	if activeChat != chatID {
+		return nil
+	}
+	return a.telegramSend(chatID, text, false)
 }
 
 func (a *server) passwordPhoneStatus(w http.ResponseWriter, r *http.Request) {
@@ -165,12 +262,19 @@ func (a *server) passwordPhoneReset(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusBadRequest, "Подтвердите номер или введите шестизначный код из Telegram").write(w)
 			return
 		}
-		if !a.limits.allow("telegram-reset-code:"+signup.ID, 5, phoneSignupTTL) {
+		codeHash = a.telegramResetCodeHash(signup.ID, code)
+		key := "telegram-reset-code:" + signup.ID
+		matches := subtle.ConstantTimeCompare([]byte(signup.ResetCodeHash), []byte(codeHash)) == 1
+		// Asking for the second factor is not a failed Telegram attempt.
+		failures := a.limits.peek(key)
+		if !matches {
+			failures = a.limits.hit(key, phoneSignupTTL)
+		}
+		if failures >= 5 {
 			fail(http.StatusTooManyRequests, "Слишком много попыток. Подтвердите номер через бота или запросите новый код").write(w)
 			return
 		}
-		codeHash = a.telegramResetCodeHash(signup.ID, code)
-		if subtle.ConstantTimeCompare([]byte(signup.ResetCodeHash), []byte(codeHash)) != 1 {
+		if !matches {
 			fail(http.StatusBadRequest, "Неверный код из Telegram").write(w)
 			return
 		}
@@ -180,18 +284,9 @@ func (a *server) passwordPhoneReset(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Аккаунт недоступен").write(w)
 		return
 	}
-	var step int64
-	if user.TotpSecret != "" {
-		if strings.TrimSpace(body.TotpCode) == "" {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "Введите код из приложения-аутентификатора", "needTotp": true})
-			return
-		}
-		var ok bool
-		step, ok = totpStep(user.TotpSecret, body.TotpCode, now)
-		if !ok {
-			fail(http.StatusUnauthorized, "Неверный код двухфакторного входа").write(w)
-			return
-		}
+	step, ok := a.resetSecondFactor(w, user, body.TotpCode)
+	if !ok {
+		return
 	}
 	hash, err := auth.HashPassword(body.Password)
 	if err != nil {

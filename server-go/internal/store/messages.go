@@ -204,17 +204,22 @@ func (s *Store) RoomMessageByID(id int64) (*Message, error) {
 
 // RoomMessages — лента комнаты: только корневые сообщения, от старых к новым.
 func (s *Store) RoomMessages(roomID int64, limit int, before *int64) ([]*Message, error) {
-	return s.roomMessages(roomID, limit, before, false)
+	return s.roomMessages(roomID, limit, before, nil, false)
 }
 
 // RoomMessagesForHistory includes thread replies in the same ID-ordered page
 // stream as root messages. It is used by background account-key recovery; the
 // regular room feed intentionally remains root-only.
 func (s *Store) RoomMessagesForHistory(roomID int64, limit int, before *int64) ([]*Message, error) {
-	return s.roomMessages(roomID, limit, before, true)
+	return s.roomMessages(roomID, limit, before, nil, true)
 }
 
-func (s *Store) roomMessages(roomID int64, limit int, before *int64, includeThreads bool) ([]*Message, error) {
+// RoomMessagesAfter returns the next page of top-level messages in reading order.
+func (s *Store) RoomMessagesAfter(roomID, after int64, limit int) ([]*Message, error) {
+	return s.roomMessages(roomID, limit, nil, &after, false)
+}
+
+func (s *Store) roomMessages(roomID int64, limit int, before, after *int64, includeThreads bool) ([]*Message, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
@@ -228,7 +233,12 @@ func (s *Store) roomMessages(roomID int64, limit int, before *int64, includeThre
 		query += ` AND id < ?`
 		args = append(args, *before)
 	}
-	query += ` ORDER BY id DESC LIMIT ?`
+	if after != nil {
+		query += ` AND id > ? ORDER BY id ASC LIMIT ?`
+		args = append(args, *after)
+	} else {
+		query += ` ORDER BY id DESC LIMIT ?`
+	}
 	args = append(args, limit)
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
@@ -236,8 +246,8 @@ func (s *Store) roomMessages(roomID int64, limit int, before *int64, includeThre
 	}
 	defer rows.Close()
 	list, err := collectMessages(rows)
-	if err != nil {
-		return nil, err
+	if err != nil || after != nil {
+		return list, err
 	}
 	// Переворачиваем: клиенту нужен хронологический порядок
 	for left, right := 0, len(list)-1; left < right; left, right = left+1, right-1 {

@@ -11,7 +11,7 @@ description: Проверка и развитие Go-сервера «Созво
 ## Перед началом
 
 1. Проверить, что запущено: `Get-Process sozvon-server-go`, `http://127.0.0.1:3000/api/health`.
-2. Собрать: `go build -o sozvon-server-go.exe .` в `sozvon/server-go` с окружением:
+2. Собрать тестовый сервер командой `go build -tags=e2e -o sozvon-server-go.exe .` в `sozvon/server-go` с окружением:
    `GOCACHE=<workspace>\_tools\go-cache`, `GOTMPDIR=...\go-tmp`, `GOPATH=...\gopath`,
    `GOPROXY=https://goproxy.cn,direct`, `GOSUMDB=off`.
 3. Запускать сервер с `DATA_DIR=<workspace>\_e2e\data`, `MAIL_TEST_FILE=...\mail.log`,

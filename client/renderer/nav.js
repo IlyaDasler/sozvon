@@ -1,11 +1,11 @@
 // «Назад» и «Вперёд», как в браузере: кнопки в полосе окна, боковые кнопки мыши, Alt+← и Alt+→.
-// Место — где человек сейчас: чат, комната, канал без комнат или «Друзья». Переходы записываем, оборачивая
-// selectContact, selectRoom и openHub: их зовут отовсюду, а внутренние вызовы (openHub → selectRoom) — один шаг.
+// Вложенные вызовы (openHub → selectRoom) записываем как один шаг.
 
 const navBack = [];
 const navForward = [];
 let navDepth = 0;
 let navReplaying = false;
+let settingsPlace = null;
 let navigationRevision = 0;
 
 function cancelPendingNavigation() {
@@ -24,16 +24,61 @@ async function resolveChatTarget({ contact, room }) {
 }
 
 function currentPlace() {
+  if (settingsPlace) return settingsPlace;
   if (state.selectedRoomId) return { room: state.selectedRoomId };
   if (state.selectedId) return { contact: state.selectedId };
   if (state.view && state.view !== 'home') return { hub: state.view };
   return { home: true };
 }
 
-const samePlace = (a, b) => a.room === b.room && a.contact === b.contact && a.hub === b.hub && a.home === b.home;
+const samePlace = (a, b) =>
+  a.room === b.room && a.contact === b.contact && a.hub === b.hub && a.home === b.home &&
+  a.settings === b.settings && a.section === b.section;
+
+function recordNavigation(from) {
+  if (navDepth || navReplaying || samePlace(from, currentPlace())) return;
+  navBack.push(from);
+  navForward.length = 0;
+  renderNav();
+}
+
+// Храним только имена разделов. Поля формы остаются на месте при переходе между вкладками.
+function syncSettingsNav() {
+  if (!settingsOpen()) return;
+  const from = currentPlace();
+  const settings = $('set-nav').querySelector('[data-tab].active').dataset.tab;
+  let section;
+  if (settings === 'privacy') section = window.privacyPage;
+  if (settings === 'admin') section = $('admin-tabs').querySelector('.active[data-admin-tab]')?.dataset.adminTab;
+  settingsPlace = { settings, section };
+  if (!from.settings) cancelPendingNavigation();
+  recordNavigation(from);
+}
+
+function endSettingsNav() {
+  if (!settingsPlace) return;
+  settingsPlace = null;
+  if (navReplaying) return;
+  // Закрытие крестиком, Esc или сохранением выходит сразу из всех подразделов.
+  while (navBack.at(-1)?.settings) navBack.pop();
+  if (navBack.length && samePlace(navBack.at(-1), currentPlace())) navBack.pop();
+  navForward.length = 0;
+  renderNav();
+}
+
+function resetNavigation() {
+  cancelPendingNavigation();
+  settingsPlace = null;
+  navBack.length = navForward.length = 0;
+  renderNav();
+}
 
 /** Место ещё существует (чат не удалён, из комнаты не выгнали) */
 function placeExists(p) {
+  if (p.settings === 'admin') {
+    return !$('settings-admin-tab').classList.contains('hidden') &&
+      Boolean($('admin-tabs').querySelector(`[data-admin-tab="${p.section}"]:not(.hidden)`));
+  }
   if (p.contact) return state.contacts.has(p.contact);
   if (p.room) return Boolean(roomById(p.room));
   if (p.hub) return Boolean(hubById(p.hub));
@@ -43,17 +88,29 @@ function placeExists(p) {
 function goPlace(p) {
   navReplaying = true;
   try {
+    if (p.settings) {
+      const options = { section: p.section };
+      if (settingsOpen()) showSettingsTab(p.settings, options);
+      else openSettings(p.settings, options);
+      $('set-nav').querySelector('[data-tab].active')?.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (settingsOpen()) {
+      closeSettings();
+      if (samePlace(p, currentPlace())) return;
+    }
     if (p.contact) selectContact(p.contact);
     else if (p.room) selectRoom(p.room);
     else if (p.hub) openHub(p.hub);
     else selectContact(null);
   } finally {
     navReplaying = false;
+    renderNav();
   }
-  renderNav();
 }
 
 function navStep(from, to) {
+  if (!state.me || document.querySelector('.modal:not(.hidden):not(#settings), dialog[open], .fullview:not(.hidden)')) return;
   let p;
   while ((p = from.pop()) && !placeExists(p));
   if (!p) return renderNav();
@@ -79,11 +136,7 @@ for (const name of ['selectContact', 'selectRoom', 'openHub']) {
       return fn.apply(this, args);
     } finally {
       navDepth--;
-      if (!navDepth && !navReplaying && !samePlace(from, currentPlace())) {
-        navBack.push(from);
-        navForward.length = 0;
-        renderNav();
-      }
+      recordNavigation(from);
     }
   };
 }

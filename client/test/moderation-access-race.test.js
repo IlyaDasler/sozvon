@@ -129,3 +129,34 @@ test('zero-permission moderation access and access loss never load a fallback ta
   assert.equal(await failedRefresh.refresh(), false);
   assert.equal(await failedRefresh.openAdmin('users'), undefined);
 });
+
+test('late moderation results cannot replace a newer search or leak an error into a different tab', async () => {
+  const slow = deferred();
+  const failLate = deferred();
+  const harness = loadModeration(async (_method, path) => {
+    if (path === '/moderation/me') return { isSuper: true, user: { id: 1 } };
+    if (path.includes('q=old')) return slow.promise;
+    if (path.includes('q=fail')) return failLate.promise;
+    if (path.includes('/channels')) return { channels: [] };
+    return { users: [{ ID: 2, Username: 'fresh' }] };
+  });
+  await harness.openAdmin('users');
+  const search = harness.nodes.get('mod-users-q');
+  const refresh = harness.nodes.get('mod-users-refresh');
+  search.value = 'old';
+  const first = refresh.onclick();
+  search.value = 'new';
+  await refresh.onclick();
+  slow.resolve({ users: [{ ID: 3, Username: 'stale' }] });
+  await first;
+  const results = harness.nodes.get('mod-users-list').innerHTML;
+  assert.match(results, /@fresh/);
+  assert.doesNotMatch(results, /@stale/);
+  assert.match(results, /data-label="Логин"/);
+  search.value = 'fail';
+  const last = refresh.onclick();
+  await harness.openAdmin('channels');
+  failLate.reject(new Error('late'));
+  await last;
+  assert.equal(harness.nodes.get('admin-error').textContent, '');
+});

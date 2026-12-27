@@ -9,7 +9,7 @@ let voiceTimer = null;
 // Без права говорить в комнате микрофон выключен, что бы ни стояло на кнопке
 // Рация включена — микрофон слышно, только пока держат клавишу
 const pttMode = () => Boolean(state.settings.ptt && state.settings.pttBinding && window.desktop?.ptt);
-const audioFlags = () => ({ muted: state.muted || state.deafened || forcedMute() || (pttMode() && !state.pttDown), deafened: state.deafened });
+const audioFlags = () => ({ muted: state.muted || state.deafened || !!activeSession()?.local?.micUnavailable || forcedMute() || (pttMode() && !state.pttDown), deafened: state.deafened });
 
 function newSession(sendSignal) {
   return new MediaSession(sessionOptions(sendSignal));
@@ -26,6 +26,15 @@ function sessionOptions(sendSignal) {
     },
     onSpeaking: (who, on) => setSpeaking(who, on && (who === 'me' || voiceAllowed(who).speak)),
     onPeerState,
+    onFilterChange: renderNoiseButton,
+    onScreenAudioEnded() {
+      toast('Звук трансляции отключился. Чтобы вернуть звук, запустите показ заново.', 6000);
+    },
+    onMicAvailability(error) {
+      setSpeaking('me', false);
+      applyAudioState();
+      if (error) toast(mediaErrorText(error) + ' Можно слушать. Для повтора нажмите на микрофон.', 6500);
+    },
     // Раз в 2 секунды: качество связи и статистика трансляций на плитках
     onStats() {
       renderVoiceStatus();
@@ -40,9 +49,14 @@ function sessionOptions(sendSignal) {
 }
 
 function mediaErrorText(err, what = 'микрофон') {
-  if (err.name === 'NotAllowedError')
-    return `Нет доступа: ${what}. Разрешите его в Windows: Параметры → Конфиденциальность и защита.`;
-  if (err.name === 'NotFoundError') return `Не найдено устройство: ${what}. Подключите его и попробуйте снова.`;
+  if (err.name === 'NotAllowedError') {
+    const where = window.desktop?.platform === 'darwin' ? 'в настройках конфиденциальности macOS'
+      : window.desktop?.platform === 'win32' ? 'в настройках конфиденциальности Windows' : 'в разрешениях сайта';
+    return `Нет доступа к устройству «${what}». Проверьте доступ ${where}.`;
+  }
+  if (err.name === 'NotSupportedError') return `Устройство «${what}» недоступно в этом браузере.`;
+  if (err.name === 'NotFoundError' || err.name === 'OverconstrainedError')
+    return `Устройство «${what}» недоступно. Подключите его или выберите другое в настройках.`;
   if (err.name === 'NotReadableError') return `Устройство (${what}) занято другой программой.`;
   return err.message || 'Не удалось включить устройство';
 }
@@ -115,6 +129,7 @@ function volumeSlider(title, key, onSet, icon = ICONS.volume) {
   label.title = title;
   label.innerHTML = icon;
   const range = document.createElement('input');
+  range.setAttribute('aria-label', title);
   range.type = 'range';
   range.min = 0;
   range.max = 100;
@@ -192,6 +207,19 @@ function createTile(t) {
     tools.append(pip);
   }
 
+  if (t.screen && t.isMe) {
+    const stop = document.createElement('button');
+    stop.type = 'button';
+    stop.className = 'tile-btn tile-stop';
+    stop.title = 'Остановить показ';
+    stop.setAttribute('aria-label', stop.title);
+    stop.innerHTML = ICONS.screenStop;
+    stop.onclick = (event) => {
+      event.stopPropagation();
+      activeSession()?.stopScreen();
+    };
+    tools.append(stop);
+  }
   const full = document.createElement('button');
   full.className = 'tile-btn tile-full';
   full.title = 'Во весь экран (двойной щелчок)';
@@ -204,10 +232,11 @@ function createTile(t) {
 
   el.onclick = () => {
     // По чужой трансляции щелчок сразу включает показ — кнопка не единственный вход
-    if (t.screen && !t.isMe && !t.watching) {
+    if (el.classList.contains('not-watching')) {
       activeSession()?.setWatching(t.id, true);
       return;
     }
+    if (!el.classList.contains('has-video') || el.closest('#stage.single-media:not(.has-focus)')) return;
     focusedTile = focusedTile === t.key ? null : t.key;
     renderStage();
   };
@@ -266,43 +295,35 @@ function renderStage() {
   const stage = $('stage');
   const strip = $('tile-strip');
   const tiles = voiceTiles().sort((a, b) => Number(Boolean(b.screen)) - Number(Boolean(a.screen)));
-  if (focusedTile && !tiles.some((t) => t.key === focusedTile)) focusedTile = null;
-  // Смотрим трансляцию — показываем её обычной плиткой в сетке, как на скрине
-  // «Ваш экран»: не раздуваем на весь экран и не теряем остальных участников.
-  // Развернуть можно осознанно: кликом по плитке, двойным щелчком или кнопкой.
-  const focus = focusedTile || null;
-  const watchingScreen = tiles.some((t) => t.screen && !t.isMe && t.watching);
-  stage.classList.toggle('watching-screen', watchingScreen);
+  const media = tiles.filter((t) => t.screen || t.video);
+  if (!media.some((t) => t.key === focusedTile && t.video)) focusedTile = null;
+  const focus = focusedTile;
+  const panel = $('call-panel');
+  panel.classList.toggle('audio-only', !media.length);
+  panel.classList.toggle('stream-offer', media.length > 0 && media.every((t) => !t.video && !t.watching));
+  stage.classList.toggle('watching-screen', media.some((t) => t.watching));
+  stage.classList.toggle('single-media', media.length === 1 || Boolean(focus));
   stage.classList.toggle('has-focus', Boolean(focus));
   stage.classList.toggle('has-video', tiles.some((t) => t.video));
 
-  // Пока смотрим экран, профили живут отдельной строкой с прокруткой: большой экран их не съедает
+  // При фокусе остальные видеопотоки доступны в ленте под основным.
   const stageTiles = focus ? tiles.filter((t) => t.key === focus) : tiles;
   const stripTiles = focus ? tiles.filter((t) => t.key !== focus) : [];
 
   // Плитки двигаем, только если порядок поменялся: перенос элемента сбивает щелчок и выводит его из полноэкранного режима
+  const existing = new Map([...panel.querySelectorAll('.tile')].map((el) => [el.dataset.key, el]));
   const place = (container, list) => {
-    const existing = new Map([...container.children].map((el) => [el.dataset.key, el]));
     list.forEach((t, i) => {
       let el = existing.get(t.key);
-      if (el) existing.delete(t.key);
-      // Плитка могла переехать из другой строки — тогда берём существующий элемент, а не создаём новый
-      else el = $('call-panel').querySelector(`.tile[data-key="${t.key}"]`) || null;
       if (!el) el = createTile(t);
+      existing.delete(t.key);
       updateTile(el, t, t.key === focus);
       if (container.children[i] !== el) container.insertBefore(el, container.children[i] || null);
     });
-    for (const el of existing.values()) el.remove();
   };
   place(stage, stageTiles);
-  // Смотрим чужой экран — не оставляем сцену прокрученной вниз: плитка
-  // трансляции должна быть видна сразу, вместе с кнопкой «во весь экран».
-  if (tiles.some((t) => t.screen && !t.isMe && t.watching)) stage.scrollTop = 0;
   place(strip, stripTiles);
-  // Плитки, которых больше нет в разговоре
-  for (const el of $('call-panel').querySelectorAll('.tile')) {
-    if (!tiles.some((t) => t.key === el.dataset.key)) el.remove();
-  }
+  for (const el of existing.values()) el.remove();
   updateFullView();
   updateFloating();
 }
@@ -574,6 +595,7 @@ function renderVoice() {
   syncPreviews();
   const session = activeSession();
   const panel = $('call-panel');
+  if (screenPickerSession && session !== screenPickerSession) closeScreenPicker();
 
   // Панель видна в чате с собеседником или в открытой комнате, где идёт разговор
   const host = state.call && state.call.peerId === state.selectedId ? $('chat') : state.room && state.room.roomId === state.selectedRoomId ? $('room-view') : null;
@@ -607,6 +629,8 @@ function renderVoice() {
   renderNoiseButton();
 
   // Панель «В голосе» над профилем — видна из любого места приложения
+  $('voice-details').classList.toggle('hidden', !session);
+  $('voice-details').classList.toggle('direct-call', Boolean(state.call));
   $('voice-panel').classList.toggle('hidden', !session);
   document.body.classList.toggle('has-voice', Boolean(session));
   if (typeof placeUpdateBar === 'function') requestAnimationFrame(placeUpdateBar);
@@ -637,13 +661,13 @@ function renderVoiceStatus() {
     }[call.phase];
   } else if (state.room) {
     const room = state.room;
-    connected = room.joined;
+    connected = room.joined && !session.reconnecting;
     const count = session.peers.size + 1;
     // Время разговора — по серверным часам и от первого вошедшего: иначе в панели и в списке
     // комнат получаются разные цифры
     const since = roomById(room.roomId)?.voiceSince;
     const elapsed = Number.isFinite(since) ? serverNow() - since : Date.now() - room.connectedAt;
-    text = room.joined
+    text = session.reconnecting ? 'Восстанавливаем голос…' : room.joined
       ? `${formatDuration(elapsed)} · ${count} ${plural(count, 'участник', 'участника', 'участников')}`
       : 'Подключение…';
   }
@@ -670,7 +694,8 @@ function renderVoiceStatus() {
   }
 
   updateFullView();
-  $('voice-state').textContent = connected ? 'В голосе' : 'Подключение…';
+  const recovering = session.reconnecting || state.call?.phase === 'reconnecting';
+  $('voice-state').textContent = recovering ? 'Повторный вход…' : connected ? 'В голосе' : 'Подключение…';
   $('voice-state').classList.toggle('ok', connected);
   setQualityBars($('voice-quality'), connected ? q : null);
 }
@@ -729,6 +754,9 @@ function toggleScreen() {
 }
 
 let pickedSource = null;
+let screenPickerSession = null;
+let screenListRequest = 0;
+let screenStartRequest = null;
 
 let sharingSource = null; // что показываем сейчас — в окне смены уже выбрано
 
@@ -744,6 +772,7 @@ async function openScreenPicker({ change = false } = {}) {
     return;
   }
 
+  screenPickerSession = activeSession();
   pickedSource = change ? sharingSource : null;
   $('screen-title').textContent = change ? 'Сменить трансляцию' : 'Что показать?';
   $('screen-start').textContent = change ? 'Сменить' : 'Начать показ';
@@ -770,19 +799,27 @@ let screenSourceList = [];
 let screenTab = 'screen';
 
 async function loadScreenSources(tab = screenTab) {
+  const request = ++screenListRequest;
+  screenTab = tab;
+  screenSourceList = [];
+  $('screen-start').disabled = true;
+  $('screen-error').textContent = '';
   $('screen-sources').innerHTML = '<p class="muted">Загрузка…</p>';
   try {
-    screenSourceList = await Promise.race([
+    const sources = await Promise.race([
       window.desktop.screen.sources(),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('Список экранов не ответил за 5 секунд')), 5000)),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Список экранов не ответил за 7 секунд')), 7000)),
     ]);
+    if (request !== screenListRequest) return;
+    screenSourceList = sources;
   } catch (err) {
+    if (request !== screenListRequest) return;
     screenSourceList = [];
     $('screen-sources').replaceChildren();
     $('screen-error').textContent = 'Не удалось получить список экранов: ' + cleanError(err);
     return;
   }
-  showScreenTab(tab);
+  showScreenTab(screenTab);
 }
 
 function showScreenTab(tab) {
@@ -795,6 +832,7 @@ function showScreenTab(tab) {
   for (const t of document.querySelectorAll('#screen-tabs .tab')) t.classList.toggle('active', t.dataset.tab === tab);
 
   const list = tab === 'screen' ? screens : windows;
+  if (!list.some(s => s.id === pickedSource)) pickedSource = null;
   const box = $('screen-sources');
   box.replaceChildren();
   if (!list.length) {
@@ -838,6 +876,7 @@ function showScreenTab(tab) {
     b.title = s.name;
     b.append(preview, caption);
     b.onclick = () => {
+      if (screenStartRequest) return;
       pickedSource = s.id;
       for (const el of box.querySelectorAll('.source')) el.classList.toggle('selected', el === b);
       $('screen-start').disabled = false;
@@ -846,7 +885,7 @@ function showScreenTab(tab) {
     grid.append(b);
   }
   box.append(grid);
-  $('screen-start').disabled = !screenSourceList.some((s) => s.id === pickedSource);
+  $('screen-start').disabled = Boolean(screenStartRequest) || !pickedSource;
   // Один экран — сразу выбран
   if (tab === 'screen' && screens.length === 1 && !pickedSource) box.querySelector('.source')?.click();
 }
@@ -855,6 +894,13 @@ for (const t of document.querySelectorAll('#screen-tabs .tab')) t.onclick = () =
 $('screen-refresh').onclick = () => loadScreenSources();
 
 function closeScreenPicker() {
+  screenListRequest++;
+  screenSourceList = [];
+  pickedSource = null;
+  screenPickerSession = null;
+  screenStartRequest?.abort();
+  screenStartRequest = null;
+  $('screen-tabs').inert = false;
   const picker = $('screen-picker');
   if (picker.open) picker.close();
   picker.classList.add('hidden');
@@ -863,7 +909,12 @@ function closeScreenPicker() {
 
 async function startScreenShare() {
   const session = activeSession();
-  if (!session || !pickedSource) return closeScreenPicker();
+  if (screenStartRequest) return;
+  if (!session || session !== screenPickerSession || !pickedSource || noVideoRight()) return closeScreenPicker();
+  const source = pickedSource;
+  const request = new AbortController();
+  screenStartRequest = request;
+  $('screen-tabs').inert = true;
   const audio = $('screen-audio').checked;
   const mode = document.querySelector('input[name="screen-mode"]:checked')?.value || DEFAULT_SCREEN_MODE;
   const text = $('screen-text').checked;
@@ -872,20 +923,32 @@ async function startScreenShare() {
   store.set('screenText', text);
   $('screen-start').disabled = true;
   try {
-    await window.desktop.screen.choose(pickedSource, audio);
-    await session.startScreen({ mode, text, audio });
-    sharingSource = pickedSource;
+    const selected = await window.desktop.screen.choose(source, audio);
+    if (request.signal.aborted) return;
+    if (session !== activeSession() || noVideoRight()) return closeScreenPicker();
+    if (!selected) {
+      $('screen-error').textContent = 'Источник больше недоступен. Обновите список и выберите окно или экран.';
+      return;
+    }
+    await session.startScreen({ mode, text, audio, signal: request.signal });
+    if (request.signal.aborted) return;
+    sharingSource = source;
     closeScreenPicker();
   } catch (err) {
+    if (request.signal.aborted) return;
     $('screen-error').textContent = mediaErrorText(err, 'экран');
     $('screen-start').disabled = false;
+  } finally {
+    if (screenStartRequest === request) {
+      $('screen-tabs').inert = false;
+      screenStartRequest = null;
+    }
   }
 }
 
 // ---------- Шумоподавление ----------
 
-// Уровни: 0 — выкл, 1 — мягкое, 2 — среднее, 3 — сильное. Интенсивность — доля очищенного
-// звука в миксе (см. denoiseTrack в call.js), поэтому «мягкое» сохраняет дыхание комнаты
+// Мягкий режим оставляет только RNNoise. Средний и сильный дополнительно приглушают паузы.
 const NOISE_LEVELS = [
   { value: 0, name: 'Выключено' },
   { value: 1, name: 'Мягкое' },
@@ -894,24 +957,61 @@ const NOISE_LEVELS = [
 ];
 let lastNoiseLevel = 3; // что включить, если человек выключил и снова нажал
 
+function noiseFallbackHint(fallback) {
+  return fallback === 'browser'
+    ? 'Используется встроенное шумоподавление браузера.'
+    : 'Шумоподавление недоступно. Микрофон работает без фильтра.';
+}
+
 function renderNoiseButton() {
   const level = noiseLevelOf();
-  const on = level > 0;
+  const local = activeSession()?.local;
+  const fallback = local?.micFallback;
+  const on = level > 0 && !local?.micUnavailable && fallback !== 'off';
   const name = NOISE_LEVELS.find((l) => l.value === level)?.name ?? '';
   for (const id of ['call-ns', 'voice-ns']) {
     const btn = $(id);
     if (!btn) continue;
     btn.innerHTML = on ? ICONS.noise : ICONS.noiseOff;
     btn.classList.toggle('on', on);
-    btn.title = on
+    if (local?.micUnavailable) btn.title = 'Микрофон недоступен. Уровень применится после подключения.';
+    else if (level && fallback) btn.title = noiseFallbackHint(fallback);
+    else btn.title = on
       ? `Шумоподавление: ${name.toLowerCase()} — нажмите, чтобы выбрать уровень`
       : 'Шумоподавление выключено — нажмите, чтобы выбрать уровень';
   }
 }
 
+// The last live source wins if opening a replacement fails. Ignore replies from
+// old calls and older slider positions, including a handover to the SFU.
+async function applyLiveMic(session, previous) {
+  const requested = state.settings;
+  const local = session.local;
+  const current = () => activeSession()?.local === local && state.settings === requested;
+  try {
+    await session.switchMic(requested);
+  } catch (error) {
+    if (!current()) return false;
+    state.settings = {
+      ...requested,
+      micId: local.micDevice ?? previous.micId,
+      noiseLevel: local.micLevel ?? previous.noiseLevel,
+    };
+    activeSession().settings = state.settings;
+    store.set('audio', state.settings);
+    renderNoiseButton();
+    $('set-ns-level').value = String(noiseLevelOf());
+    if (soundOpen()) void startMicMeter();
+    toast(mediaErrorText(error));
+    return false;
+  }
+  return current();
+}
+
 /** Уровень шумоподавления применяется сразу, без переподключения к разговору */
 async function setNoiseLevel(level) {
   const value = Math.min(3, Math.max(0, Number(level) || 0));
+  const previous = state.settings;
   if (value > 0) lastNoiseLevel = value;
   state.settings = { ...state.settings, noiseLevel: value };
   store.set('audio', state.settings);
@@ -920,8 +1020,20 @@ async function setNoiseLevel(level) {
   if ($('set-ns-value')) {
     $('set-ns-value').textContent = NOISE_LEVELS.find((l) => l.value === value)?.name ?? '';
   }
+  if (soundOpen()) {
+    if (value && micTest?.input.setLevel) micTest.input.setLevel(value);
+    else void startMicMeter();
+  }
   const session = activeSession();
-  if (session) await session.switchMic(state.settings).catch((err) => toast(mediaErrorText(err)));
+  if (session?.local.micUnavailable) {
+    session.settings = state.settings;
+    return toast('Настройка применится после подключения микрофона.');
+  }
+  if (session) {
+    if (!await applyLiveMic(session, previous)) return;
+    renderNoiseButton();
+    if (value && session.local?.micFallback) return toast(noiseFallbackHint(session.local.micFallback));
+  }
   const name = NOISE_LEVELS.find((l) => l.value === value)?.name ?? '';
   toast(value ? `Шумоподавление: ${name.toLowerCase()}` : 'Шумоподавление выключено');
 }
@@ -1003,6 +1115,7 @@ $('call-cam').onclick = toggleCamera;
 $('voice-cam').onclick = toggleCamera;
 $('call-screen').onclick = toggleScreen;
 $('voice-screen').onclick = toggleScreen;
+$('screen-picker').addEventListener('cancel', closeScreenPicker);
 $('screen-cancel').onclick = closeScreenPicker;
 $('screen-start').onclick = startScreenShare;
 $('screen-stop').onclick = () => {

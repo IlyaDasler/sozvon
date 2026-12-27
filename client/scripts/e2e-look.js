@@ -1,9 +1,8 @@
-// Обзор внешнего вида: снимки всех основных экранов в каждой теме и при разных размерах окна,
+// Обзор внешнего вида: снимки всех основных экранов при разных размерах окна,
 // плюс проверка, что ничего не вылезает за окно и меню не остаются висеть поверх окон.
 // Запуск (сервер должен работать): E2E_SHOTS=папка npx electron scripts/e2e-look.js [адрес сервера]
 const { api, befriend, register, js, waitFor, openClient, showE2EWindow, screenshot, sleep, runTest } = require('./e2e-lib');
 
-const THEMES = ['sozvon', 'dark', 'midnight', 'light', 'neutron', 'frost', 'cold', 'silenthill', 'ferrari', 'glass', 'fuji', 'glass2'];
 const SIZES = [
   [1280, 800],
   [940, 640],
@@ -128,45 +127,7 @@ runTest(async () => {
   await waitFor(win, `state.room?.joined && activeSession().peers.size === 1`, 'голос', 20000);
   await shot('1280-voice');
 
-  // Темы на странице комнаты
-  await js(win, `selectRoom(${text.id}); true`);
-  for (const t of THEMES) {
-    if (t === 'ferrari') await js(win, `document.documentElement.style.setProperty('--accent', '#3f3f3f'); document.documentElement.style.setProperty('--accent-2', '#3f3f3f'); true`);
-    await js(win, `setTheme('${t}'); true`);
-    if (t === 'ferrari') {
-      await sleep(450);
-      const f = JSON.parse(await js(win, `(() => {
-        const cs = getComputedStyle(document.documentElement);
-        const add = getComputedStyle(document.querySelector('.friend-tabs .add-tab'));
-        return JSON.stringify({ accent: cs.getPropertyValue('--accent').trim(), add: add.backgroundColor });
-      })()`));
-      if (f.accent !== '#e10600') throw new Error(`Феррари: системный акцент перекрыл красный (${f.accent})`);
-      if (f.add !== 'rgb(242, 194, 0)') throw new Error(`Феррари: неверное действие «Добавить в друзья» ${f.add}`);
-      await js(win, `document.documentElement.style.removeProperty('--accent'); document.documentElement.style.removeProperty('--accent-2'); true`);
-    }
-    await shot(`theme-${t}`);
-  }
-  // Все темы доступны в «Оформлении», разбитые на «Классические темы» и «Новые темы»
-  await js(win, `openSettings('look'); true`);
-  await sleep(300);
-  const picker = JSON.parse(await js(win, `(() => {
-    const groups = [...document.querySelectorAll('#theme-grid .theme-group')].map((g) => ({
-      title: g.querySelector('h4')?.textContent.trim(),
-      ids: [...g.querySelectorAll('.theme-card')].map((c) => c.dataset.pick),
-    }));
-    return JSON.stringify(groups);
-  })()`));
-  const expectedGroups = [
-    { title: 'Классические темы', ids: ['sozvon', 'dark', 'midnight', 'light', 'neutron', 'frost', 'cold'] },
-    { title: 'Новые темы', ids: ['silenthill', 'ferrari', 'glass', 'fuji', 'glass2'] },
-  ];
-  if (JSON.stringify(picker) !== JSON.stringify(expectedGroups)) throw new Error(`Группы тем в оформлении: ${JSON.stringify(picker)}`);
-  await js(win, `document.querySelector('[data-pick="ferrari"]').click(); true`);
-  await sleep(350);
-  if ((await js(win, `document.documentElement.dataset.theme`)) !== 'ferrari') throw new Error('«Феррари» не выбирается из оформления');
-  await js(win, `closeSettings(); true`);
-  console.log('✔ все темы в оформлении, «Феррари» выбирается');
-  await js(win, `leaveRoomVoice(); setTheme('sozvon'); true`);
+  await js(win, `selectRoom(${text.id}); leaveRoomVoice(); true`);
   await js(winB, `leaveRoomVoice(); true`);
 
   // Ширина боковых панелей: тянем край мышью (настоящие события ввода), двойной щелчок — как было
@@ -198,7 +159,7 @@ runTest(async () => {
   await waitFor(win, `store.get('panelWidths', {}).sidebar === ${sidebarExpected}`, 'сохранение ширины левой панели', 2000);
   // The hidden CI BrowserWindow can defer CSS layout after storage updates.
   // Reapply the same production layout function before asserting rendered width.
-  await js(win, 'applyPanelWidths(); true');
+  await js(win, "window.dispatchEvent(new Event('resize')); true");
   try {
     await waitFor(win, `Math.abs(Math.round(document.querySelector('.sidebar').getBoundingClientRect().width) - ${sidebarExpected}) <= 4`, 'ширина левой панели после перетаскивания', 5000);
   } catch {

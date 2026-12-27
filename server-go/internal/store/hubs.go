@@ -41,6 +41,7 @@ type HubRow struct {
 	OwnerID          int64
 	IconColor        string
 	Icon             string
+	Cover            string
 	CreatedAt        int64
 	Privacy          string
 	DefaultPerms     int64
@@ -49,6 +50,7 @@ type HubRow struct {
 	Members          []HubMember
 	Groups           []GroupRow
 	Emojis           []EmojiRow
+	Packs            []HubPack
 	Invited          []*User
 	Bans             []*User
 }
@@ -80,7 +82,7 @@ type RoomRow struct {
 
 const adminRoleName = "Администратор"
 const adminRoleColor = "#e5484d"
-const adminRolePerms = 256
+const adminRolePerms = packAdmin
 
 func (s *Store) CreateHub(ownerID int64, name, iconColor string) (*HubRow, error) {
 	tx, err := s.db.Begin()
@@ -203,7 +205,7 @@ func createRoomTx(tx *sql.Tx, hubID, ownerID int64, name, kind string, private b
 	}
 	roleResult, err := tx.Exec(
 		`INSERT INTO room_roles (room_id, name, color, perms, created_at) VALUES (?, ?, ?, ?, ?)`,
-		roomID, adminRoleName, adminRoleColor, adminRolePerms, now,
+		roomID, adminRoleName, adminRoleColor, HubAdmin, now,
 	)
 	if err != nil {
 		return 0, err
@@ -231,8 +233,8 @@ func (s *Store) HubByID(id int64) (*HubRow, error) {
 	var hub HubRow
 	var icon sql.NullString
 	err := s.db.QueryRow(
-		`SELECT id, name, owner_id, icon_color, icon, created_at, default_perms, reactions_visible, privacy FROM hubs WHERE id = ? AND moderation_blocked_at = 0`, id,
-	).Scan(&hub.ID, &hub.Name, &hub.OwnerID, &hub.IconColor, &icon, &hub.CreatedAt, &hub.DefaultPerms, &hub.ReactionsVisible, &hub.Privacy)
+		`SELECT id, name, owner_id, icon_color, icon, created_at, default_perms, reactions_visible, privacy, COALESCE(cover,'') FROM hubs WHERE id = ? AND moderation_blocked_at = 0`, id,
+	).Scan(&hub.ID, &hub.Name, &hub.OwnerID, &hub.IconColor, &icon, &hub.CreatedAt, &hub.DefaultPerms, &hub.ReactionsVisible, &hub.Privacy, &hub.Cover)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -278,29 +280,42 @@ func (s *Store) HubsOf(userID int64) ([]*HubRow, error) {
 	return list, nil
 }
 
-func (s *Store) fillHub(hub *HubRow) error {
-	// роли
-	rows, err := s.db.Query(`SELECT id, name, color, perms, created_at FROM hub_roles WHERE hub_id = ? ORDER BY id`, hub.ID)
+func (s *Store) hubRoles(id int64) ([]RoleRow, error) {
+	rows, err := s.db.Query(`SELECT id, name, color, perms, created_at FROM hub_roles WHERE hub_id = ? ORDER BY id`, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	defer rows.Close()
+	var roles []RoleRow
 	for rows.Next() {
 		var role RoleRow
 		if err := rows.Scan(&role.ID, &role.Name, &role.Color, &role.Perms, &role.CreatedAt); err != nil {
-			return errors.Join(err, rows.Close())
+			return nil, err
 		}
-		hub.Roles = append(hub.Roles, role)
+		roles = append(roles, role)
 	}
-	if err := rows.Err(); err != nil {
-		return errors.Join(err, rows.Close())
+	return roles, rows.Err()
+}
+
+func (s *Store) HubRoomPolicy(id int64) ([]RoleRow, []*User, error) {
+	roles, err := s.hubRoles(id)
+	if err != nil {
+		return nil, nil, err
 	}
-	if err := rows.Close(); err != nil {
+	bans, err := s.hubUsers(`SELECT `+publicProfileColumns+` FROM hub_bans b JOIN users u ON u.id = b.user_id WHERE b.hub_id = ?`, id)
+	return roles, bans, err
+}
+
+func (s *Store) fillHub(hub *HubRow) error {
+	var err error
+	hub.Roles, hub.Bans, err = s.HubRoomPolicy(hub.ID)
+	if err != nil {
 		return err
 	}
 
 	// участники + ник внутри канала
-	rows, err = s.db.Query(`
-		SELECT `+prefixed("u.", userColumns)+`, m.manager, m.role_id, n.name, m.created_at
+	rows, err := s.db.Query(`
+		SELECT `+publicProfileColumns+`, m.manager, m.role_id, n.name, m.created_at
 		FROM hub_members m
 		JOIN users u ON u.id = m.user_id
 		LEFT JOIN hub_nicknames n ON n.hub_id = m.hub_id AND n.user_id = m.user_id
@@ -314,7 +329,7 @@ func (s *Store) fillHub(hub *HubRow) error {
 		var roleID sql.NullInt64
 		var nickname sql.NullString
 		var joined int64
-		user, err := scanUserWith(rows, &manager, &roleID, &nickname, &joined)
+		user, err := scanPublicProfile(rows, &manager, &roleID, &nickname, &joined)
 		if err != nil {
 			return errors.Join(err, rows.Close())
 		}
@@ -376,47 +391,29 @@ func (s *Store) fillHub(hub *HubRow) error {
 		return err
 	}
 
-	hub.Invited, err = s.hubUsers(`SELECT u.id FROM hub_invites i JOIN users u ON u.id = i.user_id WHERE i.hub_id = ?`, hub.ID)
+	hub.Packs, err = s.hubPacks(hub.ID)
 	if err != nil {
 		return err
 	}
-	hub.Bans, err = s.hubUsers(`SELECT u.id FROM hub_bans b JOIN users u ON u.id = b.user_id WHERE b.hub_id = ?`, hub.ID)
-	if err != nil {
-		return err
-	}
-	return nil
+	hub.Invited, err = s.hubUsers(`SELECT `+publicProfileColumns+` FROM hub_invites i JOIN users u ON u.id = i.user_id WHERE i.hub_id = ?`, hub.ID)
+	return err
 }
 
-func (s *Store) hubUsers(query string, hubID int64) ([]*User, error) {
-	rows, err := s.db.Query(query, hubID)
+func (s *Store) hubUsers(query string, id int64) ([]*User, error) {
+	rows, err := s.db.Query(query, id)
 	if err != nil {
 		return nil, err
 	}
-	// Сначала собираем id и закрываем rows: при одном соединении вложенный
-	// запрос внутри цикла ждёт освобождения соединения и вешает обработчик
-	var ids []int64
+	defer rows.Close()
+	list := make([]*User, 0)
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, errors.Join(err, rows.Close())
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, errors.Join(err, rows.Close())
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	list := make([]*User, 0, len(ids))
-	for _, id := range ids {
-		user, err := s.UserByID(id)
+		user, err := scanPublicProfile(rows)
 		if err != nil {
 			return nil, err
 		}
 		list = append(list, user)
 	}
-	return list, nil
+	return list, rows.Err()
 }
 
 func (s *Store) RoomsOf(userID int64) ([]*RoomRow, error) {
@@ -500,7 +497,7 @@ func (s *Store) RoomByID(id int64) (*RoomRow, error) {
 
 	// Участники комнаты — только room_members; при вступлении в канал туда добавляются все
 	rows, err = s.db.Query(`
-		SELECT `+prefixed("u.", userColumns)+`, COALESCE(hm.role_id, rm.role_id), rm.timeout_until, n.name
+		SELECT `+publicProfileColumns+`, COALESCE(hm.role_id, rm.role_id), rm.timeout_until, n.name
 		FROM room_members rm
 		JOIN users u ON u.id = rm.user_id
 		LEFT JOIN rooms r ON r.id = rm.room_id
@@ -514,7 +511,7 @@ func (s *Store) RoomByID(id int64) (*RoomRow, error) {
 		var member RoomMember
 		var roleID, timeout sql.NullInt64
 		var nickname sql.NullString
-		user, err := scanUserWith(rows, &roleID, &timeout, &nickname)
+		user, err := scanPublicProfile(rows, &roleID, &timeout, &nickname)
 		if err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
@@ -540,7 +537,7 @@ func (s *Store) RoomByID(id int64) (*RoomRow, error) {
 		return nil, err
 	}
 
-	room.Bans, err = s.hubUsers(`SELECT u.id FROM room_bans b JOIN users u ON u.id = b.user_id WHERE b.room_id = ?`, id)
+	room.Bans, err = s.hubUsers(`SELECT `+publicProfileColumns+` FROM room_bans b JOIN users u ON u.id = b.user_id WHERE b.room_id = ?`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -616,39 +613,24 @@ func (s *Store) UpdateHubSettings(id int64, name, iconColor, privacy *string, re
 
 func (s *Store) HubInvitesOf(userID int64) ([]HubInvite, error) {
 	rows, err := s.db.Query(`
-		SELECT i.hub_id, h.name, h.icon_color, i.created_at, i.by_id,
+		SELECT `+publicProfileColumns+`, i.hub_id, h.name, h.icon_color, i.created_at,
 		       (SELECT COUNT(*) FROM hub_members m WHERE m.hub_id = i.hub_id)
-		FROM hub_invites i JOIN hubs h ON h.id = i.hub_id
+		FROM hub_invites i JOIN hubs h ON h.id = i.hub_id JOIN users u ON u.id=i.by_id
 		WHERE i.user_id = ? AND h.moderation_blocked_at = 0 ORDER BY i.created_at DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	var list []HubInvite
-	var byIDs []int64
 	for rows.Next() {
 		var invite HubInvite
-		var byID int64
-		if err := rows.Scan(&invite.HubID, &invite.HubName, &invite.IconColor, &invite.CreatedAt, &byID, &invite.MemberCount); err != nil {
-			return nil, errors.Join(err, rows.Close())
-		}
-		list = append(list, invite)
-		byIDs = append(byIDs, byID)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, errors.Join(err, rows.Close())
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	// Пользователей догружаем после закрытия rows: одно соединение SQLite
-	for index, byID := range byIDs {
-		from, err := s.UserByID(byID)
+		invite.From, err = scanPublicProfile(rows, &invite.HubID, &invite.HubName, &invite.IconColor, &invite.CreatedAt, &invite.MemberCount)
 		if err != nil {
 			return nil, err
 		}
-		list[index].From = from
+		list = append(list, invite)
 	}
-	return list, nil
+	return list, rows.Err()
 }
 
 // RoomMemberIDs — кто получает события комнаты.
@@ -825,5 +807,10 @@ func (s *Store) SetHubIconColor(hubID int64, color string) error {
 
 func (s *Store) SetHubIcon(hubID int64, icon string) error {
 	_, err := s.db.Exec(`UPDATE hubs SET icon = ? WHERE id = ?`, nullIfEmpty(icon), hubID)
+	return err
+}
+
+func (s *Store) SetHubCover(hubID int64, cover string) error {
+	_, err := s.db.Exec(`UPDATE hubs SET cover = ? WHERE id = ?`, nullIfEmpty(cover), hubID)
 	return err
 }

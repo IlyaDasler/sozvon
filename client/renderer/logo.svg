@@ -1,6 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <!-- Значок Созвона: Совон в наушниках на фиолетовом. Из этого файла scripts/make-icon.js рисует
-       иконку приложения (build/icon.png) и значок в трее (assets/tray.png) -->
+  <!-- Архивный вариант 3.x. Значки 4.0 собираются из build/sovon.png. -->
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#8f80ff"/>

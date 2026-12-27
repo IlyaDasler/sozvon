@@ -391,6 +391,31 @@ test('macOS ignores stale Squirrel events until the verified bundle is ready', a
   assert.equal(result, 'start');
 });
 
+test('macOS startup uses only the ZIP download once preparation begins', async () => {
+  const u = fakeUpdater({ check: updater => updater.emit('update-available', { version: '4.0.1' }) });
+  const shown = [];
+  let starts = 0;
+  const result = await runStartup(u, {
+    onStatus: s => shown.push(s),
+    platform: 'darwin',
+    downloadMacUpdate: async (_info, progress) => {
+      starts++;
+      if (starts === 1) {
+        u.emit('download-progress', { percent: 5 });
+        u.emit('update-available', { version: '4.0.2' });
+        u.emit('update-not-available', {});
+        u.emit('error', Error('late provider error'));
+      }
+      progress(100);
+      return '/tmp/Sozvon.app';
+    },
+  });
+  assert.equal(result, 'install');
+  assert.equal(starts, 1);
+  assert.deepEqual(shown.at(-1), { state: 'installing', version: '4.0.1' });
+  assert.ok(!shown.some(s => s.percent === 5));
+});
+
 test('startup continues when the provider fails before emitting an event', async () => {
   for (const check of [() => { throw Error('provider'); }, async () => { throw Error('offline'); }]) {
     const updater = new (require('node:events').EventEmitter)();

@@ -224,6 +224,7 @@ function openProfileCard(userId, anchor) {
   card.append(scrollBox);
 
   card.classList.remove('hidden');
+  window.studio?.profileCard(card, user);
   placeCard(card, anchor);
 }
 

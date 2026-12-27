@@ -4,7 +4,7 @@ const path = require('node:path');
 const { openSecondDevice } = require('./second-device');
 const { SERVER, api, befriend, register, js, waitFor, sleep, openClient, closeClient, runTest } = require('./e2e-lib');
 
-const OLD = path.resolve(process.env.E2E_OLD || '');
+const OLD = path.resolve(process.env.E2E_LEGACY_ASAR || process.env.E2E_OLD || '');
 
 // Звонок у старых версий устроен по-разному: до 1.5 — state.call.call (VoiceCall), с 1.5 — state.call.session
 const connected = `(() => {
@@ -54,8 +54,42 @@ async function call(from, to, toUser, label) {
   console.log(`✔ ${label}: соединились, звук идёт в обе стороны`);
 }
 
+async function checkMixedThread(oldWin, newWin, roomId, token) {
+  const clients = [oldWin, newWin];
+  for (const win of clients) {
+    await js(win, `openRoom(${roomId}); true`);
+    await waitFor(win, `state.selectedRoomId === ${roomId} && !roomComposer.area.disabled`, 'чат голосовой комнаты');
+  }
+  const texts = ['Сообщение из 3.9.5', 'Ответ из 4.0', 'Ответ из 3.9.5'];
+  await js(oldWin, `roomComposer.area.value = ${JSON.stringify(texts[0])}; roomComposer.submit().then(() => true)`);
+  const root = `state.roomHistory.get(${roomId})?.find(m => m.enc && m.plain?.text === ${JSON.stringify(texts[0])})`;
+  await waitFor(newWin, '!!' + root, 'сообщение старого клиента в новом');
+  const rootId = await js(newWin, root + '.id');
+  const visible = "Array.from(document.querySelectorAll('#thread-list .msg-text'), el => el.textContent)";
+  for (const win of clients) {
+    await js(win, `openThread({id:${rootId}}, {roomId:${roomId}}).then(() => true)`);
+    await waitFor(win, visible + '[0] === ' + JSON.stringify(texts[0]), 'исходное сообщение обсуждения');
+  }
+  for (const [index, from] of [[1, newWin], [2, oldWin]]) {
+    await js(from, `document.getElementById('thread-input').value = ${JSON.stringify(texts[index])};
+      document.getElementById('thread-form').requestSubmit(); true`);
+    const expected = JSON.stringify(texts.slice(0, index + 1));
+    for (const win of clients) {
+      await waitFor(win, `JSON.stringify(${visible}) === JSON.stringify(${expected})`,
+        'оба клиента получили ответ ' + index);
+    }
+  }
+  const stored = await api('GET', '/rooms/' + roomId + '/messages/' + rootId + '/thread', null, token);
+  if (stored.length !== texts.length || stored.some(row => !row.enc || texts.includes(row.text))) {
+    throw Error('Ожидались три зашифрованных сообщения');
+  }
+  for (const win of clients) await js(win, 'closeThread(); true');
+  console.log('✔ В чате голосовой комнаты 3.9.5 и 4.0 прочитали исходное сообщение и оба зашифрованных ответа');
+}
+
 runTest(async () => {
   if (!process.env.E2E_OLD) throw new Error('Укажите папку старой версии в E2E_OLD');
+  if (require(path.join(OLD, 'package.json')).version !== '3.9.5') throw Error('Для сравнения нужен клиент из v3.9.5');
   const fresh = await register('cn', 'Новая');
   const old = await register('co', 'Старая');
   await befriend(fresh, old);
@@ -104,13 +138,28 @@ runTest(async () => {
   }
   for (const win of [winNew, winOld])
     await waitFor(win, `state.room?.joined && [...activeSession().peers.values()].some((p) => p.state === 'connected')`, 'голосовой канал', 20000);
-  const roomBytes = (win) =>
-    js(win, `(async () => { let b = 0; for (const p of activeSession().peers.values()) (await p.link.pc.getStats()).forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'audio') b += s.bytesReceived; }); return b; })()`);
-  const before = [await roomBytes(winNew), await roomBytes(winOld)];
-  await sleep(2000);
-  const after = [await roomBytes(winNew), await roomBytes(winOld)];
-  if (!(after[0] > before[0] && after[1] > before[1])) throw new Error('В комнате со старой версией нет звука');
-  console.log('✔ голосовой канал со старой версией: звук идёт в обе стороны');
+  for (const [win, version] of [[winOld, '3.9.5'], [winNew, '4.0']]) {
+    await js(win, `window.__oldSocket = socket.ws;
+      window.__voice = activeSession();
+      socket.ws.close(); true`);
+    await waitFor(win, `socket.ws !== window.__oldSocket && socket.ws?.readyState === 1 &&
+      state.room?.roomId === ${room.id} && state.room.joined && !state.room.reconnecting`,
+      'возврат в комнату ' + version, 15000);
+    if (!await js(win, 'activeSession() === window.__voice')) throw Error(version + ' начала другой разговор');
+  }
+  const samples = `(async () => {
+    const peer = [...activeSession().peers.values()][0];
+    const stats = await peer.link.pc.getStats();
+    const audio = [...stats.values()].find(s => s.type === 'inbound-rtp' && s.kind === 'audio');
+    return audio?.totalSamplesReceived || 0;
+  })()`;
+  for (const win of [winNew, winOld]) {
+    const before = await js(win, samples);
+    await waitFor(win, `${samples}.then(count => count > ${before} + 4800)`, 'звук в комнате после переподключения', 8000);
+  }
+  console.log('✔ После переподключения 3.9.5 и 4.0 в той же голосовой комнате обе стороны получают звук');
+
+  await checkMixedThread(winOld, winNew, room.id, fresh.token);
 
   // Simulate 3.9 losing connectivity after PATCH /me but before PUT /key-backup.
   const key = await js(winOld, 'e2ee.identity.publicKey');

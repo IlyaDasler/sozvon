@@ -49,12 +49,15 @@ function renderFriendBadges() {
   }
 }
 
-function friendsOfTab(tab) {
-  const friends = [...state.contacts.values()].sort(
+function sortedFriends() {
+  return [...state.contacts.values()].sort(
     (a, b) => isAvailable(b) - isAvailable(a) || a.displayName.localeCompare(b.displayName, 'ru')
   );
-  if (tab === 'online') return friends.filter(isAvailable);
-  if (tab === 'all') return friends;
+}
+
+function friendsOfTab(tab, sorted) {
+  if (tab === 'online') return (sorted ?? sortedFriends()).filter(isAvailable);
+  if (tab === 'all') return sorted ?? sortedFriends();
   if (tab === 'blocked') return state.blocked;
   return state.requests[tab] || [];
 }
@@ -126,7 +129,58 @@ function friendRow(user, tab) {
   return row;
 }
 
-function renderFriends() {
+function filterPeople(users, query) {
+  if (!query) return users;
+  return users.filter(u => `${u.displayName} @${u.username}`.toLowerCase().includes(query));
+}
+
+// Сохраняем полную высоту прокрутки, но создаём строки только около видимой области.
+function renderPeople(list, users, makeRow) {
+  list.stopWindowing?.(users.length > 150);
+  if (users.length <= 150) {
+    list.replaceChildren(...users.map(makeRow));
+    return;
+  }
+  const viewport = list.closest('.friends-body, .sidebar-scroll');
+  const overscan = 8;
+  let start = -1, end = -1, height = 0;
+  let rows = new Map();
+  function paint() {
+    const rowHeight = Math.max(list.id === 'friends-list' ? 66 : 54, Math.ceil(parseFloat(getComputedStyle(list).fontSize) * 3 + 16));
+    const offset = viewport.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    const count = Math.ceil(viewport.clientHeight / rowHeight) + 1;
+    const first = Math.max(0, Math.min(users.length - count, Math.floor(offset / rowHeight)));
+    const lo = Math.max(0, first - overscan);
+    const hi = Math.min(users.length, first + count + overscan);
+    if (height === rowHeight && first >= start + 3 && first + count <= end - 3) return;
+    if (height === rowHeight && lo === start && hi === end) return;
+    start = lo;
+    end = hi;
+    height = rowHeight;
+    const next = new Map();
+    for (let i = start; i < end; i++) next.set(i, rows.get(i) ?? makeRow(users[i]));
+    rows = next;
+    list.style.setProperty('--person-height', height + 'px');
+    list.style.paddingBlock = `${start * height}px ${(users.length - end) * height}px`;
+    list.replaceChildren(...rows.values());
+  }
+  list.classList.add('windowed-people');
+  const observer = new ResizeObserver(paint);
+  observer.observe(viewport);
+  viewport.addEventListener('scroll', paint, { passive: true });
+  list.stopWindowing = (keepSpace = false) => {
+    observer.disconnect();
+    viewport.removeEventListener('scroll', paint);
+    delete list.stopWindowing;
+    if (keepSpace) return;
+    list.classList.remove('windowed-people');
+    list.style.removeProperty('--person-height');
+    list.style.removeProperty('padding-block');
+  };
+  paint();
+}
+
+function renderFriends(sorted) {
   renderFriendBadges();
   renderRail();
   $('friends-nav').classList.toggle('active', !state.selectedId && !state.selectedRoomId);
@@ -138,13 +192,21 @@ function renderFriends() {
   if (adding) return;
 
   const query = $('friend-search').value.trim().toLowerCase();
-  const all = friendsOfTab(friendsTab);
+  const all = friendsOfTab(friendsTab, sorted);
   const hasFriends = state.contacts.size > 0;
-  const shown = all.filter((u) => !query || `${u.displayName} ${u.username}`.toLowerCase().includes(query));
+  const shown = filterPeople(all, query);
   $('friends-list-title').textContent = `${FRIEND_TABS[friendsTab].title} — ${shown.length}`;
   const list = $('friends-list');
-  list.replaceChildren(...shown.map((u) => friendRow(u, friendsTab)));
+  const currentTab = friendsTab;
+  renderPeople(list, shown, user => friendRow(user, currentTab));
   const tab = FRIEND_TABS[friendsTab];
+  const placeholder = $('friends-empty');
+  placeholder.classList.toggle('hidden', shown.length > 0);
+  $('friend-search').classList.toggle('hidden', !hasFriends);
+  // Presence updates must not restart the owl or steal focus from its actions.
+  const kind = query && all.length ? 'search' : friendsTab + ':' + hasFriends;
+  if (shown.length || (placeholder.dataset.kind === kind && placeholder.firstChild)) return;
+  placeholder.dataset.kind = kind;
   let empty;
   if (query && all.length) empty = mascot('Никого не нашли', '', { small: true });
   else if (!hasFriends)
@@ -155,9 +217,7 @@ function renderFriends() {
       ],
     });
   else empty = mascot(tab.emptyTitle, tab.empty);
-  $('friends-empty').replaceChildren(empty);
-  $('friends-empty').classList.toggle('hidden', shown.length > 0);
-  $('friend-search').classList.toggle('hidden', !hasFriends);
+  placeholder.replaceChildren(empty);
 }
 
 function showFriendsTab(tab) {
@@ -260,7 +320,7 @@ function onFriendRequestRemoved(userId) {
 
 $('friends-nav').onclick = () => showFriendsTab(friendsTab === 'add' ? 'online' : friendsTab);
 for (const t of document.querySelectorAll('#friend-tabs [data-tab]')) t.onclick = () => showFriendsTab(t.dataset.tab);
-$('friend-search').oninput = renderFriends;
+$('friend-search').oninput = () => renderFriends();
 
 $('friend-add-form').onsubmit = async (e) => {
   e.preventDefault();

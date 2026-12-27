@@ -27,27 +27,102 @@ test('all third-party GitHub Actions are pinned to full commit SHAs', () => {
   }
 });
 
+test('both pipelines run the Go race detector across handlers and storage', () => {
+  for (const name of ['build', 'release']) {
+    const job = workflow('workflows/' + name + '.yml').jobs['go-tests'];
+    assert.ok(job.steps.some(s => s.run === 'go test -race ./...' && !s.if && !s['continue-on-error']), name);
+  }
+});
+
+test('both pipelines verify the renderer served by the disposable Go server', () => {
+  for (const name of ['build', 'release']) {
+    const job = workflow('workflows/' + name + '.yml').jobs.e2e;
+    const step = job.steps.find(s => s.name === 'E2E');
+    assert.equal(step['continue-on-error'], undefined);
+    assert.match(step.run, /\$env:WEB_DIR = \(Resolve-Path .\/renderer\)\.Path[\s\S]*Start-Process[\s\S]*node scripts\/check-web-release\.js http:\/\/127\.0\.0\.1:3000\s+if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}/);
+  }
+});
+
 test('both pipelines check in-place and restored history before release', () => {
   for (const name of ['build', 'release']) {
     const { jobs } = workflow(`workflows/${name}.yml`);
     const step = jobs.e2e.steps.find(s => s.uses === './.github/actions/upgrade-history');
     assert.ok(step);
     assert.equal(step['continue-on-error'], undefined);
+    const packaged = jobs['windows-installer'].steps.find(s => s.uses === './.github/actions/upgrade-history');
+    const steps = jobs['windows-installer'].steps;
+    const installer = steps.find(s => s.id === 'upgrade');
+    assert.equal(installer.run, 'node scripts/e2e-windows-update.js');
+    assert.ok(steps.indexOf(packaged) > steps.indexOf(installer));
+    assert.match(packaged.env.E2E_PACKAGED_ROOT, /steps\.upgrade\.outputs\.installed/);
+    assert.equal(packaged.env.E2E_LEGACY_ASAR, '${{ steps.upgrade.outputs.legacy }}');
+    if (name === 'release') {
+      assert.equal(packaged.env.E2E_PACKAGED_ROOT, '${{ steps.upgrade.outputs.installed }}');
+      assert.ok(steps.indexOf(packaged) < steps.findIndex(s => s.uses?.startsWith('softprops/')));
+    }
+    assert.equal(packaged['continue-on-error'], undefined);
   }
   const [checkout, check] = workflow('actions/upgrade-history/action.yml').runs.steps;
   assert.equal(checkout.with.ref, '6fb6cfe71a330c0e0f28ef19608b7d67f25e5081');
   assert.equal(checkout.with['persist-credentials'], false);
-  assert.match(check.run, /foreach .*'0', '1'[\s\S]+E2E_RESTORE_BACKUP[\s\S]+e2e-upgrade-history[\s\S]+exit \$LASTEXITCODE/);
+  assert.match(check.run, /windows-installer[\s\S]+Test-Path -LiteralPath "\$env:E2E_PACKAGED_ROOT"[\s\S]+throw/);
+  assert.match(check.run, /E2E_OLD[\s\S]+node scripts\/e2e-room-backfill-runner\.js e2e-compat\s+if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}/);
+  assert.match(check.run, /foreach .*'upgrade', 'restore', 'rotate'[\s\S]+E2E_RESTORE_BACKUP[\s\S]+E2E_ROTATE_SESSION_SECRET[\s\S]+e2e-upgrade-history[\s\S]+exit \$LASTEXITCODE/);
 });
 
-test('feed repair requires main, an explicit tag and every macOS package', () => {
+test('desktop verification on stage and master has no release or signing access', () => {
+  const build = workflow('workflows/build.yml');
+  assert.deepEqual(build.on.push, { branches: ['stage', 'master'] });
+  assert.deepEqual(build.on.pull_request, build.on.push);
+  assert.deepEqual(build.permissions, { contents: 'read' });
+  assert.doesNotMatch(JSON.stringify(build), /secrets\.|signpath\/|softprops\/|publish-update-feeds\.sh|"contents":"write"/i);
+  const source = workflow('workflows/release.yml').jobs['release-source'];
+  assert.equal(source.steps[0].with.ref, 'master');
+  assert.equal(workflow('workflows/key-transparency-witness.yml').jobs.witness.if, "github.ref == 'refs/heads/master'");
+});
+
+test('Windows upgrade runs explicitly on stage and master for both pushes and manual builds', () => {
+  const job = workflow('workflows/build.yml').jobs['windows-installer'];
+  const check = job.steps.find(step => step.run === 'node scripts/e2e-windows-update.js');
+  assert.ok(check);
+  assert.equal(check.if, "(github.ref == 'refs/heads/stage' || github.ref == 'refs/heads/master') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')");
+  assert.equal(check.env.VERIFIED_BUILD_SHA, '${{ github.sha }}');
+  assert.equal(check['continue-on-error'], undefined);
+  assert.ok(job.steps.indexOf(check) > job.steps.findIndex(step => step.run === 'npm run dist'));
+  assert.doesNotMatch(require('../package.json').scripts.dist, /e2e-windows-update/);
+});
+
+test('both pipelines check the packaged Windows renderer before uploading the installer', () => {
+  for (const file of ['build', 'release']) {
+    const { steps } = workflow(`workflows/${file}.yml`).jobs['windows-installer'];
+    const build = steps.findIndex(step => step.run === 'npm run dist');
+    const check = steps.findIndex(step => step.run?.includes('e2e-packaged-renderer'));
+    const upload = steps.findIndex(step => step.uses?.startsWith('actions/upload-artifact@'));
+    const cleanup = steps.findIndex(step => step.run === 'node scripts/check-windows-cleanup.js');
+    assert.ok(build >= 0 && cleanup > build && cleanup < check, file);
+    if (file === 'release') assert.ok(check < upload);
+    else assert.equal(upload, -1);
+    assert.ok(steps.slice(0, check).some(step => step.uses?.startsWith('actions/setup-go@')));
+    assert.ok(steps.slice(build + 1, check).some(step => step.run === 'node node_modules/electron/install.js'));
+    assert.equal(steps[check].if, undefined);
+    assert.equal(steps[check]['continue-on-error'], undefined);
+    assert.match(steps[check].run, /E2E_PACKAGED_ROOT = \(Resolve-Path \.\/dist\/win-unpacked\/resources\/app\.asar\)\.Path/);
+    const command = steps[check].run.trim().split('\n').at(-1).split(/\s+/);
+    assert.deepEqual(command.slice(0, 2), ['node', 'scripts/e2e-room-backfill-runner.js']);
+    for (const scenario of ['e2e-update', 'e2e-journey', 'e2e-history-window', 'e2e-moderation-notifications', 'e2e-sticker-chain', 'e2e-pack-transition', 'e2e-popup-layers', 'e2e-settings-media', 'e2e-call', 'e2e-call-multi-device', 'e2e-ptt', 'e2e-screen-stream', 'e2e-noise', 'e2e-sessions', 'e2e-key-backup', 'e2e-web-identity', 'e2e-feed', 'e2e-threads', 'e2e-unread', 'e2e-reconnect-access', 'e2e-large-account']) {
+      assert.ok(command.includes(scenario), scenario);
+    }
+  }
+});
+
+test('feed repair requires master, an explicit tag and every macOS package', () => {
   const repair = workflow('workflows/publish-existing-update-feeds.yml');
   const job = repair.jobs['publish-update-feeds'];
   const release = workflow('workflows/release.yml').jobs['publish-update-feeds'];
   const input = repair.on.workflow_dispatch.inputs.release_tag;
   assert.equal(input.required, true);
   assert.equal(input.default, undefined);
-  assert.equal(job.if, "github.ref == 'refs/heads/main'");
+  assert.equal(job.if, "github.ref == 'refs/heads/master'");
   assert.equal(job.concurrency.group, 'desktop-production-feeds');
   assert.deepEqual(job.concurrency, release.concurrency);
   assert.equal(job.concurrency['cancel-in-progress'], false);
@@ -60,6 +135,23 @@ test('feed repair requires main, an explicit tag and every macOS package', () =>
   assert.ok(guard > 0 && download > guard);
   for (const name of ['*.dmg', '*.zip', 'latest-mac.yml', 'latest.yml', 'Sozvon-Setup-*.exe']) {
     assert.ok(job.steps[download].run.includes(`--pattern '${name}'`), name);
+  }
+});
+
+test('new and repaired feeds are checked by downloading every published package', () => {
+  for (const name of ['release', 'publish-existing-update-feeds']) {
+    const { steps } = workflow(`workflows/${name}.yml`).jobs['publish-update-feeds'];
+    const publish = steps.findIndex(step => step.run?.includes('bash deploy/vps/publish-update-feeds.sh'));
+    const check = steps.findIndex(step => step.run === 'node scripts/check-published-updates.js "${{ runner.temp }}/updates"');
+    assert.ok(publish >= 0 && check > publish, name);
+    const repair = name === 'publish-existing-update-feeds';
+    assert.equal(steps[publish].env.VERIFIED_RELEASE_SHA, repair
+      ? '${{ steps.source.outputs.sha }}' : '${{ needs.release-source.outputs.sha }}');
+    if (repair) assert.match(steps.find(step => step.id === 'source').run, /echo "sha=\$source_sha" >> "\$GITHUB_OUTPUT"/);
+    assert.equal(steps[check]['working-directory'], 'client');
+    assert.equal(steps[check].env.RELEASE_TAG, steps[publish].env.RELEASE_TAG);
+    assert.equal(steps[check].if, undefined);
+    assert.equal(steps[check]['continue-on-error'], undefined);
   }
 });
 
@@ -79,7 +171,7 @@ test('every release job checks out the same verified commit and tests the final 
   assert.equal(steps[check].env.VERIFIED_RELEASE_SHA, '${{ needs.release-source.outputs.sha }}');
 });
 
-test('release source rejects stale tags, moved main, mismatched versions and dispatch outside main', t => {
+test('release source rejects stale tags, moved master, mismatched versions and dispatch outside master', t => {
   const { spawnSync } = require('node:child_process');
   const shell = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : '/bin/bash';
   if (!fs.existsSync(shell)) return t.skip('Bash unavailable');
@@ -91,14 +183,14 @@ test('release source rejects stale tags, moved main, mismatched versions and dis
   const output = path.join(tmp, 'output');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const env = {
-    ...process.env, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main',
-    GITHUB_SHA: sha, GITHUB_OUTPUT: output, RELEASE_TAG: tag, TAG_SHA: sha, MAIN_SHA: sha,
+    ...process.env, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/master',
+    GITHUB_SHA: sha, GITHUB_OUTPUT: output, RELEASE_TAG: tag, TAG_SHA: sha, MASTER_SHA: sha,
   };
   // Exercise the actual shell guard without creating refs or running any publish step.
   const fixture = `git() {
     case "$3" in
       refs/tags/*) echo "$TAG_SHA" ;;
-      refs/remotes/origin/main) echo "$MAIN_SHA" ;;
+      refs/remotes/origin/master) echo "$MASTER_SHA" ;;
       *) return 1 ;;
     esac
   }`;
@@ -115,8 +207,9 @@ test('release source rejects stale tags, moved main, mismatched versions and dis
     assert.equal(fs.readFileSync(output, 'utf8').trim(), 'sha=' + sha);
   }
   for (const bad of [
-    { TAG_SHA: 'b'.repeat(40) }, { MAIN_SHA: 'b'.repeat(40) }, { GITHUB_SHA: 'b'.repeat(40) },
-    { RELEASE_TAG: 'v0.0.0' }, { RELEASE_TAG: 'oops' }, { GITHUB_REF: 'refs/heads/main-v2' },
+    { TAG_SHA: 'b'.repeat(40) }, { MASTER_SHA: 'b'.repeat(40) }, { GITHUB_SHA: 'b'.repeat(40) },
+    { RELEASE_TAG: 'v0.0.0' }, { RELEASE_TAG: 'oops' }, { GITHUB_REF: 'refs/heads/stage' },
+    { GITHUB_REF: 'refs/heads/main' }, { GITHUB_REF: 'refs/heads/mobile-app' },
     { GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/tags/v0.0.0' },
   ]) {
     const rejected = run(bad);
@@ -158,6 +251,16 @@ test('Intel and Apple Silicon both exercise the updater before feed publication'
   assert.equal(updater(builder).env.EXPECTED_MAC_ARCH, 'arm64');
   assert.equal(updater(intel).env.EXPECTED_MAC_ARCH, 'x64');
   for (const job of [build, builder, intel]) {
+    const prerequisites = job.steps.slice(0, job.steps.indexOf(updater(job)));
+    assert.ok(prerequisites.some(step =>
+      step.run === 'node --test test/mac-update.test.js test/main-log.test.js test/launch-confirmation.test.js test/update-state.test.js test/startup.test.js' &&
+      !step['continue-on-error'] && !step.if
+    ), 'macOS must check update recovery and POSIX log protections');
+    assert.ok(prerequisites.some(step => step.uses?.startsWith('actions/setup-go@')));
+    assert.ok(prerequisites.some(step => step.run === 'node node_modules/electron/install.js'));
+    const history = prerequisites.find(step => step.with?.path === '.upgrade-395');
+    assert.equal(history.with.ref, '6fb6cfe71a330c0e0f28ef19608b7d67f25e5081');
+    assert.equal(history.with['persist-credentials'], false);
     const legacy = job.steps.find(step => step.with?.path === '.mac-392');
     assert.ok(legacy && job.steps.indexOf(legacy) < job.steps.indexOf(updater(job)));
     assert.equal(legacy.with.ref, '0398421a8be585e657084eede7d13205920e67de');
@@ -166,9 +269,27 @@ test('Intel and Apple Silicon both exercise the updater before feed publication'
   }
   assert.match(intel['runs-on'], /-intel$/);
   assert.ok(intel.needs.includes('mac-builder'));
-  const upload = builder.steps.find(s => s.uses?.startsWith('actions/upload-artifact@'));
   const download = intel.steps.find(s => s.uses?.startsWith('actions/download-artifact@'));
-  assert.equal(download.with.name, upload.with.name);
+  const publisher = jobs['publish-update-feeds'];
+  const downloads = publisher.steps.filter(s => s.uses?.startsWith('actions/download-artifact@'));
+  assert.equal(downloads.length, 2);
+  for (const [platform, source] of [['mac', 'mac-builder'], ['win', 'windows-installer']]) {
+    const job = jobs[source];
+    const upload = job.steps.find(s => s.with?.name === 'Sozvon-' + platform + '-update-feed');
+    assert.ok(upload.uses.startsWith('actions/upload-artifact@'));
+    assert.equal(upload.with['if-no-files-found'], 'error');
+    assert.equal(job.outputs.feed_id, '${{ steps.' + upload.id + '.outputs.artifact-id }}');
+    const feed = downloads.find(s => s.with.path === '${{ runner.temp }}/updates/' + platform);
+    assert.ok(feed);
+    for (const step of platform === 'mac' ? [feed, download] : [feed]) {
+      assert.equal(step.uses, download.uses);
+      assert.equal(step.with['artifact-ids'], "${{ needs." + source + ".outputs.feed_id || 'missing' }}");
+      assert.equal(step.with.name, undefined);
+      assert.equal(step.with['digest-mismatch'], 'error');
+      assert.equal(step['continue-on-error'], undefined);
+      assert.equal(step.if, undefined);
+    }
+  }
   assert.equal(download.with.path, 'client/dist');
   assert.equal(download.with['digest-mismatch'], 'error');
   assert.ok(jobs['publish-update-feeds'].needs.includes('mac-intel-update'));
@@ -207,7 +328,7 @@ test('production release publishes only after verified platform builds and updat
 });
 
 test('Windows release falls back to the unsigned installer when SignPath is unavailable', () => {
-  const workflowPath = path.resolve(__dirname, '../../.github/workflows/build.yml');
+  const workflowPath = path.resolve(__dirname, '../../.github/workflows/release.yml');
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   const windowsInstaller = workflow
     .split(/\n {2}publish-release:/, 1)[0]
@@ -216,7 +337,7 @@ test('Windows release falls back to the unsigned installer when SignPath is unav
 
   assert.match(windowsInstaller, /id: signpath[\s\S]*?available=\$\(\$available\.ToString\(\)\.ToLowerInvariant\(\)\)/);
   assert.match(windowsInstaller, /steps\.signpath\.outputs\.available == 'true'/);
-  assert.match(windowsInstaller, /name: Sozvon-Setup[\s\S]*?client\/dist\/\*\.exe/);
+  assert.match(windowsInstaller, /name: Sozvon-win-update-feed[\s\S]*?client\/dist\/\*\.exe/);
 });
 
 test('key witness write token is only exposed to the final push step', () => {

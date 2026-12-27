@@ -8,14 +8,15 @@ import (
 	"sozvon/server/internal/store"
 )
 
-// Звонки на двоих: приглашение, ответ, отбой и пересылка SDP/ICE.
-// Групповые звонки и голосовые комнаты — следующий кусок фазы 5.
+// Время ожидания ответа на приглашение в личный или групповой звонок.
 const ringTimeout = 45 * time.Second
 
 type callMember struct {
-	conn  *realtime.Conn
-	group bool
-	timer *time.Timer
+	conn       *realtime.Conn
+	sid        string
+	generation uint64
+	group      bool
+	timer      *time.Timer
 }
 
 type call struct {
@@ -79,7 +80,7 @@ func (m *callManager) create(id string, caller int64, callerConn *realtime.Conn)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := &call{id: id, state: "ringing", members: map[int64]*callMember{}, ringing: map[int64]*time.Timer{}}
-	c.members[caller] = &callMember{conn: callerConn}
+	c.members[caller] = &callMember{conn: callerConn, sid: callerConn.SID, generation: callerConn.Generation()}
 	m.calls[id] = c
 	return c
 }
@@ -112,35 +113,34 @@ func (m *callManager) removeUser(userID int64) string {
 
 // pause — связь оборвалась: держим место в звонке, пока идёт окно ожидания.
 // Возвращает id звонка, если человек в нём был и ещё не «на паузе».
-func (m *callManager) pause(userID int64, wait time.Duration, onTimeout func(callID string, userID int64)) (string, bool) {
+func (m *callManager) pause(conn *realtime.Conn, wait time.Duration, onTimeout func(callID string, userID int64, remaining int)) (string, bool) {
+	userID := conn.UserID
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for id, c := range m.calls {
 		member, exists := c.members[userID]
-		if !exists || member.conn == nil || member.timer != nil {
+		if !exists || member.conn != conn || member.timer != nil {
 			continue
 		}
 		member.conn = nil
-		member.timer = time.AfterFunc(wait, func() { onTimeout(id, userID) })
+		// Stop cannot cancel an already running callback. Only expire the exact
+		// pause that scheduled it, even after a second disconnect.
+		var timer *time.Timer
+		timer = time.AfterFunc(wait, func() {
+			m.mu.Lock()
+			if m.calls[id] != c || c.members[userID] != member || member.timer != timer {
+				m.mu.Unlock()
+				return
+			}
+			delete(c.members, userID)
+			remaining := len(c.members)
+			m.mu.Unlock()
+			onTimeout(id, userID, remaining)
+		})
+		member.timer = timer
 		return id, true
 	}
 	return "", false
-}
-
-// timeoutMember — окно ожидания истекло: убираем место и говорим, сколько осталось.
-func (m *callManager) timeoutMember(callID string, userID int64) (int, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	c := m.calls[callID]
-	if c == nil {
-		return 0, false
-	}
-	member, exists := c.members[userID]
-	if !exists || member.conn != nil {
-		return len(c.members), false
-	}
-	delete(c.members, userID)
-	return len(c.members), true
 }
 
 // resume — новое соединение занимает то же место в звонке (как call:resume в Node).
@@ -155,7 +155,10 @@ func (m *callManager) resume(callID string, userID int64, conn *realtime.Conn) s
 	if !exists {
 		return "missing"
 	}
-	if member.conn != nil {
+	if member.conn == conn {
+		return "ok"
+	}
+	if member.sid != conn.SID || conn.Generation() < member.generation {
 		return "elsewhere"
 	}
 	if member.timer != nil {
@@ -163,6 +166,7 @@ func (m *callManager) resume(callID string, userID int64, conn *realtime.Conn) s
 		member.timer = nil
 	}
 	member.conn = conn
+	member.generation = conn.Generation()
 	return "ok"
 }
 
@@ -226,8 +230,9 @@ func (a *server) callAccept(conn *realtime.Conn, user *store.User, message map[s
 		// Пока это устройство думало, звонок уже приняли на другом.
 		// Поздний accept не должен оставлять второе устройство звонить.
 		member, alreadyMember := call.members[user.ID]
+		answeredElsewhere := alreadyMember && member.conn != conn
 		a.calls.mu.Unlock()
-		if alreadyMember && member.conn != conn {
+		if answeredElsewhere {
 			conn.Send(map[string]any{"type": "call:ended", "callId": id, "reason": "answered-elsewhere"})
 		}
 		return
@@ -239,7 +244,7 @@ func (a *server) callAccept(conn *realtime.Conn, user *store.User, message map[s
 		peers = append(peers, memberID)
 	}
 	group, _ := messageBool(message, "group")
-	call.members[user.ID] = &callMember{conn: conn, group: group}
+	call.members[user.ID] = &callMember{conn: conn, sid: conn.SID, generation: conn.Generation(), group: group}
 	wasRinging := call.state == "ringing"
 	if wasRinging {
 		call.state = "active"
@@ -296,9 +301,9 @@ func (a *server) callDecline(_ *realtime.Conn, user *store.User, message map[str
 	a.callMembers(id, user.ID, "declined")
 }
 
-func (a *server) callHangup(_ *realtime.Conn, user *store.User, message map[string]any) {
+func (a *server) callHangup(conn *realtime.Conn, user *store.User, message map[string]any) {
 	id, _ := message["callId"].(string)
-	a.leaveCall(id, user.ID, "hangup")
+	a.leaveCall(id, user.ID, conn, "hangup")
 }
 
 func (a *server) callSignal(conn *realtime.Conn, user *store.User, message map[string]any) {
@@ -313,21 +318,21 @@ func (a *server) callSignal(conn *realtime.Conn, user *store.User, message map[s
 		a.calls.mu.Unlock()
 		return
 	}
-	targets := []int64{}
+	var target *realtime.Conn
 	if to, ok := number(message["to"]); ok && to != 0 {
 		if other, exists := call.members[to]; exists && other.conn != nil {
-			targets = append(targets, to)
+			target = other.conn
 		}
 	} else if len(call.members) == 2 {
 		for memberID := range call.members {
 			if memberID != user.ID {
-				targets = append(targets, memberID)
+				target = call.members[memberID].conn
 			}
 		}
 	}
 	a.calls.mu.Unlock()
-	for _, target := range targets {
-		a.hub.Send(target, map[string]any{"type": "signal", "callId": id, "from": user.ID, "data": message["data"]})
+	if target != nil {
+		target.Send(map[string]any{"type": "signal", "callId": id, "from": user.ID, "data": message["data"]})
 	}
 }
 
@@ -377,14 +382,14 @@ func (a *server) endCall(id string, reason string) {
 	}
 }
 
-func (a *server) leaveCall(id string, userID int64, reason string) {
+func (a *server) leaveCall(id string, userID int64, conn *realtime.Conn, reason string) {
 	call := a.calls.get(id)
 	if call == nil {
 		return
 	}
 	a.calls.mu.Lock()
-	_, isMember := call.members[userID]
-	if !isMember {
+	member, isMember := call.members[userID]
+	if !isMember || member.conn != conn {
 		a.calls.mu.Unlock()
 		return
 	}
@@ -399,20 +404,16 @@ func (a *server) leaveCall(id string, userID int64, reason string) {
 }
 
 // callPause — обрыв связи: место в звонке держится, пока идёт окно ожидания (как pauseMember в Node).
-func (a *server) callPause(userID int64) {
-	callID, ok := a.calls.pause(userID, a.cfg.ReconnectWait, a.callTimeout)
+func (a *server) callPause(conn *realtime.Conn) {
+	callID, ok := a.calls.pause(conn, a.cfg.ReconnectWait, a.callTimeout)
 	if !ok {
 		return
 	}
-	a.callMembers(callID, userID, "reconnecting")
+	a.callMembers(callID, conn.UserID, "reconnecting")
 }
 
 // callTimeout — окно ожидания истекло: участник выходит, звонок на двоих заканчивается.
-func (a *server) callTimeout(callID string, userID int64) {
-	remaining, removed := a.calls.timeoutMember(callID, userID)
-	if !removed {
-		return
-	}
+func (a *server) callTimeout(callID string, userID int64, remaining int) {
 	if remaining < 2 {
 		a.endCall(callID, "disconnected")
 		return
@@ -437,11 +438,6 @@ func (a *server) callResume(conn *realtime.Conn, user *store.User, message map[s
 	}
 }
 
-// userDisconnected — обрыв связи: звонок не рвём сразу, даём окно на возврат.
-func (a *server) userDisconnected(userID int64) {
-	a.callPause(userID)
-}
-
 func messageBool(message map[string]any, key string) (bool, bool) {
 	value, exists := message[key]
 	flag, ok := value.(bool)
@@ -464,7 +460,7 @@ func (a *server) callAdd(conn *realtime.Conn, user *store.User, message map[stri
 	}
 	a.calls.mu.Lock()
 	member, exists := call.members[user.ID]
-	active := call.state == "active"
+	active := exists && member.conn == conn && call.state == "active"
 	size := len(call.members) + len(call.ringing)
 	allGroup := true
 	for _, m := range call.members {
@@ -474,7 +470,7 @@ func (a *server) callAdd(conn *realtime.Conn, user *store.User, message map[stri
 		}
 	}
 	a.calls.mu.Unlock()
-	if !exists || member.conn != conn || !active {
+	if !active {
 		return
 	}
 	if friends, _ := a.store.AreFriends(user.ID, to); !friends {

@@ -5,14 +5,16 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { diagnosticText } = require('../diagnostic-text');
+const { guardConsoleStream, guardConsoleMethods } = require('../main-log');
+guardConsoleStream(process.stdout);
+guardConsoleStream(process.stderr);
+guardConsoleMethods(console);
 const { e2eScenarioPreflight } = require('../e2e-safety-policy');
 const { classifyE2ERun, readE2EResult } = require('./e2e-result-file');
 
 const client = path.resolve(__dirname, '..');
-const electron =
-  process.platform === 'win32'
-    ? path.join(client, 'node_modules', 'electron', 'dist', 'electron.exe')
-    : path.join(client, 'node_modules', 'electron', 'dist', 'electron');
+// Electron resolves its native executable, including the .app bundle on macOS.
+const electron = require('electron');
 const names = process.argv.slice(2);
 const scenarioTimeoutMs = Number(process.env.E2E_TOTAL_TIMEOUT_MS) || 600_000;
 const env = { ...process.env };
@@ -63,24 +65,59 @@ for (const name of names) {
   const requiresResult = fs.readFileSync(script, 'utf8').includes('runTest(');
   const userData = fs.mkdtempSync(path.join(profileRoot, `profile-${name}-`));
   const sessionData = fs.mkdtempSync(path.join(profileRoot, `session-${name}-`));
+  // Keep the result and console log unique even when the profile survives a restart.
   const resultFile = path.join(userData, 'result.json');
-  const gpu = process.env.E2E_NO_GPU ? ['--disable-gpu'] : [];
-  const res = spawnSync(electron, ['--no-sandbox', ...gpu, 'scripts/e2e-entry.js'], {
-    cwd: client,
-    windowsHide: true,
-    env: {
-      ...env,
-      SOZVON_E2E_SCENARIO: name,
-      SOZVON_E2E_USER_DATA: userData,
-      SOZVON_E2E_SESSION_DATA: sessionData,
-      E2E_RESULT_FILE: resultFile
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-    timeout: scenarioTimeoutMs
-  });
-  const capturedOutput = diagnosticText(`${res.stdout || ''}\n${res.stderr || ''}`).trim();
+  let profile = userData,
+    partition = sessionData;
+  if (name === 'e2e-upgrade-history') {
+    const parent = path.dirname(env.E2E_HISTORY_FILE || '');
+    if (
+      !path.isAbsolute(parent) ||
+      !/^sozvon-room-backfill-[a-zA-Z0-9]+$/.test(path.basename(parent)) ||
+      !['seed', 'required', 'verify'].includes(env.E2E_HISTORY_STAGE)
+    )
+      throw Error('Expected disposable upgrade fixture');
+    profile = path.join(parent, 'upgrade-profile');
+    partition = path.join(parent, 'upgrade-session');
+    for (const dir of [profile, partition]) {
+      if (env.E2E_HISTORY_STAGE === 'seed') fs.mkdirSync(dir);
+      else if (!fs.lstatSync(dir).isDirectory()) throw Error('Missing previous profile');
+    }
+  }
+  const gpu = process.env.E2E_NO_GPU === '1' ? ['--disable-gpu'] : [];
+  // Electron inherits a regular file. It stays writable even if the terminal closes mid-test.
+  const logFile = path.join(userData, 'electron.log');
+  const fd = fs.openSync(logFile, 'wx', 0o600);
+  let res;
+  let output;
+  try {
+    res = spawnSync(electron, ['--no-sandbox', ...gpu, 'scripts/e2e-entry.js'], {
+      cwd: client,
+      windowsHide: true,
+      env: {
+        ...env,
+        SOZVON_E2E_SCENARIO: name,
+        SOZVON_E2E_USER_DATA: profile,
+        SOZVON_E2E_SESSION_DATA: partition,
+        E2E_RESULT_FILE: resultFile
+      },
+      stdio: ['ignore', fd, fd],
+      timeout: scenarioTimeoutMs
+    });
+  } finally {
+    fs.closeSync(fd);
+  }
+  const input = fs.openSync(logFile, 'r');
+  try {
+    const size = fs.fstatSync(input).size;
+    const tail = Buffer.alloc(Math.min(size, 300_000));
+    const read = fs.readSync(input, tail, 0, tail.length, size - tail.length);
+    output = tail.toString('utf8', 0, read);
+  } finally {
+    fs.closeSync(input);
+  }
+  const report = readE2EResult(resultFile);
+  const capturedOutput = diagnosticText([output, report?.error].filter(Boolean).join('\n')).trim();
   if (capturedOutput) {
     const maxConsoleBytes = 64 * 1024;
     console.log(
@@ -91,12 +128,15 @@ for (const name of names) {
   }
   const seconds = Math.round((Date.now() - started) / 1000);
   if (res.error) console.error(`${name}: ${res.error.message}`);
-  const result = classifyE2ERun(res.status, requiresResult, readE2EResult(resultFile));
+  const result = classifyE2ERun(res.status, requiresResult, report);
   const line = `${name.padEnd(24)} ${result.passed ? 'OK' : `FAIL(${result.reason})`} ${String(seconds).padStart(4)}s`;
   summary.push(line);
   console.log(line);
   if (!result.passed) {
     failed++;
+    const alert = `${new Date().toISOString()} ${name} ${result.reason}`;
+    fs.appendFileSync(path.join(logs, '_alerts.log'), `${alert}\n`);
+    console.error(`[E2E] ${alert} — ${path.join(logs, `${name}.log`)}`);
     fs.writeFileSync(
       path.join(logs, `${name}.log`),
       `exit=${res.status} signal=${res.signal || ''}\n${capturedOutput.slice(-300_000)}`

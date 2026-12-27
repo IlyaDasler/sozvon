@@ -12,6 +12,7 @@ module.exports = async function checkMacFeed(dist, version) {
   if (info?.version !== version || !updateInfoMatchesSignedManifest(info, text)) {
     throw new Error('latest-mac.yml не соответствует версии или формату обновлятора');
   }
+  require('./prepare-release-notes').verifyReleaseNotes(info, version);
   for (const arch of ['x64', 'arm64']) {
     const zip = assetName(version, arch);
     for (const name of [zip, zip.replace(/\.zip$/, '.dmg')]) {

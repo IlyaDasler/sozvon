@@ -537,6 +537,9 @@ func (s *Store) AdminChannels(query, kind string, limit, offset int) ([]AdminCha
 			return nil, 0, err
 		}
 		total += count
+		// В общей выдаче сначала идут каналы, затем комнаты. У них одна граница страницы.
+		offset = max(0, offset-count)
+		limit -= len(list)
 	}
 	if kind == "" || kind == "room" {
 		where := " WHERE 1=1"

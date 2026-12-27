@@ -2,8 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
-	"strings"
+	"slices"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -46,11 +47,8 @@ func (a *server) broadcastPresence(userID int64) {
 	if err != nil {
 		return
 	}
-	for _, id := range ids {
-		a.hub.Send(id, message)
-	}
 	// Себе тоже: приложение показывает свой статус из этого события
-	a.hub.Send(userID, message)
+	a.hub.SendMany(append(ids, userID), message)
 }
 
 // broadcastMyStatus keeps the account's own clients in sync with stored status,
@@ -144,21 +142,8 @@ func (a *server) websocket(w http.ResponseWriter, r *http.Request) {
 		a.broadcastPresence(user.ID)
 	}
 
-	// Пинг, чтобы замечать оборванные соединения
-	done := make(chan struct{})
+	stopHeartbeat := realtime.StartHeartbeat(ws)
 	socketKey := "socket:" + itoa(user.ID)
-	go func() {
-		ticker := time.NewTicker(30 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-ticker.C:
-				_ = ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second))
-			}
-		}
-	}()
 
 	for {
 		_, raw, err := ws.ReadMessage()
@@ -214,15 +199,14 @@ func (a *server) websocket(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	close(done)
+	stopHeartbeat()
 	conn.CloseRaw()
 	// Место в голосовой комнате и в звонке держим, пока идёт окно ожидания:
 	// короткий обрыв сети не должен рвать разговор (как pauseMember в Node)
 	a.voicePause(conn, user)
+	// Presence is per user, but the call belongs to the socket that answered.
+	a.callPause(conn)
 	last := a.hub.Remove(conn)
-	if last {
-		a.userDisconnected(user.ID)
-	}
 	statusChanged = a.reconcileAutoStatus(user.ID)
 	if last || statusChanged {
 		a.broadcastPresence(user.ID)
@@ -266,12 +250,7 @@ func (a *server) handleTyping(user *store.User, message map[string]any) {
 		return
 	}
 	event := map[string]any{"type": "typing", "userId": user.ID, "conv": "room:" + itoa(roomID)}
-	for _, id := range ids {
-		if id == user.ID {
-			continue
-		}
-		a.hub.Send(id, event)
-	}
+	a.hub.SendMany(slices.DeleteFunc(ids, func(id int64) bool { return id == user.ID }), event)
 }
 
 func (a *server) handleRead(user *store.User, message map[string]any) {
@@ -367,15 +346,9 @@ func (a *server) broadcastRoomMessage(roomID int64, message *store.Message, ment
 		if allowed[message.FromID] {
 			recipients[message.FromID] = true
 		}
-		for id := range recipients {
-			a.hub.Send(id, event)
-		}
+		a.hub.SendMany(slices.Collect(maps.Keys(recipients)), event)
 		return
 	}
 	event := map[string]any{"type": "room:message", "message": body, "mentionAll": mentionAll}
-	for _, id := range ids {
-		a.hub.Send(id, event)
-	}
+	a.hub.SendMany(ids, event)
 }
-
-var _ = strings.TrimSpace

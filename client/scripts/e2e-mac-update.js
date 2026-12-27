@@ -1,6 +1,5 @@
 // Проверяем замену .app обоими обновляторами, из предыдущего релиза и текущего дерева.
 // Временная установка и локальная лента. Только macOS после dist:mac.
-process.env.SOZVON_UPDATE_TEST = '1';
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -9,6 +8,10 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const mac = require('../mac-update');
+const rollbackProbe = require('./mac-rollback-probe');
+const { profileUserDataPath } = require('../profile-path');
+const { waitForStartup } = require('./check-startup');
+const updateResourceHashes = require('./update-resources');
 const asar = require('@electron/asar');
 const { fetchSignedManifest, signedManifestUpdateInfo } = require('../update-signature');
 
@@ -70,23 +73,105 @@ function runDriver(driver, args, env) {
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-mac-e2e-'));
   const previousZip = path.join(root, previousName);
+  const appData = path.join(os.homedir(), 'Library', 'Application Support');
+  const profile = fs.mkdtempSync(path.join(appData, 'Sozvon-qa-'));
+  const profileArg = `--profile=${path.basename(profile).slice('Sozvon-'.length)}`;
+  assert.equal(profileUserDataPath(appData, profileArg), profile);
+  const marker = path.join(profile, 'upgrade-test.txt');
+  fs.writeFileSync(marker, 'keep', { flag: 'wx' });
   console.log(`предыдущая версия: ${previousVersion}`);
   // GitHub release-assets из России и на macOS-раннере отдаёт 504.
   // Тест качает тот же предыдущий архив с нашего сервера обновлений.
   const previousZipUrl = `${productionFeed}/${previousName}`;
+  let completed = false;
   try {
     await mac.downloadVerified(previousZipUrl, previousZip, previousAsset);
-    await testUpgrade(root, previousZip, previousVersion, 'installed');
-    if (process.env.EXPECTED_MAC_ARCH) await testUpgrade(root, previousZip, previousVersion, 'updater-3.9.2');
-    await testUpgrade(root, previousZip, previousVersion, 'current');
-    await testUpgrade(root, previousZip, previousVersion, 'staged');
+    // Compare the installed resources with this exact candidate even when its
+    // version matches the previous build. Re-signing can change executables.
+    const expectedDir = path.join(root, 'candidate');
+    const unpack = spawnSync('/usr/bin/ditto', ['-x', '-k', zipPath, expectedDir], { encoding: 'utf8' });
+    assert.equal(unpack.status, 0, unpack.stderr);
+    const expected = await resourceHashes(path.join(expectedDir, 'Sozvon.app'));
+    const { legacyArchive } = await testUpgrade(root, previousZip, previousVersion, expected, 'installed');
+    if (process.env.EXPECTED_MAC_ARCH) await testUpgrade(root, previousZip, previousVersion, expected, 'updater-3.9.2');
+    const { app: current } = await testUpgrade(root, previousZip, previousVersion, expected, 'current', profileArg);
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'keep');
+    await testRollback(root, current, expected, profileArg, profile);
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'keep');
+    // Keep an open handle so the old inode cannot be reused, even when both
+    // bundles have identical contents and report the same version.
+    const restored = fs.openSync(current, 'r');
+    try {
+      await installCandidate(root, current, version, expected, 'current', profileArg);
+      assert.notEqual(
+        fs.statSync(current, { bigint: true }).ino,
+        fs.fstatSync(restored, { bigint: true }).ino,
+        'Повторная установка оставила прежнюю копию приложения'
+      );
+      assert.equal(fs.readFileSync(marker, 'utf8'), 'keep');
+      console.log('✔ macOS: повторная установка после отката в той же папке и профиле');
+    } finally {
+      fs.closeSync(restored);
+    }
+    const { app: installedApp } = await testUpgrade(root, previousZip, previousVersion, expected, 'staged', profileArg);
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'keep');
+    if (process.env.EXPECTED_MAC_ARCH) checkInstalledClient(installedApp, legacyArchive);
+    completed = true;
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    // A timeout can leave a test app or detached swap helper running.
+    // Preserve its files on the disposable runner until it is known to be done.
+    if (completed) {
+      fs.rmSync(profile, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
+    } else console.error(`После ошибки сохранена тестовая папка ${root}`);
   }
 })().catch((err) => {
   console.error(`✖ macOS updater e2e: ${err.message}`);
   process.exitCode = 1;
 });
+
+function checkInstalledClient(app, legacyArchive) {
+  const env = {
+    ...process.env,
+    E2E_PACKAGED_ROOT: path.join(app, 'Contents', 'Resources', 'app.asar'),
+    E2E_SWITCHES: 'mute-audio',
+    E2E_SHOW: '0',
+    E2E_REAL_DEVICES: '0',
+    E2E_NO_GPU: '1',
+    E2E_SCREEN_FULL_HD: '1',
+    E2E_LOCAL_WEBRTC_LOOPBACK: '1',
+    TURN_EMBEDDED: 'false'
+  };
+  const check = (scenarios, extra = {}) => {
+    const result = spawnSync(process.execPath, ['scripts/e2e-room-backfill-runner.js', ...scenarios], {
+      cwd: client,
+      env: { ...env, ...extra },
+      stdio: 'inherit'
+    });
+    if (result.error) throw result.error;
+    assert.equal(result.status, 0, `Не прошла проверка обновлённого приложения ${scenarios.join(', ')}`);
+  };
+  check([
+    'e2e-packaged-renderer',
+    'e2e-update',
+    'e2e-multidevice',
+    'e2e-call-multi-device',
+    'e2e-reconnect-access',
+    'e2e-settings-media',
+    'e2e-screen-stream',
+    'e2e-noise'
+  ]);
+  const legacy = { E2E_OLD: path.resolve(client, '../.upgrade-395/client'), E2E_LEGACY_ASAR: legacyArchive };
+  check(['e2e-compat'], legacy);
+  for (const mode of ['upgrade', 'restore', 'rotate']) {
+    console.log('macOS 3.9.5 → 4.0, проверка истории', mode);
+    check(['e2e-upgrade-history'], {
+      ...legacy,
+      E2E_RESTORE_BACKUP: mode === 'upgrade' ? '0' : '1',
+      E2E_ROTATE_SESSION_SECRET: mode === 'rotate' ? '1' : '0'
+    });
+  }
+}
 
 function appPid(app) {
   const executable = fs.realpathSync(path.join(app, 'Contents', 'MacOS', 'Sozvon'));
@@ -100,7 +185,66 @@ function appPid(app) {
   return null;
 }
 
-async function testUpgrade(root, previousZip, previousVersion, source) {
+function resourceHashes(app) {
+  return updateResourceHashes(path.join(app, 'Contents', 'Resources'));
+}
+
+async function stopBundle(app, pid) {
+  if (!pid || !fs.existsSync(app) || appPid(app) !== pid) return;
+  process.kill(pid, 'SIGTERM');
+  for (let i = 0; i < 30 && appPid(app); i++) await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal(appPid(app), null, 'тестовая копия не закрылась');
+}
+
+async function testRollback(root, app, expected, profileArg, profile) {
+  // Use two authentic copies of this build. The directory identity proves
+  // which copy survived even when both versions and file hashes coincide.
+  const original = fs.statSync(app, { bigint: true });
+  const dir = fs.mkdtempSync(path.join(root, 'rollback-'));
+  const candidate = path.join(dir, 'Sozvon.app');
+  const copied = spawnSync('/usr/bin/ditto', [app, candidate], { encoding: 'utf8' });
+  assert.equal(copied.status, 0, copied.stderr);
+  assert.ok(copied.pid > 0, 'Не удалось определить завершившийся процесс подготовки');
+  assert.notEqual(fs.statSync(candidate, { bigint: true }).ino, original.ino);
+  const log = path.join(root, 'rollback.log');
+  const input = rollbackProbe({
+    pid: copied.pid,
+    appDir: app,
+    newApp: candidate,
+    workDir: dir,
+    log,
+    version,
+    profileArg
+  });
+  const since = Date.now();
+  const result = spawnSync('/bin/sh', ['-s'], { input, encoding: 'utf8', timeout: 90000 });
+  if (result.error) throw result.error;
+  const report = fs.readFileSync(log, 'utf8');
+  assert.equal(result.status, 1, report);
+  assert.equal(result.stdout.trim(), 'SOZVON_SWAP_READY');
+  assert.match(report, /новая версия закрылась при запуске — возвращаем старую/);
+  let pid;
+  try {
+    for (let i = 0; i < 60; i++) {
+      pid = appPid(app);
+      if (pid) break;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    assert.ok(pid, 'После отката приложение не запустилось');
+    await waitForStartup({ pid, version, since, recovered: true }, path.join(profile, 'update.log'));
+    assert.equal(fs.statSync(app, { bigint: true }).ino, original.ino);
+    assert.deepEqual(await resourceHashes(app), expected);
+    assert.ok(!fs.existsSync(dir));
+    assert.ok(!fs.readdirSync(path.dirname(app)).some((file) => file.startsWith('.sozvon-restore.')));
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    assert.equal(appPid(app), pid, 'После отката клиент сразу закрылся');
+  } finally {
+    await stopBundle(app, pid);
+  }
+  console.log('✔ macOS: отказ запуска, возврат исходного приложения и рабочего окна в том же профиле');
+}
+
+async function testUpgrade(root, previousZip, previousVersion, expected, source, profileArg) {
   const previousDir = path.join(root, source);
   const unpack = spawnSync('ditto', ['-x', '-k', previousZip, previousDir], { encoding: 'utf8' });
   assert.equal(unpack.status, 0, `не распаковали предыдущий релиз: ${unpack.stderr}`);
@@ -109,17 +253,25 @@ async function testUpgrade(root, previousZip, previousVersion, source) {
     .map((n) => path.join(previousDir, n))
     .find((p) => p.endsWith('.app'));
   assert.ok(oldApp, 'в предыдущем релизе нет .app');
-  console.log('проверяем unsigned production archive');
+  console.log(`Проверяем переход с ${previousVersion} на ${version} (${source})`);
   assert.equal(
     mac.bundleVersion(oldApp),
     previousVersion,
     `старая версия ${mac.bundleVersion(oldApp)}, ждали ${previousVersion}`
   );
 
+  return installCandidate(root, oldApp, previousVersion, expected, source, profileArg);
+}
+
+async function installCandidate(root, oldApp, previousVersion, expected, source, profileArg) {
+  const previousDir = path.dirname(oldApp);
+  let legacyArchive = '';
   const args = [version, '', oldApp];
   if (source === 'installed') {
     // Use the exact updater shipped inside the verified production archive.
     const archive = path.join(oldApp, 'Contents', 'Resources', 'app.asar');
+    if (previousVersion === '3.9.5' && process.env.EXPECTED_MAC_ARCH)
+      legacyArchive = require('./preserve-legacy-client').preserveLegacyClient(archive, root);
     for (const file of ['mac-update.js', 'update-signature.js']) {
       fs.writeFileSync(path.join(root, file), asar.extractFile(archive, file), { flag: 'wx' });
     }
@@ -127,22 +279,31 @@ async function testUpgrade(root, previousZip, previousVersion, source) {
   } else if (source === 'updater-3.9.2') {
     // Same disposable app, but use the updater and manifest parser from the pinned 3.9.2 tag.
     args.push(path.resolve(client, '../.mac-392/client/mac-update.js'));
+  } else if (source === 'current') {
+    args.push('', profileArg);
   } else if (source === 'staged') {
-    args.push('--test-staging', zipPath, manifestPath, path.join(previousDir, 'staged.log'));
+    args.push('--test-staging', zipPath, manifestPath, path.join(previousDir, 'staged.log'), profileArg);
   }
-  // На loopback сверяется SHA-512 собранного архива. Релизный .app намеренно остаётся неподписанным.
+  // Проверяем архив как при публикации. Никакой переподписи в тестовом сервере.
+  const feed = new Map([
+    ['/updates/mac/latest-mac.yml', manifestPath],
+    [`/updates/mac/${zipName}`, zipPath]
+  ]);
   const server = http.createServer((req, res) => {
-    const rel = decodeURIComponent((req.url || '').replace(/^\/updates\/mac\/?/, ''));
-    const file = rel === 'latest-mac.yml' ? manifestPath : path.join(dist, path.basename(rel));
-    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+    const file = feed.get(req.url);
+    if (!file || req.method !== 'GET') {
       res.writeHead(404);
       res.end('not found');
       return;
     }
     res.writeHead(200, { 'content-length': fs.statSync(file).size });
-    fs.createReadStream(file).pipe(res);
+    const input = fs.createReadStream(file);
+    input.once('error', () => res.destroy());
+    res.once('close', () => input.destroy());
+    input.pipe(res);
   });
 
+  let pid;
   try {
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${server.address().port}`;
@@ -153,6 +314,7 @@ async function testUpgrade(root, previousZip, previousVersion, source) {
     // Keep the HTTP feed alive while the child downloads from it. spawnSync
     // blocks this event loop and starves the local server until updater timeout.
     args[1] = base;
+    const since = Date.now();
     const applied = await runDriver(driver, args, {
       ...process.env,
       TMPDIR: previousDir,
@@ -164,39 +326,54 @@ async function testUpgrade(root, previousZip, previousVersion, source) {
 
     assert.ok(swapLogPath, 'нет пути к журналу установки');
     let installed = '';
-    let pid;
     const launched = /^(?:новая версия запущена|приложение запущено)$/m;
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 120; i++) {
       try {
         installed = mac.bundleVersion(oldApp);
       } catch {}
-      if (installed === version && fs.existsSync(swapLogPath) && launched.test(fs.readFileSync(swapLogPath, 'utf8'))) {
-        pid = appPid(oldApp);
-        if (pid) break;
+      if (installed === version && fs.existsSync(swapLogPath)) {
+        const log = fs.readFileSync(swapLogPath, 'utf8');
+        if (/прежняя копия сохранена|возвращаем старую/.test(log)) break;
+        if (launched.test(log)) {
+          pid = appPid(oldApp);
+          if (pid) break;
+        }
       }
       await new Promise((r) => setTimeout(r, 500));
     }
-    if (installed !== version) {
+    if (installed !== version || !pid) {
       let swapLog = '';
       try {
         if (swapLogPath) swapLog = fs.readFileSync(swapLogPath, 'utf8');
       } catch (error) {
         swapLog = `не удалось прочитать ${swapLogPath || 'swap.log'}: ${error.message}`;
       }
-      assert.equal(
-        installed,
-        version,
-        `после swap версия ${installed || 'нет'}, ждали ${version}. Журнал: ${swapLog || 'пуст'}`
+      assert.fail(
+        `После замены версия ${installed || 'неизвестна'}, ожидалась ${version}. Запуск не подтверждён. Журнал: ${swapLog || 'пуст'}`
       );
     }
-    assert.ok(pid, 'команда запуска прошла, но процесс новой копии не найден');
+    if (profileArg) {
+      const appData = path.join(os.homedir(), 'Library', 'Application Support');
+      await waitForStartup({ pid, version, since }, path.join(profileUserDataPath(appData, profileArg), 'update.log'));
+    } else {
+      await waitForStartup({ pid, version, since });
+    }
+    // This driver is a different process from the live client. Only the exact
+    // running bundle should block an update, including on /var → /private/var.
+    assert.match(await mac.checkOtherProfiles(oldApp), /другом профиле/);
+    const actual = await resourceHashes(oldApp);
     await new Promise((resolve) => setTimeout(resolve, 3000));
     assert.equal(appPid(oldApp), pid, 'новая копия закрылась при запуске');
-    process.kill(pid, 'SIGTERM');
-    for (let i = 0; i < 30 && appPid(oldApp); i++) await new Promise((resolve) => setTimeout(resolve, 250));
-    assert.equal(appPid(oldApp), null, 'тестовая копия не закрылась');
-    console.log(`✔ macOS updater e2e (${source}): ${previousVersion} → ${version}, swap и запуск`);
+    if (source === 'current' || source === 'staged') {
+      const leftovers = fs.readdirSync(previousDir).filter((file) => /^(sozvon-update-|\.sozvon-restore\.)/.test(file));
+      assert.deepEqual(leftovers, [], 'после обновления остались временные файлы');
+    }
+    assert.deepEqual(actual, expected, 'установлены другие файлы приложения, обновлений или хранилища ключей');
   } finally {
     server.close();
+    await stopBundle(oldApp, pid);
   }
+  assert.equal(await mac.checkOtherProfiles(oldApp), '', 'закрытая копия блокирует повторную установку');
+  console.log(`✔ macOS updater e2e (${source}): ${previousVersion} → ${version}, swap и запуск`);
+  return { app: oldApp, legacyArchive };
 }

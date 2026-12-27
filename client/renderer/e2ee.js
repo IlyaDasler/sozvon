@@ -19,7 +19,7 @@ const e2ee = {
   roomHistoryBackfillRuns: new Map(), // server/account scope -> background legacy-history scan
   sessionEpoch: 0,
   openRetry: null,
-  partialKeys: new Map(),
+  openedEnvelopes: new Map(),
 };
 const serializeRatchetDecrypt = createRatchetDecryptQueue();
 
@@ -175,7 +175,7 @@ async function useIdentity(identity) {
   e2ee.identity = { publicKey: identity.publicKey };
   e2ee.privateKey = true;
   e2ee.convs.clear();
-  e2ee.partialKeys.clear();
+  e2ee.openedEnvelopes.clear();
   $('e2ee-setup').classList.add('hidden');
   redecryptAll();
   await publishPrekey();
@@ -195,6 +195,8 @@ async function publishIdentity(identity, password = '', totpCode = '', keyBackup
   } catch (err) {
     if (err.data?.needTotp && !totpCode && typeof askText === 'function') {
       const code = await askText('Введите код из приложения-аутентификатора', '', {
+        label: 'Код подтверждения',
+        autocomplete: 'one-time-code',
         hint: '6 цифр — приложение-аутентификатор',
         maxlength: 6,
       });
@@ -605,8 +607,55 @@ async function openEnvelope(context, sealed) {
   }
 }
 
+// The chat socket may have missed keys:updated while LiveKit kept running.
+// Read only our new envelope over the authenticated API. Never rotate or
+// share from a possibly outdated membership list during reconnection.
+async function recoverVoiceKey(voice, session) {
+  const identity = e2ee.identity;
+  const sameSession = currentIdentitySession();
+  const current = () => sameSession() && identity === e2ee.identity && e2eeReady() &&
+    state.room === voice && voice.session === session && !session.closed && voice.reconnecting;
+  if (!current() || session.checkingVoiceKey || Date.now() < (session.nextVoiceCheck || 0)) return;
+  session.checkingVoiceKey = true;
+  session.nextVoiceCheck = Date.now() + 1500;
+  try {
+    const path = `/keys/${roomConvOf(voice.roomId)}`;
+    let data;
+    try {
+      data = await Api.get(path);
+    } catch (error) {
+      // LiveKit may stop reporting the same mismatch. Retry a transient read
+      // once, keeping the in-flight lock and checking the session again.
+      if (!current() || !(error.network || error.status >= 500)) throw error;
+      await new Promise(resolve => setTimeout(resolve, 250));
+      if (!current()) return;
+      data = await Api.get(path);
+    }
+    const epoch = data.epoch;
+    if (!current() || data.rotate || !Number.isSafeInteger(epoch) || epoch <= session.keyEpoch) return;
+    const sealed = data.mine?.[epoch];
+    if (typeof sealed !== 'string' || !sealed) return;
+    const key = await openEnvelope(identityContext(), sealed);
+    if (!current()) return;
+    await session.setKey({ epoch, key });
+  } catch (error) {
+    if (!current()) return;
+    if ([401, 403, 404].includes(error.status)) {
+      leaveRoomVoice();
+      toast('Нет доступа к голосовой комнате. Проверьте подключение и права.', 6000);
+    } else if (!error.network && !vaultBusy(error) && !(error.status >= 500)) {
+      leaveRoomVoice();
+      toast('Не удалось обновить ключ голосовой комнаты. Подключитесь снова.', 6000);
+    }
+  } finally {
+    session.checkingVoiceKey = false;
+  }
+}
+
 function loadConv(conv) {
-  const current = currentIdentitySession();
+  const identity = e2ee.identity;
+  const sameSession = currentIdentitySession();
+  const current = () => sameSession() && identity === e2ee.identity;
   const context = identityContext();
   const cached = e2ee.convs.get(conv);
   if (cached) return cached.loading;
@@ -614,16 +663,24 @@ function loadConv(conv) {
   c.loading = (async () => {
     const data = await Api.get(`/keys/${conv}`);
     if (!current()) throw new Error('Сеанс изменился');
-    const partial = e2ee.partialKeys.get(conv);
+    // A membership event changes who may receive a key. Only reuse the local
+    // result for an identical envelope still present in this server response.
+    const previous = e2ee.openedEnvelopes.get(conv);
+    const opened = new Map();
+    const remember = () => {
+      if (current() && e2ee.convs.get(conv) === c) e2ee.openedEnvelopes.set(conv, opened);
+    };
     for (const [epoch, sealed] of Object.entries(data.mine || {})) {
       if (!current()) throw new Error('Сеанс изменился');
       try {
-        const previous = partial?.mine[epoch] === sealed && partial?.keys.get(Number(epoch));
-        c.keys.set(Number(epoch), previous || await openEnvelope(context, sealed));
+        const old = previous?.get(epoch);
+        const key = old && old.sealed === sealed ? old.key : await openEnvelope(context, sealed);
+        c.keys.set(Number(epoch), key);
+        opened.set(epoch, { sealed, key });
       } catch (error) {
         if (vaultBusy(error)) {
           // A conversation can span more epochs than fit in one minute.
-          if (current() && c.keys.size) e2ee.partialKeys.set(conv, { mine: data.mine, keys: c.keys });
+          remember();
           throw error;
         }
         c.unreadableEpochs.push(Number(epoch));
@@ -632,8 +689,8 @@ function loadConv(conv) {
     }
     Object.assign(c, { epoch: Number(data.epoch) || 0, missing: data.missing || [], rotate: Boolean(data.rotate) });
     if (!current()) throw new Error('Сеанс изменился');
-    e2ee.partialKeys.delete(conv);
-    E2EEShareRetry.sendTracked(conv, c, shareKeys).catch(() => {});
+    remember();
+    if (e2ee.convs.get(conv) === c) E2EEShareRetry.sendTracked(conv, c, shareKeys).catch(() => {});
     return c;
   })();
   c.loading.catch(() => { if (e2ee.convs.get(conv) === c) e2ee.convs.delete(conv); });
@@ -1297,6 +1354,8 @@ async function decryptMessages(list, conv) {
   let freshConvPromise;
   const refreshConvKeys = () => {
     if (!freshConvPromise) {
+      // A failed decryption warrants a fresh open, even for an identical envelope.
+      e2ee.openedEnvelopes.delete(conv);
       e2ee.convs.delete(conv);
       freshConvPromise = loadConv(conv);
     }
@@ -1338,8 +1397,13 @@ async function decryptMessages(list, conv) {
 
 /** Переписки, которые сейчас в памяти, и их сообщения */
 function* knownConvs() {
-  for (const [peerId, list] of state.history) yield [dmConvOf(peerId), list];
-  for (const [roomId, list] of state.roomHistory) yield [roomConvOf(roomId), list];
+  for (const [map, convOf] of [[state.history, dmConvOf], [state.roomHistory, roomConvOf]]) {
+    for (const [id, list] of map) {
+      yield [convOf(id), list];
+      const visible = visibleHistory(list);
+      if (visible !== list) yield [convOf(id), visible];
+    }
+  }
 }
 
 /** Заново пробуем то, что не расшифровалось (появился свой ключ или поделились ключом переписки) */
@@ -1479,6 +1543,7 @@ function onUserKey(user) {
     if (e2ee.identity.publicKey === user.publicKey) return;
     e2ee.identity = e2ee.privateKey = null;
     e2ee.convs.clear();
+    e2ee.openedEnvelopes.clear();
     if (!state.me?.hasPassword) { toast('Ключ шифрования этого аккаунта сохранён на другом устройстве.'); return; }
     return openKeyUnlock();
   }
@@ -1499,8 +1564,13 @@ function refreshConv(conv) {
   redecryptAll(conv);
   // Голос большой комнаты зашифрован её ключом — сменился ключ, меняем и в разговоре
   const sfu = state.room?.session;
-  if (sfu instanceof SfuSession && conv === roomConvOf(state.room.roomId))
-    sendKey(conv).then(({ key }) => sfu.setKey(key), () => {});
+  if (sfu instanceof SfuSession && conv === roomConvOf(state.room.roomId)) {
+    sfu.refreshKey(() => sendKey(conv)).catch(() => {
+      if (state.room?.session !== sfu || sfu.closed) return;
+      leaveRoomVoice();
+      toast('Не удалось обновить ключ голосовой комнаты. Подключитесь снова.', 6000);
+    });
+  }
 }
 
 /** Повторно делимся ключами переписок, если сеть оборвалась во время отправки. */
@@ -1522,7 +1592,7 @@ function resetE2EE() {
   e2ee.openRetry = null;
   e2ee.identity = e2ee.privateKey = null;
   e2ee.convs.clear();
-  e2ee.partialKeys.clear();
+  e2ee.openedEnvelopes.clear();
   e2ee.accountCopySync.clear();
   e2ee.accountCopyPending.clear();
   e2ee.roomHistoryBackfillRuns.clear();

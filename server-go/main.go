@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -44,6 +46,7 @@ type server struct {
 	secret        []byte
 	mu            sync.Mutex
 	statusMu      sync.Mutex
+	resetStartMu  sync.Mutex
 	tickets       map[string]ticket
 	hub           *realtime.Hub
 	mail          *mail.Mailer
@@ -318,7 +321,7 @@ func (a *server) routes() http.Handler {
 	router.Get("/api/banners/{name}", a.serveBanner)
 	router.Get("/api/wallpapers/{name}", a.serveWallpaper)
 	router.Get("/api/hubs/{id}/icon", a.serveHubIcon)
-	router.Get("/ws", a.websocket)
+	router.Get("/ws", a.requireClientVersion(http.HandlerFunc(a.websocket)).ServeHTTP)
 	router.Get("/admin", a.adminPage)
 	router.Get("/admin/", a.adminPage)
 	router.Get("/admin/app.js", a.adminJS)
@@ -481,6 +484,8 @@ func (a *server) routes() http.Handler {
 			r.Patch("/hubs/{id}", a.patchHub)
 			r.Put("/hubs/{id}/icon", a.hubIcon)
 			r.Delete("/hubs/{id}/icon", a.hubIcon)
+			r.Put("/hubs/{id}/cover", a.hubCover)
+			r.Delete("/hubs/{id}/cover", a.hubCover)
 			r.Delete("/hubs/{id}", a.deleteHub)
 			r.Get("/hub-invites", a.hubInvites)
 
@@ -517,6 +522,9 @@ func (a *server) routes() http.Handler {
 			r.Post("/hubs/{id}/groups", a.hubGroups)
 			r.Patch("/hubs/{id}/groups/{groupId}", a.hubGroup)
 			r.Delete("/hubs/{id}/groups/{groupId}", a.hubGroup)
+			r.Post("/hubs/{id}/packs", a.hubPack)
+			r.Get("/hubs/{id}/packs/{pack}", a.hubPack)
+			r.Delete("/hubs/{id}/packs/{pack}", a.hubPack)
 			r.Put("/hubs/{id}/emojis/{name}", a.hubEmoji)
 			r.Delete("/hubs/{id}/emojis/{name}", a.hubEmoji)
 			r.Post("/hubs/{id}/invites", a.hubInvite)
@@ -568,6 +576,57 @@ func (a *server) routes() http.Handler {
 	return a.appCORS(router)
 }
 
+var webVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// setup.sh serves client/renderer directly from a checkout. Only use that
+// client's version, never the API's advertised desktop update.
+func checkoutRelease(dir string) string {
+	dir = filepath.Clean(dir)
+	if filepath.Base(dir) != "renderer" || filepath.Base(filepath.Dir(dir)) != "client" {
+		return ""
+	}
+	var pkg struct{ Name, Version string }
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(dir), "package.json"))
+	if err != nil || json.Unmarshal(data, &pkg) != nil || pkg.Name != "sozvon" || !webVersion.MatchString(pkg.Version) {
+		return ""
+	}
+	return "v" + pkg.Version + "\n"
+}
+
+// Registry entries on Windows and MIME databases on minimal Linux installs
+// vary. Serve the renderer with the same types on every supported host.
+var rendererTypes = map[string]string{
+	".html":  "text/html; charset=utf-8",
+	".js":    "text/javascript; charset=utf-8",
+	".mjs":   "text/javascript; charset=utf-8",
+	".css":   "text/css; charset=utf-8",
+	".wasm":  "application/wasm",
+	".woff2": "font/woff2",
+	".svg":   "image/svg+xml",
+	".webp":  "image/webp",
+	".wav":   "audio/wav",
+}
+
+func publicRendererFile(name string) bool {
+	switch name {
+	case ".release", "UNICODE-LICENSE.txt", "studio/LICENSE", "vendor/hash-wasm.LICENSE", "vendor/LICENSE-livekit-client", "vendor/README.md", "vendor/noise/LICENSE":
+		return true
+	}
+	if !filepath.IsLocal(name) || strings.ContainsAny(name, "\\:") {
+		return false
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == "" || strings.HasPrefix(part, ".") {
+			return false
+		}
+	}
+	switch filepath.Ext(name) {
+	case ".jpg", ".png", ".gif", ".jpeg", ".ico":
+		return true
+	}
+	return rendererTypes[filepath.Ext(name)] != ""
+}
+
 // staticHandler — раздача веб-клиента из WEB_DIR (если каталог задан и существует).
 func (a *server) staticHandler() http.Handler {
 	dir := a.cfg.WebDir
@@ -578,13 +637,56 @@ func (a *server) staticHandler() http.Handler {
 	if err != nil || !info.IsDir() {
 		return nil
 	}
-	files := http.FileServer(http.Dir(dir))
+	fallback := checkoutRelease(dir)
+	// WEB_DIR may be switched atomically between releases. Open the active
+	// tree per request and serve regular files only, never directory listings.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Browser modules require JavaScript even when the host registry says text/plain.
-		if strings.HasSuffix(r.URL.Path, ".mjs") || strings.HasSuffix(r.URL.Path, ".js") {
-			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		if r.URL.Path == "/.release" {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.Header().Set("Allow", "GET, HEAD")
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			if _, err := os.Lstat(filepath.Join(dir, ".release")); os.IsNotExist(err) {
+				if fallback == "" {
+					http.NotFound(w, r)
+				} else if r.Method == http.MethodGet {
+					_, _ = w.Write([]byte(fallback))
+				}
+				return
+			}
 		}
-		files.ServeHTTP(w, r)
+		// The renderer reuses asset URLs across releases. Revalidate cached
+		// files on reload, including scripts loaded by workers.
+		if r.URL.Path != "/.release" {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		if name == "" {
+			name = "index.html"
+		}
+		if !publicRendererFile(name) {
+			http.NotFound(w, r)
+			return
+		}
+		file, err := os.OpenInRoot(dir, name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() {
+			http.NotFound(w, r)
+			return
+		}
+		if contentType := rendererTypes[filepath.Ext(name)]; contentType != "" {
+			w.Header().Set("Content-Type", contentType)
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		http.ServeContent(w, r, name, info.ModTime(), file)
 	})
 }
 
@@ -766,7 +868,7 @@ func (a *server) health(w http.ResponseWriter, _ *http.Request) {
 		"emailCodes":     a.mail != nil && a.mail.Enabled(),
 		"phoneAuth":      a.getTelegramBotUsername() != "",
 		"latestVersion":  a.cfg.LatestClientVersion,
-		"minClient":      a.cfg.MinClientVersion,
+		"minClient":      a.versionPolicy().MinClient,
 		"updateUrl":      a.cfg.ClientUpdateURL,
 	})
 }

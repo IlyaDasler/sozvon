@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -120,6 +121,12 @@ func TestPasswordPhoneResetRateLimitedByIP(t *testing.T) {
 }
 
 func TestPasswordResetWithTelegramCode(t *testing.T) {
+	t.Run("accepted", func(t *testing.T) { checkTelegramDelivery(t, 0) })
+	t.Run("rate limited", func(t *testing.T) { checkTelegramDelivery(t, 429) })
+	t.Run("service unavailable", func(t *testing.T) { checkTelegramDelivery(t, 503) })
+}
+
+func checkTelegramDelivery(t *testing.T, rejection int) {
 	st, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -132,12 +139,25 @@ func TestPasswordResetWithTelegramCode(t *testing.T) {
 		ChatID int64  `json:"chat_id"`
 		Text   string `json:"text"`
 	}
-	delivered := make(chan message, 1)
+	delivered := make(chan message, 2)
+	var attempts atomic.Int32
+	var first message
+	var started time.Time
 	bot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var m message
 		if r.URL.Path != "/bot123:test/sendMessage" || json.NewDecoder(r.Body).Decode(&m) != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		n := attempts.Add(1)
+		if rejection != 0 && n == 1 {
+			first, started = m, time.Now()
+			w.WriteHeader(rejection)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error_code": rejection, "parameters": map[string]int{"retry_after": 1}})
+			return
+		}
+		if (rejection == 0 && n != 1) || (rejection != 0 && (n != 2 || first != m || time.Since(started) < time.Second)) {
+			t.Error("wrong message, delay or attempt count on retry")
 		}
 		delivered <- m
 		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
@@ -162,18 +182,41 @@ func TestPasswordResetWithTelegramCode(t *testing.T) {
 	if err := st.EnableTotp(user.ID, totp, ""); err != nil {
 		t.Fatal(err)
 	}
-	start := httptest.NewRecorder()
-	app.passwordPhoneStart(start, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"phone":"`+phone+`","telegramCode":true}`)))
-	var challenge struct{ ID, Secret string }
-	if start.Code != http.StatusOK || json.Unmarshal(start.Body.Bytes(), &challenge) != nil || challenge.ID == "" || challenge.Secret == "" {
-		t.Fatalf("start: %d %s", start.Code, start.Body.String())
+	type resetChallenge struct {
+		ID, Secret, DeepLink string
+		ExpiresAt            int64
+	}
+	start := func(number, requestID string) (result resetChallenge) {
+		body, _ := json.Marshal(map[string]any{"phone": number, "telegramCode": true, "requestId": requestID})
+		rec := httptest.NewRecorder()
+		app.passwordPhoneStart(rec, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)))
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &result) != nil || result.ID == "" || result.Secret == "" || result.DeepLink == "" {
+			t.Errorf("start: %d", rec.Code)
+		}
+		return
+	}
+	requestID := strings.Repeat("ab", 24)
+	results := make(chan resetChallenge, 6)
+	for range cap(results) {
+		go func() { results <- start(phone, requestID) }()
+	}
+	challenge := <-results
+	for i := 1; i < cap(results); i++ {
+		if <-results != challenge {
+			t.Error("parallel retry replaced Telegram challenge")
+		}
+	}
+	for _, other := range []resetChallenge{start(phone, strings.Repeat("cd", 24)), start("+79990002234", requestID), start(phone, "")} {
+		if other.ID == challenge.ID || other.Secret == challenge.Secret || other.DeepLink == challenge.DeepLink {
+			t.Fatal("challenge shared with another request or number")
+		}
 	}
 	var code string
 	select {
 	case m := <-delivered:
 		code = regexp.MustCompile(`\b[0-9]{6}\b`).FindString(m.Text)
 		if m.ChatID != 42 || code == "" {
-			t.Fatalf("unexpected Telegram message: %+v", m)
+			t.Fatal("unexpected Telegram message")
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("bot did not receive a code")
@@ -190,6 +233,18 @@ func TestPasswordResetWithTelegramCode(t *testing.T) {
 	if rec := reset("other-device", code, ""); rec.Code != http.StatusNotFound {
 		t.Fatalf("reset from a different device: %d", rec.Code)
 	}
+	wrong := "000000"
+	if code == wrong {
+		wrong = "111111"
+	}
+	for range 4 {
+		if rec := reset(challenge.Secret, wrong, ""); rec.Code != http.StatusBadRequest {
+			t.Fatalf("incorrect Telegram code: %d", rec.Code)
+		}
+	}
+	if start("8 (999) 000-22-33", requestID) != challenge || app.limits.peek("telegram-reset-code:"+challenge.ID) != 4 {
+		t.Fatal("retry changed the challenge or remaining attempts")
+	}
 	if rec := reset(challenge.Secret, code, ""); rec.Code != http.StatusForbidden {
 		t.Fatalf("missing second factor: %d %s", rec.Code, rec.Body.String())
 	}
@@ -202,5 +257,94 @@ func TestPasswordResetWithTelegramCode(t *testing.T) {
 	}
 	if rec := reset(challenge.Secret, code, secondFactor); rec.Code != http.StatusNotFound {
 		t.Fatalf("replayed reset: %d", rec.Code)
+	}
+}
+
+func TestPhoneRecoveryRequestScope(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	app := &server{store: st, secret: []byte("test-server"), limits: newLimiter(), telegramBotUsername: "test_bot"}
+	for _, id := range []string{"short", strings.Repeat("x", 48), strings.Repeat("01", 25)} {
+		rec := httptest.NewRecorder()
+		body, _ := json.Marshal(map[string]any{"phone": "+79990002233", "telegramCode": true, "requestId": id})
+		app.passwordPhoneStart(rec, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("malformed request: %d", rec.Code)
+		}
+	}
+	phone := app.phoneDigest("+79990002233")
+	id := strings.Repeat("01", 24)
+	first, err := app.startPhoneRecovery(phone, id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted := &server{store: st, secret: app.secret, limits: newLimiter()}
+	again, err := restarted.startPhoneRecovery(phone, id, true)
+	if err != nil || again != first {
+		t.Fatal("unknown number retry changed after restart")
+	}
+	if err := st.DeletePhoneSignup(first.id, tokenHash(first.poll)); err != nil {
+		t.Fatal(err)
+	}
+	next, err := app.startPhoneRecovery(phone, id, true)
+	if err != nil || next.id == first.id || next.poll == first.poll || next.token == first.token {
+		t.Fatal("cancelled request revived")
+	}
+}
+
+func TestTelegramResetRejectsDuplicateDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"cancelled", 503, `{"ok":false,"error_code":503}`},
+		{"refused", 403, `{"ok":false,"error_code":403,"description":"private-message"}`},
+		{"ambiguous", 502, `{"error_code":502}`},
+		{"inconsistent", 500, `{"ok":true}`},
+		{"long wait", 429, `{"ok":false,"error_code":429,"parameters":{"retry_after":60}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := store.Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { st.Close() })
+			if err := st.Migrate(); err != nil {
+				t.Fatal(err)
+			}
+			app := &server{store: st, secret: []byte("test-secret"), telegramToken: "123:test"}
+			now := time.Now().Unix()
+			signup := store.PhoneSignup{ID: "test", PollHash: "test-poll", TokenHash: "test-token", Purpose: "reset", Username: "test", PhoneHMAC: "test-phone", CreatedAt: now, ExpiresAt: now + 600, ResetCodeHash: app.telegramResetCodeHash("test", "123456")}
+			if err := st.CreatePhoneSignup(signup); err != nil {
+				t.Fatal(err)
+			}
+			var requests atomic.Int32
+			bot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if tc.name == "cancelled" {
+					if err := st.DeletePhoneSignup(signup.ID, signup.PollHash); err != nil {
+						t.Error(err)
+					}
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(bot.Close)
+			app.telegramAPIBase = bot.URL
+			err = app.sendTelegramResetCode(signup, 42, "123456")
+			if (err == nil) != (tc.name == "cancelled") || (err != nil && strings.Contains(err.Error(), "private-message")) {
+				t.Fatal("unexpected delivery result")
+			}
+			if requests.Load() != 1 {
+				t.Fatal("duplicate delivery")
+			}
+		})
 	}
 }

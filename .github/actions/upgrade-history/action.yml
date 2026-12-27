@@ -1,5 +1,5 @@
 name: Проверка истории после обновления с 3.9.5
-description: Два входа с чистого устройства после миграции на месте и восстановления из резервной копии
+description: Сохранённый вход и новое устройство после миграции на месте и восстановления из резервной копии
 runs:
   using: composite
   steps:
@@ -8,13 +8,24 @@ runs:
         ref: 6fb6cfe71a330c0e0f28ef19608b7d67f25e5081 # v3.9.5
         path: .upgrade-395
         persist-credentials: false
-    - name: Проверка ключа, сообщений и файла
+    - name: Проверка сохранённого входа, ключа, сообщений и файла
       shell: pwsh
       working-directory: client
       run: |
+        if ($env:GITHUB_JOB -eq 'windows-installer' -and !(Test-Path -LiteralPath "$env:E2E_PACKAGED_ROOT" -PathType Leaf)) {
+          throw 'Missing Windows app.asar for upgrade checks'
+        }
         $env:E2E_OLD = Join-Path $env:GITHUB_WORKSPACE '.upgrade-395/client'
-        foreach ($restore in '0', '1') {
-          $env:E2E_RESTORE_BACKUP = $restore
+        $env:E2E_LOCAL_WEBRTC_LOOPBACK = '1'
+        $env:E2E_REAL_DEVICES = '0'
+        $env:E2E_SHOW = '0'
+        $env:E2E_SWITCHES = 'mute-audio'
+        $env:TURN_EMBEDDED = 'false'
+        node scripts/e2e-room-backfill-runner.js e2e-compat
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        foreach ($mode in 'upgrade', 'restore', 'rotate') {
+          $env:E2E_RESTORE_BACKUP = if ($mode -eq 'upgrade') { '0' } else { '1' }
+          $env:E2E_ROTATE_SESSION_SECRET = if ($mode -eq 'rotate') { '1' } else { '0' }
           node scripts/e2e-room-backfill-runner.js e2e-upgrade-history
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }

@@ -133,7 +133,9 @@ const Api = {
 
 // Постоянное соединение с сервером; при обрыве переподключается само
 class ServerSocket {
-  constructor({ onMessage, onStatus, onUnauthorized, onDeleted }) {
+  constructor({ onMessage, onStatus, onUnauthorized, onDeleted, inConversation }) {
+    this.inConversation = inConversation;
+    this.nextFastRetry = 0;
     this.onDeleted = onDeleted;
     this.onMessage = onMessage;
     this.onStatus = onStatus;
@@ -181,8 +183,10 @@ class ServerSocket {
     this.ws = ws;
     this.connecting = false;
 
+    let opened = false;
     ws.onopen = () => {
       if (this.ws !== ws || this.closed) return;
+      opened = true;
       this.retry = 0;
       this.onStatus(true);
     };
@@ -203,6 +207,13 @@ class ServerSocket {
         const me = await Api.get('/me');
         if (this.ws !== ws || this.closed) return;
         if (me?.deletedAt && this.onDeleted) return this.onDeleted(me.deletedAt);
+        // A live call can miss room events while the media server is still connected.
+        // Only expedite one retry after a successful session check, never a failed handshake.
+        const now = performance.now();
+        if (opened && this.inConversation?.() && now >= this.nextFastRetry) {
+          this.nextFastRetry = now + 15000;
+          return this.retryLater(120 + Math.random() * 100);
+        }
       } catch (err) {
         if (this.ws !== ws || this.closed) return;
         if (err.status === 401) return this.onUnauthorized();
@@ -211,8 +222,7 @@ class ServerSocket {
     };
   }
 
-  retryLater() {
-    const delay = Math.min(1000 * 2 ** this.retry++, 15000);
+  retryLater(delay = Math.min(1000 * 2 ** this.retry++, 15000)) {
     clearTimeout(this.retryTimer);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;

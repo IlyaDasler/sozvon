@@ -47,11 +47,17 @@ func (a *server) serveImageFrom(w http.ResponseWriter, r *http.Request, mediaDir
 	}
 	defer handle.Close()
 	contentType := imageContentType(name)
-	if contentType == "" {
+	if contentType == "" || mediaDir == "avatars" {
 		head := make([]byte, 512)
 		count, _ := handle.Read(head)
 		_, _ = handle.Seek(0, io.SeekStart)
-		contentType = http.DetectContentType(head[:count])
+		// Profile banners use opaque .webp storage names even for animated GIFs.
+		if ext := imageExtension(head[:count]); ext != "" {
+			contentType = imageContentType("banner" + ext)
+		} else if contentType == "" {
+			http.NotFound(w, r)
+			return
+		}
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")

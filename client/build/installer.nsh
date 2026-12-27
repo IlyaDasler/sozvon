@@ -43,7 +43,7 @@
   SetOutPath $TEMP
   !insertmacro beginPackageDir "$INSTDIR"
     !tempfile packageList
-    !system 'node "${PROJECT_DIR}\scripts\windows-uninstall-list.js" "${packageList}"' = 0
+    !system 'node "${PROJECT_DIR}\scripts\windows-uninstall-list.js" "${packageList}" "${APP_64}"' = 0
     !include "${packageList}"
     !delfile "${packageList}"
     !undef packageList

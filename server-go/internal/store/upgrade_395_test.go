@@ -25,7 +25,10 @@ func TestUpgrade395PreservesHistoryAfterInterruptedMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := old.CreateHub(a.ID, "Чат", "#0090ff"); err != nil {
+	// Seed using the 3.9.5 schema. CreateHub reads the latest columns after insert.
+	hubID := write(`INSERT INTO hubs (name,owner_id,icon_color,created_at,default_perms) VALUES ('Чат',?,'#0090ff',100,511)`, a.ID)
+	write(`INSERT INTO hub_members (hub_id,user_id,manager,created_at) VALUES (?,?,0,100)`, hubID, a.ID)
+	if _, err := old.CreateRoom(hubID, a.ID, "Общий чат", "text", false); err != nil {
 		t.Fatal(err)
 	}
 	rooms, err := old.RoomsOf(a.ID)
@@ -68,6 +71,10 @@ func TestUpgrade395PreservesHistoryAfterInterruptedMigration(t *testing.T) {
 		if err := st.Migrate(); err != nil {
 			t.Fatal(err)
 		}
+	}
+	hub, err := st.HubByID(hubID)
+	if err != nil || hub.Name != "Чат" || hub.Cover != "" {
+		t.Fatal("legacy channel after cover migration", hub, err)
 	}
 	key, err := st.KeyBackup(a.ID)
 	if err != nil || key == nil || key.NeedsRewrap || key.CT != "backup" || key.LegacyCT != "legacy" {

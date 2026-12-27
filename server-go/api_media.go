@@ -230,6 +230,10 @@ func (a *server) uploadBanner(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if imageExtension(body) == "" {
+		fail(http.StatusBadRequest, "Выберите JPG, PNG, GIF или WebP").write(w)
+		return
+	}
 	id, err := a.storeMedia(body)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
@@ -314,6 +318,14 @@ func (a *server) announceProfile(userID int64) {
 	a.hub.Send(userID, event)
 }
 func (a *server) hubIcon(w http.ResponseWriter, r *http.Request) {
+	a.hubImage(w, r, false)
+}
+
+func (a *server) hubCover(w http.ResponseWriter, r *http.Request) {
+	a.hubImage(w, r, true)
+}
+
+func (a *server) hubImage(w http.ResponseWriter, r *http.Request, cover bool) {
 	user := r.Context().Value(userKey).(*store.User)
 	hubID, err := parseInt64(chi.URLParam(r, "id"))
 	if err != nil {
@@ -329,34 +341,32 @@ func (a *server) hubIcon(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, "Нет прав").write(w)
 		return
 	}
-	if r.Method == http.MethodDelete {
-		old := hub.Icon
-		if err := a.store.SetHubIcon(hubID, ""); err != nil {
+	old, save := hub.Icon, a.store.SetHubIcon
+	if cover {
+		old, save = hub.Cover, a.store.SetHubCover
+	}
+	var id string
+	if r.Method != http.MethodDelete {
+		body, ok := readLimited(w, r, maxAvatarBytes)
+		if !ok {
+			return
+		}
+		if cover && (len(body) < 12 || string(body[:4]) != "RIFF" || string(body[8:12]) != "WEBP") {
+			fail(http.StatusBadRequest, "Некорректная обложка").write(w)
+			return
+		}
+		id, err = a.storeMedia(body)
+		if err != nil {
 			mediaWriteFailed(w)
 			return
 		}
-		a.removeMedia(old)
-		a.broadcastHub(hubID)
-		if updated := a.hubOr404(w, hubID); updated != nil {
-			writeJSON(w, http.StatusOK, a.hubJSON(updated))
-		}
-		return
 	}
-	body, ok := readLimited(w, r, maxAvatarBytes)
-	if !ok {
-		return
-	}
-	id, err := a.storeMedia(body)
-	if err != nil {
-		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-		return
-	}
-	if err := a.store.SetHubIcon(hubID, id); err != nil {
+	if err := save(hubID, id); err != nil {
 		a.removeMedia(id)
 		mediaWriteFailed(w)
 		return
 	}
-	a.removeMedia(hub.Icon)
+	a.removeMedia(old)
 	a.broadcastHub(hubID)
 	if updated := a.hubOr404(w, hubID); updated != nil {
 		writeJSON(w, http.StatusOK, a.hubJSON(updated))
