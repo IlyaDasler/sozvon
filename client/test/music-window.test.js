@@ -72,6 +72,7 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
       this.prefs=options.webPreferences;
       this.webContents=Object.assign(new EventEmitter(),{
         getURL:()=>this.url,
+        setAudioMuted:()=>{},
         loadURL:async url=>{ this.url=url; },
         setWindowOpenHandler:cb=>{this.popups=cb;},
         isDestroyed:()=>!!this.gone,close:()=>{this.gone=true;},
@@ -88,6 +89,15 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
   assert.equal(win,undefined);
   assert.ok(await player.open('https://zvuk.com/track/12',parent,config));
   assert.equal(win.visible,false);
+  const now=Date.now;
+  try {
+    assert.ok((await player.clock(config.id,{})).loading);
+    Date.now=()=>now()+19000;
+    assert.ok((await player.clock(config.id,{})).failed);
+    await player.clock(config.id,{action:'reload'});
+    assert.ok((await player.clock(config.id,{})).loading);
+    assert.equal(win.url,'https://zvuk.com/track/12');
+  } finally {Date.now=now;}
   player.place(config.id,{x:10,y:15,width:930,height:400});
   assert.equal(win.visible,false);
   player.place(config.id,{x:10,y:190,width:930,height:400});

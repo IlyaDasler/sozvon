@@ -46,6 +46,16 @@ async function create(parent,resource,viewer,personal=false) {
 async function verify(parent,resource) {
   const host=await create(parent,resource,false),viewer=await create(parent,resource,true);
   const number=n=>resource.startsWith('vk:')?'-10_'+n:String(n);
+  if (resource.startsWith('vk:')) for (const device of [host,viewer]) {
+    await device.run(`for(const n of document.querySelectorAll('li')){
+      n.removeAttribute('data-full-id');n.className='';n.dataset.testid='MusicTrackRow';
+      n.querySelector('a').dataset.testid='MusicTrackRow_Title';
+      const tap=n.querySelector('button');tap.removeAttribute('aria-label');tap.dataset.testid='audiorow-tappable';
+    }`);
+  }
+  if (resource.startsWith('ya:')) await host.run(`for(const b of document.querySelectorAll('button')){
+    b.style.visibility='hidden';b.setAttribute('aria-label','Воспроизведение трека');
+  }`);
   const before=await host.clock({});
   assert.equal(before.queue[0].title,'Song 1');
   assert.equal(before.duration,30000);
@@ -167,11 +177,19 @@ async function verifyAccount(parent) {
   const open=async(server,uid,link=url)=>{
     instance.account(server,uid);
     assert.ok(await instance.open(link,parent,config));
+    await view.webContents.executeJavaScript('true');
     return view.webContents;
   };
   const first=await open(base,14);
   const local=first.session;
   assert.ok(local.isPersistent());
+  assert.equal((await instance.status()).ya,'offline');
+  await first.executeJavaScript("document.body.insertAdjacentHTML('beforeend','<header><button aria-label=Войти>Войти</button></header>')");
+  assert.equal((await instance.clock(id,{})).queue.length,3);
+  assert.equal((await instance.status()).ya,'guest');
+  await first.executeJavaScript("document.querySelector('header button').setAttribute('aria-label','Мой профиль')");
+  await instance.clock(id,{});
+  assert.equal((await instance.status()).ya,'connected');
   await first.executeJavaScript("localStorage.setItem('test','same-profile')");
   await first.loadURL('https://passport.yandex.ru/auth');
   assert.ok((await instance.clock(id,{})).auth);
@@ -189,6 +207,7 @@ async function verifyAccount(parent) {
   assert.equal(await (await open(base,14)).executeJavaScript("localStorage.getItem('test')"),'same-profile');
   assert.equal(await instance.forget('invalid'),false);
   assert.ok(await instance.forget('ya'));
+  assert.equal((await instance.status()).ya,'offline');
   assert.equal(await (await open(base,14)).executeJavaScript("localStorage.getItem('test')"),null);
   instance.reset();
   console.log('account isolation + return + clear OK');

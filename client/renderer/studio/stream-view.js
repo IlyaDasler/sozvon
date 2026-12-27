@@ -1,26 +1,58 @@
 // The native view is above the DOM. Only expose the slot while completely
 // inside its scroller, unobstructed and on the selected panel.
 window.OwlSurface=(()=>{
-  let current;
+  let current,revision=0,refreshTimer;
+  const services=new Map();
+  async function refreshServices(background=false) {
+    clearTimeout(refreshTimer);
+    const check=++revision,user=state.me?.id,base=Api.base;
+    if (!background) for (const render of services.values()) render('checking');
+    if (!user || !window.desktop?.musicServiceStatus) return;
+    const result=await window.desktop.musicServiceStatus().catch(()=>null);
+    if (revision!==check || user!==state.me?.id || base!==Api.base) return;
+    for (const [code,render] of services) render(result?.[code] || 'unknown');
+    refreshTimer=setTimeout(()=>{
+      if (settingsOpen() && $('music-services-tab').classList.contains('active')) refreshServices(true);
+    },3500);
+  }
   if (window.desktop?.forgetMusicService && $('music-services-tab')) {
     $('music-services-tab').classList.remove('hidden');
     for (const [code,name] of Object.entries({ya:'Яндекс Музыка',vk:'VK Музыка',zv:'Звук',sp:'Spotify'})) {
-      const clear=smallButton('Удалить данные','owl-forget',async()=>{
+      const label=el('span',{className:'owl-connection'});
+      const clear=smallButton('Выйти на устройстве','owl-forget',async()=>{
         const user=state.me?.id,base=Api.base;
         if (!await ask('Плеер этого сервиса закроется. Для личных записей потребуется войти снова.',
-          {title:'Удалить данные «'+name+'»?',danger:true,ok:'Удалить'})) return;
+          {title:'Забыть вход в «'+name+'»?',danger:true,ok:'Выйти'})) return;
         if (!user || user!==state.me?.id || base!==Api.base) return;
         clear.disabled=true;
         const ok=await window.desktop.forgetMusicService(code).catch(()=>false);
         clear.disabled=false;
+        refreshServices();
         if (user===state.me?.id && base===Api.base) toast(ok?'Данные сервиса удалены с этого устройства.':'Не удалось удалить данные. Попробуй ещё раз.');
       });
-      $('music-services-list').append(el('div',{className:'owl-service-row'},el('b',{textContent:name}),clear));
+      const render=status=>{
+        label.dataset.status=status;
+        label.textContent=({connected:'Подключено',saved:'Сеанс сохранён · вход не проверен',guest:'Гостевой доступ',
+          offline:'Нет подключения',checking:'Проверяю…',auth:'Требуется вход'})[status] || 'Не удалось проверить вход';
+        clear.hidden=status!=='connected' && status!=='saved';
+        clear.textContent=status==='saved'?'Забыть вход':'Выйти на устройстве';
+      };
+      render('checking');
+      services.set(code,render);
+      $('music-services-list').append(el('div',{className:'owl-service-row'},el('div',{},el('b',{textContent:name}),label),clear));
     }
   }
-  function musicDeck(options,showService) {
+  function musicDeck(options,showService,reload) {
     const viewer=options.viewer;
-    let sample={},signature='',dragging=false;
+    let sample={},signature='',dragging=false,pending,notice='',emptySince;
+    const retry=smallButton('Повторить','owl-retry',async()=>{
+      notice='';pending=null;emptySince=Date.now();
+      retry.disabled=true;
+      try {await reload();} catch {toast('Не удалось повторить загрузку.');}
+      finally {retry.disabled=false;}
+    });
+    retry.hidden=true;
+    const message=el('span',{className:'owl-feedback',role:'status'});
     const time=ms=>Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0');
     const status=el('b',{textContent:'Загружаю очередь…'});
     const subtitle=el('span');
@@ -30,9 +62,23 @@ window.OwlSurface=(()=>{
     const slider=el('input',{type:'range',min:0,max:1,step:1,value:0,ariaLabel:'Позиция',disabled:true});
     const volume=el('input',{type:'range',min:0,max:100,value:100,ariaLabel:'Громкость'});
     async function send(action,details={}) {
-      if (viewer) return;
+      if (viewer || pending) return;
+      notice='';
+      const request={action,track:details.track,previous:sample.track,playing:action!=='toggle' || !sample.playing,at:Date.now()};
+      if (action!=='seek') {
+        pending=request;
+        message.textContent='Отправляю команду…';
+      }
       const result=await options.control(action,details).catch(()=>null);
-      if (!result || result.changed===false) toast('Сервис не смог выполнить команду. Проверь доступ к записи.');
+      if (!root.isConnected || (action!=='seek' && pending!==request)) return;
+      if (result?.auth || result?.challenge) {
+        pending=null;
+        showService(true);
+      } else if (!result || result.changed===false || result.failed) {
+        pending=null;
+        notice='Команда недоступна. Проверь вход и доступ к записи.';
+        message.textContent=notice;
+      }
     }
     const pick=id=>id===sample.track && !sample.waiting ? send('toggle') : send('pick',{track:id});
     slider.oninput=()=>{dragging=true;clock.textContent=time(+slider.value)+' / '+time(+slider.max);};
@@ -50,12 +96,36 @@ window.OwlSurface=(()=>{
     const root=el('div',{className:'owl-deck'},
       el('div',{className:'owl-playing'},
         el('div',{className:'owl-record'},disc,el('div',{},status,subtitle)),
-        el('div',{className:'owl-progress'},slider,clock),transport,access),queue);
+        el('div',{className:'owl-progress'},slider,clock),transport,
+        el('div',{className:'owl-deck-actions'},access,retry)),queue,message);
     return {root,get volume(){return +volume.value/100;},update(value) {
       sample=value || {};
       const rows=sample.queue || [];
       const active=rows.find(r=>r.id===sample.track);
-      const key=JSON.stringify([!!sample.auth,!!sample.challenge,rows]);
+      const now=Date.now();
+      const gate=sample.auth || sample.challenge;
+      if (sample.loading || sample.restoring || rows.length || gate || sample.playing) emptySince=null;
+      else emptySince ??= now;
+      const empty=emptySince && now-emptySince>8000;
+      if (pending) {
+        const match=pending.track ? sample.track===pending.track :
+          pending.action==='toggle' || (sample.track && sample.track!==pending.previous);
+        if (gate) showService(true);
+        if (gate || sample.failed || (match && sample.playing===pending.playing)) pending=null;
+        else if (now-pending.at>5500) {
+          pending=null;
+          notice='Сервис не подтвердил команду. Проверь доступ к треку через «Вход и проверка».';
+        }
+      }
+      if (gate || sample.failed || sample.returned) notice='';
+      message.textContent=pending?'Жду подтверждения от сервиса…':notice;
+      retry.hidden=!(sample.failed || empty || notice);
+      access.disabled=!!sample.failed || !!sample.loading;
+      access.textContent=sample.guest?'Гостевой доступ · Войти':'Вход и проверка';
+      const prompt=sample.failed?'Сервис не загрузился. Проверь соединение и нажми «Повторить».':
+        sample.challenge?'Сервис просит пройти проверку.':sample.auth?'Сервис просит войти в аккаунт.':
+          empty?'Сервис не показал доступных треков. Проверь вход или повтори загрузку.':'Загружаю список треков…';
+      const key=JSON.stringify([rows.length?'':prompt,rows]);
       if (signature!==key) {
         signature=key;
         queue.replaceChildren(...rows.map((r,i)=>{
@@ -65,8 +135,7 @@ window.OwlSurface=(()=>{
           item.dataset.track=r.id;
           return el('div',{role:'listitem'},item);
         }));
-        if (!rows.length) queue.append(el('span',{textContent:sample.challenge?'Нужна проверка сервиса':
-          sample.auth?'Нужен вход в сервис':'Здесь появятся доступные треки. Если список пуст, проверь доступ у сервиса.'}));
+        if (!rows.length) queue.append(el('span',{textContent:prompt}));
       }
       const current=sample.track || '';
       if (root.dataset.current!==current || queue.querySelector('[aria-current]')?.dataset.track!==sample.track) {
@@ -80,14 +149,15 @@ window.OwlSurface=(()=>{
         }
       }
       const index=rows.indexOf(active);
-      status.textContent=active?.title || (active?'Трек '+(index+1):sample.playing?'Идёт воспроизведение':viewer?'Жду ведущего':'Выбери трек');
+      status.textContent=active?.title || (active?'Трек '+(index+1):sample.playing?'Идёт воспроизведение':sample.failed?'Ошибка загрузки':gate?'Нужна проверка':viewer?'Жду ведущего':rows.length?'Выбери трек':empty?'Нет доступных треков':'Загружаю очередь…');
       subtitle.textContent=active?.artist || (rows.length?'В очереди · '+rows.length:'Онлайн-плеер');
       root.classList.toggle('is-playing',!!sample.playing);
       toggle.textContent=sample.playing?'❚❚':'▶';
       toggle.ariaLabel=sample.playing?'Пауза':'Воспроизвести';
-      previous.disabled=next.disabled=!sample.track;
-      toggle.disabled=!sample.playing && !sample.track && !rows.length;
-      slider.disabled=!!viewer || !sample.duration || !sample.track;
+      previous.disabled=next.disabled=!!pending || !sample.track;
+      toggle.disabled=!!pending || (!sample.playing && !sample.track && !rows.length);
+      queue.inert=!!pending;
+      slider.disabled=!!pending || !!viewer || !sample.duration || !sample.track;
       if (!dragging) {
         slider.max=sample.duration || 1;
         slider.value=sample.position || 0;
@@ -135,7 +205,7 @@ window.OwlSurface=(()=>{
     full.before(verify,retry,back);
     slot.onfullscreenchange=()=>{full.textContent=document.fullscreenElement===slot?'Выйти из полноэкранного режима':'На весь экран';};
     slot.append(controls,screen,modal);
-    const deck=options.catalogue ? musicDeck(options,showService) : null;
+    const deck=options.catalogue ? musicDeck(options,showService,()=>window.desktop.musicPageClock(id,{action:'reload'})) : null;
     let manual=false;
     function showService(visible) {
       manual=visible;
@@ -178,7 +248,10 @@ window.OwlSurface=(()=>{
       get volume(){return deck?.volume;},
       update(sample) {
         if (sample?.returned) modal.close();
-        if (deck && manual && sample?.returned) showService(false);
+        if (deck && manual && (sample?.returned || sample?.failed)) {
+          modal.close();
+          showService(false);
+        }
         deck?.update(sample);
         verify.hidden=modal.open || !(sample?.challenge || sample?.auth || (sample?.waiting && manual));
         slot.classList.toggle('owl-verifying',!!(sample?.challenge || sample?.auth));
@@ -200,5 +273,5 @@ window.OwlSurface=(()=>{
     frame=requestAnimationFrame(layout);
     return api;
   }
-  return {mount};
+  return {mount,refreshServices};
 })();

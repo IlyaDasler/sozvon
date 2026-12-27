@@ -3626,6 +3626,7 @@ function showSettingsTab(tab, { loadAdmin = true, section } = {}) {
   if (!state.me) return;
   const current = SETTINGS_TABS[tab] ? tab : 'profile';
   $('set-title').textContent = SETTINGS_TABS[current];
+  if (current === 'services') window.OwlSurface?.refreshServices();
   for (const b of document.querySelectorAll('#set-nav [data-tab]')) b.classList.toggle('active', b.dataset.tab === current);
   window.sozvonGlassTabs?.refresh('set-nav');
   for (const p of document.querySelectorAll('#settings .set-pane')) p.classList.toggle('hidden', p.dataset.pane !== current);

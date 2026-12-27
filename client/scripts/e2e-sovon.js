@@ -149,7 +149,16 @@ runTest(async () => {
   assert.equal(await run("$('sovon-dialog').dataset.pose"),'music');
   await screenshot(win,'sovon-link');
   const {ipcMain}=require('electron');
-  let personalID,rect,returned=false,challenge=false;
+  ipcMain.handle('music-page:status',()=>({ya:'guest',vk:'connected',zv:'offline',sp:'saved'}));
+  await run("openSettings('services');true");
+  await wait("document.querySelector('.owl-connection[data-status=connected]') && $('music-services-tab').querySelector('svg')?.clientWidth>0");
+  assert.equal(await run("document.querySelectorAll('.owl-forget:not([hidden])').length"),2);
+  assert.ok(await run("document.querySelector('.owl-connection[data-status=guest]').closest('.owl-service-row').querySelector('button').hidden"));
+  await sleep(450);
+  await screenshot(win,'sovon-services106');
+  await run("closeSettings();true");
+  ipcMain.removeHandler('music-page:status');
+  let personalID,rect,returned=false,challenge=false,failed=false;
   ipcMain.handle('music-page:open',(_event,url,config)=>{
     assert.equal(url,'https://vk.ru/music/playlist/-500_12_personal');
     assert.equal(config.personal,true);
@@ -157,13 +166,18 @@ runTest(async () => {
     return true;
   });
   ipcMain.on('music-page:bounds',(_event,id,bounds)=>{ if(id===personalID)rect=bounds; });
-  ipcMain.handle('music-page:clock',()=>challenge?{waiting:true,challenge:true}:({returned,playing:true,position:13000,duration:185000,track:'-500_1',queue:[{id:'-500_1',title:'Личная запись'}]}));
+  ipcMain.handle('music-page:clock',(_event,_id,cmd)=>{if(cmd.action==='reload')failed=false;
+    return failed?{waiting:true,failed:true}:challenge?{waiting:true,challenge:true}:({returned,playing:true,position:13000,duration:185000,track:'-500_1',queue:[{id:'-500_1',title:'Личная запись'}]});});
   await run("$('sovon-music').click();document.querySelector('.personal-link').click();true");
   await wait("document.querySelector('.ask-text-input')");
   await run("document.querySelector('.ask-text-input').value='https://vk.ru/music/playlist/-500_12_personal';document.querySelector('.ask-text-card [data-ok]').click();true");
   await wait("document.querySelector('#personal-online .owl-toggle')?.disabled===false");
   assert.ok(!rect && await run("document.querySelector('#personal-online .owl-deck').textContent.includes('Личная запись')"));
   await screenshot(win,'personal-inline-99');
+  failed=true;
+  await wait("document.querySelector('#personal-online .owl-deck .owl-retry').offsetWidth>0");
+  await run("document.querySelector('#personal-online .owl-deck .owl-retry').click();true");
+  await wait("document.querySelector('#personal-online .owl-deck').textContent.includes('Личная запись')");
   await run("document.querySelector('#personal-online .owl-access').click();true");
   for (let i=0;!rect && i<40;i++) await sleep(100);
   assert.ok(rect?.width>100 && rect.height>70,'native view positioned inside personal chat');

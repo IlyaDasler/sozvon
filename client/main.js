@@ -34,6 +34,7 @@ const pipEntry = path.join(__dirname, 'renderer', 'pip.html');
 const isTrustedMainIpc = (event) => isTrustedIpcEvent(event, getLiveWebContents(win), rendererEntry);
 const mainIpc = trustedIpcMain(ipcMain, isTrustedMainIpc);
 const musicPage = require('./music-window').createMusicPage({ WebContentsView, session });
+mainIpc.handle('music-page:status', () => musicPage.status());
 mainIpc.handle('music-page:forget', (_event, code) => musicPage.forget(code));
 mainIpc.on('music-page:bounds', (_event,id,rect) => musicPage.place(id,rect));
 mainIpc.handle('music-page:open', (_event, url, sync) => musicPage.open(url, win, sync));

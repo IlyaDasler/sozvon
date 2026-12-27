@@ -102,7 +102,7 @@ window.OwlOnline = (() => {
         }
       } else p.gap=null;
       if (sample.waiting) {
-        hint.textContent=sample.failed?'Страница не загрузилась. Нажми «Повторить».':sample.restoring?'Возвращаю запись…':catalogue ? (sample.auth || sample.challenge?'Открой «Вход и проверка».':'Выбери доступный трек в очереди.') : sample.challenge?'Пройди проверку здесь или выбери «Окно проверки».':sample.auth?'Заверши вход на странице сервиса.':now-p.start<8000?'Выбери трек или видео и нажми ▶ в плеере.':'Плеер не найден. Запусти запись на странице. Если она защищена или не поддерживается, общий режим недоступен.';
+        hint.textContent=sample.failed?'Страница не загрузилась. Нажми «Повторить».':sample.restoring?'Возвращаю запись…':catalogue ? (sample.auth || sample.challenge?'Открой «Вход и проверка».':sample.queue?.length?'Выбери трек в очереди.':sample.loading?'Загружаю сервис…':'Ожидаю список треков.') : sample.challenge?'Пройди проверку здесь или выбери «Окно проверки».':sample.auth?'Заверши вход на странице сервиса.':now-p.start<8000?'Выбери трек или видео и нажми ▶ в плеере.':'Плеер не найден. Запусти запись на странице. Если она защищена или не поддерживается, общий режим недоступен.';
         if (p.sent && !viewer) {
           socket?.send({type:'room:online',roomId:voice.roomId,stop:true});
           p.sent=p.ack=p.last=0;

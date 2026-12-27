@@ -280,7 +280,7 @@ window.OwlPlaylist = (() => {
           if (closeEmbed!==stop) return;
           if (!sample) return stop();
           surface.update(sample);
-          hint.textContent=sample.failed?'Страница не загрузилась. Нажми «Повторить».':sample.restoring?'Возвращаю запись…':item.service && sample.waiting ? (sample.auth || sample.challenge?'Открой «Вход и проверка».':'Выбери трек в очереди.') : sample.challenge?'Пройди проверку здесь или выбери «Окно проверки».':sample.auth?'Заверши вход у сервиса.':sample.waiting?'Выбери запись на странице. Если сервис запросит вход, войди у него.':'Личный плеер · Слышишь только ты';
+          hint.textContent=sample.failed?'Страница не загрузилась. Нажми «Повторить».':sample.restoring?'Возвращаю запись…':item.service && sample.waiting ? (sample.auth || sample.challenge?'Открой «Вход и проверка».':sample.queue?.length?'Выбери трек в очереди.':sample.loading?'Загружаю сервис…':'Ожидаю список треков.') : sample.challenge?'Пройди проверку здесь или выбери «Окно проверки».':sample.auth?'Заверши вход у сервиса.':sample.waiting?'Выбери запись на странице. Если сервис запросит вход, войди у него.':'Личный плеер · Слышишь только ты';
         }
         timer=setInterval(tick,600);
         tick();

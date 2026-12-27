@@ -166,6 +166,7 @@
   const icons = {
     profile: 'M5 21v-2a7 7 0 0 1 14 0v2M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10',
     look: 'M3 6h6m4 0h8M3 12h12m4 0h2M3 18h3m4 0h11M11 4v4m6 2v4m-9 2v4',
+    services: 'M9 18V6l12-3v12M9 18a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0M21 15a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0M9 10l12-3',
     sound: 'M3 10v4m4-8v12m5-15v18m5-13v8m4-6v4',
     notify: 'M5 10a7 7 0 1 1 14 0q0 5 2 7H3q2-2 2-7M10 20q2 3 4 0',
     account: 'M10 14a6 6 0 1 1 4 1l-2 2H9v3H6v2H2v-4zM16 8h.1',

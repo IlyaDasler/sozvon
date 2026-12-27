@@ -377,6 +377,10 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .owl-transport :is(.owl-previous,.owl-next)::after {content:""; display:inline-block; width:2px; height:10px; background:currentColor}
 .owl-transport .owl-previous {flex-direction:row-reverse}
 .owl-transport :is(.owl-previous,.owl-next) {display:inline-flex; align-items:center; justify-content:center; gap:0}
+.owl-deck-actions {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.owl-deck-actions .owl-retry {min-height:24px;padding:3px 10px;font-size:12px}
+.owl-feedback {grid-column:1/-1;color:#ffd2af;font-size:12px}
+.owl-feedback:empty {display:none}
 .owl-playing .owl-access { align-self:flex-start; background:transparent; min-height:24px; padding:2px; font-size:12px; color:#b5eee5 }
 .owl-tracks { position:relative; overflow:auto; max-height:184px; overscroll-behavior:contain; scrollbar-width:thin }
 .owl-tracks>span { white-space:normal; padding:12px }
@@ -392,6 +396,11 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 
 .owl-web-controls .btn[hidden] {display:none}
 .owl-service-row {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid #ffffff14}
+.owl-service-row .btn[hidden],.owl-deck button[hidden] {display:none}
+.owl-connection {display:flex;align-items:center;gap:7px;margin-top:4px;color:var(--muted);font-size:13px}
+.owl-connection::before {content:'';width:7px;height:7px;flex:none;border-radius:50%;background:currentColor}
+.owl-connection[data-status="connected"] {color:var(--mint,#86e3d2)}
+.owl-connection[data-status="auth"],.owl-connection[data-status="saved"] {color:var(--accent,#ffd5ac)}
 .owl-service-row:last-child {border-bottom:none}
 .owl-service-row .btn {padding:7px 12px;font-size:13px}
 .owl-verifying .owl-verify {background:#8be8d5;color:#151529}
