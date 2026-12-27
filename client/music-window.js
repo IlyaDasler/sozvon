@@ -174,6 +174,12 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       }
     }
     p.view.setVisible(false);
+    if (p.catalogueResource) p.view.setBounds(catalogueBounds(p.catalogueResource));
+  }
+  // Yandex mounts album controls only for rows inside the viewport. Keep
+  // enough height for a normal album, also after dismissing a challenge.
+  function catalogueBounds(resource) {
+    return {x:0,y:0,width:1100,height:resource.startsWith('ya:album/')?1820:700};
   }
   function startLoading(p) {
     p.failed=false;
@@ -282,7 +288,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       ({'VK Музыка':'vk:','Яндекс Музыка':'ya:','Звук':'zv:'})[info.service] : null;
     // Keep a desktop layout for public catalogue rows even when the sign-in surface is closed.
     if (catalogueResource) {
-      view.setBounds({x:0,y:0,width:1100,height:700});
+      view.setBounds(catalogueBounds(catalogueResource));
       wc.on('media-started-playing',()=>{p.nativePlaying=true;});
       wc.on('media-paused',()=>{p.nativePlaying=false;});
     }

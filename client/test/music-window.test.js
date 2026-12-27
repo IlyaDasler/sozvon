@@ -87,6 +87,12 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
   const config={id:require('node:crypto').randomUUID(),personal:true};
   assert.equal(await player.open('https://example.org',parent),false);
   assert.equal(win,undefined);
+  assert.ok(await player.open('https://music.yandex.ru/album/7320869',parent,config));
+  assert.ok(win.rect.height>=1600);
+  player.place(config.id,{x:10,y:180,width:830,height:300});
+  assert.equal(win.rect.height,300);
+  player.place(config.id,null);
+  assert.ok(!win.visible && win.rect.height>=1600);
   assert.ok(await player.open('https://zvuk.com/track/12',parent,config));
   assert.equal(win.visible,false);
   const now=Date.now;
