@@ -71,6 +71,13 @@ async function verify(parent,resource) {
   let sample=await host.clock({});
   assert.equal(sample.track,number(1));
   assert.ok(sample.playing && sample.position>=10000);
+  await host.clock({action:'transport',track:number(2),playing:false});
+  assert.equal((await host.clock({})).playing,true);
+  for (const playing of [false,false,true]) {
+    await host.clock({action:'transport',track:number(1),playing});
+    await delay(80);
+    assert.equal((await host.clock({})).playing,playing);
+  }
   await host.clock({action:'return'});
   await delay(120);
   const resumed=await host.clock({});
@@ -272,6 +279,27 @@ app.whenReady().then(async()=>{
   assert.deepEqual((await zv.clock({})).queue.map(row=>row.id),['17']);
   assert.ok((await zv.clock({action:'pick',track:'17'})).changed);
   zv.close();
+  for (const [resource,id,link] of [['vk:music/playlist/-10_6','-10_1','/audio-10_1'],['zv:artist/77/tracks','1','/track/1']]) {
+    const device=await create(parent,resource,false,true);
+    await device.run(`document.querySelector('audio').remove();
+      document.querySelector('li').insertAdjacentHTML('beforeend','<time>3:00</time><span data-testid="track-album">Sun</span>');
+      const footer=document.createElement('footer');
+      footer.innerHTML='<a href="${link}">Song 1</a><button aria-label="Пауза"></button><input type="range" aria-label="Перемотка" step="0.001" max="1" value=".25">';
+      document.body.append(footer);
+      footer.querySelector('button').onclick=e=>{e.target.ariaLabel=e.target.ariaLabel==='Пауза'?'Play':'Пауза'};true`);
+    const status=await device.clock({volume:0});
+    assert.equal(device.muted(),true);
+    assert.equal(status.queue[0].album,'Sun');
+    assert.equal(status.duration,180000);
+    assert.equal(status.position,45000);
+    await device.clock({action:'transport',track:id,playing:false});
+    assert.equal((await device.clock({})).playing,false);
+    await device.clock({action:'seek',position:90000});
+    assert.equal((await device.clock({})).position,90000);
+    await device.clock({action:'transport',track:id,playing:true});
+    assert.equal((await device.clock({})).playing,true);
+    device.close();
+  }
   const bar=await create(parent,'ya:playlists/123',false,true);
   await bar.run(`document.querySelector('audio').remove();
     const footer=document.createElement('footer');

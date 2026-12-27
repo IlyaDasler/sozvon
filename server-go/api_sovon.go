@@ -201,7 +201,7 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 	for _, s := range q.Context {
 		if privateSovonText(s) || sovonPII.MatchString(s) {
 			// A continuation must not retrieve filtered information. A new topic can start fresh.
-			if len(sovonWords(q.Text)) < 3 || sovonContinuation.MatchString(strings.Join(sovonWords(q.Text), " ")) {
+			if sovonContinuation.MatchString(strings.Join(sovonWords(q.Text), " ")) {
 				reply(sovonRefusal, "privacy")
 				return
 			}
@@ -438,7 +438,7 @@ func (p *sovonProvider) ask(ctx context.Context, q sovonQuery, topics []sovonTop
 	if sovonBrand.MatchString(strings.Join(sovonWords(answer), "")) || sovonIdentity.MatchString(answer) {
 		return "Я Совон", nil
 	}
-	if privateSovonText(answer) || sovonProduct.MatchString(sovonIntro.ReplaceAllString(answer, "")) || strings.Contains(answer, p.key) && len(p.key) > 5 || sovonPII.MatchString(answer) {
+	if privateSovonText(answer) || strings.Contains(answer, p.key) && len(p.key) > 5 || sovonPII.MatchString(answer) {
 		return sovonRefusal, nil
 	}
 	return answer, nil

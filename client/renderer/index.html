@@ -480,6 +480,7 @@
           <div id="owl-deck" class="hidden">
             <img id="owl-art" alt="" src="studio/covers/vinyl.webp">
             <div class="owl-track"><small id="owl-number"></small><b class="ellipsis" id="owl-now" role="status"></b>
+              <span id="owl-tags" class="ellipsis owl-tags"></span>
               <div class="owl-seek"><input type="range" id="owl-seek" aria-label="Позиция в треке" min="0" max="1" value="0" step="0.05"><span id="owl-time">0:00</span></div>
             </div>
             <div class="owl-transport">
@@ -492,7 +493,7 @@
           <div class="owl-actions">
             <img width="32" height="32" src="studio/owl-icon.png" alt="">
             <span id="owl-intro"></span>
-            <input id="owl-volume" type="range" min="0" max="100" value="28" aria-label="Громкость музыки для комнаты" title="Громкость музыки для комнаты">
+            <input id="owl-volume" type="range" min="0" max="100" value="28" aria-label="Моя громкость музыки" title="Моя громкость музыки">
             <button type="button" class="btn hidden" id="owl-pick" title="До 20 файлов MP3, WAV, OGG, M4A по 25 МБ">＋ Свои треки</button>
             <input type="file" id="owl-files" class="hidden" multiple accept="audio/mpeg,audio/ogg,audio/wav,audio/mp4">
             <button type="button" class="btn hidden" id="owl-tracks" aria-expanded="false">Очередь</button>
@@ -557,6 +558,7 @@
         <button type="button" data-tab="look">Оформление</button>
         <button type="button" data-tab="sound">Звук и видео</button>
         <button type="button" data-tab="services" id="music-services-tab" class="hidden">Музыкальные сервисы</button>
+        <button type="button" data-tab="training">Обучение</button>
         <button type="button" data-tab="notify">Уведомления</button>
         <button type="button" data-tab="account">Аккаунт</button>
         <button type="button" data-tab="privacy">Данные и приватность</button>
@@ -728,6 +730,14 @@
             </div>
           </div>
 
+          <div class="set-pane hidden" data-pane="training">
+            <div class="set-block">
+              <h4>Знакомство с Созвоном</h4>
+              <p>Пройди обучение с начала или выбери тему. Листать шаги можно стрелками на клавиатуре.</p>
+              <button type="button" class="btn primary" id="tour-replay">Начать сначала</button>
+              <div id="tour-topics"></div>
+            </div>
+          </div>
           <div class="set-pane hidden" data-pane="services">
             <div class="set-block">
               <h4>Вход на этом устройстве</h4>

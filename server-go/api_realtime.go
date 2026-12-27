@@ -174,6 +174,8 @@ func (a *server) websocket(w http.ResponseWriter, r *http.Request) {
 			a.roomLeave(conn, user, message)
 		case "room:resume":
 			a.roomResume(conn, user, message)
+		case "room:transport":
+			a.requestTransport(conn, user, message)
 		case "room:online":
 			a.controlOnline(conn, user, message)
 		case "room:state":

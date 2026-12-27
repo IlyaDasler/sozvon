@@ -17,18 +17,19 @@ import (
 // Как идёт звук — p2p (каждый с каждым) или через LiveKit — решается при входе.
 
 type voiceParticipant struct {
-	conn       *realtime.Conn
-	sid        string
-	generation uint64
-	muted      bool
-	music      bool
-	deafened   bool
-	video      bool
-	screen     bool
-	preview    string
-	joinedAt   int64
-	timer      *time.Timer
-	perms      int64
+	conn        *realtime.Conn
+	sid         string
+	generation  uint64
+	muted       bool
+	music       bool
+	musicPaused bool
+	deafened    bool
+	video       bool
+	screen      bool
+	preview     string
+	joinedAt    int64
+	timer       *time.Timer
+	perms       int64
 }
 
 type voiceRoom struct {
@@ -304,6 +305,8 @@ func (v *voiceManager) updateState(roomID, userID int64, conn *realtime.Conn, me
 	}
 	playing, _ := message["music"].(bool)
 	part.music = playing && !part.muted
+	paused, _ := message["musicPaused"].(bool)
+	part.musicPaused = part.music && paused
 	if part.perms&4 == 0 {
 		part.video = false
 		part.screen = false
@@ -420,11 +423,12 @@ func (v *voiceManager) participants(roomID int64) []map[string]any {
 
 // Music status is scoped to the actual voice connections, not the channel,
 // other devices of a participant, or observers of the public roster.
-func (v *voiceManager) musicAudience(roomID int64) ([]*realtime.Conn, []int64) {
+func (v *voiceManager) musicAudience(roomID int64) ([]*realtime.Conn, []int64, []int64) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	var audience []*realtime.Conn
 	hosts := []int64{}
+	paused := []int64{}
 	if room := v.rooms[roomID]; room != nil {
 		for id, part := range room.parts {
 			if part.conn == nil {
@@ -433,11 +437,14 @@ func (v *voiceManager) musicAudience(roomID int64) ([]*realtime.Conn, []int64) {
 			audience = append(audience, part.conn)
 			if part.music && !part.muted {
 				hosts = append(hosts, id)
+				if part.musicPaused {
+					paused = append(paused, id)
+				}
 			}
 		}
 	}
 	sort.Slice(hosts, func(i, j int) bool { return hosts[i] < hosts[j] })
-	return audience, hosts
+	return audience, hosts, paused
 }
 
 func (a *server) broadcastVoice(roomID int64) {
@@ -456,9 +463,9 @@ func (a *server) broadcastVoice(roomID int64) {
 	}
 	a.hub.SendMany(ids, event)
 	a.voice.sendOnline(roomID)
-	audience, hosts := a.voice.musicAudience(roomID)
+	audience, hosts, paused := a.voice.musicAudience(roomID)
 	for _, c := range audience {
-		c.Send(map[string]any{"type": "room:music", "roomId": roomID, "hosts": hosts})
+		c.Send(map[string]any{"type": "room:music", "roomId": roomID, "hosts": hosts, "paused": paused})
 	}
 }
 

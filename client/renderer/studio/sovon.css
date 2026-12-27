@@ -88,7 +88,7 @@
   align-items:center; gap:8px; padding:0; margin:0; border:none; background:none;
 }
 #owl-listen:not(.owl-floating) .owl-playlist .owl-vk-actions { grid-column:1/-1; display:flex; gap:8px; align-items:center; justify-content:center; flex-wrap:wrap }
-#owl-listen:not(.owl-floating) .owl-playlist:has(:is(iframe,video)) > :is(.owl-art,.owl-help,a,.owl-meta span,.btn:not(.owl-open,.owl-float,.owl-replace,.owl-full)) {display:none}
+#owl-listen:not(.owl-floating) .owl-playlist:has(:is(iframe,video)) > :is(.owl-art,.owl-help,a,.owl-meta span,.btn:not(.owl-open,.owl-float,.owl-replace,.owl-full,.owl-room-toggle)) {display:none}
 #owl-listen:not(.owl-floating) .owl-playlist:has(:is(iframe,video)) .owl-meta span {display:none}
 #owl-listen:not(.owl-floating) .owl-playlist:has(:is(iframe,video)) .owl-meta b {font-size:14px}
 #owl-listen:not(.owl-floating) .owl-playlist :is(iframe,video) {grid-column:1/-1; height:clamp(200px, 30vh, 360px);width:100%}
@@ -132,6 +132,7 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .owl-dock-bar .btn { padding:3px 8px; min-height:28px; font-size:12px }
 .owl-float-bar { display:flex; align-items:center; gap:6px; flex:none; padding:8px 12px; cursor:move; touch-action:none; user-select:none }
 .owl-floating .owl-playlist > .btn {display:none}
+.owl-floating .owl-playlist > .btn.owl-room-toggle {display:block;position:absolute;z-index:2;right:14px;top:54px;padding:5px 10px;font-size:12px}
 .owl-float-bar button[hidden] {display:none}
 .owl-float-bar b { flex:1; font-size:13px; color:#98eedb }
 .owl-float-bar .btn { font-size:12px; padding:5px 8px; min-height:30px }
@@ -146,12 +147,6 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .owl-floating .owl-resize { flex:none; height:18px; width:36px; border:0; align-self:end; background:transparent; cursor:nwse-resize; touch-action:none }
 .owl-resize::before { display:block; content:""; width:12px; height:3px; border-block:1px solid #fff9; transform:rotate(-40deg); margin-left:6px }
 .owl-dragging :is(iframe,video) { pointer-events:none }
-@media (hover:hover) and (pointer:fine) {
-  :is(#owl-player,#personal-player).playing .owl-transport { transition:opacity .2s ease 1.6s }
-  :is(#owl-player,#personal-player).playing:not(:hover) .owl-transport:not(:has(.paused,:focus-visible)) { opacity:0 }
-  :is(#owl-player,#personal-player).playing:hover .owl-transport,
-  :is(#owl-player,#personal-player).playing .owl-transport:has(:focus-visible,.paused) { transition-delay:0s }
-}
 #owl-tour { width:min(940px,94vw); max-height:88vh; overflow:auto; background:linear-gradient(145deg,#304858,#242339 60%); border:1px solid #ffffff20; border-radius:26px; padding:24px; color:white }
 #owl-tour::backdrop { background:#15142677 }
 #owl-tour .tour-body { display:grid; grid-template-columns:16% 1fr 38%; align-items:center; gap:16px; min-height:304px }
@@ -178,7 +173,7 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .owl-delegate > * { min-width:0 }
 .owl-role section { min-width:0 }
 #about-section > .row { flex-wrap:wrap; gap:10px }
-:is(#owl-player,#personal-player) { display:block; padding:10px 14px; flex:none; background:linear-gradient(112deg,#71d4bf14,#f5c2a911); max-height:40%; overflow:auto; container-type:inline-size }
+:is(#owl-player,#personal-player) { display:block; padding:10px 14px; flex:none; background:linear-gradient(112deg,color-mix(in srgb,var(--tint,var(--accent)) 18%,transparent),transparent); max-height:40%; overflow:auto; container-type:inline-size }
 .owl-actions,.owl-transport,.owl-seek { display:flex; align-items:center; gap:7px }
 .owl-actions { flex-wrap:wrap }
 #owl-intro { flex:1 1 152px; font-size:13px }
@@ -189,6 +184,8 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 :is(#owl-deck,#personal-deck) { display:grid; grid-template-columns:68px minmax(0,1fr) auto; gap:14px; align-items:center; margin-bottom:8px }
 :is(#owl-art,#personal-art) { width:68px; height:68px; border-radius:15px; object-fit:cover; box-shadow:0 6px 15px #10122544 }
 .owl-track { min-width:0; display:grid; gap:5px }
+.owl-tags {font-size:12px;color:var(--muted)}
+.owl-tags:empty {display:none}
 :is(#owl-number,#personal-number),.owl-meta small { font-size:10px; font-weight:750; letter-spacing:1px; color:#8ee7d6; white-space:pre }
 :is(#owl-now,#personal-now) { color:inherit; font-size:15px }
 :is(#owl-time,#personal-time) { font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap }
@@ -197,7 +194,7 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 :is(#owl-volume,#personal-volume) { width:80px }
 .owl-transport button { width:32px; height:32px; background:none; border:none; display:grid; place-items:center; color:inherit; padding:0; border-radius:50% }
 .owl-transport svg { fill:currentColor; width:19px; height:19px }
-:is(#owl-pause,#personal-pause) { width:40px; height:40px; background:linear-gradient(135deg,#ffe1b9,#ffa99e); color:#291d30 }
+:is(#owl-pause,#personal-pause) { width:40px; height:40px; background:linear-gradient(135deg,var(--accent),var(--accent-2)); color:var(--on-accent) }
 :is(#owl-pause,#personal-pause).paused .pause,:is(#owl-pause,#personal-pause):not(.paused) .play { display:none }
 .owl-transport button:disabled { opacity:.36 }
 @container (max-width:455px) { :is(#owl-deck,#personal-deck) {grid-template-columns:56px minmax(0,1fr); gap:8px} :is(#owl-art,#personal-art){width:56px;height:56px} .owl-transport{grid-column:1/-1;justify-content:center} }
@@ -356,44 +353,71 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 @keyframes companion-peek { 35% {transform:translateX(2%) rotate(-9deg)} 68% {transform:rotate(2deg)} }
 
 .owl-surface.owl-music { height:auto; container-type:inline-size }
-.owl-deck { display:grid; grid-template-columns:minmax(265px,2fr) minmax(240px,3fr); gap:18px; padding:16px; background:linear-gradient(115deg,#322a46,#1a1b30 58%); border-radius:14px; color:#f8f6ff; text-align:left }
-.owl-playing { display:flex; flex-direction:column; justify-content:center; min-width:0; gap:12px }
-.owl-record,.owl-progress,.owl-transport,.owl-transport label { display:flex; align-items:center; gap:10px }
-.owl-record>div:last-child { min-width:0 }
-.owl-record b,.owl-record span,.owl-tracks :is(span,b) { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
-.owl-record b { font-size:16px }
-.owl-record span,.owl-tracks span,.owl-time,.owl-transport label { color:#cbc7de; font-size:12px }
-.owl-time { white-space:nowrap; font-variant-numeric:tabular-nums }
-.owl-disc { width:52px; aspect-ratio:1; flex:none; border-radius:50%; background:radial-gradient(circle,#262137 6%,#ffbba4 7% 26%,transparent 27%),repeating-radial-gradient(circle,transparent 0 3px,#ffffff14 4px),conic-gradient(#101221,#706493,#141322,#161626,#387173,#101221); box-shadow:0 3px 8px #0005 }
-.owl-deck.is-playing .owl-disc { animation:owl-disc-turn 6s linear infinite }
-@keyframes owl-disc-turn { to {transform:rotate(360deg)} }
-@media (prefers-reduced-motion:reduce) { .owl-deck.is-playing .owl-disc {animation:none} }
-.owl-deck input[type=range] { margin:0; padding:0; min-width:0; flex:1; width:100%; height:16px; accent-color:#88ead5; cursor:pointer }
-.owl-deck input:disabled { cursor:default }
-.owl-transport { gap:6px; flex-wrap:wrap }
-.owl-transport label { margin-left:auto; flex:1 1 120px; max-width:160px; min-width:108px; gap:6px }
-.owl-transport .btn { padding:0; min-height:32px; width:32px; border-radius:50%; font-size:11px; background:#ffffff12 }
-.owl-transport .owl-toggle { width:40px; height:40px; background:#8be8d5; color:#151529; font-size:15px }
-.owl-transport :is(.owl-previous,.owl-next)::after {content:""; display:inline-block; width:2px; height:10px; background:currentColor}
-.owl-transport .owl-previous {flex-direction:row-reverse}
-.owl-transport :is(.owl-previous,.owl-next) {display:inline-flex; align-items:center; justify-content:center; gap:0}
-.owl-playing .owl-retry {align-self:flex-start; min-height:32px; padding:4px 12px; font-size:12px}
-.owl-feedback {grid-column:1/-1;color:#ffd2af;font-size:12px}
-.owl-feedback:empty {display:none}
-.owl-tracks { position:relative; overflow:auto; max-height:184px; overscroll-behavior:contain; scrollbar-width:thin }
-.owl-tracks>span { white-space:normal; padding:12px }
-.owl-tracks>[role=listitem]>* { display:grid; grid-template-columns:20px minmax(0,1.2fr) minmax(0,1fr); gap:8px; align-items:center; color:inherit; width:100%; padding:11px 10px; border:0; background:none; border-radius:9px; font:inherit; font-size:13px; text-align:left }
-.owl-tracks button:hover,.owl-transport button:hover { cursor:pointer; box-shadow:inset 0 0 0 1px #ffffff38 }
-.owl-tracks>[role=listitem]>[aria-current] { background:#7ce6cc1c; color:#8cebd9 }
-@container (max-width:560px) {
-  .owl-deck { grid-template-columns:minmax(0,1fr); gap:10px; padding:12px }
-  .owl-tracks { max-height:122px }
-  .owl-disc { width:40px }
-  .owl-playing { gap:6px }
+#owl-listen:has(.owl-music),#personal-online:has(.owl-music),#owl-offer:has(.owl-music) {background:color-mix(in srgb,var(--tint,var(--bg-3)) 7%,transparent)}
+.owl-playlist:has(.owl-music) { background:color-mix(in srgb,var(--tint,var(--bg-3)) 9%,transparent); border-color:var(--line); color:var(--text) }
+.owl-deck {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:12px; padding:16px;
+  background:linear-gradient(115deg,color-mix(in srgb,var(--tint,var(--accent)) 25%,transparent),transparent 90%),var(--pane,var(--bg-3));
+  border:1px solid var(--line); border-radius:16px; color:var(--text); text-align:left
 }
-
+.owl-playing {
+  display:grid; grid-template-columns:minmax(180px,1fr) auto minmax(146px,190px) auto;
+  grid-template-areas:"record controls level list" "record progress progress progress";
+  align-items:center; gap:10px 20px; min-width:0
+}
+.owl-deck svg { width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linejoin:round; stroke-linecap:round; flex:none }
+#owl-offer .owl-deck span { flex:none }
+.owl-record,.owl-progress,.owl-level { display:flex; align-items:center; min-width:0; gap:10px }
+.owl-record { grid-area:record; gap:14px }
+.owl-record>div { min-width:0; display:grid; gap:3px }
+.owl-disc { width:76px; height:76px; border-radius:13px; object-fit:cover; background:var(--bg-3); box-shadow:0 3px 12px #0002 }
+.owl-record b,.owl-record span,.owl-tracks :is(span,b) { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.owl-record b { font-size:16px; line-height:1.3 }
+.owl-record span,.owl-tracks span,.owl-time,.owl-level { color:var(--muted); font-size:12px }
+.owl-record span:not(.owl-album) { color:var(--text); font-size:13px }
+.owl-record span:empty {display:none}
+.owl-deck .owl-transport { grid-area:controls; gap:6px; justify-content:center }
+.owl-deck .owl-transport .btn { display:grid; place-items:center; padding:0; width:34px; min-height:34px; height:34px; border-radius:50%; background:color-mix(in srgb,currentColor 8%,transparent); color:var(--text) }
+.owl-deck .owl-transport :is(.owl-toggle,.owl-room-toggle).btn { width:42px; height:42px; background:var(--accent); color:var(--on-accent) }
+.owl-progress { grid-area:progress }
+.owl-level { grid-area:level; gap:7px; cursor:pointer }
+.owl-level span { min-width:34px; text-align:right }
+.owl-time,.owl-level { font-variant-numeric:tabular-nums; white-space:nowrap }
+.owl-deck input[type=range] { margin:0; padding:0; min-width:0; flex:1; width:100%; height:18px; accent-color:var(--accent); cursor:pointer }
+.owl-deck input:disabled { cursor:default }
+.owl-deck .owl-list-toggle { grid-area:list; display:inline-flex; align-items:center; justify-self:end; gap:7px; min-height:36px; border:1px solid var(--line); font-size:13px; padding:7px 12px; white-space:nowrap }
+.owl-deck .owl-list-toggle[aria-expanded=true] { border-color:var(--accent) }
+.owl-deck .owl-retry { justify-self:start; min-height:32px; padding:4px 12px; font-size:12px }
+.owl-feedback { color:var(--accent); font-size:12px }
+.owl-feedback:empty,.owl-tracks[hidden] {display:none}
+.owl-tracks { position:relative; overflow:auto; max-height:min(22vh,180px); padding-top:6px; border-top:1px solid var(--line); overscroll-behavior:contain; scrollbar-width:thin }
+.owl-tracks>[role=listitem]>* { display:grid; grid-template-columns:26px minmax(0,1.2fr) minmax(0,1fr); gap:8px; align-items:center; color:inherit; width:100%; padding:10px; border:0; background:none; border-radius:9px; font:inherit; font-size:13px; text-align:left }
+.owl-tracks button:hover,.owl-deck .btn:enabled:hover { cursor:pointer; box-shadow:inset 0 0 0 1px var(--accent) }
+.owl-tracks>[role=listitem]>[aria-current] { background:color-mix(in srgb,var(--accent) 14%,transparent); color:var(--accent) }
+@container (max-width:760px) {
+  .owl-playing { grid-template-columns:auto minmax(120px,1fr) 146px; grid-template-areas:"record record list" "controls progress level"; gap:12px }
+  .owl-disc {width:60px;height:60px}
+}
+@container (max-width:520px) {
+  .owl-deck { padding:10px }
+  .owl-playing {grid-template-columns:1fr auto;grid-template-areas:"record record" "progress progress" "level list" "controls controls";gap:9px}
+  .owl-deck .owl-list-toggle {padding:6px 8px;font-size:12px}
+  .owl-level {max-width:180px}
+  .owl-tracks {max-height:120px}
+}
+@container (max-width:310px) {
+  .owl-playing {grid-template-columns:minmax(0,1fr);grid-template-areas:"record" "progress" "controls" "level" "list"}
+  .owl-deck .owl-list-toggle,.owl-level {justify-self:center;width:100%;justify-content:center}
+}
+#tour-topics {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:7px;margin-top:18px}
+#tour-topics .tour-topic {display:flex;align-items:center;text-align:left;justify-content:start;padding:11px 12px;gap:10px;font-size:13px;white-space:normal;height:auto}
+.tour-topic::before {content:attr(data-step);flex:none;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--accent)}
 .owl-web-controls .btn[hidden] {display:none}
-.owl-service-row {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid #ffffff14}
+.owl-service-row {display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:14px 0;border-bottom:1px solid var(--line)}
+.owl-service-actions {display:flex;gap:8px;align-items:center;margin-left:auto;flex-wrap:wrap}
+.owl-brand {display:block;flex:none;width:38px;height:38px;border-radius:10px;object-fit:contain}
+.owl-playlist>.owl-brand {width:44px;height:44px;border-radius:12px}
+.owl-playlist:has(.owl-music)>.owl-brand {width:34px;height:34px;border-radius:9px}
 .owl-service-row .btn[hidden],.owl-deck button[hidden] {display:none}
 .owl-connection {display:flex;align-items:center;gap:7px;margin-top:4px;color:var(--muted);font-size:13px}
 .owl-connection::before {content:'';width:7px;height:7px;flex:none;border-radius:50%;background:currentColor}

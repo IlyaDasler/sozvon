@@ -38,5 +38,34 @@
     if (e.key === 'ArrowRight') show(index+1);
     if (e.key === 'ArrowLeft') show(index-1);
   };
-  $('owl-tour-open').onclick = () => {show(0);dialog.showModal();next.focus();};
+  function open(n) {
+    show(n);
+    if (!dialog.open) dialog.showModal();
+    next.focus();
+  }
+  $('owl-tour-open').onclick = $('tour-replay').onclick = () => open(0);
+  pages.forEach(([,name],n)=>{
+    const button=smallButton(name,'tour-topic',()=>open(n));
+    button.dataset.step=String(n+1).padStart(2,'0');
+    $('tour-topics').append(button);
+  });
+  let timer;
+  async function start(user,release) {
+    const base=Api.base;
+    const version=release || (await window.desktop?.update?.status?.())?.current || window.desktop?.version || '4.0.0';
+    if (!/^\d+\.\d+\.\d+/.test(version) || !user || user!==state.me?.id || base!==Api.base) return;
+    const key='training:'+base+':'+user+':'+version;
+    clearTimeout(timer);
+    function attempt() {
+      if (user!==state.me?.id || base!==Api.base || store.get(key,false)) return;
+      if (!dialog.open && (settingsOpen() || document.querySelector('dialog[open],#dialog:not(.hidden),.ask-backdrop:not(.hidden)') || state.room?.session)) {
+        timer=setTimeout(attempt,1500);
+        return;
+      }
+      if (!dialog.open) open(0);
+      store.set(key,true);
+    }
+    attempt();
+  }
+  window.SovonGuide={start};
 })();

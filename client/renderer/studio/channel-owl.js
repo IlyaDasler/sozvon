@@ -1,5 +1,5 @@
 window.ChannelOwl = (() => {
-  const panel = $('owl-player'), pick = $('owl-pick'), files = $('owl-files'), now = $('owl-now');
+  const panel = $('owl-player'), pick = $('owl-pick'), files = $('owl-files');
   const pause = $('owl-pause'), next = $('owl-next'), end = $('owl-stop');
   const avatar = () => el('img', { src:'studio/owl-icon.png', width:44, height:44, alt:'' });
   let player, picking;
@@ -123,9 +123,16 @@ window.ChannelOwl = (() => {
     const hosts = voice?.joined && !voice.reconnecting && state.selectedRoomId === voice.roomId && !player ? voice.owlHosts || [] : [];
     const gains = $('owl-gains');
     $('owl-live').classList.toggle('hidden',!hosts.length);
-    if (gains.dataset.hosts !== hosts.join(',')) {
-      gains.dataset.hosts = hosts.join(',');
-      gains.replaceChildren(...hosts.map((id,i)=>volumeSlider('Музыка и голос ведущего ' + (i + 1), 'volume:'+id, v => state.room?.session.setVolume(id,v))));
+    const signature=hosts.map(id=>id+':'+!!voice.owlPaused?.has(id)).join(',');
+    if (gains.dataset.hosts !== signature) {
+      gains.dataset.hosts = signature;
+      gains.replaceChildren(...hosts.flatMap((id,i)=>[
+        smallButton(voice.owlPaused?.has(id)?'Продолжить для всех':'Пауза для всех','owl-room-toggle',()=>{
+          if (state.room!==voice || !voice.joined || voice.reconnecting) return;
+          socket?.send({type:'room:transport',roomId:voice.roomId,host:id,local:true,playing:!!voice.owlPaused?.has(id)});
+        }),
+        volumeSlider('Музыка и голос ведущего ' + (i + 1), 'volume:'+id, v => state.room?.session.setVolume(id,v))
+      ]));
     }
     const active = allowed(voice);
     if (player && (!active || player.voice !== voice || voice.session.local.muted)) return stop();
@@ -153,8 +160,6 @@ window.ChannelOwl = (() => {
     window.OwlDeck.queue('owl',tracks,player?.past.length,i=>advance(player,false,i));
     if (!player) return;
     $('owl-prev').disabled = !player.past.length;
-    now.textContent = player.file.name;
-    now.title = player.file.name;
     $('owl-number').textContent = 'В ГОЛОСОВОЙ    ·    '+(player.past.length+1)+' / '+(player.past.length+player.queue.length+1);
     pause.setAttribute('aria-label',player.audio.paused ? 'Продолжить' : 'Пауза');
     pause.title = pause.ariaLabel;
@@ -244,9 +249,11 @@ window.ChannelOwl = (() => {
       const audio = new Audio();
       const mixed = ctx.createMediaStreamDestination();
       const gain = ctx.createGain();
-      gain.gain.value = 0.28;
-      ctx.createMediaElementSource(audio).connect(gain);
-      gain.connect(mixed);
+      const broadcast=ctx.createGain();
+      broadcast.gain.value=0.28;
+      const source=ctx.createMediaElementSource(audio);
+      source.connect(broadcast).connect(mixed);
+      source.connect(gain);
       gain.connect(ctx.destination);
       // The microphone feeds the room only. Never connect it to local playback.
       ctx.createMediaStreamSource(new MediaStream([local.tracks.mic])).connect(mixed);
@@ -275,5 +282,8 @@ window.ChannelOwl = (() => {
     refresh();
   };
   end.onclick = stop;
-  return { member, pane, refresh, stop, leader, allowed, dismiss, playLibrary:(voice,tracks)=>startTracks(voice,tracks,true) };
+  function transport(playing) {
+    if (player && player.voice===state.room && playing===player.audio.paused && !player.audio.ended) pause.click();
+  }
+  return { transport, member, pane, refresh, stop, leader, allowed, dismiss, playLibrary:(voice,tracks)=>startTracks(voice,tracks,true) };
 })();

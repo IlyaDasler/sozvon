@@ -292,7 +292,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       wc.on('media-started-playing',()=>{p.nativePlaying=true;});
       wc.on('media-paused',()=>{p.nativePlaying=false;});
     }
-    if (catalogueResource && config.viewer) wc.setAudioMuted(true);
+    if (catalogueResource) wc.setAudioMuted(true);
     const p=player={id,url,catalogueResource,parent,view,wc,bucket,config,viewer:!!config.viewer,ephemeral:temporary || !!info.website,dispose:()=>{if(player===p)close(id);}};
     parent.once('closed',p.dispose);
     view.setVisible(false);
@@ -413,8 +413,11 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         if (bucket.auth.has(origin) && !p.popup) returnToItem(p);
         return {waiting:!!p.restoring};
       }
-      const muted=command?.muted===true;
-      if (!follow || muted || p.audible!==command?.track) wc.setAudioMuted(!!follow || muted);
+      if (resource && Number.isFinite(command?.volume) && command.volume>=0 && command.volume<=1) p.volume=command.volume;
+      const muted=command?.muted===true || (!!resource && p.volume===0);
+      if (follow || !resource) {
+        if (!follow || muted || p.audible!==command?.track) wc.setAudioMuted(!!follow || muted);
+      } else if (muted) wc.setAudioMuted(true);
       if (command?.action==='return') {
         returnToItem(p);
         return {waiting:true};
@@ -454,6 +457,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
             command.position<0 || command.position>86500000) return null;
         if (follow && command.track && !musicLinks.validTrack(resource,command.track)) return null;
         target={playing:command.playing,position:command.position,track:command.track || ''};
+      } else if (command?.action==='transport' && typeof command.playing==='boolean' &&
+          (!resource || musicLinks.validTrack(resource,command.track))) {
+        target={desired:command.playing,expected:command.track};
       } else if (command?.action==='toggle') target={toggle:true};
       else if (resource?.startsWith('ya:') && command?.action==='resume' && musicLinks.validTrack(resource,command.track))
         target={resumeId:command.track};
@@ -462,7 +468,6 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       else if (resource && command?.action==='seek' && Number.isSafeInteger(command.position) &&
           command.position>=0 && command.position<=86400000) target={seek:command.position};
       else if (command?.action) return null;
-      if (resource && Number.isFinite(command?.volume) && command.volume>=0 && command.volume<=1) p.volume=command.volume;
       const code='('+pageClock.toString()+')('+JSON.stringify(target)+','+
         (resource ? JSON.stringify(resource.slice(0,2))+',('+catalogue.toString()+')' : 'null,null')+','+JSON.stringify(p.volume??null)+','+(resource?'('+profileVisible.toString()+'),'+Boolean(p.nativePlaying):'null')+')';
       let value;
@@ -486,6 +491,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         }
       } else value=await wc.executeJavaScriptInIsolatedWorld(997,[{code}]);
       if (player!==p) return null;
+      if (resource && !follow && !muted && value && !value.auth && !value.challenge) wc.setAudioMuted(false);
       if (resource && typeof value?.playing==='boolean') p.playing=value.playing;
       if (resource && (value?.auth || value?.challenge)) p.playing=false;
       if (resource && value?.connection) bucket.state=value.connection;
@@ -537,9 +543,19 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       // Only local display metadata crosses IPC. The room transport sends numeric IDs.
       const label=s=>typeof s==='string' && !/https?:|@|[\\/?=]|[\w-]{28,}|[\u202a-\u202e\u2066-\u2069]/i.test(s)
         ? s.replace(/\s+/g,' ').trim().slice(0,96) : '';
+      const cover=src=>{
+        if (typeof src!=='string' || src.length>2048) return '';
+        try {
+          const u=new URL(src);
+          if (u.protocol!=='https:' || u.port || u.username || u.password ||
+              !/^(?:avatars(?:\.mds)?\.yandex\.net|cdn-image\.zvuk\.com|(?:sun\d+-\d+|psv4|sun\d+)\.(?:vkuserphoto\.ru|userapi\.com|vkuseraudio\.net))$/.test(u.hostname)) return '';
+          if ([...u.searchParams.keys()].some(k=>!/^(?:size|quality|sign|c_uniq_tag|type|hash|id|as|cs|ava|crop)$/.test(k))) return '';
+          return u.href;
+        } catch {return '';}
+      };
       const details=resource ? {returned,denied:!!value?.denied,cdnError:!!p.cdnError,auth:!!value?.auth,guest:bucket.state==='guest',
         queue:Array.isArray(value?.queue)?value.queue.slice(0,200).filter(r=>musicLinks.validTrack(resource,r?.id))
-          .map(r=>({id:r.id,title:label(r.title),artist:label(r.artist)})):[],
+          .map(r=>({id:r.id,title:label(r.title),artist:label(r.artist),album:label(r.album),cover:cover(r.cover)})):[],
         ...(value?.seekable===false?{seekable:false}:{}),
         duration:Number.isSafeInteger(value?.duration) && value.duration>0 && value.duration<=86400000?value.duration:0
       } : {returned};
@@ -593,11 +609,12 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
   if (service) {
     const following=typeof target?.playing==='boolean';
     if (following && !target.track) return {waiting:true,unmatched:true,connection};
+    if (media && typeof level==='number' && media.volume!==level) media.volume=level;
     const result=identify(service,media,target?.track,target?.move,nativePlaying,target,level);
     if (target?.move || result.waiting || typeof result.playing==='boolean') return {...result,connection};
     track=result.track;
     queue=result.queue;
-    if (media && typeof level==='number' && media.volume!==level) media.volume=level;
+    if (target?.expected && track!==target.expected) target=null;
     if (target?.resumeId) {
       if (target.resumeId===track && media?.paused && !nativePlaying) media.play().catch(()=>{});
       target=null;
@@ -609,8 +626,12 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
     if (!media.paused) media.pause();
     return {waiting:true};
   }
-  if (target?.seek!=null) {
+  if (typeof target?.desired==='boolean') {
+    if (target.desired && media.paused) media.play().catch(()=>{});
+    if (!target.desired && !media.paused) media.pause();
+  } else if (target?.seek!=null) {
     const t=target.seek/1000;
+    if (service && !media.seekable.length && Number.isFinite(media.duration) && t<=media.duration) media.currentTime=t;
     for (let i=0;i<media.seekable.length;i++) {
       if (t>=media.seekable.start(i) && t<=media.seekable.end(i)) {media.currentTime=t;break;}
     }
@@ -631,7 +652,7 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
       blocked=media.paused;
     }
   }
-  return {track,queue,connection,duration:Math.round(media.duration*1000),position:Number.isFinite(media.duration)?Math.round(media.currentTime*1000):0,
+  return {track,queue,connection,duration:Math.round(media.duration*1000),position:Number.isFinite(media.currentTime)?Math.round(media.currentTime*1000):0,
     playing:!media.paused && !media.ended && media.readyState>=3,blocked};
 }
 
@@ -689,7 +710,7 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
   }
   const row='[data-testid="MusicPlaylistTracks_MusicTrackRow"],[data-testid="MusicTrackRow"],[data-testid="track-row"],[data-track-id],[data-audio-id],.audio_row,[data-full-id],[data-testid="track"],[data-test-id="track"],[class*="HorizontalCardContainer"],[class*="TrackCard_root"],[class*="TrackCardContainer"],[class*="TrackRow_root"],[class*="PlaylistTrack"],[class*="Track_root"],[class*="TrackRow"],[class*="TrackItem"],[class*="ContentItem_wrapper"],[class*="track-row"],[role="row"],li';
   const current='[data-testid="MusicTrackRow"] [aria-label^="Пауза"],[data-testid="MusicTrackRow_PlaybackControls"] [aria-label^="Пауза"],[aria-current="true"],[data-playing="true"],[data-active="true"],.audio_row_current,.audio_row_playing,.audio_row__playing,.audio_row__current_playing,[class*="TrackCard_playing"],[class*="HorizontalCardContainer_playing"],[class*="TrackCard_active"],[class*="HorizontalCardContainer_active"],.audio_row__current,[class*="Track_playing"],[class*="Track_active"]';
-  const bar='[data-testid="MusicPlayer"],[data-testid="MusicPlayerDesktop"],[data-testid="player"],[data-test-id="player"],[class*="PlayerBar"],[class*="PlayerBarDesktop"],[class*="PlayerControls_root"],[class*="PlayerTrackMeta"],[class*="PlayerDesktop"],[class*="PlayerTrack"],.top_audio_player,.audio_page_player,footer';
+  const bar='[data-testid="MusicPlayer"],[data-testid="AudioPlayer"],[data-testid="MusicPlayerBar"],[data-testid="audio-player"],[class*="Player_root"],[class*="Player_wrapper"],[class*="PlayerContainer_root"],[class*="AudioPlayer_root"],[data-testid="MusicPlayerDesktop"],[data-testid="player"],[data-test-id="player"],[class*="PlayerBar"],[class*="PlayerBarDesktop"],[class*="PlayerControls_root"],[class*="PlayerTrackMeta"],[class*="PlayerDesktop"],[class*="PlayerTrack"],.top_audio_player,.audio_page_player,footer';
   const play='[data-testid="audiorow-tappable"],[data-testid="audio_row_play_button"],[data-testid="MusicTrackRow_PlaybackControls"],button[aria-label*="лушать"],button[aria-label*="оспроизвести"],button[aria-label="Play" i],button[title="Play" i],button[title*="лушать"],[data-testid="play"],[data-test-id="play"],.audio_row__play_btn,.audio_row__play,button[class*="PlayButton"],[role="button"][class*="PlayButton"],button[aria-label*="грать"],button[aria-label*="ключить трек"],button[aria-label="Включить"],button[aria-label^="Воспроизведение"],button[aria-label^="Play " i],button[title*="оспроизвести"]'+(service==='zv'?',button[class*="Cover_playButton"]':'');
   function control(node, selector) {
     if (!node) return;
@@ -747,14 +768,15 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
     }
   }
   const button=key=>control(rows().get(key),play);
-  function press(b) {
+  function press(b,point) {
     // Some music controls start on pointerdown, others on click.
     for (const type of ['pointerdown','mousedown','pointerup','mouseup']) {
       const EventType=type.startsWith('pointer')?PointerEvent:MouseEvent;
-      b.dispatchEvent(new EventType(type,{bubbles:true,cancelable:true,buttons:type.endsWith('down')?1:0,pointerType:'mouse'}));
+      b.dispatchEvent(new EventType(type,{...point,bubbles:true,cancelable:true,buttons:type.endsWith('down')?1:0,pointerType:'mouse'}));
       if (!b.isConnected) return;
     }
-    b.click();
+    if (point) b.dispatchEvent(new MouseEvent('click',{...point,bubbles:true,cancelable:true}));
+    else b.click();
   }
   if (action) {
     let b=action==='pick'?button(wanted):move(action);
@@ -762,52 +784,87 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
       const list=Array.from(rows().keys()),index=list.indexOf(id);
       if (index!==-1) b=button(list[index+(action==='next'?1:-1)]);
     }
-    if (b) press(b);
+    if (b) {
+      if (action==='pick') globalThis.chosenRow={id:wanted,at:performance.now()};
+      else globalThis.chosenRow=null;
+      press(b);
+    }
     return {changed:!!b};
   }
   const queue=[];
+  const selected=globalThis.chosenRow;
+  if (!id && selected && rows().has(selected.id) && (nativePlaying || media && !media.paused) &&
+      performance.now()-selected.at<6000) id=selected.id;
+  if (!id && (nativePlaying || media || globalThis.sovonBar) && rows().has(globalThis.currentRow)) id=globalThis.currentRow;
+  if (id) globalThis.currentRow=id;
+  const albumView=service==='ya' && location.pathname.startsWith('/album/');
+  const header=albumView && document.querySelector('[class*="PageHeaderTitle_heading"],h1');
+  const headerArtist=albumView && document.querySelector('[class*="PageHeaderAlbumMeta_artistLink"]');
+  const headerArt=albumView && document.querySelector('img[class*="PageHeaderCover_coverImage"]');
+  const text=n=>n?.textContent?.trim().slice(0,96);
+  const stamp=/^(?:\d{1,2}:)?\d{1,3}:[0-5]\d$/;
   for (const [key,node] of rows()) {
-    const title=node.querySelector('[data-testid="MusicTrackRow_Title"],.audio_row__title_inner,.audio_row__title,[data-testid="track-title"],[class*="Track_title"],a[href*="/track/"],a[href^="/audio"]');
-    const artist=node.querySelector('[data-testid="MusicTrackRow_Authors"],.audio_row__performers,[data-testid="track-artist"],[class*="Track_artist"],a[href*="/artist/"]');
-    queue.push({id:key,title:title?.textContent?.trim().slice(0,96),artist:artist?.textContent?.trim().slice(0,96)});
+    const title=node.querySelector('[data-testid="MusicTrackRow_Title"],.audio_row__title_inner,.audio_row__title,[data-testid="track-title"],[class*="Track_title"],[class*="Info_titleRow"],[class*="Meta_albumLink"]') ||
+      Array.from(node.querySelectorAll('a[href*="/track/"],a[href^="/audio"]')).find(n=>text(n) && !stamp.test(text(n)));
+    const artists=node.querySelector('[data-testid="MusicTrackRow_Authors"],.audio_row__performers,[data-testid="track-artist"],[class*="Track_artist"]');
+    const artist=text(artists) || [...new Set(Array.from(node.querySelectorAll('a[href*="/artist/"]'),text).filter(Boolean))].join(', ') || text(headerArtist || null);
+    const album=text(header || null) || text(node.querySelector('a[href*="/release/"],a[href*="/album/"]:not([href*="/track/"]),[data-testid="track-album"]'));
+    const img=node.querySelector('img') || headerArt;
+    const meta=key===id ? navigator.mediaSession?.metadata : null;
+    const name=text(title);
+    queue.push({id:key,title:name && !stamp.test(name)?name:meta?.title,artist:artist || meta?.artist,album:album || meta?.album,
+      cover:img?.currentSrc || img?.src || meta?.artwork?.[0]?.src});
     if (queue.length===200) break;
   }
   // A provider can play a detached Audio object. Only trust the provider's
   // current track and transport, never infer success from a click alone.
   if (!media && id && (!wanted || id===wanted)) {
     const find=selector=>player.map(b=>control(b,selector)).find(Boolean);
-    const pause=find('button[aria-label^="Пауза"],button[aria-label^="Pause" i],button[title^="Пауза"],[data-testid="pause"]');
-    const resume=find(play);
+    const selectedRow=rows().get(id);
+    const pauseSelector='[aria-label^="Пауза"],[aria-label^="Приостанов"],[aria-label^="Остановить воспроизведение"],[aria-label^="Pause" i],button[title^="Пауза"],[data-testid="pause"],[data-testid="player-pause"]';
+    const pause=find(pauseSelector) || control(selectedRow,pauseSelector);
+    const resume=find(play) || (service!=='ya' && button(id));
     const state=globalThis.sovonBar;
     if (pause || nativePlaying || resume || state?.id===id) {
       const now=performance.now();
       const elapsed=state?.id===id ? state.time+(state.playing ? now-state.at : 0) : 0;
-      const timeline=find('input[type="range"][aria-label*="таймкод"],input[type="range"][aria-label*="еремот"],input[type="range"][aria-label*="озици"],input[type="range"][aria-label*="seek" i]') ||
+      const timeline=find('input[type="range"][data-testid*="progress" i],input[type="range"][class*="progress" i],input[type="range"][aria-label*="ремя"],input[type="range"][aria-label*="рогресс"],input[type="range"][aria-label*="таймкод"],input[type="range"][aria-label*="еремот"],input[type="range"][aria-label*="озици"],input[type="range"][aria-label*="seek" i]') ||
         (service==='ya' ? document.querySelector('input[type="range"][aria-label*="таймкод"]') : null);
       const change=(slider,value)=>{
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(slider,String(value));
         for (const type of ['input','change']) slider.dispatchEvent(new Event(type,{bubbles:true}));
       };
-      const max=Number(timeline?.max);
-      const scale=max>86400 ? 1 : 1000;
-      const range=max>100 || (max>1 && timeline.ariaLabel?.includes('таймкод')) ? max*scale : 0;
-      const stamp=service==='ya' && rows().get(id)?.querySelector('[class*="CommonControlsBar_duration"]')?.textContent?.trim();
-      const parts=stamp && /^(\d{1,3}):([0-5]\d)$/.exec(stamp);
-      const duration=range || (parts ? (+parts[1]*60 + +parts[2])*1000 : 0);
-      // A buffering album row already has a Pause icon at 0:00. Do not start
-      // the room clock until playback or a usable transport confirms it.
-      const playing=!!(pause && range || nativePlaying && (pause || !resume));
-      const time=range ? +timeline.value*scale : Math.min(duration || Infinity,elapsed);
+      const raw=selectedRow?.querySelector('[class*="CommonControlsBar_duration"],[data-testid="MusicTrackRow_Duration"],[class*="Controls_duration"],.audio_row__duration,time')?.textContent?.trim();
+      const listed=raw && stamp.test(raw)?raw.split(':').reduce((n,x)=>n*60+Number(x),0)*1000:0;
+      const progress=!timeline && find('[role="slider"][aria-label*="еремот"],[role="slider"][aria-label*="рогресс"],[role="slider"][aria-label*="seek" i],[role="slider"][aria-label*="озици"],[role="slider"][data-testid*="progress" i]');
+      const max=Number(timeline?.max || progress?.getAttribute('aria-valuemax'));
+      const normalized=listed && (max===1 || max===100 && Math.abs(listed-100000)>1000);
+      const scale=normalized?listed/max:max>86400 || listed && Math.abs(max-listed)<1000 ? 1 : 1000;
+      const range=max>0 && (max!==1 && max!==100 || normalized || timeline?.ariaLabel?.includes('таймкод')) ? max*scale : 0;
+      const duration=range || listed;
+      const playing=!!(pause && range || nativePlaying && (pause || !resume || service!=='ya'));
+      const value=Number(timeline?.value ?? progress?.getAttribute('aria-valuenow'));
+      const time=range && Number.isFinite(value) ? value*scale : Math.min(duration || Infinity,elapsed);
       globalThis.sovonBar={id,time,playing,at:now};
       const pos=target?.seek ?? target?.position;
-      if (range && pos>=0 && pos<=duration && Math.abs(time-pos)>650) change(timeline,pos/scale);
+      if (range && pos>=0 && pos<=duration && Math.abs(time-pos)>(target?.seek!=null ? 40 : target?.playing ? 650 : 120)) {
+        if (timeline) change(timeline,pos/scale);
+        else if (progress) {
+          const rect=progress.getBoundingClientRect();
+          if (rect.width>30) {
+            const point={clientX:rect.left+rect.width*pos/duration,clientY:rect.top+rect.height/2};
+            press(progress,point);
+          }
+        }
+      }
       const volume=find('input[type="range"][aria-label*="ромк"],input[type="range"][aria-label*="volume" i]');
       if (volume && typeof level==='number' && +volume.max>0 && Math.abs(+volume.value/+volume.max-level)>.01)
         change(volume,level*volume.max);
       if (target?.resumeId===id && resume && !pause && !nativePlaying) press(resume);
-      if (target?.toggle || (typeof target?.playing==='boolean' && target.playing!==playing)) {
-        const b=playing ? pause : !pause && resume;
-        if (b && (target.toggle || !globalThis.barPress || now-globalThis.barPress>1400)) {
+      const desired=target?.expected===id?target?.desired:target?.playing;
+      if (target?.toggle || (typeof desired==='boolean' && desired!==playing)) {
+        const b=playing ? pause || (service!=='ya' && button(id)) : !pause && resume;
+        if (b && (target.toggle || target.desired!=null || !globalThis.barPress || now-globalThis.barPress>1400)) {
           globalThis.barPress=now;
           press(b);
         }

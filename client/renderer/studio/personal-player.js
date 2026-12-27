@@ -25,7 +25,6 @@ window.PersonalPlayer = (() => {
     part('next').disabled=index===tracks.length-1;
     part('pause').classList.toggle('paused',audio.paused);
     part('pause').setAttribute('aria-label',audio.paused?'Продолжить':'Пауза');
-    part('now').textContent=tracks[index].name;
   }
   function stop() {
     if (audio) {

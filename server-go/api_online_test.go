@@ -89,6 +89,35 @@ func TestOnlineVoiceSession(t *testing.T) {
 	}
 }
 
+func TestRoomTransportScope(t *testing.T) {
+	v := newVoiceManager()
+	h, l := realtime.NewConn(1, "h", nil), realtime.NewConn(2, "l", nil)
+	v.join(9, 1, h, "p2p", false, false, 3)
+	v.join(9, 2, l, "p2p", false, false, 1)
+	const src = "sync:vk:music/playlist/-5_4"
+	p := &onlinePlayback{Host: 1, Resource: src, Track: "-5_8", Playing: true, updated: time.Now()}
+	if !v.setOnline(9, 1, h, p) {
+		t.Fatal("host")
+	}
+	r := v.room(9)
+	if !r.allowTransport(2, 1, l, false, false, src, "", p.Track) ||
+		r.allowTransport(2, 1, h, false, false, src, "", p.Track) ||
+		r.allowTransport(2, 1, l, false, false, src, "", "-5_9") ||
+		r.allowTransport(2, 1, l, true, false, src, "", p.Track) ||
+		r.allowTransport(3, 1, l, false, false, src, "", p.Track) {
+		t.Fatal("bad transport scope")
+	}
+	p.updated = time.Now().Add(-time.Minute)
+	if r.allowTransport(2, 1, l, false, false, src, "", p.Track) {
+		t.Fatal("expired")
+	}
+	r.parts[1].music = true
+	r.parts[1].musicPaused = true
+	if !r.allowTransport(2, 1, l, true, true, "", "", "") || r.allowTransport(2, 1, l, true, true, src, "", "") {
+		t.Fatal("local")
+	}
+}
+
 func TestFilmTransport(t *testing.T) {
 	path := "film:https://cdn.example.org/show/part_1.mp4"
 	if !validPlayback("", path, 2000, true) || !validPlayback("", path, 0, false) {

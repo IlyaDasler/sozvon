@@ -69,6 +69,44 @@ func validPlayback(video, resource string, position int64, playing bool) bool {
 	return publicVideo.MatchString(video) && position >= 0 && position <= 86400000
 }
 
+// A listener can only ask the current publisher to pause/resume. The
+// publisher reports the actual clock back through the normal state path.
+func (a *server) requestTransport(c *realtime.Conn, u *store.User, m map[string]any) {
+	id, ok := number(m["roomId"])
+	host, valid := number(m["host"])
+	play, flag := m["playing"].(bool)
+	if !ok || !valid || !flag || host == u.ID || !a.userLimit(u.ID, "room-transport", 24, time.Minute) {
+		return
+	}
+	local, _ := m["local"].(bool)
+	resource, _ := m["resource"].(string)
+	video, _ := m["video"].(string)
+	track, _ := m["track"].(string)
+	v := a.voice
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	room := v.rooms[id]
+	if room == nil || !room.allowTransport(u.ID, host, c, play, local, resource, video, track) {
+		return
+	}
+	room.parts[host].conn.Send(map[string]any{"type": "room:transport", "roomId": id, "playing": play,
+		"local": local, "resource": resource, "video": video, "track": track})
+}
+
+func (r *voiceRoom) allowTransport(user, host int64, c *realtime.Conn, play, local bool, resource, video, track string) bool {
+	from, to := r.parts[user], r.parts[host]
+	if c == nil || from == nil || from.conn != c || to == nil || to.conn == nil || to.perms&2 == 0 {
+		return false
+	}
+	if local {
+		return resource == "" && video == "" && track == "" && !to.muted && to.music && play == to.musicPaused
+	}
+	p := r.online
+	return p != nil && time.Since(p.updated) < 18*time.Second && p.Host == host && p.Playing != play &&
+		p.Resource == resource && p.Video == video && p.Track == track &&
+		(video != "" || strings.HasPrefix(resource, "film:") || strings.HasPrefix(resource, "sync:"))
+}
+
 func (a *server) controlOnline(c *realtime.Conn, u *store.User, m map[string]any) {
 	id, ok := number(m["roomId"])
 	if !ok || id <= 0 {

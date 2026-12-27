@@ -926,12 +926,14 @@ function handleRoomEvent(msg) {
       }
       return;
     }
+    case 'room:transport':
     case 'room:online':
     case 'room:online:denied':
       if (state.room?.roomId === msg.roomId) window.OwlOnline?.receive(state.room,msg);
       return;
     case 'room:music':
       if (state.room?.joined && state.room.roomId === msg.roomId && Array.isArray(msg.hosts)) {
+        state.room.owlPaused = new Set(Array.isArray(msg.paused) ? msg.paused : []);
         state.room.owlHosts = msg.hosts.filter(id => Number.isSafeInteger(id) && id !== state.me.id);
         window.ChannelOwl?.refresh();
       }
@@ -1136,7 +1138,7 @@ function applyRoomPerms() {
 function sendRoomState() {
   const v = state.room;
   if (!v?.joined) return;
-  const st = {...v.session.mediaState(), music: v.session.local?.music?.audio.paused === false};
+  const st = {...v.session.mediaState(), music: !!v.session.local?.music, musicPaused: v.session.local?.music?.audio.paused === true};
   const key = JSON.stringify(st);
   if (key === v.sentState) return;
   v.sentState = key;

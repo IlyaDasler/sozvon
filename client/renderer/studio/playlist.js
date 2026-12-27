@@ -150,7 +150,7 @@ window.OwlPlaylist = (() => {
     if (item?.publicCopy) return 'В комнату попадёт только публичный адрес без ключа. Закрытые подборки могут быть недоступны.';
     if (item?.film) return 'По кнопке «В эфир» адрес файла увидят участники голосовой. Используй только публичные записи.';
     if (item?.music) return 'YouTube синхронизируется в голосовой после запуска. Участники увидят текущее видео.';
-    if (item?.service && item.resource) return 'Открой общий плеер и выбери трек. Ты управляешь очередью и паузой. Каждому нужен доступ к записи.';
+    if (item?.service && item.resource) return 'Открой общий плеер и выбери трек. Ты выбираешь треки, пауза общая. Каждому нужен доступ к записи.';
     if (item?.resource) return 'Для этой ссылки доступен личный плеер.';
     if (item?.service) return 'Личная ссылка. Откроется только у тебя, без отправки в комнату.';
     return '';
@@ -196,7 +196,7 @@ window.OwlPlaylist = (() => {
     const share = voice && !!(item.music || item.film);
     const link = (url,text) => el('a',{href:url,rel:'noopener noreferrer',target:'_blank',textContent:text,title:url});
     const box = el('div',{className:'owl-playlist'},
-      el('div',{className:'owl-art'},el('span',{textContent:item.vkVideo || item.website || item.film ? '▶' : '♫'})),
+      window.OwlSurface.serviceBrand(item) || el('div',{className:'owl-art'},el('span',{textContent:item.vkVideo || item.website || item.film ? '▶' : '♫'})),
       el('div',{className:'owl-meta'},el('small',{textContent:together?'ГОЛОСОВАЯ КОМНАТА':share ? (viewer?'В ГОЛОСОВОЙ':'ВЫ ВЕДУЩИЙ') : item.vkVideo ? 'VK ВИДЕО' : item.website ? 'В БРАУЗЕРЕ' : 'ТОЛЬКО У ТЕБЯ'}),el('b',{textContent:item.site}),
       el('span',{textContent:voice && !share ? explain(item) : item.service ? 'Личный плеер. Вход нужен, только если его запросит сервис.' :
         item.film ? (voice ? explain(item) : 'Видео откроется только у тебя') :

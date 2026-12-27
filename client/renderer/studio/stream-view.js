@@ -3,6 +3,31 @@
 window.OwlSurface=(()=>{
   let current,revision=0,refreshTimer;
   const services=new Map();
+  const paths={
+    prev:'M5 5v14M19 5 9 12l10 7z',next:'M19 5v14M5 5l10 7-10 7z',
+    pause:'M7 5h3v14H7zM14 5h3v14h-3z',play:'M7 4.5 19 12 7 19.5z',
+    list:'M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11',
+    volume:'M3 9h4l5-4v14l-5-4H3zM16 8q4 4 0 8M19 5q7 7 0 14'
+  };
+  // Official app artwork is bundled so opening settings never contacts a provider.
+  const brands={ya:'Яндекс Музыка',vk:'VK Музыка',zv:'Звук',sp:'Spotify'};
+  function brand(code) {
+    return el('img',{className:'owl-brand',src:'studio/brands/'+code+'.webp',alt:'',width:38,height:38});
+  }
+  function serviceBrand(item) {
+    const code=Object.keys(brands).find(key=>brands[key]===item.service || item.resource?.startsWith(key+':'));
+    return code ? brand(code) : null;
+  }
+  function icon(name) {
+    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    svg.setAttribute('viewBox','0 0 24 24');
+    svg.setAttribute('aria-hidden','true');
+    const path=document.createElementNS(svg.namespaceURI,'path');
+    path.setAttribute('d',paths[name]);
+    if (['prev','next','play','pause'].includes(name)) path.setAttribute('fill','currentColor');
+    svg.append(path);
+    return svg;
+  }
   async function refreshServices(background=false) {
     clearTimeout(refreshTimer);
     const check=++revision,user=state.me?.id,base=Api.base;
@@ -17,7 +42,7 @@ window.OwlSurface=(()=>{
   }
   if (window.desktop?.forgetMusicService && $('music-services-tab')) {
     $('music-services-tab').classList.remove('hidden');
-    for (const [code,name] of Object.entries({ya:'Яндекс Музыка',vk:'VK Музыка',zv:'Звук',sp:'Spotify'})) {
+    for (const [code,name] of Object.entries(brands)) {
       const label=el('span',{className:'owl-connection'});
       const connect=smallButton('Подключить','owl-connect',async()=>{
         connect.disabled=true;
@@ -48,7 +73,9 @@ window.OwlSurface=(()=>{
       };
       render('checking');
       services.set(code,render);
-      $('music-services-list').append(el('div',{className:'owl-service-row'},el('div',{},el('b',{textContent:name}),label),clear,connect));
+      $('music-services-list').append(el('div',{className:'owl-service-row'},
+        brand(code),
+        el('div',{},el('b',{textContent:name}),label),el('div',{className:'owl-service-actions'},connect,clear)));
     }
   }
   function musicDeck(options,showService,reload) {
@@ -66,11 +93,18 @@ window.OwlSurface=(()=>{
     const time=ms=>Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0');
     const status=el('b',{textContent:'Загружаю очередь…'});
     const subtitle=el('span');
-    const disc=el('div',{className:'owl-disc'});
+    const albumName=el('span',{className:'owl-album'});
+    const fallback='studio/covers/vinyl.webp';
+    const disc=el('img',{className:'owl-disc',src:fallback,alt:'',referrerPolicy:'no-referrer'});
+    disc.onerror=()=>{if (disc.getAttribute('src')!==fallback) disc.src=fallback;};
     const queue=el('div',{className:'owl-tracks',role:'list',ariaLabel:'Очередь'});
     const clock=el('span',{className:'owl-time'});
     const slider=el('input',{type:'range',min:0,max:1,step:1,value:0,ariaLabel:'Позиция',disabled:true});
-    const volume=el('input',{type:'range',min:0,max:100,value:100,ariaLabel:'Громкость'});
+    const volume=el('input',{type:'range',min:0,max:100,value:window.OwlDeck.savedLevel(),ariaLabel:'Моя громкость'});
+    const percent=el('span');
+    const updateLevel=()=>{paintRange(volume);percent.textContent=volume.value+'%';};
+    volume.oninput=()=>{window.OwlDeck.rememberLevel(+volume.value);updateLevel();};
+    updateLevel();
     async function send(action,details={}) {
       if (viewer || pending) return;
       notice='';
@@ -93,22 +127,43 @@ window.OwlSurface=(()=>{
     }
     const pick=id=>id===sample.track && !sample.waiting && !(album && !sample.playing && !sample.position) ?
       send('toggle') : send('pick',{track:id});
-    slider.oninput=()=>{dragging=true;clock.textContent=time(+slider.value)+' / '+time(+slider.max);};
+    slider.oninput=()=>{dragging=true;paintRange(slider);clock.textContent=time(+slider.value)+' / '+time(+slider.max);};
     slider.onchange=()=>{dragging=false;send('seek',{position:+slider.value});};
     slider.onpointercancel=slider.onblur=()=>{dragging=false;};
-    const toggle=smallButton('▶','owl-toggle',()=>sample.track ? pick(sample.track) : sample.playing ? send('toggle') : pick(sample.queue[0].id));
-    const previous=smallButton('◀','owl-previous',()=>send('previous'));
-    const next=smallButton('▶','owl-next',()=>send('next'));
-    previous.ariaLabel='Предыдущий трек';
-    next.ariaLabel='Следующий трек';
+    const toggle=smallButton('',viewer?'owl-room-toggle':'owl-toggle',()=>{
+      if (viewer) return options.roomToggle();
+      if (sample.track) return pick(sample.track);
+      if (sample.playing) return send('toggle');
+      if (sample.queue?.length) pick(sample.queue[0].id);
+    });
+    const previous=smallButton('','owl-previous',()=>send('previous'));
+    const next=smallButton('','owl-next',()=>send('next'));
+    previous.append(icon('prev'));next.append(icon('next'));
+    previous.title=previous.ariaLabel='Предыдущий трек';
+    next.title=next.ariaLabel='Следующий трек';
     previous.disabled=next.disabled=toggle.disabled=true;
-    const transport=el('div',{className:'owl-transport'},viewer?null:previous,viewer?null:toggle,viewer?null:next,
-      el('label',{},'Громкость',volume));
+    const queueLabel=el('span',{textContent:'Очередь'});
+    const list=smallButton('','owl-list-toggle',()=>{
+      queue.hidden=!queue.hidden;
+      list.setAttribute('aria-expanded',String(!queue.hidden));
+      if (!queue.hidden) {
+        const node=queue.querySelector('[aria-current]');
+        if (node) queue.scrollTop=Math.max(0,node.offsetTop-queue.clientHeight/3);
+      }
+    });
+    list.append(icon('list'),queueLabel);
+    queue.hidden=true;
+    queue.id='queue-'+crypto.randomUUID();
+    list.setAttribute('aria-controls',queue.id);
+    list.setAttribute('aria-expanded','false');
+    const transport=el('div',{className:'owl-transport'},viewer?null:previous,toggle,viewer?null:next);
     const root=el('div',{className:'owl-deck'},
       el('div',{className:'owl-playing'},
-        el('div',{className:'owl-record'},disc,el('div',{},status,subtitle)),
-        el('div',{className:'owl-progress'},slider,clock),transport,
-        retry),queue,message);
+        el('div',{className:'owl-record'},disc,el('div',{},status,subtitle,albumName)),
+        transport,
+        el('div',{className:'owl-progress'},slider,clock),
+        el('label',{className:'owl-level',title:'Громкость только у тебя'},icon('volume'),volume,percent),list),
+      queue,message,retry);
     return {root,get volume(){return +volume.value/100;},update(value) {
       sample=value || {};
       const rows=sample.queue || [];
@@ -139,6 +194,9 @@ window.OwlSurface=(()=>{
       const prompt=sample.denied?'VK ограничил доступ к плейлисту. Проверь аккаунт или вставь полную ссылку через «Заменить ссылку».':sample.cdnError?'Не удалось загрузить плеер с cdn-new.zvuk.com. Проверь доступ к сайту Звука и нажми «Повторить».':sample.failed?'Сервис не загрузился. Проверь соединение и нажми «Повторить».':
         sample.challenge?'Сервис просит пройти проверку.':sample.auth?'Подключи аккаунт в настройках «Музыкальные сервисы».':
           empty?'Сервис не показал доступных треков. Проверь вход или повтори загрузку.':'Загружаю список треков…';
+      if (!rows.length && !notice && !sample.loading && (gate || empty || sample.failed)) message.textContent=prompt;
+      list.disabled=!rows.length;
+      queueLabel.textContent=rows.length?'Очередь · '+rows.length:'Очередь';
       const key=JSON.stringify([rows.length?'':prompt,rows]);
       if (signature!==key) {
         signature=key;
@@ -152,6 +210,11 @@ window.OwlSurface=(()=>{
         if (!rows.length) queue.append(el('span',{textContent:prompt}));
       }
       const current=sample.track || '';
+      if (root.dataset.current!==current) {
+        dragging=false;
+        slider.value=0;
+        paintRange(slider);
+      }
       if (root.dataset.current!==current || queue.querySelector('[aria-current]')?.dataset.track!==sample.track) {
         root.dataset.current=current;
         queue.querySelector('[aria-current]')?.removeAttribute('aria-current');
@@ -164,17 +227,29 @@ window.OwlSurface=(()=>{
       }
       const index=rows.indexOf(active);
       status.textContent=active?.title || (active?'Трек '+(index+1):sample.playing?'Идёт воспроизведение':sample.failed?'Ошибка загрузки':gate?'Нужна проверка':viewer?'Жду ведущего':rows.length?'Выбери трек':empty?'Нет доступных треков':'Загружаю очередь…');
-      subtitle.textContent=active?.artist || (rows.length?'В очереди · '+rows.length:'Онлайн-плеер');
+      const shown=active || (!sample.track && !sample.playing && !viewer ? rows[0] : null);
+      if (!active && shown && !viewer && !sample.track) status.textContent=shown.title || 'Трек 1';
+      subtitle.textContent=shown?.artist || (rows.length?'В очереди · '+rows.length:'Онлайн-плеер');
+      albumName.textContent=shown?.album || '';
+      for (const n of [status,subtitle,albumName]) n.title=n.textContent;
+      const art=shown?.cover || fallback;
+      if (disc.dataset.art!==art) {disc.dataset.art=art;disc.src=art;}
       root.classList.toggle('is-playing',!!sample.playing);
-      toggle.textContent=sample.playing?'❚❚':'▶';
-      toggle.ariaLabel=sample.playing?'Пауза':'Воспроизвести';
+      const playing=viewer?sample.roomPlaying:sample.playing;
+      const action=playing?'pause':'play';
+      if (toggle.dataset.icon!==action) {
+        toggle.replaceChildren(icon(action));
+        toggle.dataset.icon=action;
+      }
+      toggle.title=toggle.ariaLabel=(playing?'Пауза':'Воспроизвести')+(options.roomToggle?' для всех':'');
       previous.disabled=next.disabled=!!pending || !sample.track;
-      toggle.disabled=!!pending || (!sample.playing && !sample.track && !rows.length);
+      toggle.disabled=viewer ? typeof sample.roomPlaying!=='boolean' : !!pending || (!sample.playing && !sample.track && !rows.length);
       queue.inert=!!pending;
       slider.disabled=!!pending || !!viewer || sample.seekable===false || !sample.duration || !sample.track;
       if (!dragging) {
         slider.max=sample.duration || 1;
         slider.value=sample.duration ? sample.position || 0 : 0;
+        paintRange(slider);
         clock.textContent=time(sample.position || 0)+' / '+(sample.duration ? time(sample.duration) : '—:—');
       }
     }};
@@ -184,14 +259,14 @@ window.OwlSurface=(()=>{
     const slot=el('div',{className:'owl-surface'});
     const screen=el('div',{className:'owl-screen',textContent:'Загружаю страницу…'});
     const controls=el('div',{className:'owl-web-controls'});
-    const toggle=smallButton('Пауза','owl-toggle',options.toggle);
+    const toggle=smallButton('Пауза',options.viewer?'owl-room-toggle':'owl-toggle',options.viewer?options.roomToggle:options.toggle);
     const full=smallButton('На весь экран','owl-theater',async()=>{
       try {
         if (document.fullscreenElement) await document.exitFullscreen();
         else await slot.requestFullscreen();
       } catch {toast('Не удалось развернуть плеер.');}
     });
-    controls.append(el('b',{textContent:new URL(options.url).hostname}),options.viewer?el('span',{textContent:'Ведёт участник комнаты'}):toggle,full);
+    controls.append(el('b',{textContent:new URL(options.url).hostname}),toggle,full);
     const retry=smallButton('Повторить','owl-retry',async()=>{
       retry.disabled=true;
       try { await window.desktop.musicPageClock(id,{action:'reload'}); }
@@ -273,7 +348,7 @@ window.OwlSurface=(()=>{
         if (screen.textContent) screen.textContent='';
         retry.hidden=!sample?.waiting || !!sample?.restoring;
         toggle.disabled=!sample || !!sample.waiting;
-        toggle.textContent=sample?.playing?'Пауза':'Продолжить';
+        toggle.textContent=((options.viewer?sample?.roomPlaying:sample?.playing)?'Пауза':'Продолжить')+(options.roomToggle?' для всех':'');
         toggle.hidden=!!sample?.waiting;
       },
       remove() {
@@ -288,5 +363,5 @@ window.OwlSurface=(()=>{
     frame=requestAnimationFrame(layout);
     return api;
   }
-  return {mount,refreshServices};
+  return {mount,refreshServices,serviceBrand};
 })();

@@ -160,7 +160,7 @@ const state = {
 };
 
 const PROVIDER_STYLE = {
-  yandex: { label: 'Я', bg: '#fc3f1d', fg: '#ffffff' },
+  yandex: { icon: 'studio/brands/yandex-id.svg' },
   email: { label: '@', bg: '#3e9cff', fg: '#ffffff' },
   phone: { label: '✆', bg: '#2aabee', fg: '#ffffff' },
 };
@@ -598,6 +598,14 @@ function providerBadge(id) {
   const style = PROVIDER_STYLE[id] || { label: '?', bg: '#555', fg: '#fff' };
   const el = document.createElement('span');
   el.className = 'provider-badge';
+  if (style.icon) {
+    const icon = document.createElement('img');
+    icon.src = style.icon;
+    icon.alt = '';
+    icon.width = icon.height = 30;
+    el.append(icon);
+    return el;
+  }
   el.textContent = style.label;
   el.style.background = style.bg;
   el.style.color = style.fg;
@@ -1262,6 +1270,10 @@ async function enterMain(user, password = '', keyBackup) {
   selectContact(null);
   initialE2eeSetup = setupE2EE(password, keyBackup, { login: true });
   initialE2eeSetup.then(() => window.SovonChat?.resume()).catch(() => {});
+  initialE2eeSetup.then(() => {
+    checkSession();
+    return window.SovonGuide?.start(user.id);
+  }).catch(() => {});
   loadCustomSounds();
 
   socket = new ServerSocket({
@@ -3630,6 +3642,7 @@ const SETTINGS_TABS = {
   look: 'Оформление',
   sound: 'Звук и видео',
   services: 'Музыкальные сервисы',
+  training: 'Обучение',
   notify: 'Уведомления',
   account: 'Аккаунт',
   privacy: 'Данные и приватность',

@@ -2593,7 +2593,7 @@ code, pre, .msg-text code, .e2ee-card input { font-family: var(--font-mono); }
   line-height: 1;
   letter-spacing: 0;
 }
-.oauth-btn[data-provider='yandex'] .provider-badge { background: #fc3f1d; color: #fff; }
+.provider-badge > img { display: block; width: 100%; height: 100%; object-fit: contain; }
 /* Упоминание всех участников канала (@all): подсветка строки и метка */
 .msg.mentions-all { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .msg.mentions-all .msg-text::before {
