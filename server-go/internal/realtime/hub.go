@@ -17,6 +17,7 @@ type Hub struct {
 type Conn struct {
 	UserID int64
 	SID    string
+	idle   bool // accessed under Hub.mu
 	ws     *websocket.Conn
 	mu     sync.Mutex
 }
@@ -56,6 +57,39 @@ func (h *Hub) IsOnline(userID int64) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.users[userID]) > 0
+}
+
+// SetIdle records one live connection's activity. A single device must not
+// mark a user idle while another connected device is active.
+func (h *Hub) SetIdle(conn *Conn, idle bool) {
+	if h == nil || conn == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	set := h.users[conn.UserID]
+	if _, exists := set[conn]; !exists || len(set) == 0 {
+		return
+	}
+	conn.idle = idle
+}
+
+// Activity reports whether an account has live connections and whether any
+// of them is active. The account is considered idle only when all are idle.
+func (h *Hub) Activity(userID int64) (connected, active bool) {
+	if h == nil {
+		return false, false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	set := h.users[userID]
+	for conn := range set {
+		connected = true
+		if !conn.idle {
+			active = true
+		}
+	}
+	return connected, active
 }
 
 func (h *Hub) Send(userID int64, message any) {
@@ -105,6 +139,9 @@ func (h *Hub) DropSession(userID int64, sid string) {
 }
 
 func (c *Conn) Send(message any) {
+	if c == nil || c.ws == nil {
+		return
+	}
 	body, err := json.Marshal(message)
 	if err != nil {
 		return
@@ -141,6 +178,15 @@ func (h *Hub) CloseSession(userID int64, sid string) {
 // CloseOtherSessions — закрыть все соединения человека, кроме указанного.
 func (h *Hub) CloseOtherSessions(userID int64, sid string) {
 	h.closeMatching(userID, func(conn *Conn) bool { return conn.SID != sid })
+}
+
+// CloseUserSessions immediately drops every live socket for an account whose
+// sessions have been revoked or whose access has been suspended.
+func (h *Hub) CloseUserSessions(userID int64) {
+	if h == nil {
+		return
+	}
+	h.closeMatching(userID, func(*Conn) bool { return true })
 }
 
 func (h *Hub) closeMatching(userID int64, match func(*Conn) bool) {

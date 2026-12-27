@@ -6,11 +6,13 @@ import (
 	"time"
 )
 
+var ErrHubBanned = errors.New("user is banned from hub")
+
 // ---------- участники канала ----------
 
 func (s *Store) HubIsManager(hubID, userID int64) (bool, error) {
 	var owner int64
-	if err := s.db.QueryRow(`SELECT owner_id FROM hubs WHERE id = ?`, hubID).Scan(&owner); err != nil {
+	if err := s.db.QueryRow(`SELECT owner_id FROM hubs WHERE id = ? AND moderation_blocked_at = 0`, hubID).Scan(&owner); err != nil {
 		return false, err
 	}
 	if owner == userID {
@@ -27,6 +29,44 @@ func (s *Store) HubIsManager(hubID, userID int64) (bool, error) {
 func (s *Store) AddHubMember(hubID, userID int64) error {
 	_, err := s.db.Exec(`INSERT OR IGNORE INTO hub_members (hub_id, user_id, manager, created_at) VALUES (?, ?, 0, ?)`, hubID, userID, time.Now().UnixMilli())
 	return err
+}
+
+// AddHubMemberWithRooms atomically adds a member to the hub, its public rooms,
+// and optionally one explicitly selected room. The ban check shares the same
+// transaction so a concurrent ban cannot be bypassed by a stale API check.
+func (s *Store) AddHubMemberWithRooms(hubID, userID, extraRoomID int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var banned int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM hub_bans WHERE hub_id = ? AND user_id = ?`, hubID, userID).Scan(&banned); err != nil {
+		return err
+	}
+	if banned > 0 {
+		return ErrHubBanned
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO hub_members (hub_id, user_id, manager, created_at) VALUES (?, ?, 0, ?)`, hubID, userID, time.Now().UnixMilli()); err != nil {
+		return err
+	}
+	now := time.Now().UnixMilli()
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO room_members (room_id, user_id, created_at) SELECT id, ?, ? FROM rooms WHERE hub_id = ? AND private = 0`, userID, now, hubID); err != nil {
+		return err
+	}
+	if extraRoomID != 0 {
+		var belongs int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM rooms WHERE id = ? AND hub_id = ?`, extraRoomID, hubID).Scan(&belongs); err != nil {
+			return err
+		}
+		if belongs == 0 {
+			return ErrNotFound
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO room_members (room_id, user_id, created_at) VALUES (?, ?, ?)`, extraRoomID, userID, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // RemoveHubMember — убирает из канала и из всех его комнат.
@@ -119,11 +159,25 @@ func (s *Store) AcceptHubInvite(hubID, userID int64) error {
 	}
 	defer tx.Rollback()
 	var exists int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM hub_invites WHERE hub_id = ? AND user_id = ?`, hubID, userID).Scan(&exists); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM hub_invites i JOIN hubs h ON h.id = i.hub_id
+		WHERE i.hub_id = ? AND i.user_id = ? AND h.moderation_blocked_at = 0`, hubID, userID).Scan(&exists); err != nil {
 		return err
 	}
 	if exists == 0 {
 		return ErrNotFound
+	}
+	var banned int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM hub_bans WHERE hub_id = ? AND user_id = ?`, hubID, userID).Scan(&banned); err != nil {
+		return err
+	}
+	if banned > 0 {
+		if _, err := tx.Exec(`DELETE FROM hub_invites WHERE hub_id = ? AND user_id = ?`, hubID, userID); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		return ErrHubBanned
 	}
 	if _, err := tx.Exec(`DELETE FROM hub_invites WHERE hub_id = ? AND user_id = ?`, hubID, userID); err != nil {
 		return err
@@ -159,6 +213,9 @@ func (s *Store) BanFromHub(hubID, userID, byID int64) error {
 		ON CONFLICT (hub_id, user_id) DO NOTHING`, hubID, userID, byID, time.Now().UnixMilli()); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM hub_invites WHERE hub_id = ? AND user_id = ?`, hubID, userID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM hub_members WHERE hub_id = ? AND user_id = ?`, hubID, userID); err != nil {
 		return err
 	}
@@ -184,22 +241,34 @@ func (s *Store) CreateHubRole(hubID int64, name, color string, perms int64) (int
 }
 
 func (s *Store) UpdateHubRole(hubID, roleID int64, name, color *string, perms *int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var exists int
+	if err := tx.QueryRow(`SELECT 1 FROM hub_roles WHERE id = ? AND hub_id = ?`, roleID, hubID).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
 	if name != nil {
-		if _, err := s.db.Exec(`UPDATE hub_roles SET name = ? WHERE id = ? AND hub_id = ?`, *name, roleID, hubID); err != nil {
+		if _, err := tx.Exec(`UPDATE hub_roles SET name = ? WHERE id = ? AND hub_id = ?`, *name, roleID, hubID); err != nil {
 			return err
 		}
 	}
 	if color != nil {
-		if _, err := s.db.Exec(`UPDATE hub_roles SET color = ? WHERE id = ? AND hub_id = ?`, *color, roleID, hubID); err != nil {
+		if _, err := tx.Exec(`UPDATE hub_roles SET color = ? WHERE id = ? AND hub_id = ?`, *color, roleID, hubID); err != nil {
 			return err
 		}
 	}
 	if perms != nil {
-		if _, err := s.db.Exec(`UPDATE hub_roles SET perms = ? WHERE id = ? AND hub_id = ?`, *perms, roleID, hubID); err != nil {
+		if _, err := tx.Exec(`UPDATE hub_roles SET perms = ? WHERE id = ? AND hub_id = ?`, *perms, roleID, hubID); err != nil {
 			return err
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) DeleteHubRole(hubID, roleID int64) error {
@@ -208,10 +277,16 @@ func (s *Store) DeleteHubRole(hubID, roleID int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE hub_members SET role_id = NULL WHERE hub_id = ? AND role_id = ?`, hubID, roleID); err != nil {
+	result, err := tx.Exec(`DELETE FROM hub_roles WHERE id = ? AND hub_id = ?`, roleID, hubID)
+	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM hub_roles WHERE id = ? AND hub_id = ?`, roleID, hubID); err != nil {
+	if affected, err := result.RowsAffected(); err != nil {
+		return err
+	} else if affected == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.Exec(`UPDATE hub_members SET role_id = NULL WHERE hub_id = ? AND role_id = ?`, hubID, roleID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -220,8 +295,24 @@ func (s *Store) DeleteHubRole(hubID, roleID int64) error {
 // ---------- комнаты ----------
 
 func (s *Store) DeleteRoom(roomID int64) error {
-	_, err := s.db.Exec(`DELETE FROM rooms WHERE id = ?`, roomID)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := deleteRoomMessagesAndReferencesTx(tx, roomID); err != nil {
+		return err
+	}
+	result, err := tx.Exec(`DELETE FROM rooms WHERE id = ?`, roomID)
+	if err != nil {
+		return err
+	}
+	if affected, err := result.RowsAffected(); err != nil {
+		return err
+	} else if affected == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
 }
 
 func (s *Store) BanFromRoom(roomID, userID, byID int64) error {
@@ -279,32 +370,50 @@ func (s *Store) DeleteRoomRole(roomID, roleID int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE room_members SET role_id = NULL WHERE room_id = ? AND role_id = ?`, roomID, roleID); err != nil {
+	result, err := tx.Exec(`DELETE FROM room_roles WHERE id = ? AND room_id = ?`, roleID, roomID)
+	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM room_roles WHERE id = ? AND room_id = ?`, roleID, roomID); err != nil {
+	if affected, err := result.RowsAffected(); err != nil {
+		return err
+	} else if affected == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.Exec(`UPDATE room_members SET role_id = NULL WHERE room_id = ? AND role_id = ?`, roomID, roleID); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 func (s *Store) UpdateRoomRole(roomID, roleID int64, name, color *string, perms *int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var exists int
+	if err := tx.QueryRow(`SELECT 1 FROM room_roles WHERE id = ? AND room_id = ?`, roleID, roomID).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
 	if name != nil {
-		if _, err := s.db.Exec(`UPDATE room_roles SET name = ? WHERE id = ? AND room_id = ?`, *name, roleID, roomID); err != nil {
+		if _, err := tx.Exec(`UPDATE room_roles SET name = ? WHERE id = ? AND room_id = ?`, *name, roleID, roomID); err != nil {
 			return err
 		}
 	}
 	if color != nil {
-		if _, err := s.db.Exec(`UPDATE room_roles SET color = ? WHERE id = ? AND room_id = ?`, *color, roleID, roomID); err != nil {
+		if _, err := tx.Exec(`UPDATE room_roles SET color = ? WHERE id = ? AND room_id = ?`, *color, roleID, roomID); err != nil {
 			return err
 		}
 	}
 	if perms != nil {
-		if _, err := s.db.Exec(`UPDATE room_roles SET perms = ? WHERE id = ? AND room_id = ?`, *perms, roleID, roomID); err != nil {
+		if _, err := tx.Exec(`UPDATE room_roles SET perms = ? WHERE id = ? AND room_id = ?`, *perms, roleID, roomID); err != nil {
 			return err
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) RoomOwner(roomID int64) (int64, error) {
@@ -331,7 +440,7 @@ func (s *Store) RoomPerms(roomID, userID int64) (int64, error) {
 		FROM rooms r
 		LEFT JOIN hub_members hm ON hm.hub_id = r.hub_id AND hm.user_id = ?
 		LEFT JOIN hub_roles hr ON hr.id = hm.role_id
-		WHERE r.id = ?`, userID, roomID).Scan(&ownerID, &perms)
+		WHERE r.id = ? AND `+roomAvailable, userID, roomID).Scan(&ownerID, &perms)
 	if err != nil {
 		return 0, err
 	}

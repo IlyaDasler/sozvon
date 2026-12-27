@@ -1,8 +1,6 @@
-// Рисует иконку приложения (build/icon.png, 512×512) из renderer/logo.svg — она уходит в установщик.
-// Значок в трее (assets/tray.png, 32×32) берётся из renderer/logo-owl.png: у совы нет плашки, так она
-// читается и на тёмной, и на светлой панели задач. Рисует сам Chromium, поэтому запуск — через Electron:
+// Иконка установщика рисуется из renderer/logo.svg; трей использует сову без подложки из logo-owl.png.
 //   npm run icon   (то же, что npx electron scripts/make-icon.js)
-// Готовые PNG лежат в репозитории; перерисовать нужно, только если поменяли logo.svg или logo-owl.png.
+// Готовые PNG лежат в репозитории; перерисовать нужно, только если поменяли logo.svg.
 const { app, BrowserWindow, nativeImage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -36,12 +34,10 @@ async function render(size) {
 }
 
 app.whenReady().then(async () => {
-  // Иконка приложения — из SVG: там плашка, она нужна установщику и ярлыку
+  // Иконка приложения — из SVG с подложкой.
   const big = await render(512);
   fs.writeFileSync(path.join(root, 'build', 'icon.png'), big.toPNG());
   console.log('build/icon.png — 512×512');
-
-  // Трей — сова без плашки: 32×32 хватает и для 100 %, и для 200 % масштаба
   const owl = nativeImage.createFromPath(path.join(root, 'renderer', 'logo-owl.png'));
   fs.writeFileSync(path.join(root, 'assets', 'tray.png'), owl.resize({ width: 32, height: 32, quality: 'best' }).toPNG());
   console.log('assets/tray.png — 32×32');

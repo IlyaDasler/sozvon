@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -30,28 +32,36 @@ func (o Options) Enabled() bool { return o.ClientID != "" && o.ClientSecret != "
 
 const (
 	authURL     = "https://oauth.yandex.ru/authorize"
-	tokenURL    = "https://oauth.yandex.ru/token"
+	tokenURL    = "https://oauth.yandex.ru/token" // #nosec G101 -- публичный endpoint провайдера, это не токен или секрет.
 	userURL     = "https://login.yandex.ru/info?format=json"
 	defaultPort = "47615"
 )
 
-// endpoint заменяет адрес провайдера на тестовый: OAUTH_TEST_BASE/<провайдер>/<путь>
-func (o Options) endpoint(raw string) string {
+// endpoint заменяет адрес провайдера на локальный тестовый сервер.
+// Тестовый endpoint принимает коды авторизации и client secret, поэтому он
+// никогда не должен направлять OAuth-запросы во внешнюю сеть.
+func (o Options) endpoint(raw string) (string, error) {
 	if o.TestBase == "" {
-		return raw
+		return raw, nil
 	}
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return raw
+	target, err := url.Parse(raw)
+	if err != nil || target.Scheme != "https" || target.Host == "" || target.User != nil {
+		return "", errors.New("неверный OAuth endpoint")
 	}
-	return strings.TrimRight(o.TestBase, "/") + "/yandex" + parsed.Path + querySuffix(parsed.RawQuery)
-}
-
-func querySuffix(raw string) string {
-	if raw == "" {
-		return ""
+	base, err := url.Parse(strings.TrimSpace(o.TestBase))
+	if err != nil || base.Scheme != "http" || base.Host == "" || base.User != nil || base.Path != "" || base.RawQuery != "" || base.Fragment != "" {
+		return "", errors.New("OAUTH_TEST_BASE должен быть локальным loopback-адресом")
 	}
-	return "?" + raw
+	ip := net.ParseIP(base.Hostname())
+	port, portErr := strconv.Atoi(base.Port())
+	if ip == nil || !ip.IsLoopback() || portErr != nil || port < 1 || port > 65535 {
+		return "", errors.New("OAUTH_TEST_BASE должен быть локальным loopback-адресом")
+	}
+	base.Path = "/yandex" + target.Path
+	base.RawPath = ""
+	base.RawQuery = target.RawQuery
+	base.ForceQuery = target.ForceQuery
+	return base.String(), nil
 }
 
 // DefaultRedirect — приложение принимает код на localhost.
@@ -63,7 +73,11 @@ func (o Options) BuildURL(state, challenge, redirectURI string) (string, error) 
 	if !o.Enabled() {
 		return "", errors.New("этот способ входа не настроен на сервере")
 	}
-	target, err := url.Parse(o.endpoint(authURL))
+	endpoint, err := o.endpoint(authURL)
+	if err != nil {
+		return "", err
+	}
+	target, err := url.Parse(endpoint)
 	if err != nil {
 		return "", err
 	}
@@ -82,8 +96,19 @@ func (o Options) BuildURL(state, challenge, redirectURI string) (string, error) 
 	return target.String(), nil
 }
 
-func (o Options) request(rawURL string, request *http.Request, what string) (map[string]any, error) {
-	client := &http.Client{Timeout: 10 * time.Second}
+func (o Options) request(request *http.Request, what string) (map[string]any, error) {
+	if request == nil || !isAllowedRequestTarget(request) {
+		return nil, errors.New("неверный адрес сервиса входа")
+	}
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		// OAuth endpoints must not redirect a request containing a code,
+		// verifier, client secret, or bearer token to another host.
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	// #nosec G704 -- the target is restricted by isAllowedRequestTarget above.
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("не удалось связаться с сервисом входа (%s)", what)
@@ -97,8 +122,36 @@ func (o Options) request(rawURL string, request *http.Request, what string) (map
 	if response.StatusCode < 200 || response.StatusCode >= 300 || data["error"] != nil {
 		return nil, errors.New("сервис входа отклонил запрос. Попробуйте ещё раз")
 	}
-	_ = rawURL
 	return data, nil
+}
+
+// isAllowedRequestTarget is a final egress guard for OAuth requests. Callers
+// may only send credentials to the fixed Yandex endpoints or to the validated
+// loopback-only test server used by E2E tests.
+func isAllowedRequestTarget(request *http.Request) bool {
+	if request == nil || request.URL == nil || request.URL.User != nil || request.URL.RawPath != "" {
+		return false
+	}
+	u := request.URL
+	if u.Scheme == "https" && u.Port() == "" {
+		switch {
+		case request.Method == http.MethodPost && u.Hostname() == "oauth.yandex.ru" && u.Path == "/token":
+			return true
+		case request.Method == http.MethodGet && u.Hostname() == "login.yandex.ru" && u.Path == "/info":
+			return true
+		}
+		return false
+	}
+	if u.Scheme != "http" || !strings.HasPrefix(u.Path, "/yandex/") {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	port, err := strconv.Atoi(u.Port())
+	if ip == nil || !ip.IsLoopback() || err != nil || port < 1 || port > 65535 {
+		return false
+	}
+	return (request.Method == http.MethodPost && u.Path == "/yandex/token") ||
+		(request.Method == http.MethodGet && u.Path == "/yandex/info")
 }
 
 // FetchProfile меняет код на профиль: id, почта, логин, имя.
@@ -112,12 +165,16 @@ func (o Options) FetchProfile(code, verifier string) (*Profile, error) {
 	form.Set("code_verifier", verifier)
 	form.Set("client_id", o.ClientID)
 	form.Set("client_secret", o.ClientSecret)
-	tokenRequest, err := http.NewRequest(http.MethodPost, o.endpoint(tokenURL), strings.NewReader(form.Encode()))
+	tokenEndpoint, err := o.endpoint(tokenURL)
+	if err != nil {
+		return nil, err
+	}
+	tokenRequest, err := http.NewRequest(http.MethodPost, tokenEndpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err
 	}
 	tokenRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	token, err := o.request(o.endpoint(tokenURL), tokenRequest, "yandex token")
+	token, err := o.request(tokenRequest, "yandex token")
 	if err != nil {
 		return nil, err
 	}
@@ -125,12 +182,16 @@ func (o Options) FetchProfile(code, verifier string) (*Profile, error) {
 	if accessToken == "" {
 		return nil, errors.New("сервис входа не выдал доступ")
 	}
-	infoRequest, err := http.NewRequest(http.MethodGet, o.endpoint(userURL), nil)
+	infoEndpoint, err := o.endpoint(userURL)
+	if err != nil {
+		return nil, err
+	}
+	infoRequest, err := http.NewRequest(http.MethodGet, infoEndpoint, nil)
 	if err != nil {
 		return nil, err
 	}
 	infoRequest.Header.Set("Authorization", "OAuth "+accessToken)
-	info, err := o.request(o.endpoint(userURL), infoRequest, "yandex user")
+	info, err := o.request(infoRequest, "yandex user")
 	if err != nil {
 		return nil, err
 	}

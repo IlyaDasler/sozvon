@@ -53,19 +53,45 @@ func (a *server) broadcastPresence(userID int64) {
 	a.hub.Send(userID, message)
 }
 
+// broadcastMyStatus keeps the account's own clients in sync with stored status,
+// including automatic online/idle transitions caused by another device.
+func (a *server) broadcastMyStatus(userID int64, status string) {
+	a.hub.Send(userID, map[string]any{"type": "me:status", "status": status})
+}
+
 // handleAutoStatus — клиент сообщает, что человек давно не активен (или вернулся)
-func (a *server) handleAutoStatus(user *store.User, message map[string]any) {
-	idle, _ := message["idle"].(bool)
-	current, err := a.store.UserByID(user.ID)
-	if err != nil {
+func (a *server) handleAutoStatus(conn *realtime.Conn, user *store.User, message map[string]any) {
+	idle, ok := message["idle"].(bool)
+	if !ok || conn == nil {
 		return
 	}
-	if idle && current.Status == "online" {
-		_ = a.store.UpdateUserStatus(user.ID, "idle")
-	} else if !idle && current.Status == "idle" {
-		_ = a.store.UpdateUserStatus(user.ID, "online")
-	}
+	a.hub.SetIdle(conn, idle)
+	a.reconcileAutoStatus(user.ID)
 	a.broadcastPresence(user.ID)
+}
+
+// reconcileAutoStatus stores the aggregate activity of all live devices.
+// Explicit DND and Invisible states are deliberately not auto-overwritten.
+func (a *server) reconcileAutoStatus(userID int64) bool {
+	a.statusMu.Lock()
+	defer a.statusMu.Unlock()
+	current, err := a.store.UserByID(userID)
+	if err != nil {
+		return false
+	}
+	connected, active := a.hub.Activity(userID)
+	allIdle := connected && !active
+	nextStatus := ""
+	if allIdle && current.Status == "online" {
+		nextStatus = "idle"
+	} else if active && current.Status == "idle" {
+		nextStatus = "online"
+	}
+	if nextStatus == "" || a.store.UpdateUserStatus(userID, nextStatus) != nil {
+		return false
+	}
+	a.broadcastMyStatus(userID, nextStatus)
+	return true
 }
 
 // ---------- WebSocket ----------
@@ -95,9 +121,14 @@ func (a *server) websocket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	session, err := a.store.SessionByID(sid)
+	if err != nil || session.UserID != userID {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
 
 	user, err := a.store.UserByID(userID)
-	if err != nil {
+	if err != nil || user.BannedAt != 0 || user.SuspendedAt != 0 || user.DeletedAt != 0 {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -108,7 +139,8 @@ func (a *server) websocket(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadLimit(64 * 1024)
 	conn := realtime.NewConn(user.ID, sid, ws)
 	first := a.hub.Add(conn)
-	if first {
+	statusChanged := a.reconcileAutoStatus(user.ID)
+	if first || statusChanged {
 		a.broadcastPresence(user.ID)
 	}
 
@@ -150,7 +182,7 @@ func (a *server) websocket(w http.ResponseWriter, r *http.Request) {
 		case "me:status":
 			a.handleStatus(user, message)
 		case "status:auto":
-			a.handleAutoStatus(user, message)
+			a.handleAutoStatus(conn, user, message)
 		case "room:join":
 			a.roomJoin(conn, user, message)
 		case "room:leave":
@@ -187,8 +219,12 @@ func (a *server) websocket(w http.ResponseWriter, r *http.Request) {
 	// Место в голосовой комнате и в звонке держим, пока идёт окно ожидания:
 	// короткий обрыв сети не должен рвать разговор (как pauseMember в Node)
 	a.voicePause(conn, user)
-	if a.hub.Remove(conn) {
+	last := a.hub.Remove(conn)
+	if last {
 		a.userDisconnected(user.ID)
+	}
+	statusChanged = a.reconcileAutoStatus(user.ID)
+	if last || statusChanged {
 		a.broadcastPresence(user.ID)
 	}
 }
@@ -243,15 +279,21 @@ func (a *server) handleRead(user *store.User, message map[string]any) {
 	if !ok || roomID == 0 {
 		return
 	}
-	lastID, _ := number(message["lastId"])
+	lastID, ok := number(message["lastId"])
+	if !ok || lastID <= 0 {
+		return
+	}
+	if member, err := a.store.IsRoomMember(roomID, user.ID); err != nil || !member {
+		return
+	}
+	if messageRoom, _, err := a.store.MessageRoom(lastID); err != nil || messageRoom != roomID {
+		return
+	}
 	if err := a.store.MarkRoomRead(user.ID, roomID, lastID); err != nil {
 		return
 	}
 	// Другие устройства того же человека должны снять непрочитанное
-	event := map[string]any{"type": "read", "conv": "room:" + itoa(roomID)}
-	for _, id := range []int64{user.ID} {
-		a.hub.Send(id, event)
-	}
+	a.hub.Send(user.ID, map[string]any{"type": "read", "conv": "room:" + itoa(roomID), "lastId": lastID})
 }
 
 var statuses = map[string]bool{"online": true, "idle": true, "dnd": true, "invisible": true}
@@ -261,9 +303,13 @@ func (a *server) handleStatus(user *store.User, message map[string]any) {
 	if !statuses[status] {
 		return
 	}
+	a.statusMu.Lock()
 	if err := a.store.UpdateUserStatus(user.ID, status); err != nil {
+		a.statusMu.Unlock()
 		return
 	}
+	a.statusMu.Unlock()
+	a.broadcastMyStatus(user.ID, status)
 	a.broadcastPresence(user.ID)
 }
 

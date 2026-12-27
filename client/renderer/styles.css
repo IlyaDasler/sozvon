@@ -198,7 +198,7 @@ body:has(#auth:not(.hidden)) .nav-btn { display: none; }
 .auth-word { font-size: 20px; font-weight: 800; letter-spacing: .06em; }
 .auth-word .dot { color: color-mix(in srgb, var(--accent) 55%, #a855f7); }
 
-/* Сова «Созвона» — в отдельном файле owl.css: он же подключается на заставке */
+/* Сова приложения подключается отдельным компонентом, также используемым на заставке. */
 
 .auth-pill {
   align-self: flex-start;
@@ -303,7 +303,6 @@ body:has(#auth:not(.hidden)) .nav-btn { display: none; }
 .auth-eyebrow { margin: 0 0 6px; font-size: 10.5px; font-weight: 700; letter-spacing: .13em; text-transform: uppercase; color: color-mix(in srgb, var(--accent) 45%, var(--text)); }
 .auth-title { font-size: 23px; line-height: 1.15; letter-spacing: -.02em; }
 .auth-sub { margin: 5px 0 16px; font-size: 12.5px; }
-/* Подписи под заголовком на входе нет — заголовок сам держит отступ до первого поля */
 .auth-card:has(.auth-sub.hidden) .auth-title { margin-bottom: 16px; }
 
 #auth .field { margin-bottom: 12px; }
@@ -332,6 +331,7 @@ body:has(#auth:not(.hidden)) .nav-btn { display: none; }
 #auth .btn.primary.wide::after { content: '\2192'; font-size: 15px; line-height: 1; }
 
 .auth-switch { margin: 13px 0 0; text-align: center; font-size: 12.5px; color: var(--muted); }
+/* Ссылка «Свой сервер» на экране входа и подпись с текущим адресом */
 #server-section .row { margin-top: 10px; }
 .auth-switch a { margin-left: 4px; }
 .auth-version { margin-top: 9px; font-size: 11px; }
@@ -1335,8 +1335,6 @@ kbd {
 .pc-banner { height: 92px; border-radius: 8px 8px 0 0; background: var(--banner); }
 .profile-card .pc-avatar.avatar { position: absolute; top: 44px; left: 16px; width: 88px; height: 88px; font-size: 34px; box-shadow: 0 0 0 6px var(--bg-deep); }
 .profile-card .pc-avatar .status { width: 28px; height: 28px; right: -2px; bottom: -2px; border: 5px solid var(--bg-deep); }
-/* Кнопка «Изменить профиль»: держим абсолютное позиционирование через id карточки, иначе тема
-   стекла (glass2) перебивает его своим «все иконочные кнопки relative» и кнопка уезжает влево */
 #profile-card .pc-edit { position: absolute; top: 100px; right: 12px; z-index: 2; }
 .pc-edit svg { width: 18px; height: 18px; }
 .pc-body { margin: 52px 12px 12px; padding: 12px; border-radius: 8px; background: var(--bg-2); }
@@ -1763,7 +1761,6 @@ kbd {
 .rail-tile:active { transform: scale(.94); }
 .rail-home { background: var(--bg-3); }
 .rail-home img { display: block; }
-/* Сова «Друзей»: размер как у прежнего логотипа в каждой теме */
 .rail-home .owl { --owl: 28px; }
 [data-theme='glass'] .rail-home .owl { --owl: 30px; }
 [data-theme='glass2'] .rail-home .owl { --owl: 32px; }
@@ -2983,6 +2980,8 @@ html.is-win .titlebar { padding-right: 146px; }
 .phone-open-actions .btn { flex: 1 1 calc(50% - 4px); min-width: 0; white-space: normal; line-height: 1.25; padding-inline: 10px; }
 #phone-open-telegram { flex-basis: 100%; }
 .phone-link-text { word-break: break-all; user-select: all; margin: 4px 0 8px; }
+.phone-qr { margin: 8px 0; }
+.phone-qr img { display: block; width: 144px; height: 144px; margin-top: 6px; border-radius: 6px; }
 
 /* Значок-подсказка о регистрации по телефону. */
 .auth-phone-tip {

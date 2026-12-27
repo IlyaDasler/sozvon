@@ -2,10 +2,91 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"time"
 )
+
+var ErrRoomMessageKeyCopyUnavailable = errors.New("room message has no key copy for this user")
+
+// AddRoomMessageAccountCopy adds an account-key-encrypted copy for a member who
+// can already decrypt a legacy v4 device copy. The compare-and-swap update keeps
+// concurrent devices from overwriting each other's opaque key copies.
+func (s *Store) AddRoomMessageAccountCopy(roomID, messageID, userID int64, sealedKey string) error {
+	for attempt := 0; attempt < 5; attempt++ {
+		message, err := s.RoomMessageByID(messageID)
+		if err != nil {
+			return err
+		}
+		if message.RoomID != roomID {
+			return ErrNotFound
+		}
+		var envelope map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(message.Enc), &envelope); err != nil {
+			return err
+		}
+		var version int
+		if err := json.Unmarshal(envelope["v"], &version); err != nil || version != 4 {
+			return ErrRoomMessageKeyCopyUnavailable
+		}
+		var copies []struct {
+			UserID int64 `json:"userId"`
+		}
+		if err := json.Unmarshal(envelope["copies"], &copies); err != nil {
+			return err
+		}
+		hasDeviceCopy := false
+		for _, copy := range copies {
+			if copy.UserID == userID {
+				hasDeviceCopy = true
+				break
+			}
+		}
+		if !hasDeviceCopy {
+			return ErrRoomMessageKeyCopyUnavailable
+		}
+		var accountCopies []struct {
+			UserID    int64  `json:"userId"`
+			SealedKey string `json:"sealedKey"`
+		}
+		if raw := envelope["accountCopies"]; len(raw) != 0 && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &accountCopies); err != nil {
+				return err
+			}
+		}
+		for _, copy := range accountCopies {
+			if copy.UserID == userID {
+				return nil
+			}
+		}
+		accountCopies = append(accountCopies, struct {
+			UserID    int64  `json:"userId"`
+			SealedKey string `json:"sealedKey"`
+		}{UserID: userID, SealedKey: sealedKey})
+		raw, err := json.Marshal(accountCopies)
+		if err != nil {
+			return err
+		}
+		envelope["accountCopies"] = raw
+		updated, err := json.Marshal(envelope)
+		if err != nil {
+			return err
+		}
+		result, err := s.db.Exec(`UPDATE room_messages SET enc = ? WHERE id = ? AND room_id = ? AND enc = ?`, string(updated), messageID, roomID, message.Enc)
+		if err != nil {
+			return err
+		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if changed == 1 {
+			return nil
+		}
+	}
+	return errors.New("room message key copy update conflicted repeatedly")
+}
 
 type Message struct {
 	ID          int64
@@ -75,22 +156,45 @@ func scanMessage(row interface{ Scan(...any) error }) (*Message, error) {
 }
 
 func (s *Store) CreateRoomMessage(roomID, fromID int64, text string, mentionAll bool, threadRoot, replyTo *int64) (*Message, error) {
+	return s.CreateRoomMessageWithData(roomID, fromID, text, mentionAll, threadRoot, replyTo, "", "", "")
+}
+
+// CreateRoomMessageWithData persists the message body and its metadata in one
+// insert so an encrypted message can never be acknowledged without its envelope.
+func (s *Store) CreateRoomMessageWithData(roomID, fromID int64, text string, mentionAll bool, threadRoot, replyTo *int64, attachments, preview, enc string) (*Message, error) {
+	message, _, err := s.CreateRoomMessageOnce(roomID, fromID, text, mentionAll, threadRoot, replyTo, attachments, preview, enc, "")
+	return message, err
+}
+
+func (s *Store) CreateRoomMessageOnce(roomID, fromID int64, text string, mentionAll bool, threadRoot, replyTo *int64, attachments, preview, enc, sendID string) (*Message, bool, error) {
 	mention := 0
 	if mentionAll {
 		mention = 1
 	}
 	result, err := s.db.Exec(
-		`INSERT INTO room_messages (room_id, from_id, text, created_at, thread_root, reply_to, mention_all) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		roomID, fromID, text, time.Now().UnixMilli(), threadRoot, replyTo, mention,
+		`INSERT INTO room_messages (room_id, from_id, text, created_at, attachments, preview, enc, thread_root, reply_to, mention_all, send_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''))
+		ON CONFLICT(from_id, room_id, send_id) WHERE send_id IS NOT NULL DO NOTHING`,
+		roomID, fromID, text, time.Now().UnixMilli(), attachments, preview, enc, threadRoot, replyTo, mention, sendID,
 	)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return nil, false, err
+	}
+	if changed == 0 {
+		message, err := scanMessage(s.db.QueryRow(`SELECT `+messageColumns+`, `+repliesExpr+`, `+rootFromExpr+`
+			FROM room_messages WHERE from_id=? AND room_id=? AND send_id=? AND thread_root IS ?`, fromID, roomID, sendID, threadRoot))
+		return message, false, err
 	}
 	id, err := result.LastInsertId()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return s.RoomMessageByID(id)
+	message, err := s.RoomMessageByID(id)
+	return message, true, err
 }
 
 func (s *Store) RoomMessageByID(id int64) (*Message, error) {
@@ -100,11 +204,25 @@ func (s *Store) RoomMessageByID(id int64) (*Message, error) {
 
 // RoomMessages — лента комнаты: только корневые сообщения, от старых к новым.
 func (s *Store) RoomMessages(roomID int64, limit int, before *int64) ([]*Message, error) {
+	return s.roomMessages(roomID, limit, before, false)
+}
+
+// RoomMessagesForHistory includes thread replies in the same ID-ordered page
+// stream as root messages. It is used by background account-key recovery; the
+// regular room feed intentionally remains root-only.
+func (s *Store) RoomMessagesForHistory(roomID int64, limit int, before *int64) ([]*Message, error) {
+	return s.roomMessages(roomID, limit, before, true)
+}
+
+func (s *Store) roomMessages(roomID int64, limit int, before *int64, includeThreads bool) ([]*Message, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	query := `SELECT ` + messageColumns + `, ` + repliesExpr + `, ` + rootFromExpr + `
-		FROM room_messages WHERE room_id = ? AND thread_root IS NULL`
+		FROM room_messages WHERE room_id = ?`
+	if !includeThreads {
+		query += ` AND thread_root IS NULL`
+	}
 	args := []any{roomID}
 	if before != nil {
 		query += ` AND id < ?`
@@ -161,7 +279,8 @@ func (s *Store) RoomLastActivity(roomID int64) int64 {
 
 func (s *Store) IsRoomMember(roomID, userID int64) (bool, error) {
 	var exists int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM room_members WHERE room_id = ? AND user_id = ?`, roomID, userID).Scan(&exists)
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM room_members m JOIN rooms r ON r.id = m.room_id
+		WHERE m.room_id = ? AND m.user_id = ? AND `+roomAvailable, roomID, userID).Scan(&exists)
 	if err != nil {
 		return false, err
 	}
@@ -194,7 +313,7 @@ func (s *Store) UnreadRooms(userID int64) ([]map[string]any, error) {
 		FROM rooms r
 		JOIN room_messages m ON m.room_id = r.id AND m.from_id <> ?
 		LEFT JOIN read_state rs ON rs.user_id = ? AND rs.conv = 'room:' || r.id
-		WHERE r.id IN (SELECT room_id FROM room_members WHERE user_id = ?)
+		WHERE r.id IN (SELECT room_id FROM room_members WHERE user_id = ?) AND `+roomAvailable+`
 		AND m.id > COALESCE(rs.last_id, ?)
 		GROUP BY r.id
 		ORDER BY last_id DESC`, baseline, userID, userID, userID, baseline)

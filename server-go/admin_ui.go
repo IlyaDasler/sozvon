@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"sozvon/server/internal/store"
 )
@@ -70,7 +71,7 @@ func (a *server) createReport(w http.ResponseWriter, r *http.Request) {
 	}
 	body.Reason = strings.TrimSpace(body.Reason)
 	if (body.TargetType != "user" && body.TargetType != "channel") || body.TargetID <= 0 ||
-		strings.TrimSpace(body.Category) == "" || len(body.Reason) < 3 || len(body.Reason) > 2000 {
+		!validReportText(body.Category, body.Reason) {
 		fail(http.StatusBadRequest, "Заполните категорию и причину").write(w)
 		return
 	}
@@ -78,24 +79,23 @@ func (a *server) createReport(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Нельзя пожаловаться на себя").write(w)
 		return
 	}
-	id, err := a.store.CreateReport(user.ID, body.TargetType, body.TargetID, strings.TrimSpace(body.Category), body.Reason)
+	category := strings.TrimSpace(body.Category)
+	id, notices, err := a.store.CreateReportWithNotifications(user.ID, body.TargetType, body.TargetID, category, body.Reason)
 	if err != nil {
-		fail(http.StatusInternalServerError, "Не удалось сохранить жалобу").write(w)
+		fail(http.StatusInternalServerError, "Не удалось зарегистрировать жалобу и уведомить модераторов").write(w)
 		return
 	}
-	if report, err := a.store.ModerationReportByID(id); err == nil {
-		if notices, err := a.store.CreateReportNotifications(*report); err == nil {
-			for _, notice := range notices {
-				a.hub.Send(notice.UserID, map[string]any{"type": "moderation:notification", "notification": notice})
-				a.pushModerationNotification(notice)
-			}
-		} else {
-			slogWarn("create report notifications", err)
-		}
-	} else {
-		slogWarn("read created report", err)
+	for _, notice := range notices {
+		a.hub.Send(notice.UserID, map[string]any{"type": "moderation:notification", "notification": notice})
+		a.pushModerationNotification(notice)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+}
+
+func validReportText(category, reason string) bool {
+	categoryRunes := utf8.RuneCountInString(strings.TrimSpace(category))
+	reasonRunes := utf8.RuneCountInString(strings.TrimSpace(reason))
+	return categoryRunes > 0 && categoryRunes <= 80 && reasonRunes >= 3 && reasonRunes <= 2000
 }
 
 func (a *server) createAppeal(w http.ResponseWriter, r *http.Request) {

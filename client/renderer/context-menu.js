@@ -84,7 +84,7 @@ function userMenu(userId, anchor) {
   return [
     { label: 'Профиль', onclick: () => openProfileCard(userId, anchor) },
     friend && { label: 'Написать', onclick: () => selectContact(userId) },
-    friend && !call && isAvailable(friend) && { label: 'Позвонить', onclick: () => selectContact(userId).then(() => startCall()) },
+    friend && !call && isAvailable(friend) && { label: 'Позвонить', onclick: () => callContact(userId) },
     canAddToCall && { label: 'Добавить в звонок', onclick: () => socket.send({ type: 'call:add', callId: call.callId, to: userId }) },
     inVoiceWithMe && { label: muted ? 'Включить звук у себя' : 'Заглушить для себя', onclick: () => toggleMuteFor(userId) },
     canInviteToHub && { label: `Пригласить в «${hub.name}»`, onclick: () => hubAction(Api.post(`/hubs/${hub.id}/invites`, { userIds: [userId] }), `${user.displayName}: приглашение отправлено`) },

@@ -5,6 +5,14 @@ const TWO_FACTOR_STEPS = ['tf-password-step', 'tf-scan-step', 'tf-codes-step', '
 function showTwoFactorStep(step) {
   for (const id of TWO_FACTOR_STEPS) $(id).classList.toggle('hidden', id !== step);
   $('tf-error').textContent = '';
+  if (step !== 'tf-password-step') $('tf-password').value = '';
+  if (step !== 'tf-scan-step') {
+    $('tf-code').value = '';
+    $('tf-qr').replaceChildren();
+    $('tf-secret').textContent = '';
+  }
+  if (step !== 'tf-codes-step') $('tf-recovery').textContent = '';
+  if (step !== 'tf-off-step') $('tf-off-code').value = '';
 }
 
 function renderTwoFactor() {

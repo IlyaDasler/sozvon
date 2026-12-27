@@ -2,7 +2,7 @@
 // Группа собирается перетаскиванием комнаты на комнату: отдельного пункта меню больше нет.
 // Запуск (сервер должен работать): node_modules/electron/dist/electron.exe scripts/e2e-room-groups.js
 const fs = require('fs');
-const { api, befriend, register, js, waitFor, sleep, openClient, runTest } = require('./e2e-lib');
+const { api, befriend, register, js, waitFor, sleep, openClient, showE2EWindow, runTest } = require('./e2e-lib');
 
 const click = (selector) => `(() => { document.querySelector(${JSON.stringify(selector)}).click(); return true; })()`;
 const menuItem = (label) => `(() => { const b = [...document.querySelectorAll('.popup-item')].find((x) => x.textContent === ${JSON.stringify(label)}); if (!b) throw new Error('нет пункта ' + ${JSON.stringify(label)} + ': ' + [...document.querySelectorAll('.popup-item')].map((x) => x.textContent)); b.click(); return true; })()`;
@@ -101,13 +101,15 @@ runTest(async () => {
   console.log('✔ таймер виден и идёт');
 
   if (process.env.E2E_SHOTS) {
-    winB.show();
-    winB.setAlwaysOnTop(true, 'screen-saver');
-    await sleep(500);
-    winB.webContents.invalidate();
-    await sleep(300);
+    const visible = showE2EWindow(winB);
+    if (visible) {
+      winB.setAlwaysOnTop(true, 'screen-saver');
+      await sleep(500);
+      winB.webContents.invalidate();
+      await sleep(300);
+    }
     fs.writeFileSync(`${process.env.E2E_SHOTS}/groups.png`, (await winB.webContents.capturePage()).toPNG());
-    winB.setAlwaysOnTop(false);
+    if (visible) winB.setAlwaysOnTop(false);
   }
 
   // Свёрнутая группа: разговор виден, остальные комнаты спрятаны, выбор запоминается

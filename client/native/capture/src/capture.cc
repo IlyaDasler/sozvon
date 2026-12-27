@@ -17,6 +17,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -39,9 +41,13 @@ std::vector<Output> ListOutputs() {
   ComPtr<IDXGIFactory1> factory;
   if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return out;
   ComPtr<IDXGIAdapter1> adapter;
-  for (UINT a = 0; factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; a++) {
+  for (UINT a = 0;; a++) {
+    const HRESULT adapterHr = factory->EnumAdapters1(a, &adapter);
+    if (adapterHr == DXGI_ERROR_NOT_FOUND || FAILED(adapterHr)) break;
     ComPtr<IDXGIOutput> o;
-    for (UINT i = 0; adapter->EnumOutputs(i, &o) != DXGI_ERROR_NOT_FOUND; i++) {
+    for (UINT i = 0;; i++) {
+      const HRESULT outputHr = adapter->EnumOutputs(i, &o);
+      if (outputHr == DXGI_ERROR_NOT_FOUND || FAILED(outputHr)) break;
       Output item;
       item.adapter = adapter;
       if (SUCCEEDED(o.As(&item.output)) && SUCCEEDED(o->GetDesc(&item.desc)) && item.desc.AttachedToDesktop) out.push_back(item);
@@ -51,9 +57,15 @@ std::vector<Output> ListOutputs() {
 }
 
 std::string Utf8(const wchar_t* w) {
+  if (!w) return {};
   int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
-  std::string s(n > 0 ? n - 1 : 0, '\0');
-  if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+  if (n <= 1) return {};
+  // -1 asks Win32 to include the trailing NUL in the required size.
+  // Allocate that byte too, then drop it from the returned UTF-8 string.
+  std::string s(static_cast<size_t>(n), '\0');
+  const int written = WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+  if (written <= 1) return {};
+  s.resize(static_cast<size_t>(written - 1));
   return s;
 }
 
@@ -88,11 +100,32 @@ class Capture : public Napi::ObjectWrap<Capture> {
 
   Capture(const Napi::CallbackInfo& info) : Napi::ObjectWrap<Capture>(info) {
     auto env = info.Env();
+    if (info.Length() < 2 || !info[0].IsObject() || !info[1].IsFunction()) {
+      Napi::TypeError::New(env, "Неверные параметры захвата экрана").ThrowAsJavaScriptException();
+      return;
+    }
     auto opts = info[0].As<Napi::Object>();
-    outputIndex_ = opts.Get("output").As<Napi::Number>().Int32Value();
-    width_ = opts.Get("width").As<Napi::Number>().Int32Value();
-    height_ = opts.Get("height").As<Napi::Number>().Int32Value();
-    fps_ = opts.Get("fps").As<Napi::Number>().Int32Value();
+    auto output = opts.Get("output"), width = opts.Get("width"), height = opts.Get("height"), fps = opts.Get("fps");
+    if (!output.IsNumber() || !width.IsNumber() || !height.IsNumber() || !fps.IsNumber()) {
+      Napi::TypeError::New(env, "Номер монитора, размер и частота должны быть числами").ThrowAsJavaScriptException();
+      return;
+    }
+    const double outputValue = output.As<Napi::Number>().DoubleValue();
+    const double widthValue = width.As<Napi::Number>().DoubleValue();
+    const double heightValue = height.As<Napi::Number>().DoubleValue();
+    const double fpsValue = fps.As<Napi::Number>().DoubleValue();
+    if (!std::isfinite(outputValue) || !std::isfinite(widthValue) || !std::isfinite(heightValue) || !std::isfinite(fpsValue) ||
+        std::floor(outputValue) != outputValue || std::floor(widthValue) != widthValue ||
+        std::floor(heightValue) != heightValue || std::floor(fpsValue) != fpsValue ||
+        outputValue < 0 || outputValue > 255 || widthValue < 2 || widthValue > 3840 ||
+        heightValue < 2 || heightValue > 2160 || fpsValue < 1 || fpsValue > 120) {
+      Napi::RangeError::New(env, "Размер или частота захвата вне допустимого диапазона").ThrowAsJavaScriptException();
+      return;
+    }
+    outputIndex_ = static_cast<int>(outputValue);
+    width_ = static_cast<int>(widthValue);
+    height_ = static_cast<int>(heightValue);
+    fps_ = static_cast<int>(fpsValue);
     std::string err = Setup();
     if (!err.empty()) {
       Napi::Error::New(env, err).ThrowAsJavaScriptException();
@@ -100,9 +133,18 @@ class Capture : public Napi::ObjectWrap<Capture> {
     }
     // Ручки текстур отдаём сразу: JS импортирует их один раз на слот
     tsfn_ = Napi::ThreadSafeFunction::New(env, info[1].As<Napi::Function>(), "sozvon-capture", 0, 1);
+    tsfnCreated_ = true;
     for (int i = 0; i < SLOTS; i++) free_[i] = true;
     running_ = true;
-    thread_ = std::thread([this] { Loop(); });
+    // Exceptions must not escape a std::thread entry point (that would terminate Electron).
+    // The JS first-frame watchdog will switch to Chromium capture if the worker exits early.
+    thread_ = std::thread([this] {
+      try {
+        Loop();
+      } catch (...) {
+        running_ = false;
+      }
+    });
   }
 
   ~Capture() { Shutdown(); }
@@ -181,7 +223,7 @@ class Capture : public Napi::ObjectWrap<Capture> {
     vctx_->VideoProcessorSetStreamSourceRect(vproc_.Get(), 0, TRUE, &src);
     vctx_->VideoProcessorSetStreamAutoProcessingMode(vproc_.Get(), 0, FALSE);
     D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
-    device_->CreateQuery(&qd, &done_);
+    if (FAILED(device_->CreateQuery(&qd, &done_))) return "Не создать запрос завершения кадра";
     return "";
   }
 
@@ -193,6 +235,12 @@ class Capture : public Napi::ObjectWrap<Capture> {
     auto next = clock::now();
     bool dirty = false;
     while (running_) {
+      // После DXGI_ERROR_ACCESS_LOST повторный DuplicateOutput может временно не сработать
+      // (например, пока меняется режим монитора). Не разыменовываем пустой duplication handle.
+      if (!dup_) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        if (FAILED(output_->DuplicateOutput(device_.Get(), &dup_)) || !dup_) continue;
+      }
       auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(next - clock::now()).count();
       DXGI_OUTDUPL_FRAME_INFO fi;
       ComPtr<IDXGIResource> res;
@@ -201,8 +249,8 @@ class Capture : public Napi::ObjectWrap<Capture> {
         // Сменился режим экрана или открылся UAC — пересоздаём захват
         dup_.Reset();
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        output_->DuplicateOutput(device_.Get(), &dup_);
-        if (!dup_) std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        if (FAILED(output_->DuplicateOutput(device_.Get(), &dup_)) || !dup_)
+          std::this_thread::sleep_for(std::chrono::milliseconds(500));
         continue;
       }
       if (FAILED(hr) && hr != DXGI_ERROR_WAIT_TIMEOUT) break;
@@ -261,10 +309,18 @@ class Capture : public Napi::ObjectWrap<Capture> {
     pointerX_ = fi.PointerPosition.Position.x;
     pointerY_ = fi.PointerPosition.Position.y;
     if (!fi.PointerShapeBufferSize) return;
+    // Не выделяем и не читаем бесконечный/некорректный буфер, если драйвер вернул мусорные метаданные.
+    constexpr UINT kMaxPointerShapeBytes = 16 * 1024 * 1024;
+    if (fi.PointerShapeBufferSize > kMaxPointerShapeBytes) return;
     std::vector<uint8_t> buf(fi.PointerShapeBufferSize);
     UINT used = 0;
-    DXGI_OUTDUPL_POINTER_SHAPE_INFO si;
+    DXGI_OUTDUPL_POINTER_SHAPE_INFO si = {};
     if (FAILED(dup_->GetFramePointerShape((UINT)buf.size(), buf.data(), &used, &si))) return;
+    if (used > buf.size() || !si.Width || !si.Height || !si.Pitch ||
+        (si.Type != DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME &&
+         si.Type != DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR &&
+         si.Type != DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR)) return;
+    buf.resize(used);
     cursor_ = CursorBitmap(buf, si);
   }
 
@@ -272,8 +328,14 @@ class Capture : public Napi::ObjectWrap<Capture> {
   // Инверсию цвета под курсором (I-образный курсор текста) заменяем чёрным — на трансляции её не повторить
   ComPtr<ID2D1Bitmap> CursorBitmap(const std::vector<uint8_t>& buf, const DXGI_OUTDUPL_POINTER_SHAPE_INFO& si) {
     const bool mono = si.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME;
+    if (mono && (si.Height < 2 || (si.Height & 1))) return nullptr;
     const UINT w = si.Width, h = mono ? si.Height / 2 : si.Height;
-    std::vector<uint32_t> px(w * h);
+    if (w > 4096 || h > 4096) return nullptr;
+    const UINT bytesPerRow = mono ? ((w + 7) / 8) : w * 4;
+    if (si.Pitch < bytesPerRow ||
+        static_cast<size_t>(si.Pitch) * si.Height > buf.size() ||
+        static_cast<size_t>(w) * h > 16 * 1024 * 1024 / sizeof(uint32_t)) return nullptr;
+    std::vector<uint32_t> px(static_cast<size_t>(w) * h);
     for (UINT y = 0; y < h; y++)
       for (UINT x = 0; x < w; x++) {
         uint32_t out = 0;
@@ -283,7 +345,8 @@ class Capture : public Napi::ObjectWrap<Capture> {
           if (!andBit) out = xorBit ? 0xFFFFFFFF : 0xFF000000;
           else if (xorBit) out = 0xFF000000;
         } else {
-          uint32_t c = *reinterpret_cast<const uint32_t*>(&buf[y * si.Pitch + x * 4]);
+          uint32_t c;
+          std::memcpy(&c, &buf[static_cast<size_t>(y) * si.Pitch + static_cast<size_t>(x) * 4], sizeof(c));
           if (si.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR) {
             const bool xorMask = (c >> 24) == 0xFF;
             out = xorMask ? ((c & 0xFFFFFF) ? 0xFF000000 : 0) : (c | 0xFF000000);
@@ -296,7 +359,7 @@ class Capture : public Napi::ObjectWrap<Capture> {
       }
     ComPtr<ID2D1Bitmap> bmp;
     D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-    target_->CreateBitmap(D2D1::SizeU(w, h), px.data(), w * 4, props, &bmp);
+    if (FAILED(target_->CreateBitmap(D2D1::SizeU(w, h), px.data(), w * 4, props, &bmp))) return nullptr;
     return bmp;
   }
 
@@ -311,6 +374,10 @@ class Capture : public Napi::ObjectWrap<Capture> {
   }
 
   Napi::Value Release(const Napi::CallbackInfo& info) {
+    if (info.Length() < 1 || !info[0].IsNumber()) {
+      Napi::TypeError::New(info.Env(), "Номер слота должен быть числом").ThrowAsJavaScriptException();
+      return info.Env().Undefined();
+    }
     int slot = info[0].As<Napi::Number>().Int32Value();
     std::lock_guard<std::mutex> lock(mu_);
     if (slot >= 0 && slot < SLOTS) free_[slot] = true;
@@ -323,9 +390,13 @@ class Capture : public Napi::ObjectWrap<Capture> {
   }
 
   void Shutdown() {
-    if (!running_.exchange(false)) return;
+    if (shutdown_.exchange(true)) return;
+    running_ = false;
     if (thread_.joinable()) thread_.join();
-    tsfn_.Release();
+    if (tsfnCreated_) {
+      tsfn_.Release();
+      tsfnCreated_ = false;
+    }
     for (auto& h : handles_)
       if (h) CloseHandle(h), h = nullptr;
     // Захват монитора отпускаем сразу, а не при сборке мусора: Windows не даёт второй захват того же
@@ -356,8 +427,10 @@ class Capture : public Napi::ObjectWrap<Capture> {
   ComPtr<ID3D11VideoProcessorOutputView> outView_[SLOTS];
   ComPtr<ID3D11Query> done_;
   Napi::ThreadSafeFunction tsfn_;
+  bool tsfnCreated_ = false;
   std::thread thread_;
   std::atomic<bool> running_{false};
+  std::atomic<bool> shutdown_{false};
   std::mutex mu_;
   bool free_[SLOTS] = {};
 };
@@ -366,8 +439,13 @@ class Capture : public Napi::ObjectWrap<Capture> {
 // приложения) с передачей кадров (процесс видеокарты) не успевают — 1440p падал до 17 к/с. «Выше обычного»
 // ставится без прав администратора. setPriority(pid, 'above' | 'normal') → true, если получилось
 Napi::Value SetPriority(const Napi::CallbackInfo& info) {
+  if (info.Length() < 2 || !info[0].IsNumber() || !info[1].IsString()) {
+    Napi::TypeError::New(info.Env(), "Ожидаются PID процесса и уровень приоритета").ThrowAsJavaScriptException();
+    return info.Env().Undefined();
+  }
   const DWORD pid = info[0].As<Napi::Number>().Uint32Value();
   const std::string level = info[1].As<Napi::String>().Utf8Value();
+  if (!pid || (level != "above" && level != "normal")) return Napi::Boolean::New(info.Env(), false);
   HANDLE process = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
   if (!process) return Napi::Boolean::New(info.Env(), false);
   const BOOL ok = SetPriorityClass(process, level == "above" ? ABOVE_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS);

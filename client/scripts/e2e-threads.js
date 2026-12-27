@@ -1,5 +1,5 @@
 // Треды в канале: счётчик ответов, панель, ответ из панели
-const { api, register, js, sleep, openClient, runTest, befriend, waitFor } = require('./e2e-lib');
+const { api, register, js, sleep, openClient, showE2EWindow, runTest, befriend, waitFor } = require('./e2e-lib');
 
 runTest(async () => {
   const a = await register('th' + Math.random().toString(36).slice(2, 5), 'Аня');
@@ -13,8 +13,7 @@ runTest(async () => {
 
   const win = await openClient('tha', a);
   await sleep(1400);
-  win.show();
-  win.focus();
+  showE2EWindow(win);
   // Комната создана через API до старта клиента — обновляем состояние и открываем её
   await js(win, `(async () => { openHub(${hub.id}); await refreshRooms(); await new Promise((r) => setTimeout(r, 300)); return true; })()`);
   await sleep(500);
@@ -46,7 +45,7 @@ runTest(async () => {
 
   const winC = await openClient('thc' + Math.random().toString(36).slice(2, 5), c);
   await sleep(900);
-  winC.show();
+  showE2EWindow(winC);
   const notificationsOf = async (w) => JSON.parse(await js(w, `JSON.stringify((typeof loadNotifs === 'function' ? loadNotifs() : []).map((n) => n.title))`));
 
   // Ответ в тред от второго участника (через API — как будто с другого устройства)
@@ -132,17 +131,88 @@ runTest(async () => {
   if (panel.rows < 2) throw new Error(`В треде ожидали корень и ответ, а строк ${panel.rows}`);
   if (!panel.rootMarked) throw new Error('Корневое сообщение не отмечено в треде');
 
-  // Ответ из панели
+  // Lose the first reply's acknowledgement after the server has committed it.
+  const threadPath = `/rooms/${room.id}/messages/${root}/thread`;
+  const countBefore = (await api('GET', threadPath, null, a.token)).length;
   await js(win, `(() => {
+    const post = Api.post;
+    Api.post = async (...args) => {
+      const saved = await post(...args);
+      if (args[0] === '/rooms/${room.id}/messages' && args[1].threadRootId === ${root}) {
+        Api.post = post;
+        window.lostReply = saved.id;
+        throw Object.assign(Error('lost reply'), { network: true });
+      }
+      return saved;
+    };
     const area = document.getElementById('thread-input');
+    replyInThread(state.roomHistory.get(${room.id}).find(m => m.id === ${root}));
     area.value = 'Третий ответ из панели';
+    area.dispatchEvent(new Event('input', { bubbles: true }));
     document.getElementById('thread-form').requestSubmit();
     return true;
   })()`);
-  await sleep(1400);
+  await waitFor(win, 'Boolean(window.lostReply)', 'сохранение ответа треда');
+  await js(win, 'location.reload()').catch(() => {});
+  await waitFor(win, `e2eeReady() && state.rooms.has(${room.id}) && !isThreadOpen()`, 'перезапуск после обрыва в треде');
+  await js(win, `openHub(${hub.id}); openRoom(${room.id}); true`);
+  await waitFor(win, `state.roomHistory.get(${room.id})?.some(m => m.id === ${root} && m.plain)`, 'расшифровка корня');
+  const reopen = `openThread({ id: ${root} }, { roomId: ${room.id} }).then(() => true)`;
+  await js(win, reopen);
+  if (!await js(win, "document.getElementById('thread-input').value === 'Третий ответ из панели'")) {
+    throw Error('Потерян черновик ответа после перезапуска');
+  }
+  await js(win, `document.getElementById('thread-form').requestSubmit(); true`);
+  await waitFor(win, "document.getElementById('thread-input').value === ''", 'повтор ответа треда');
+  const replies = await api('GET', threadPath, null, a.token);
+  if (replies.length !== countBefore + 1) throw Error('Тред содержит повторный ответ');
+  await js(win, 'closeThread(); true');
+  await js(win, reopen);
+  if (await js(win, "document.getElementById('thread-input').value")) throw Error('Отправленный черновик вернулся');
   const after = await js(win, `JSON.stringify({ rows: document.querySelectorAll('#thread-list .msg').length })`);
   const rowsAfter = JSON.parse(after).rows;
   if (rowsAfter < 3) throw new Error(`Ответ из панели не добавился: строк ${rowsAfter}`);
 
   console.log('✔ тред: корень, ответ, панель и ответ из панели работают');
+
+  // A locked source message must not be readable indirectly through its discussion.
+  await js(win, `(() => {
+    const root = state.roomHistory.get(${room.id})?.find((message) => Number(message.id) === Number(${root}));
+    if (!root) throw new Error('Не найден корень обсуждения для проверки ключа');
+    delete root.plain;
+    root.enc = { v: 4 };
+    const get = Api.get.bind(Api);
+    Api.get = async (url, ...args) => {
+      if (url === '/rooms/${room.id}/messages/${root}/thread') {
+        return [
+          { ...root, plain: undefined, locked: 'no-key' },
+          { id: 987654321, roomId: ${room.id}, fromId: ${b.user.id}, enc: { v: 4 } },
+        ];
+      }
+      return get(url, ...args);
+    };
+    window.threadDecryptCalls = [];
+    decryptMessages = async (messages) => {
+      window.threadDecryptCalls.push(...messages.map((message) => message.id));
+      for (const message of messages) {
+        if (Number(message.id) !== Number(${root})) message.plain = { text: 'Текст ответа не должен раскрываться' };
+        else message.locked = 'no-key';
+      }
+    };
+    openThread({ id: ${root}, threadRoot: ${root} }, { roomId: ${room.id} });
+    return true;
+  })()`);
+  await waitFor(win, `document.querySelector('#thread-list .thread-empty')?.textContent.includes('нет ключа исходного сообщения')`, 'заблокированный исходный пост обсуждения');
+  const lockedThreadState = JSON.parse(await js(win, `JSON.stringify({
+    rows: document.querySelectorAll('#thread-list .msg').length,
+    decryptCalls: window.threadDecryptCalls,
+    inputDisabled: document.getElementById('thread-input').disabled,
+    sendDisabled: document.getElementById('thread-send').disabled,
+  })`));
+  if (lockedThreadState.rows !== 0 || lockedThreadState.decryptCalls.length !== 1 ||
+      Number(lockedThreadState.decryptCalls[0]) !== Number(root) ||
+      !lockedThreadState.inputDisabled || !lockedThreadState.sendDisabled) {
+    throw new Error(`Обсуждение раскрыло недоступный корень или ответы: ${JSON.stringify(lockedThreadState)}`);
+  }
+  console.log('✔ обсуждение не раскрывает ответы без ключа исходного сообщения');
 });

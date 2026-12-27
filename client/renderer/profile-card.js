@@ -176,8 +176,7 @@ function openProfileCard(userId, anchor) {
       callBtn.disabled = !isAvailable(user) || Boolean(state.call);
       callBtn.onclick = async () => {
         closeProfileCard();
-        await selectContact(userId);
-        startCall();
+        await callContact(userId);
       };
       actions.append(write, callBtn);
     } else if (state.requests.incoming.some((u) => u.id === userId)) {

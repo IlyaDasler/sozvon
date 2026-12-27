@@ -16,6 +16,11 @@ import (
 
 var transferIDPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
+const (
+	maxTransferBlobBytes = 16 * 1024
+	maxPendingTransfers  = 1024
+)
+
 type transferEntry struct {
 	userID  int64
 	blob    string
@@ -29,6 +34,10 @@ var transfers = struct {
 
 func (a *server) keyTransferPut(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
+	if !a.userLimit(user.ID, "key-transfer-put", 10, time.Minute) {
+		fail(http.StatusTooManyRequests, "Слишком много попыток переноса ключа, подождите минуту").write(w)
+		return
+	}
 	var request struct {
 		ID   string `json:"id"`
 		Blob string `json:"blob"`
@@ -37,7 +46,7 @@ func (a *server) keyTransferPut(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
 	}
-	if !transferIDPattern.MatchString(request.ID) || request.Blob == "" || len(request.Blob) > 16*1024 {
+	if !transferIDPattern.MatchString(request.ID) || request.Blob == "" || len(request.Blob) > maxTransferBlobBytes {
 		fail(http.StatusBadRequest, "Неверные данные переноса").write(w)
 		return
 	}
@@ -47,6 +56,16 @@ func (a *server) keyTransferPut(w http.ResponseWriter, r *http.Request) {
 		if entry.expires.Before(now) {
 			delete(transfers.data, id)
 		}
+	}
+	if existing, ok := transfers.data[request.ID]; ok && existing.userID != user.ID {
+		transfers.mu.Unlock()
+		fail(http.StatusConflict, "Код переноса уже используется — создайте новый").write(w)
+		return
+	}
+	if _, exists := transfers.data[request.ID]; !exists && len(transfers.data) >= maxPendingTransfers {
+		transfers.mu.Unlock()
+		fail(http.StatusTooManyRequests, "Слишком много активных переносов ключа, попробуйте позже").write(w)
+		return
 	}
 	transfers.data[request.ID] = transferEntry{userID: user.ID, blob: request.Blob, expires: now.Add(10 * time.Minute)}
 	transfers.mu.Unlock()

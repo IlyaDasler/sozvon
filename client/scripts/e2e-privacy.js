@@ -8,7 +8,7 @@ runTest(async () => {
   const a = await register('pra' + Math.random().toString(36).slice(2, 5), 'Аня');
   const b = await register('prb' + Math.random().toString(36).slice(2, 5), 'Боря');
   const win = await openClient('pra', a);
-  win.show();
+
   await waitFor(win, 'e2eeReady()', 'готово', 20000);
 
   await js(win, `openSettings('privacy'); true`);

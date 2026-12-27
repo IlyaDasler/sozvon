@@ -17,6 +17,9 @@
     if (parsed.protocol === 'http:' && (options.allowLoopbackHttp === false || !isLoopback(parsed.hostname))) {
       throw new Error('Удалённые серверы должны использовать HTTPS. HTTP разрешён только для localhost в режиме разработки.');
     }
+    // Chromium rejects IPv6 literal host sources in CSP. Keep the same loopback
+    // endpoint, but use the valid localhost host source for development HTTP.
+    if (parsed.protocol === 'http:' && parsed.hostname === '[::1]') parsed.hostname = 'localhost';
     return parsed.origin;
   }
   const policy = Object.freeze({ isLoopback, normalizeServerUrl });

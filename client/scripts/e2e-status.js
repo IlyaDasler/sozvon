@@ -50,25 +50,26 @@ runTest(async () => {
   console.log('✔ «Неактивен» включается сам и выключается, когда человек вернулся');
   await screenshot(winB, 'status-friends');
 
-  // Уведомления: Боря пишет, Аня смотрит не этот чат — в колокольчике сообщение
+  // Личное сообщение показывает непрочитанное на строке контакта, не дублируя его в колокольчике.
   await js(winA, `selectContact(null); localStorage.removeItem('notifications:' + state.me.id); renderNotifBadge(); true`);
   await js(winB, `Api.post('/messages/${a.user.id}', { text: 'Привет, ты тут?' }).then(() => true)`);
-  await waitFor(winA, `document.getElementById('notif-badge').textContent === '1' && !document.getElementById('notif-badge').classList.contains('hidden')`, 'счётчик уведомлений');
+  const dmUnread = `document.querySelector('#contact-list .contact[data-contact="${b.user.id}"] .badge')?.textContent === '1'`;
+  await waitFor(winA, dmUnread, 'счётчик непрочитанных у контакта');
+  await waitFor(winA, `document.getElementById('notif-badge').classList.contains('hidden')`, 'личное сообщение не дублируется в колокольчике');
   await js(winA, `document.getElementById('notif-btn').click(); true`);
-  await waitFor(winA, `[...document.querySelectorAll('.notif-item')].some((n) => n.textContent.includes('Привет, ты тут?'))`, 'сообщение в центре уведомлений');
-  await waitFor(winA, `document.getElementById('notif-badge').classList.contains('hidden')`, 'открыли — прочитано');
+  await waitFor(winA, `!([...document.querySelectorAll('.notif-item')].some((n) => n.textContent.includes('Привет, ты тут?')))`, 'личное сообщение отсутствует в центре уведомлений');
   await screenshot(winA, 'notif-panel');
-  await js(winA, `document.querySelector('.notif-item').click(); true`);
-  await waitFor(winA, `state.selectedId === ${b.user.id} && document.getElementById('notif-panel').classList.contains('hidden')`, 'переход в чат по уведомлению');
-  console.log('✔ сообщение попадает в колокольчик, щелчок открывает чат');
+  await js(winA, `document.getElementById('notif-btn').click(); selectContact(${b.user.id}); true`);
+  await waitFor(winA, `state.selectedId === ${b.user.id} && !document.querySelector('#contact-list .contact[data-contact="${b.user.id}"] .badge')`, 'открытие чата сбрасывает его счётчик');
+  console.log('✔ личное сообщение учитывается у контакта и не дублируется в колокольчике');
 
   // Прочитал в самом чате — колокольчик тоже не считает его непрочитанным
   await js(winA, 'selectContact(null)');
   await js(winB, `Api.post('/messages/${a.user.id}', { text: 'Ещё одно' }).then(() => true)`);
-  await waitFor(winA, `document.getElementById('notif-badge').textContent === '1' && !document.getElementById('notif-badge').classList.contains('hidden')`, 'новое уведомление');
+  await waitFor(winA, dmUnread, 'новое непрочитанное у контакта');
   await js(winA, `selectContact(${b.user.id}).then(() => true)`);
-  await waitFor(winA, `document.getElementById('notif-badge').classList.contains('hidden')`, 'открыл чат — уведомление прочитано');
-  console.log('✔ открыл чат — его уведомления в колокольчике прочитаны');
+  await waitFor(winA, `!document.querySelector('#contact-list .contact[data-contact="${b.user.id}"] .badge')`, 'открыл чат — непрочитанное прочитано');
+  console.log('✔ открытие чата очищает непрочитанный счётчик контакта');
 
   // Кнопки «Назад» и «Вперёд» в полосе окна: из чата можно уйти назад и вернуться
   await js(winA, 'selectContact(null)');

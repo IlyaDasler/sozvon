@@ -1,6 +1,6 @@
 // Аудит отступов и слипаний: ищем элементы, вылезающие за родителя, слишком близкие
 // друг к другу и текст, который не по центру своей кнопки. Работает в теме стекла.
-const { api, register, js, sleep, openClient, runTest } = require('./e2e-lib');
+const { api, register, js, sleep, openClient, showE2EWindow, runTest } = require('./e2e-lib');
 
 const AUDIT = `(() => {
   const issues = [];
@@ -78,8 +78,7 @@ runTest(async () => {
   await sleep(1500);
   win.setSize(1400, 860);
   await sleep(300);
-  win.show();
-  win.focus();
+  showE2EWindow(win);
   await js(win, `document.documentElement.dataset.theme='glass'; applyGlass(); applyUiShape(); openHub(${hub.id}); openRoom(${room.id}); true`);
   await sleep(700);
 

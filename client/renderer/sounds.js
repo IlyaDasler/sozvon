@@ -26,15 +26,28 @@ function soundsDb() {
 async function soundsStore(mode, fn) {
   const db = await soundsDb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction('sounds', mode);
-    const req = fn(tx.objectStore('sounds'));
-    tx.oncomplete = () => resolve(req?.result);
-    tx.onerror = () => reject(tx.error);
+    try {
+      const tx = db.transaction('sounds', mode);
+      const req = fn(tx.objectStore('sounds'));
+      tx.oncomplete = () => resolve(req.result);
+      tx.onabort = () => reject(tx.error);
+    } finally {
+      db.close();
+    }
   });
 }
 
 // Свои звуки — у каждого аккаунта на этом компьютере свои
-const soundKey = (kind) => `${state.me?.id}:${kind}`;
+let soundSession = 0;
+const soundKey = (kind) => Api.base === DEFAULT_SERVER
+  ? `${state.me.id}:${kind}`
+  : `${encodeURIComponent(Api.base)}:${state.me.id}:${kind}`;
+
+function clearCustomSounds() {
+  soundSession++;
+  customSounds.clear();
+  $('custom-sounds').replaceChildren();
+}
 
 async function decodeSound(data) {
   const ctx = new AudioContext();
@@ -47,18 +60,26 @@ async function decodeSound(data) {
 
 /** При входе: свои звуки этого аккаунта — в память, чтобы играли сразу */
 async function loadCustomSounds() {
-  customSounds.clear();
+  clearCustomSounds();
+  const session = soundSession;
   for (const [kind] of SOUND_EVENTS) {
+    if (session !== soundSession) return;
     try {
-      const rec = await soundsStore('readonly', (s) => s.get(soundKey(kind)));
-      if (rec) customSounds.set(kind, { name: rec.name, buffer: await decodeSound(rec.data) });
+      const key = soundKey(kind);
+      const rec = await soundsStore('readonly', (s) => s.get(key));
+      if (!rec || session !== soundSession) continue;
+      const buffer = await decodeSound(rec.data);
+      if (session === soundSession && !customSounds.has(kind)) customSounds.set(kind, { name: rec.name, buffer });
     } catch {}
   }
+  if (session === soundSession && soundOpen()) renderSoundSettings();
 }
 
 /** Свой файл для события: проверяем, что это звук и он не длиннее 30 секунд */
 async function saveCustomSound(kind, file) {
   if (file.size > SOUND_MAX_BYTES) throw new Error('Файл больше 5 МБ — выберите покороче');
+  const session = soundSession;
+  const key = soundKey(kind);
   const data = await file.arrayBuffer();
   let buffer;
   try {
@@ -67,13 +88,18 @@ async function saveCustomSound(kind, file) {
     throw new Error('Не получилось прочитать звук — подойдут MP3, WAV, OGG');
   }
   if (buffer.duration > SOUND_MAX_SECONDS) throw new Error(`Звук длиннее ${SOUND_MAX_SECONDS} секунд — выберите покороче`);
-  await soundsStore('readwrite', (s) => s.put({ name: file.name, data }, soundKey(kind)));
+  if (session !== soundSession) return;
+  await soundsStore('readwrite', (s) => s.put({ name: file.name, data }, key));
+  if (session !== soundSession) return;
   customSounds.set(kind, { name: file.name, buffer });
   renderSoundSettings();
 }
 
 async function resetCustomSound(kind) {
-  await soundsStore('readwrite', (s) => s.delete(soundKey(kind)));
+  const session = soundSession;
+  const key = soundKey(kind);
+  await soundsStore('readwrite', (s) => s.delete(key));
+  if (session !== soundSession) return;
   customSounds.delete(kind);
   renderSoundSettings();
 }
@@ -97,15 +123,16 @@ function renderSoundSettings() {
     play.innerHTML = '<svg viewBox="0 0 24 24"><path d="M7 4v16l13-8z"/></svg>';
     play.onclick = () => tone.blip(kind, undefined, 0.12);
     const pick = Object.assign(document.createElement('input'), { type: 'file', accept: 'audio/*', hidden: true });
+    const session = soundSession;
     pick.onchange = async () => {
       const file = pick.files[0];
       pick.value = '';
-      if (!file) return;
+      if (!file || session !== soundSession) return;
       try {
         await saveCustomSound(kind, file);
-        toast(`«${label}» — теперь ваш звук`);
+        if (session === soundSession) toast(`«${label}» — теперь ваш звук`);
       } catch (err) {
-        toast(err.message, 6000);
+        if (session === soundSession) toast(err.message, 6000);
       }
     };
     const choose = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: custom ? 'Другой файл' : 'Свой файл' });
@@ -113,7 +140,14 @@ function renderSoundSettings() {
     row.append(name, play, choose, pick);
     if (custom) {
       const reset = Object.assign(document.createElement('button'), { type: 'button', className: 'btn sound-reset', textContent: 'Стандартный' });
-      reset.onclick = () => resetCustomSound(kind);
+      reset.onclick = async () => {
+        if (session !== soundSession) return;
+        try {
+          await resetCustomSound(kind);
+        } catch {
+          if (session === soundSession) toast('Не удалось вернуть стандартный звук');
+        }
+      };
       row.append(reset);
     }
     box.append(row);

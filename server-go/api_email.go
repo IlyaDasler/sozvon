@@ -2,13 +2,16 @@ package main
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
+	"net/textproto"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"sozvon/server/internal/auth"
+	"sozvon/server/internal/mail"
 	"sozvon/server/internal/store"
 )
 
@@ -22,6 +25,7 @@ func validEmail(email string) bool { return len(email) <= 254 && emailPattern.Ma
 
 func (a *server) requireMail() error {
 	if a.mail == nil || !a.mail.Enabled() {
+		//lint:ignore ST1005 This error is shown directly to the user as a sentence.
 		return errors.New("Письма с кодами пока не отправляются: на сервере не настроена почта. Попробуйте позже")
 	}
 	return nil
@@ -33,11 +37,21 @@ func (a *server) sendEmailCode(w http.ResponseWriter, purpose, email string) boo
 		return false
 	}
 	if err := a.mail.Send(purpose, email); err != nil {
-		if err.Error() == "код уже отправлен" {
+		if errors.Is(err, mail.ErrResend) {
 			fail(http.StatusTooManyRequests, "Код уже отправлен. Повторно — через минуту").write(w)
 			return false
 		}
-		fail(http.StatusBadGateway, "Не удалось отправить письмо. Проверьте адрес почты").write(w)
+		fields := []any{"purpose", purpose}
+		var smtpErr *mail.SMTPError
+		if errors.As(err, &smtpErr) {
+			fields = append(fields, "smtp_stage", smtpErr.Stage)
+		}
+		var reply *textproto.Error
+		if errors.As(err, &reply) {
+			fields = append(fields, "smtp_status", reply.Code)
+		}
+		slog.Warn("Не удалось отправить код по почте", fields...)
+		fail(http.StatusBadGateway, "Почтовый сервер не принял письмо с кодом. Попробуйте позже").write(w)
 		return false
 	}
 	return true
@@ -126,7 +140,11 @@ func (a *server) registerByEmail(w http.ResponseWriter, r *http.Request, body re
 	if !a.verifyEmailCode(w, "register", email, body.Code) {
 		return
 	}
-	username := a.makeUsername(email)
+	username, err := a.makeUsername(email)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
 	hash, err := auth.HashPassword(body.Password)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
@@ -150,7 +168,7 @@ func (a *server) registerByEmail(w http.ResponseWriter, r *http.Request, body re
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": self})
 }
 
-func (a *server) makeUsername(email string) string {
+func (a *server) makeUsername(email string) (string, error) {
 	base := strings.ToLower(strings.Split(email, "@")[0])
 	var clean strings.Builder
 	for _, symbol := range base {
@@ -168,14 +186,19 @@ func (a *server) makeUsername(email string) string {
 		value = (value + "user")[:3]
 	}
 	if _, err := a.store.UserByUsername(value); errors.Is(err, store.ErrNotFound) {
-		return value
+		return value, nil
+	} else if err != nil {
+		return "", err
 	}
-	for {
+	for attempt := 0; attempt < 100; attempt++ {
 		candidate := value + strconv.Itoa(10+int(time.Now().UnixNano()%9990))
 		if _, err := a.store.UserByUsername(candidate); errors.Is(err, store.ErrNotFound) {
-			return candidate
+			return candidate, nil
+		} else if err != nil {
+			return "", err
 		}
 	}
+	return "", errors.New("could not allocate a unique username")
 }
 
 func (a *server) passwordCode(w http.ResponseWriter, r *http.Request) {
@@ -195,8 +218,17 @@ func (a *server) passwordCode(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Проверьте адрес почты").write(w)
 		return
 	}
-	// Есть ли такой профиль — не сообщаем; письмо уходит только владельцу почты
-	if user, err := a.store.UserByEmail(email); err == nil && user != nil {
+	if err := a.requireMail(); err != nil {
+		fail(http.StatusServiceUnavailable, err.Error()).write(w)
+		return
+	}
+	user, err := a.store.UserByEmail(email)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		fail(http.StatusInternalServerError, "Не удалось запустить сброс пароля. Попробуйте позже").write(w)
+		return
+	}
+	// Есть ли такой профиль — не сообщаем; письмо уходит только на подтверждённый адрес.
+	if user != nil && user.DeletedAt == 0 {
 		if !a.sendEmailCode(w, "reset", email) {
 			return
 		}
@@ -229,7 +261,7 @@ func (a *server) passwordReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, err := a.store.UserByEmail(email)
-	if err != nil || user == nil {
+	if err != nil || user == nil || user.DeletedAt != 0 {
 		fail(http.StatusBadRequest, "Неверный код из письма").write(w)
 		return
 	}
@@ -256,43 +288,43 @@ func (a *server) passwordReset(w http.ResponseWriter, r *http.Request) {
 	if !a.verifyEmailCode(w, "reset", email, body.Code) {
 		return
 	}
-	if user.TotpSecret != "" {
-		if used, err := a.store.UseTotpStep(user.ID, totpStepValue); err == nil && !used {
-			fail(http.StatusUnauthorized, "Код уже использован").write(w)
-			return
-		}
-	}
 	hash, err := auth.HashPassword(body.Password)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	if err := a.store.UpdatePassword(user.ID, hash); err != nil {
-		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-		return
-	}
-	_ = a.store.AddSecurityEvent(user.ID, "password.reset", "", clientIP(r))
-	// Пароль сменили — остальные устройства выходят
-	list, _ := a.store.SessionsOf(user.ID)
-	for _, session := range list {
-		_ = a.store.DeleteSession(session.ID)
-	}
 	if user.TotpSecret != "" {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "needLogin": true})
+		err = a.store.ResetPasswordAndRevokeSessionsWithTotpStep(user.ID, hash, totpStepValue)
+	} else {
+		err = a.store.ResetPasswordAndRevokeSessions(user.ID, hash)
+	}
+	if errors.Is(err, store.ErrTotpStepAlreadyUsed) {
+		fail(http.StatusUnauthorized, "Код уже использован").write(w)
 		return
 	}
-	// Письмо не заменяет вход: сразу пускаем человека с новым паролем
-	token, err := a.openSession(user, r)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	self, err := a.self(user)
-	if err != nil {
-		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-		return
+	a.hub.CloseUserSessions(user.ID)
+	_ = a.store.AddSecurityEvent(user.ID, "password.reset", "", clientIP(r))
+	a.finishPasswordReset(w, r, user, hash)
+}
+
+// Reset has already committed. A failed automatic sign-in must never send
+// the user back to an already consumed email or Telegram challenge.
+func (a *server) finishPasswordReset(w http.ResponseWriter, r *http.Request, user *store.User, hash string) {
+	w.Header().Set("Cache-Control", "no-store")
+	if user.TotpSecret == "" && user.BannedAt == 0 && user.SuspendedAt == 0 {
+		user.PasswordHash = hash
+		if self, err := a.self(user); err == nil {
+			if token, err := a.openSession(user, r); err == nil {
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "token": token, "user": self})
+				return
+			}
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": self})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "needLogin": true})
 }
 
 func (a *server) emailCode(w http.ResponseWriter, r *http.Request) {
@@ -325,18 +357,32 @@ func (a *server) emailCode(w http.ResponseWriter, r *http.Request) {
 
 func (a *server) updateEmail(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
+	session, _ := r.Context().Value(sessionKey).(*store.Session)
+	if session == nil {
+		fail(http.StatusUnauthorized, "Войдите заново").write(w)
+		return
+	}
 	if r.Method == http.MethodDelete {
-		if err := a.store.SetEmail(user.ID, "", ""); err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		var body struct {
+			CurrentPassword string `json:"currentPassword"`
+			TotpCode        string `json:"totpCode"`
+		}
+		if err := decode(r, &body); err != nil {
+			fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 			return
 		}
-		a.respondSelf(w, user.ID)
+		if !a.verifyEmailChangeAuth(w, r, user, session, body.CurrentPassword, body.TotpCode) {
+			return
+		}
+		a.saveEmail(w, user, session.ID, "", "")
 		return
 	}
 	var body struct {
-		Email       string `json:"email"`
-		Code        string `json:"code"`
-		NewPassword string `json:"newPassword"`
+		Email           string `json:"email"`
+		Code            string `json:"code"`
+		NewPassword     string `json:"newPassword"`
+		CurrentPassword string `json:"currentPassword"`
+		TotpCode        string `json:"totpCode"`
 	}
 	if err := decode(r, &body); err != nil {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
@@ -351,29 +397,68 @@ func (a *server) updateEmail(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusServiceUnavailable, err.Error()).write(w)
 		return
 	}
+	if !a.verifyEmailChangeAuth(w, r, user, session, body.CurrentPassword, body.TotpCode) {
+		return
+	}
+	if user.PasswordHash == "" && !auth.ValidPassword(body.NewPassword) {
+		fail(http.StatusBadRequest, "Придумайте пароль для аккаунта: от 8 до 128 символов").write(w)
+		return
+	}
 	if !a.verifyEmailCode(w, "register", email, body.Code) {
 		return
 	}
+	var hash string
 	if user.PasswordHash == "" {
-		if !auth.ValidPassword(body.NewPassword) {
-			fail(http.StatusBadRequest, "Придумайте пароль для аккаунта: от 8 до 128 символов").write(w)
-			return
-		}
-		hash, err := auth.HashPassword(body.NewPassword)
+		var err error
+		hash, err = auth.HashPassword(body.NewPassword)
 		if err != nil {
 			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 			return
 		}
-		if err := a.store.UpdatePassword(user.ID, hash); err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+	}
+	a.saveEmail(w, user, session.ID, email, hash)
+}
+
+func (a *server) saveEmail(w http.ResponseWriter, user *store.User, sessionID, email, hash string) {
+	if err := a.store.ChangeEmail(user, sessionID, email, hash); err != nil {
+		if errors.Is(err, store.ErrCredentialsChanged) || errors.Is(err, store.ErrNotFound) {
+			fail(http.StatusConflict, "Данные аккаунта изменились. Войдите заново").write(w)
 			return
 		}
-	}
-	if err := a.store.SetEmail(user.ID, email, email); err != nil {
-		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		fail(http.StatusInternalServerError, "Не удалось изменить почту").write(w)
 		return
 	}
 	a.respondSelf(w, user.ID)
+}
+
+// Changing an account recovery address needs proof of the current account
+// credentials. Passwordless OAuth accounts can only do it shortly after login.
+func (a *server) verifyEmailChangeAuth(w http.ResponseWriter, r *http.Request, user *store.User, session *store.Session, password, totpCode string) bool {
+	if !a.authLimit(r, "email-change-auth") {
+		fail(http.StatusTooManyRequests, "Слишком много попыток. Попробуйте позже").write(w)
+		return false
+	}
+	if user.PasswordHash != "" {
+		if !auth.VerifyPassword(password, user.PasswordHash) {
+			fail(http.StatusForbidden, "Для этого действия подтвердите текущий пароль").write(w)
+			return false
+		}
+		if user.TotpSecret != "" && !a.secondFactorOK(user, totpCode) {
+			fail(http.StatusForbidden, "Введите действующий код двухфакторной аутентификации").write(w)
+			return false
+		}
+		return true
+	}
+	const recentLogin = 10 * time.Minute
+	if session == nil || session.CreatedAt <= 0 || time.Since(time.UnixMilli(session.CreatedAt)) < 0 || time.Since(time.UnixMilli(session.CreatedAt)) > recentLogin {
+		fail(http.StatusForbidden, "Для аккаунта без пароля войдите заново и повторите действие в течение 10 минут").write(w)
+		return false
+	}
+	if user.TotpSecret != "" && !a.secondFactorOK(user, totpCode) {
+		fail(http.StatusForbidden, "Введите действующий код двухфакторной аутентификации").write(w)
+		return false
+	}
+	return true
 }
 
 func (a *server) respondSelf(w http.ResponseWriter, userID int64) {

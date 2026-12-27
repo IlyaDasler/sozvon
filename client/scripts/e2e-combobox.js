@@ -9,8 +9,6 @@ runTest(async () => {
   await sleep(1600);
   win.setSize(1200, 800);
   await sleep(300);
-  win.show();
-  win.focus();
 
   // 1. Подсказки появляются по вводу
   await js(win, `(() => {

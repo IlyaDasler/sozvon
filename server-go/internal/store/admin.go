@@ -8,6 +8,11 @@ import (
 	"time"
 )
 
+var (
+	ErrAdminAuditHeadChanged = errors.New("admin audit head changed")
+	ErrAdminTargetIneligible = errors.New("admin role target is blocked, suspended, or deleting")
+)
+
 // AdminRole — активная глобальная роль. Пока поддерживаются super_admin и moderator.
 type AdminRole struct {
 	ID          int64
@@ -74,6 +79,12 @@ type AdminBlacklist struct {
 	RestoredBy int64
 }
 
+// BlacklistEntry is a normalized identifier to block as part of an atomic ban.
+type BlacklistEntry struct {
+	Kind      string
+	ValueHMAC string
+}
+
 type AdminUser struct {
 	ID            int64
 	Username      string
@@ -108,6 +119,8 @@ type AdminChannel struct {
 	Members      int
 	CreatedAt    int64
 	LastActivity int64
+	BlockedAt    int64
+	HubBlockedAt int64
 }
 
 type AdminApproval struct {
@@ -161,6 +174,54 @@ func (s *Store) EnsureAdminRole(userID int64, role string, permissions int64, gr
 		expiry = expiresAt
 	}
 	if _, err := tx.Exec(`INSERT INTO admin_role_grants (user_id, role, permissions, granted_by, granted_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`, userID, role, permissions, grantedBy, now, expiry); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// GrantAdminRole prevents a blocked/deleting account from receiving a role in
+// the gap between an API eligibility check and the role write. Existing web
+// admin sessions are invalidated in the same transaction as the grant.
+func (s *Store) GrantAdminRole(userID int64, role string, permissions int64, grantedBy int64, expiresAt int64) error {
+	if userID <= 0 || (role != "super_admin" && role != "moderator") {
+		return fmt.Errorf("invalid admin role target")
+	}
+	if role == "super_admin" {
+		permissions = AdminPermAllModerator
+	} else if permissions == 0 {
+		permissions = AdminPermAllModerator
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var bannedAt, suspendedAt, deletedAt int64
+	err = tx.QueryRow(`SELECT COALESCE(banned_at, 0), COALESCE(suspended_at, 0), COALESCE(deleted_at, 0)
+		FROM users WHERE id = ?`, userID).Scan(&bannedAt, &suspendedAt, &deletedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if bannedAt != 0 || suspendedAt != 0 || deletedAt != 0 {
+		return ErrAdminTargetIneligible
+	}
+
+	now := time.Now().UnixMilli()
+	if _, err := tx.Exec(`UPDATE admin_role_grants SET revoked_at = ?, revoked_by = ? WHERE user_id = ? AND revoked_at IS NULL`, now, grantedBy, userID); err != nil {
+		return err
+	}
+	var expiry any
+	if expiresAt > 0 {
+		expiry = expiresAt
+	}
+	if _, err := tx.Exec(`INSERT INTO admin_role_grants (user_id, role, permissions, granted_by, granted_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`, userID, role, permissions, grantedBy, now, expiry); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM admin_sessions WHERE user_id = ?`, userID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -260,12 +321,34 @@ func (s *Store) LastAdminAuditHash() (string, error) {
 
 func (s *Store) AppendAdminAudit(actorID int64, action, targetType string, targetID int64, reason, details, ipHash, prevHash, hash string) (int64, error) {
 	now := time.Now().UnixMilli()
-	res, err := s.db.Exec(`INSERT INTO admin_audit (actor_id, action, target_type, target_id, reason, details, ip_hash, created_at, prev_hash, hash)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var currentHead string
+	err = tx.QueryRow(`SELECT hash FROM admin_audit ORDER BY id DESC LIMIT 1`).Scan(&currentHead)
+	if errors.Is(err, sql.ErrNoRows) {
+		currentHead = ""
+	} else if err != nil {
+		return 0, err
+	}
+	if currentHead != prevHash {
+		return 0, ErrAdminAuditHeadChanged
+	}
+	res, err := tx.Exec(`INSERT INTO admin_audit (actor_id, action, target_type, target_id, reason, details, ip_hash, created_at, prev_hash, hash)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, actorID, action, targetType, targetID, reason, details, ipHash, now, prevHash, hash)
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 func (s *Store) AdminAudit(actorID int64, limit int) ([]AdminAudit, error) {
@@ -426,7 +509,7 @@ func (s *Store) AdminChannels(query, kind string, limit, offset int) ([]AdminCha
 		defer rows.Close()
 		for rows.Next() {
 			var item AdminChannel
-			if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.OwnerID, &item.OwnerName, &item.Privacy, &item.Members, &item.CreatedAt, &item.LastActivity); err != nil {
+			if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.OwnerID, &item.OwnerName, &item.Privacy, &item.Members, &item.CreatedAt, &item.LastActivity, &item.BlockedAt, &item.HubBlockedAt); err != nil {
 				return err
 			}
 			list = append(list, item)
@@ -444,14 +527,16 @@ func (s *Store) AdminChannels(query, kind string, limit, offset int) ([]AdminCha
 		args = append(args, limit, offset)
 		if err := add(`SELECT h.id, 'hub', h.name, h.owner_id, COALESCE(u.display_name, ''), h.privacy,
 			(SELECT COUNT(*) FROM hub_members hm WHERE hm.hub_id = h.id), h.created_at,
-			COALESCE((SELECT MAX(m.created_at) FROM room_messages m JOIN rooms r ON r.id = m.room_id WHERE r.hub_id = h.id), h.created_at)
+			COALESCE((SELECT MAX(m.created_at) FROM room_messages m JOIN rooms r ON r.id = m.room_id WHERE r.hub_id = h.id), h.created_at),
+			h.moderation_blocked_at, 0
 			FROM hubs h LEFT JOIN users u ON u.id = h.owner_id`+where+` ORDER BY h.id DESC LIMIT ? OFFSET ?`, args...); err != nil {
 			return nil, 0, err
 		}
 		var count int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM hubs h`+strings.Replace(where, "h.name", "h.name", 1), args[:len(args)-2]...).Scan(&count); err == nil {
-			total += count
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM hubs h`+where, args[:len(args)-2]...).Scan(&count); err != nil {
+			return nil, 0, err
 		}
+		total += count
 	}
 	if kind == "" || kind == "room" {
 		where := " WHERE 1=1"
@@ -463,14 +548,16 @@ func (s *Store) AdminChannels(query, kind string, limit, offset int) ([]AdminCha
 		args = append(args, limit, offset)
 		if err := add(`SELECT r.id, 'room', r.name, r.owner_id, COALESCE(u.display_name, ''), r.privacy,
 			(SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id), r.created_at,
-			COALESCE((SELECT MAX(m.created_at) FROM room_messages m WHERE m.room_id = r.id), r.created_at)
-			FROM rooms r LEFT JOIN users u ON u.id = r.owner_id`+where+` ORDER BY r.id DESC LIMIT ? OFFSET ?`, args...); err != nil {
+			COALESCE((SELECT MAX(m.created_at) FROM room_messages m WHERE m.room_id = r.id), r.created_at),
+			r.moderation_blocked_at, COALESCE(h.moderation_blocked_at, 0)
+			FROM rooms r LEFT JOIN users u ON u.id = r.owner_id LEFT JOIN hubs h ON h.id = r.hub_id`+where+` ORDER BY r.id DESC LIMIT ? OFFSET ?`, args...); err != nil {
 			return nil, 0, err
 		}
 		var count int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM rooms r`+strings.Replace(where, "r.name", "r.name", 1), args[:len(args)-2]...).Scan(&count); err == nil {
-			total += count
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM rooms r`+where, args[:len(args)-2]...).Scan(&count); err != nil {
+			return nil, 0, err
 		}
+		total += count
 	}
 	return list, total, nil
 }
@@ -508,20 +595,51 @@ func boolInt(value bool) int {
 
 func (s *Store) SetUserSuspended(userID, by int64, until int64, reason string) error {
 	_ = until
-	res, err := s.db.Exec(`UPDATE users SET suspended_at = unixepoch() * 1000, suspended_by = ?, suspended_reason = ? WHERE id = ? AND banned_at IS NULL`, by, reason, userID)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE users SET suspended_at = unixepoch() * 1000, suspended_by = ?, suspended_reason = ? WHERE id = ? AND banned_at IS NULL`, by, reason, userID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrNotFound
+	}
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM admin_sessions WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ClearUserSuspension(userID, by int64, superAdmin bool) error {
+	now := time.Now().UnixMilli()
+	res, err := s.db.Exec(`UPDATE users SET suspended_at = NULL, suspended_by = NULL, suspended_reason = ''
+		WHERE id = ? AND suspended_at IS NOT NULL AND (
+			? = 1 OR (suspended_by = ? AND NOT EXISTS (
+				SELECT 1 FROM admin_role_grants r WHERE r.user_id = users.id AND r.revoked_at IS NULL
+				AND (r.expires_at IS NULL OR r.expires_at > ?)
+			))
+		)`, userID, superAdmin, by, now)
+	if err != nil {
+		return err
+	}
+	changed, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
 		return ErrNotFound
 	}
 	return nil
-}
-
-func (s *Store) ClearUserSuspension(userID int64) error {
-	_, err := s.db.Exec(`UPDATE users SET suspended_at = NULL, suspended_by = NULL, suspended_reason = '' WHERE id = ?`, userID)
-	return err
 }
 
 func (s *Store) MarkLogin(userID int64) error {

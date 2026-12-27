@@ -241,61 +241,14 @@ html[data-theme='glass'] {
   --titlebar-solid: #00000000;
 }
 
-/* «Совон»: язычок уведомлений — треугольник в цвет панели, а не ромб с рамкой */
+/* Один треугольник из материала уведомления, без второй рамки */
 html[data-theme='glass'] .notif-panel::before {
-  top: -7px;
-  width: 14px;
-  height: 7px;
-  background: rgba(22, 27, 42, 0.92);
-  border: 0;
-  border-radius: 0;
-  transform: none;
-  clip-path: polygon(50% 0, 100% 100%, 0 100%);
-  box-shadow: none;
-}
-
-/* «Совон»: язычок — часть рамки панели: внешний треугольник-рамка + внутренняя заливка */
-html[data-theme='glass'] .notif-panel::before {
-  content: '';
-  top: -8px;
-  left: var(--notif-tail, 22px);
-  width: 16px;
-  height: 8px;
-  background: rgba(255, 255, 255, 0.16);
-  border: 0;
-  border-radius: 0;
-  transform: none;
-  clip-path: polygon(50% 0, 100% 100%, 0 100%);
-  box-shadow: none;
-  z-index: 0;
+  content: none !important;
+  display: none !important;
 }
 html[data-theme='glass'] .notif-panel::after {
   content: '';
   position: absolute;
-  top: -6px;
-  left: calc(var(--notif-tail, 22px) + 1px);
-  width: 14px;
-  height: 7px;
-  background: #233c54;
-  border: 0;
-  border-radius: 0;
-  clip-path: polygon(50% 0, 100% 100%, 0 100%);
-  pointer-events: none;
-  z-index: 0;
-}
-
-/* Без отдельной внешней рамки: хвостик — только заливка панели */
-html[data-theme='glass'] .notif-panel::before {
-  content: none !important;
-  display: none !important;
-}
-
-/* «Совон»: язычок из того же материала, что и панель, с контуром */
-html[data-theme='glass'] .notif-panel::before {
-  display: none !important;
-  content: none !important;
-}
-html[data-theme='glass'] .notif-panel::after {
   top: -7px;
   left: calc(var(--notif-tail, 22px) + 1px);
   width: 14px;
@@ -303,8 +256,13 @@ html[data-theme='glass'] .notif-panel::after {
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02) 50%, rgba(255, 255, 255, 0)),
     rgba(18, 23, 38, 0.56);
+  border: 0;
+  border-radius: 0;
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
   -webkit-backdrop-filter: blur(6px) saturate(140%);
   backdrop-filter: blur(6px) saturate(140%);
+  pointer-events: none;
+  z-index: 0;
   filter:
     drop-shadow(-1px 0 0 rgba(255, 255, 255, 0.18))
     drop-shadow(1px 0 0 rgba(255, 255, 255, 0.18))

@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,13 +20,15 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"sozvon/server/internal/auth"
+	"sozvon/server/internal/backupaccess"
 	"sozvon/server/internal/store"
 )
 
 const (
-	maxFileBytes   = 25 << 20
-	maxAttachments = 10
-	fileURLTTL     = 24 * time.Hour
+	maxFileBytes      = 25 << 20
+	maxAttachments    = 10
+	fileURLTTL        = 24 * time.Hour
+	uploadReadTimeout = 10 * time.Minute
 )
 
 var fileIDPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
@@ -119,6 +123,22 @@ func urlEscape(value string) string {
 	return replacer.Replace(value)
 }
 
+func contentDispositionName(value string) string {
+	const hex = "0123456789ABCDEF"
+	var encoded strings.Builder
+	for _, b := range []byte(value) {
+		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+			strings.ContainsRune("!#$&+-.^_`|~", rune(b)) {
+			encoded.WriteByte(b)
+			continue
+		}
+		encoded.WriteByte('%')
+		encoded.WriteByte(hex[b>>4])
+		encoded.WriteByte(hex[b&0x0f])
+	}
+	return encoded.String()
+}
+
 func (a *server) upload(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
 	if !a.userLimit(user.ID, "upload", a.cfg.UploadRateLimit, time.Minute) {
@@ -127,29 +147,77 @@ func (a *server) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	name := cleanName(r.URL.Query().Get("name"))
 	mime := cleanMime(r.Header.Get("Content-Type"))
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxFileBytes))
-	if err != nil {
-		fail(http.StatusRequestEntityTooLarge, "Слишком большой файл: можно до 25 МБ").write(w)
-		return
-	}
-	if len(body) == 0 {
-		fail(http.StatusBadRequest, "Пустой файл").write(w)
-		return
-	}
-	if err := os.MkdirAll(a.filesDir(), 0o755); err != nil {
+	if err := ensurePrivateDir(a.filesDir()); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
 	id := auth.RandomID(16)
-	if err := os.WriteFile(filepath.Join(a.filesDir(), id), body, 0o644); err != nil {
-		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-		return
-	}
-	upload, err := a.store.CreateUpload(id, user.ID, name, mime, int64(len(body)), kindOf(mime))
+	filePath := filepath.Join(a.filesDir(), id)
+	file, err := openPrivateFile(filePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, backupaccess.FileMode())
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
+	fileExists := true
+	defer func() {
+		if fileExists {
+			if err := removePrivateFile(filePath); err != nil {
+				slog.Warn("failed upload cleanup", "error", err)
+			}
+		}
+	}()
+	deadlineController := http.NewResponseController(w)
+	if err := deadlineController.SetReadDeadline(time.Now().Add(uploadReadTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		if closeErr := file.Close(); closeErr != nil {
+			slog.Warn("failed upload close", "error", closeErr)
+		}
+		fail(http.StatusInternalServerError, "Не удалось ограничить время загрузки").write(w)
+		return
+	}
+	defer func() { _ = deadlineController.SetReadDeadline(time.Time{}) }()
+	size, err := io.Copy(file, http.MaxBytesReader(w, r.Body, maxFileBytes))
+	if err != nil {
+		if closeErr := file.Close(); closeErr != nil {
+			slog.Warn("failed upload close", "error", closeErr)
+		}
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			fail(http.StatusRequestEntityTooLarge, "Слишком большой файл: можно до 25 МБ").write(w)
+		} else {
+			fail(http.StatusBadRequest, "Не удалось прочитать файл").write(w)
+		}
+		return
+	}
+	if size == 0 {
+		if closeErr := file.Close(); closeErr != nil {
+			slog.Warn("failed upload close", "error", closeErr)
+		}
+		fail(http.StatusBadRequest, "Пустой файл").write(w)
+		return
+	}
+	if err := file.Sync(); err != nil {
+		if closeErr := file.Close(); closeErr != nil {
+			slog.Warn("failed upload close", "error", closeErr)
+		}
+		fail(http.StatusInternalServerError, "Не удалось сохранить файл").write(w)
+		return
+	}
+	if err := file.Close(); err != nil {
+		fail(http.StatusInternalServerError, "Не удалось сохранить файл").write(w)
+		return
+	}
+	upload, err := a.store.CreateUpload(id, user.ID, name, mime, size, kindOf(mime))
+	if err != nil {
+		// A failed commit can leave the outcome uncertain. Keep the bytes unless
+		// the database confirms the row is absent; startup orphan cleanup can then
+		// safely remove an untracked file without breaking a committed row.
+		if _, lookupErr := a.store.UploadByID(id); !errors.Is(lookupErr, store.ErrNotFound) {
+			fileExists = false
+		}
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
+	fileExists = false
 	writeJSON(w, http.StatusOK, a.attachmentJSON(upload))
 }
 
@@ -166,7 +234,7 @@ func (a *server) serveFile(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	file, err := os.Open(filepath.Join(a.filesDir(), id))
+	file, err := openRegularMediaFile(a.cfg.DataDir, "files", id)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -182,14 +250,15 @@ func (a *server) serveFile(w http.ResponseWriter, r *http.Request) {
 	if inline {
 		disposition = "inline"
 	}
-	w.Header().Set("Content-Disposition", disposition+"; filename*=UTF-8''"+urlEscape(upload.Name))
+	w.Header().Set("Content-Disposition", disposition+"; filename*=UTF-8''"+contentDispositionName(upload.Name))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
 	_, _ = io.Copy(w, file)
 }
 
-// resolveAttachments — проверяет загрузки и помечает их использованными
+// resolveAttachments validates every upload without changing state. The caller
+// marks the complete set before attempting to persist the corresponding message.
 func (a *server) resolveAttachments(user *store.User, raw []struct {
 	ID string `json:"id"`
 }) ([]map[string]any, error) {
@@ -203,7 +272,6 @@ func (a *server) resolveAttachments(user *store.User, raw []struct {
 			return nil, errBadAttachment
 		}
 		list = append(list, a.attachmentJSON(upload))
-		_ = a.store.MarkUploadUsed(upload.ID)
 	}
 	return list, nil
 }

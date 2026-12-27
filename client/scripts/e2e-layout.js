@@ -1,6 +1,6 @@
 // Проверка геометрии интерфейса: ничего не съезжает, не налезает и не вылезает.
 // Запуск (сервер должен работать): node_modules/electron/dist/electron.exe scripts/e2e-layout.js
-const { api, register, js, waitFor, sleep, openClient, runTest } = require('./e2e-lib');
+const { api, register, js, waitFor, sleep, openClient, showE2EWindow, runTest } = require('./e2e-lib');
 
 const near = (a, b, tolerance = 1.5) => Math.abs(a - b) <= tolerance;
 
@@ -13,11 +13,10 @@ runTest(async () => {
 
   const win = await openClient('laya', a);
   await sleep(1300);
-  win.show();
-  win.focus();
+  showE2EWindow(win);
 
   // ---------- Свитчеры: шарик по центру дорожки во всех состояниях ----------
-  await js(win, `document.documentElement.dataset.theme='glass'; applyGlass(); openHub(${hub.id}); openHubSettings(${hub.id},'roles'); true`);
+  await js(win, `setTheme('glass'); openHub(${hub.id}); openHubSettings(${hub.id},'roles'); true`);
   await sleep(900);
   const knob = await js(win, `(() => {
     const sw = document.querySelector('.perm-item .switch');
@@ -187,13 +186,47 @@ runTest(async () => {
   // ---------- Окна не выходят за пределы окна ----------
   await js(win, `openSettings('profile'); true`);
   await sleep(600);
-  const modal = await js(win, `(() => {
-    const card = document.querySelector('#settings .modal-card').getBoundingClientRect();
-    return JSON.stringify({ left: Math.round(card.left), top: Math.round(card.top), right: Math.round(innerWidth - card.right), bottom: Math.round(innerHeight - card.bottom) });
-  })()`);
-  const m = JSON.parse(modal);
-  if (m.left < 0 || m.top < 0 || m.right < 0 || m.bottom < 0) throw new Error('Окно настроек выходит за пределы экрана');
-  console.log('✔ окна не выходят за пределы экрана');
+  for (const [width, height] of [[820, 540], [1100, 720]]) {
+    win.setContentSize(width, height);
+    await waitFor(win, `innerWidth === ${width} && innerHeight === ${height}`, 'размер окна настроек');
+    const errors = await js(win, `(async () => {
+      const failures = [];
+      const form = document.getElementById('settings-form');
+      const tabs = [...form.querySelectorAll('#set-nav [data-tab]')].filter(tab => tab.getClientRects().length);
+      for (const required of ['profile', 'look', 'sound', 'notify', 'account', 'privacy', 'about']) {
+        if (!tabs.some(tab => tab.dataset.tab === required)) failures.push('Нет раздела ' + required);
+      }
+      for (const tab of tabs) {
+        tab.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+        tab.click();
+        // Hidden Electron windows may only get one animation frame per second.
+        // Layout reads below force reflow; allow async tab contents to arrive first.
+        await new Promise(resolve => setTimeout(resolve, 160));
+        const name = tab.dataset.tab;
+        const pane = form.querySelector('.set-pane:not(.hidden)');
+        if (pane?.dataset.pane !== name || !pane.clientHeight) failures.push(name + ': раздел не открылся');
+        const rect = form.getBoundingClientRect();
+        if (rect.left < -1 || rect.top < -1 || rect.right > innerWidth + 1 || rect.bottom > innerHeight + 1)
+          failures.push(name + ': окно за границами');
+        const controls = [tab, document.getElementById('settings-close')];
+        if (!['privacy', 'admin'].includes(name)) {
+          controls.push(form.querySelector('#settings-cancel'), form.querySelector('.set-foot .primary'));
+        }
+        for (const button of controls) {
+          if (!button?.getClientRects().length) {
+            failures.push(name + ': кнопка отсутствует или скрыта');
+            continue;
+          }
+          const r = button.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          if (!button.contains(hit)) failures.push(name + ': перекрыта кнопка ' + (button.id || button.textContent));
+        }
+      }
+      return failures;
+    })()`);
+    if (errors.length) throw Error(width + '×' + height + ': ' + errors.join(', '));
+  }
+  console.log('✔ вкладки настроек, закрытие и нижние кнопки доступны при 820×540 и 1100×720');
 
   // ---------- Панель трансляции не под кнопками окна (Windows) ----------
   const fullview = await js(win, `(() => {
@@ -206,7 +239,9 @@ runTest(async () => {
   console.log('✔ панель трансляции не пересекается с кнопками окна');
 
   // ---------- Вкладки: одна стеклянная плашка, которая переезжает к активной ----------
-  await js(win, `document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden')); showScreen('main'); true`);
+  await js(win, `document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden')); showScreen('main'); setTheme('glass'); true`);
+  await js(win, 'selectContact(null); true');
+  await waitFor(win, `document.querySelector('#friend-tabs')?.getBoundingClientRect().width > 0`, 'видимая панель вкладок друзей');
   await sleep(600);
   const tabsState = JSON.parse(await js(win, `(async () => {
     const root = document.getElementById('friend-tabs');
@@ -230,12 +265,17 @@ runTest(async () => {
       activeLeft: ar ? Math.round(ar.left) : 0,
       activeWidth: ar ? Math.round(ar.width) : 0,
       indicatorRadius: ind ? getComputedStyle(ind).borderRadius : '',
+      theme: document.documentElement.dataset.theme,
+      themeId: document.documentElement.dataset.themeId,
+      rootBox: (() => { const r = root?.getBoundingClientRect(); return r && { width: r.width, height: r.height, connected: root.isConnected }; })(),
+      activeHeight: ar?.height || 0,
     });
   })()`));
   if (tabsState.oldPill) throw new Error('Вкладки: вернулась старая подложка .liquid-pill');
   if (!tabsState.activeText) throw new Error('Вкладки: нет активной вкладки');
   if (!tabsState.activeBox) throw new Error('Вкладки: активная вкладка схлопнулась');
-  if (!tabsState.hasIndicator || tabsState.indicatorHidden) throw new Error('Вкладки: нет стеклянной плашки-указателя');
+  if (!tabsState.hasIndicator || tabsState.indicatorHidden)
+    throw new Error(`Вкладки: нет стеклянной плашки-указателя: ${JSON.stringify(tabsState)}`);
   if (Math.abs(tabsState.indicatorLeft - tabsState.activeLeft) > 2)
     throw new Error(`Плашка вкладки не совпала по X: ${tabsState.indicatorLeft} против ${tabsState.activeLeft}`);
   if (Math.abs(tabsState.indicatorWidth - tabsState.activeWidth) > 3)
@@ -343,7 +383,12 @@ runTest(async () => {
   // ---------- Адаптив: 480 / 760 / 1280 ----------
   for (const width of [480, 760, 1280]) {
     win.setSize(width, 900);
-    await sleep(550);
+    // BrowserWindow resize is asynchronous on hosted Windows runners. Wait for
+    // the renderer viewport to catch up before asserting responsive breakpoints.
+    // setSize uses outer-window DIPs; native borders can reduce the renderer's
+    // CSS viewport by a few pixels depending on the Windows runner.
+    await waitFor(win, `innerWidth <= ${width} && innerWidth >= ${width - 32}`, `ширина окна ${width}px`, 5000);
+    await sleep(100);
     const probe = await js(win, `(() => {
       const out = { width: innerWidth, scroll: document.documentElement.scrollWidth, overflow: [] };
       for (const sel of ['.composer-bar', '.chat-head', '.sidebar', '.content', '.call-panel']) {

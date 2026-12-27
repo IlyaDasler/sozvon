@@ -6,27 +6,47 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: key-transparency-witness
+  cancel-in-progress: false
 
 jobs:
   witness:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
       - name: Export public key-history hashes
         run: |
           mkdir -p transparency
-          curl -fsSL --retry 5 --retry-delay 3 \
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 26214400 --retry 3 --retry-delay 15 \
             https://135-106-226-12.sslip.io/api/key-transparency/export \
             -o transparency/key-history.json
+          node client/scripts/validate-key-witness.js transparency/key-history.json
       - name: Commit witness snapshot
+        id: snapshot
         run: |
           git config user.name "sozvon-witness"
           git config user.email "witness@sozvon.invalid"
           git add transparency/key-history.json
           if git diff --cached --quiet; then
-            echo "no changes"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git commit -m "witness: key history $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          git push
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      - name: Push witness snapshot
+        if: steps.snapshot.outputs.changed == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)
+          git -c http.extraheader="AUTHORIZATION: basic $auth" push

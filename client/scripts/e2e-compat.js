@@ -1,9 +1,8 @@
-// Совместимость со старыми версиями: звонок между текущей версией и старой (в обе стороны).
-// Старую версию достаём из git:
-//   mkdir old && git archive v1.4.0 client/renderer client/preload.js | tar -x -C old
-// Запуск (сервер должен работать): E2E_OLD=old/client npx electron scripts/e2e-compat.js [адрес сервера]
+// Из корня репозитория распаковать git archive v3.9.5 client/renderer client/preload.js client/package.json.
+// Из client: E2E_OLD=/path/to/old/client node scripts/e2e-room-backfill-runner.js e2e-compat
 const path = require('node:path');
-const { api, befriend, register, js, waitFor, sleep, openClient, runTest } = require('./e2e-lib');
+const { openSecondDevice } = require('./second-device');
+const { SERVER, api, befriend, register, js, waitFor, sleep, openClient, closeClient, runTest } = require('./e2e-lib');
 
 const OLD = path.resolve(process.env.E2E_OLD || '');
 
@@ -65,16 +64,18 @@ runTest(async () => {
   const winOld = await openClient('co', old, OLD);
   console.log('✔ обе версии вошли и подключились');
 
-  // Переписка: незашифрованное от старой версии новая читает; зашифрованное от новой старая видит
-  // как просьбу обновиться (а не как пустоту или мусор)
-  await js(winOld, `Api.post('/messages/${fresh.user.id}', { text: 'привет от старой' }).then(() => true)`);
-  await js(winNew, `selectContact(${old.user.id})`);
-  await waitFor(winNew, `[...document.querySelectorAll('#messages .msg-text')].some((t) => t.textContent === 'привет от старой')`, 'новая читает старую');
-  await js(winNew, `document.getElementById('message-input').value = 'шифр для старой'; document.getElementById('message-form').requestSubmit(); true`);
-  await waitFor(winNew, `[...document.querySelectorAll('#messages .msg-text')].some((t) => t.textContent === 'шифр для старой')`, 'новая отправила');
-  const seenByOld = await js(winOld, `Api.get('/messages/${fresh.user.id}').then((list) => list.at(-1).text)`);
-  if (!seenByOld.startsWith('🔒') || !seenByOld.includes('обновите')) throw new Error(`Старая версия видит: ${seenByOld}`);
-  console.log('✔ переписка со старой версией: её сообщения читаются, наши — с просьбой обновиться');
+  for (const [win, contact] of [[winNew, old], [winOld, fresh]]) {
+    await waitFor(win, `state.contacts.has(${contact.user.id})`, 'список друзей');
+    await js(win, `selectContact(${contact.user.id}).then(() => true)`);
+  }
+  for (const [from, to, sender, text] of [
+    [winOld, winNew, old, 'из 3.9'],
+    [winNew, winOld, fresh, 'из 4.0'],
+  ]) {
+    await js(from, `dmComposer.area.value = ${JSON.stringify(text)}; dmComposer.submit().then(() => true)`);
+    await waitFor(to, `state.history.get(${sender.user.id})?.some(m => m.enc?.v === 3 && m.plain?.text === ${JSON.stringify(text)})`, 'переписка ' + text);
+  }
+  console.log('✔ обе версии читают зашифрованные сообщения друг друга');
 
   // Новая звонит старой; посреди звонка новая включает камеру — у старой звук не должен пропасть
   await call(winNew, winOld, old, 'новая → старая');
@@ -93,15 +94,14 @@ runTest(async () => {
   await waitFor(winNew, 'state.call === null', 'завершение у новой');
   console.log('✔ звонок завершается у обеих');
 
-  // Комнаты появились в 1.5: со старой версией 1.5+ сидим в одном голосовом канале
-  if (!(await js(winOld, `typeof joinRoomVoice === 'function'`))) return console.log('  (в этой версии комнат ещё нет)');
-  const roomId = await js(
-    winNew,
-    `Api.post('/rooms', { name: 'Совместимость', kind: 'voice', memberIds: [${old.user.id}] }).then((r) => { state.rooms.set(r.id, r); renderRooms(); return r.id; })`
-  );
-  await waitFor(winOld, `state.rooms.has(${roomId})`, 'комната у старой версии');
-  await js(winNew, `openRoom(${roomId}); true`);
-  await js(winOld, `joinRoomVoice(${roomId}); true`);
+  const hub = await api('POST', '/hubs', { name: 'Совместимость' }, fresh.token);
+  await api('POST', `/hubs/${hub.id}/invites`, { userIds: [old.user.id] }, fresh.token);
+  await api('POST', `/hub-invites/${hub.id}/accept`, null, old.token);
+  const room = await api('POST', '/rooms', { name: 'Голосовая', kind: 'voice', hubId: hub.id }, fresh.token);
+  for (const win of [winNew, winOld]) {
+    await waitFor(win, `state.hubs.has(${hub.id}) && state.rooms.has(${room.id})`, 'комната в канале');
+    await js(win, `openHub(${hub.id}); joinRoomVoice(${room.id}); true`);
+  }
   for (const win of [winNew, winOld])
     await waitFor(win, `state.room?.joined && [...activeSession().peers.values()].some((p) => p.state === 'connected')`, 'голосовой канал', 20000);
   const roomBytes = (win) =>
@@ -111,4 +111,44 @@ runTest(async () => {
   const after = [await roomBytes(winNew), await roomBytes(winOld)];
   if (!(after[0] > before[0] && after[1] > before[1])) throw new Error('В комнате со старой версией нет звука');
   console.log('✔ голосовой канал со старой версией: звук идёт в обе стороны');
+
+  // Simulate 3.9 losing connectivity after PATCH /me but before PUT /key-backup.
+  const key = await js(winOld, 'e2ee.identity.publicKey');
+  await js(winOld, `Api.patch('/me', { currentPassword: 'test-pass-1', newPassword: 'test-pass-2' }).then(() => true)`);
+  await closeClient(winOld);
+  const clean = await openSecondDevice(old.user.username, 'test-pass-2', { waitForKey: false });
+  try {
+    if (await clean.command('e2eeReady()')) throw new Error('Ключ появился до восстановления копии');
+    await clean.command(`selectContact(${fresh.user.id}).then(() => true)`);
+    const updated = await openClient('co', null, undefined, { waitReady: false, serverUrl: SERVER });
+    await waitFor(updated, 'Boolean(window.Api && Api.base)', 'загрузка обновлённого клиента');
+    const recovered = await js(updated, `(async () => {
+      const session = await Api.post('/login', { username: ${JSON.stringify(old.user.username)}, password: 'test-pass-2' });
+      await finishLogin(Api.base, session, 'test-pass-2');
+      if (!await initialE2eeSetup) return null;
+      const backup = await fetchKeyBackup('test-pass-2');
+      if (!backup || backup.needsRewrap) return null;
+      const preview = await identityProvider().unwrapBackup(identityContext(), backup, 'test-pass-2', state.me.id);
+      await identityProvider().discardBackup(preview.candidateToken);
+      return preview.publicKey;
+    })()`);
+    if (recovered !== key) throw new Error('Не удалось восстановить исходный ключ после прерванной смены пароля');
+    console.log('✔ после обрыва между сменой пароля в 3.9 и сохранением ключа 4.0 восстановила копию');
+
+    await closeClient(updated);
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const messages = await clean.command("Array.from(document.querySelectorAll('#messages .msg-text'), el => el.textContent)");
+      if (messages.includes('из 3.9') && messages.includes('из 4.0')) {
+        if (await clean.command('e2ee.identity.publicKey') !== key) throw new Error('Восстановлен другой ключ');
+        if (!await clean.command("document.getElementById('e2ee-setup').classList.contains('hidden')")) throw new Error('Остался диалог восстановления');
+        console.log('✔ на новом устройстве видны оба сообщения после обрыва и восстановления');
+        return;
+      }
+      await sleep(250);
+    }
+    throw new Error('Не восстановлена переписка на новом устройстве');
+  } finally {
+    await clean.close();
+  }
 });

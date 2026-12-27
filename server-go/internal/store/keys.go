@@ -22,6 +22,15 @@ func (s *Store) ConvKeyMine(conv string, userID, epoch int64) (string, error) {
 	return sealed, err
 }
 
+func (s *Store) ConvKeyRecipientHash(conv string, userID, epoch int64) (string, error) {
+	var keyHash string
+	err := s.db.QueryRow(`SELECT recipient_key_hash FROM conv_keys WHERE conv = ? AND epoch = ? AND user_id = ?`, conv, epoch, userID).Scan(&keyHash)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return keyHash, err
+}
+
 func (s *Store) ConvKeyHolders(conv string, epoch int64) ([]int64, error) {
 	rows, err := s.db.Query(`SELECT user_id FROM conv_keys WHERE conv = ? AND epoch = ?`, conv, epoch)
 	if err != nil {
@@ -39,7 +48,7 @@ func (s *Store) ConvKeyHolders(conv string, epoch int64) ([]int64, error) {
 	return ids, rows.Err()
 }
 
-func (s *Store) AddConvKeys(conv string, epoch int64, byID int64, sealed map[int64]string) error {
+func (s *Store) AddConvKeys(conv string, epoch int64, byID int64, sealed map[int64]string, recipientHashes map[int64]string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -47,10 +56,12 @@ func (s *Store) AddConvKeys(conv string, epoch int64, byID int64, sealed map[int
 	defer tx.Rollback()
 	now := time.Now().UnixMilli()
 	for userID, envelope := range sealed {
+		keyHash := recipientHashes[userID]
 		if _, err := tx.Exec(`
-			INSERT INTO conv_keys (conv, epoch, user_id, sealed, by_id, created_at) VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT (conv, epoch, user_id) DO UPDATE SET sealed = excluded.sealed`,
-			conv, epoch, userID, envelope, byID, now); err != nil {
+			INSERT INTO conv_keys (conv, epoch, user_id, sealed, by_id, created_at, recipient_key_hash) VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (conv, epoch, user_id) DO UPDATE SET sealed = excluded.sealed, recipient_key_hash = excluded.recipient_key_hash
+			WHERE conv_keys.recipient_key_hash != excluded.recipient_key_hash`,
+			conv, epoch, userID, envelope, byID, now, keyHash); err != nil {
 			return err
 		}
 	}

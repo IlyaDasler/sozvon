@@ -1,15 +1,8 @@
 const { contextBridge, ipcRenderer, sharedTexture } = require('electron');
 
-// Версия для серверной политики. В приложении её отдаёт main, а в e2e-процессе
-// обработчика может не быть — тогда берём package.json (тот же файл, что в asar).
-let appVersion = '';
-try {
-  appVersion = ipcRenderer.sendSync('app:version') || require('../package.json').version;
-} catch {
-  try {
-    appVersion = require('../package.json').version;
-  } catch {}
-}
+// Sandboxed preloads can only require Electron modules. The main process passes
+// the version as an additional argument instead of blocking on synchronous IPC.
+const appVersion = process.argv.find((arg) => arg.startsWith('--sozvon-app-version='))?.slice('--sozvon-app-version='.length) || '';
 
 // Свой захват монитора (screen-native.js): кадр приходит общей текстурой видеокарты, отдаём его странице
 // как VideoFrame — там из кадров собирается дорожка трансляции
@@ -39,21 +32,19 @@ contextBridge.exposeInMainWorld('desktop', {
   openTelegram: (url) => ipcRenderer.invoke('open-telegram', String(url)),
   // Буфер обмена и правка текста (вырезать, вставить…) — средствами Electron, они надёжнее браузерных
   copy: (text) => ipcRenderer.invoke('clipboard:write', String(text)),
-  paste: () => ipcRenderer.invoke('clipboard:read'),
   copyImage: (dataUrl) => ipcRenderer.invoke('clipboard:image', String(dataUrl)),
   // Цвета из системы: акцент и тёмная/светлая тема (приложение подстраивается под ОС)
   system: {
     theme: () => ipcRenderer.invoke('system:theme'),
     onTheme: (callback) => ipcRenderer.on('system:theme', (_event, info) => callback(info)),
   },  vault: {
-    seal: (text) => ipcRenderer.sendSync('vault:seal', String(text)),
-    open: (sealed) => ipcRenderer.sendSync('vault:open', String(sealed)),
-    saveIdentity: (text) => ipcRenderer.sendSync('identity:save', String(text)),
-    loadIdentity: () => ipcRenderer.sendSync('identity:load'),
+    seal: (text) => ipcRenderer.invoke('vault:seal', String(text)),
+    open: (sealed) => ipcRenderer.invoke('vault:open', String(sealed)),
+    loadIdentity: () => ipcRenderer.invoke('identity:load'),
 
   },
   device: {
-    key: () => ipcRenderer.sendSync('device:key'),
+    key: () => ipcRenderer.invoke('device:key'),
   },
   identity: {
     load: (context) => ipcRenderer.invoke('identity-vault:load', context),
@@ -69,9 +60,14 @@ contextBridge.exposeInMainWorld('desktop', {
     ratchetEnsureStatic: (context, conv, root, role, remotePublic) => ipcRenderer.invoke('identity-vault:ratchet-ensure-static', context, String(conv), String(root), String(role), String(remotePublic)),
     ratchetEncrypt: (context, conv, payload, aad) => ipcRenderer.invoke('identity-vault:ratchet-encrypt', context, String(conv), payload, String(aad)),
     ratchetDecrypt: (context, conv, envelope, aad) => ipcRenderer.invoke('identity-vault:ratchet-decrypt', context, String(conv), envelope, String(aad)),
+    ratchetEncryptWithKey: (context, conv, payload, aad) => ipcRenderer.invoke('identity-vault:ratchet-encrypt-with-key', context, String(conv), payload, String(aad)),
+    ratchetDecryptWithKey: (context, conv, envelope, aad) => ipcRenderer.invoke('identity-vault:ratchet-decrypt-with-key', context, String(conv), envelope, String(aad)),
+    ratchetDecryptWithMessageKey: (envelope, aad, messageKey) => ipcRenderer.invoke('identity-vault:ratchet-decrypt-with-message-key', envelope, String(aad), String(messageKey)),
     open: (context, sealed) => ipcRenderer.invoke('identity-vault:open', context, String(sealed)),
     wrapBackup: (context, password, userId) => ipcRenderer.invoke('identity-vault:wrap-backup', context, String(password), Number(userId)),
     unwrapBackup: (context, backup, password, userId) => ipcRenderer.invoke('identity-vault:unwrap-backup', context, backup, String(password), Number(userId)),
+    acceptBackup: (context, candidateToken) => ipcRenderer.invoke('identity-vault:accept-backup', context, String(candidateToken)),
+    discardBackup: (candidateToken) => ipcRenderer.invoke('identity-vault:discard-backup', String(candidateToken)),
     cacheSeal: (context, text) => ipcRenderer.invoke('identity-vault:cache-seal', context, String(text)),
     cacheOpen: (context, blob) => ipcRenderer.invoke('identity-vault:cache-open', context, String(blob)),
     clear: () => ipcRenderer.invoke('identity-vault:clear'),

@@ -25,7 +25,6 @@ runTest(async () => {
   const winA = await openClient('rwa', a);
   const winB = await openClient('rwb', b);
   for (const w of [winA, winB]) {
-    w.show();
     await js(w, `openHub(${hub.id}); selectRoom(${room.id}); true`);
   }
 
@@ -48,6 +47,9 @@ runTest(async () => {
   await waitFor(winB, whoHidden, 'подсказка закрылась', 2000);
   console.log('✔ подсказка закрывается');
 
+  await hoverChip(winB, 'room-messages');
+  await waitFor(winB, `!${whoHidden} && ${whoText}.includes('Аня')`, 'подсказка открыта перед сменой настройки');
+
   // Создатель выключает в настройках канала
   await js(winA, `openHubSettings(${hub.id}); true`);
   await waitFor(winA, `Boolean(document.getElementById('hs-reactions-visible'))`, 'переключатель', 3000);
@@ -55,6 +57,7 @@ runTest(async () => {
   await js(winA, `document.getElementById('hs-reactions-visible').click(); document.querySelector('.hs-overview').requestSubmit(); true`);
   await waitFor(winB, `hubById(${hub.id}).reactionsVisible === false`, 'настройка дошла до Бори', 4000);
 
+  await waitFor(winB, `${whoHidden} && !${whoText}`, 'данные подсказки очищены');
   await hoverChip(winB, 'room-messages');
   await sleep(700);
   if (!(await js(winB, whoHidden))) throw new Error('Имена видны при выключенной настройке');
@@ -69,17 +72,15 @@ runTest(async () => {
   await js(winA, `document.getElementById('hs-reactions-visible').click(); document.querySelector('.hs-overview').requestSubmit(); true`);
   await waitFor(winB, `hubById(${hub.id}).reactionsVisible === true`, 'включено у Бори', 4000);
   await hoverChip(winB, 'room-messages');
-  await waitFor(winB, `!${whoHidden}`, 'имена снова видны', 3000);
+  await waitFor(winB, `!${whoHidden} && ${whoText}.includes('Аня') && ${whoText}.includes('Боря')`, 'имена снова видны', 3000);
   console.log('✔ включили обратно — имена снова видны');
   if (process.env.E2E_SHOTS) {
-    winB.setAlwaysOnTop(true, 'screen-saver');
     await sleep(300);
     await hoverChip(winB, 'room-messages');
     await sleep(800);
     winB.webContents.invalidate();
     await sleep(300);
     require('fs').writeFileSync(`${process.env.E2E_SHOTS}/reaction-who.png`, (await winB.webContents.capturePage()).toPNG());
-    winB.setAlwaysOnTop(false);
   }
   winB.webContents.sendInputEvent({ type: 'mouseMove', x: 700, y: 60 });
 

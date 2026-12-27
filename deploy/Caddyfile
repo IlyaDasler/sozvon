@@ -1,0 +1,15 @@
+{$DOMAIN} {
+	encode gzip
+	# Match the VPS installer: remove upstream values before writing one policy.
+	header {
+		-Strict-Transport-Security
+		>Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-X-Frame-Options
+		>X-Frame-Options "DENY"
+		-X-Content-Type-Options
+		>X-Content-Type-Options "nosniff"
+		-Referrer-Policy
+		>Referrer-Policy "no-referrer"
+	}
+	reverse_proxy server:3000
+}

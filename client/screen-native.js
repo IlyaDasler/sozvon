@@ -5,7 +5,7 @@
 // и окно снимает экран по-старому, через Chromium.
 const { app, ipcMain, screen, sharedTexture } = require('electron');
 const capture = require('./native/capture');
-const { fitSize } = require('./screen-size');
+const { fitSize, validNativeCaptureMode } = require('./screen-size');
 
 const FIRST_FRAME_MS = 2000;
 const MAX_IN_FLIGHT = 2; // окно не успевает — лишние кадры не копим
@@ -44,6 +44,7 @@ function stop() {
 
 /** Запустить захват монитора в окно frame; { width, height, id } — когда первый кадр дошёл, иначе null */
 function start(frame, source, mode) {
+  if (!validNativeCaptureMode(mode)) return fallback('некорректный режим захвата');
   stop();
   if (!capture || !sharedTexture) return fallback('модуль захвата недоступен');
   if (!source?.id.startsWith('screen:')) return fallback('выбран не монитор');
@@ -95,8 +96,13 @@ function start(frame, source, mode) {
 }
 
 /** chosenSource() — источник, который человек выбрал в окне выбора экрана */
-function registerNativeScreen(chosenSource, ipc = ipcMain) {
-  ipc.handle('screen:native-start', (event, mode) => start(event.senderFrame, chosenSource(), mode));
+function registerNativeScreen(chosenSource, ipc = ipcMain, onStarted = () => {}) {
+  ipc.handle('screen:native-start', async (event, mode) => {
+    const source = chosenSource();
+    const result = await start(event.senderFrame, source, mode);
+    onStarted(result, source);
+    return result;
+  });
   // Остановить только свой захват: при смене окна на ходу новый уже запущен, старая дорожка его не трогает
   ipc.handle('screen:native-stop', (_event, id) => id === sessionId && stop());
 }

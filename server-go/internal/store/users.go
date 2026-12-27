@@ -3,8 +3,14 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 )
+
+var ErrCredentialsChanged = errors.New("account credentials changed")
+var ErrIdentityTaken = errors.New("identity already belongs to another user")
+var ErrTotpStepAlreadyUsed = errors.New("totp step already used")
 
 type User struct {
 	ID              int64
@@ -144,6 +150,31 @@ func (s *Store) CreateUser(username, passwordHash, displayName, avatarColor stri
 	return s.UserByID(id)
 }
 
+// CreateUserWithIdentity creates an OAuth profile and its identity as one operation.
+func (s *Store) CreateUserWithIdentity(username, displayName, avatarColor, provider, providerUserID, email string) (*User, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec(`INSERT INTO users (username, password_hash, display_name, avatar_color, created_at) VALUES (?, '', ?, ?, ?)`,
+		username, displayName, avatarColor, time.Now().UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	userID, err := result.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	if err := addIdentityTx(tx, provider, providerUserID, userID, email); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.UserByID(userID)
+}
+
 func (s *Store) UserByID(id int64) (*User, error) {
 	return scanUser(s.db.QueryRow(`SELECT `+userColumns+` FROM users WHERE id = ?`, id))
 }
@@ -186,6 +217,61 @@ func (s *Store) CreateSessionWithKey(id string, userID int64, device, deviceKeyH
 	return err
 }
 
+type LoginIdentity struct {
+	Provider, ProviderID string
+}
+
+// CreateLoginSession binds the verified credentials, new session and optional
+// backup to one snapshot. A concurrent password reset must invalidate the login
+// before it displaces this installation's previous session.
+func (s *Store) CreateLoginSession(id string, user *User, device, deviceKeyHash string, includeBackup bool, identity *LoginIdentity) (*KeyBackup, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	now := time.Now().UnixMilli()
+	result, err := tx.Exec(`INSERT INTO sessions (id, user_id, device, device_key_hash, created_at, last_seen)
+        SELECT ?, id, ?, ?, ?, ? FROM users WHERE id = ? AND password_hash = ?
+        AND coalesce(totp_secret,'') = ? AND coalesce(public_key,'') = ?
+        AND coalesce(deleted_at,0) = ? AND coalesce(banned_at,0) = 0 AND coalesce(suspended_at,0) = 0`,
+		id, device, deviceKeyHash, now, now, user.ID, user.PasswordHash, user.TotpSecret, user.PublicKey, user.DeletedAt)
+	if err != nil {
+		return nil, err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return nil, err
+	} else if n != 1 {
+		return nil, ErrCredentialsChanged
+	}
+	if identity != nil {
+		var owner int64
+		err = tx.QueryRow("SELECT user_id FROM identities WHERE provider=? AND provider_user_id=?", identity.Provider, identity.ProviderID).Scan(&owner)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && owner != user.ID) {
+			return nil, ErrCredentialsChanged
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if deviceKeyHash != "" {
+		if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ? AND device_key_hash = ? AND id <> ?`, user.ID, deviceKeyHash, id); err != nil {
+			return nil, err
+		}
+	}
+	var backup *KeyBackup
+	if includeBackup && user.PasswordHash != "" && user.DeletedAt == 0 {
+		backup, err = readKeyBackup(tx, user.ID)
+		if err != nil && err != ErrNotFound {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return backup, nil
+}
+
 func (s *Store) SessionByID(id string) (*Session, error) {
 	var session Session
 	err := s.db.QueryRow(
@@ -212,13 +298,46 @@ func (s *Store) SetSessionDevice(id, device string) error {
 	return err
 }
 
-func (s *Store) SetSessionDeviceKeyHash(id, hash string) error {
-	_, err := s.db.Exec(`UPDATE sessions SET device_key_hash = ? WHERE id = ?`, hash, id)
-	return err
+// BindSessionDeviceKey attaches a legacy session to its first presented device
+// key without allowing a concurrent request to overwrite the winning binding.
+// The returned value is the binding that must be checked by the caller.
+func (s *Store) BindSessionDeviceKey(id, hash string) (string, error) {
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(hash) == "" {
+		return "", errors.New("session and device key are required")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE sessions SET device_key_hash = ? WHERE id = ? AND COALESCE(device_key_hash, '') = ''`, hash, id); err != nil {
+		return "", err
+	}
+	var bound string
+	if err := tx.QueryRow(`SELECT COALESCE(device_key_hash, '') FROM sessions WHERE id = ?`, id).Scan(&bound); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return bound, nil
 }
 
 func (s *Store) DeleteSession(id string) error {
 	_, err := s.db.Exec(`DELETE FROM sessions WHERE id = ?`, id)
+	return err
+}
+
+// DeleteOtherSessions revokes every authorization except the trusted current
+// session in one statement, so a storage failure cannot leave a partial result.
+func (s *Store) DeleteOtherSessions(userID int64, keepID string) error {
+	if keepID == "" {
+		return errors.New("current session is required")
+	}
+	_, err := s.db.Exec(`DELETE FROM sessions WHERE user_id = ? AND id <> ?`, userID, keepID)
 	return err
 }
 
@@ -257,6 +376,24 @@ func (s *Store) EnableTotp(userID int64, secret, recovery string) error {
 	return err
 }
 
+// EnableTotpAtStep activates the pending secret and consumes the verification step atomically.
+func (s *Store) EnableTotpAtStep(userID int64, secret, recovery string, step int64) error {
+	result, err := s.db.Exec(`UPDATE users SET totp_secret = ?, totp_pending = NULL, totp_recovery = ?,
+		totp_last_step = CASE WHEN totp_last_step < ? THEN ? ELSE totp_last_step END
+		WHERE id = ? AND totp_pending = ?`, secret, recovery, step, step, userID, secret)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) DisableTotp(userID int64) error {
 	_, err := s.db.Exec(`UPDATE users SET totp_secret = NULL, totp_pending = NULL, totp_recovery = NULL WHERE id = ?`, userID)
 	return err
@@ -268,9 +405,18 @@ func (s *Store) TotpRecovery(userID int64) (string, error) {
 	return value.String, err
 }
 
-func (s *Store) SetTotpRecovery(userID int64, recovery string) error {
-	_, err := s.db.Exec(`UPDATE users SET totp_recovery = ? WHERE id = ?`, recovery, userID)
-	return err
+// ConsumeTotpRecovery updates the recovery-code list only if it has not changed
+// since it was read, preventing the same single-use code from passing in parallel.
+func (s *Store) ConsumeTotpRecovery(userID int64, previous, updated string) (bool, error) {
+	result, err := s.db.Exec(`UPDATE users SET totp_recovery = ? WHERE id = ? AND totp_recovery = ?`, updated, userID, previous)
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return changed > 0, nil
 }
 
 // UseTotpStep фиксирует успешный TOTP-шаг. Повторный код в том же окне
@@ -304,12 +450,12 @@ func (s *Store) UpdateProfile(userID int64, displayName, avatarColor, bio *strin
 		}
 	}
 	if bannerColor != nil {
-		if _, err := s.db.Exec(`UPDATE users SET banner_color = ? WHERE id = ?`, *bannerColor, userID); err != nil {
+		if _, err := s.db.Exec(`UPDATE users SET banner_color = ? WHERE id = ?`, nullIfEmpty(*bannerColor), userID); err != nil {
 			return err
 		}
 	}
 	if nameColor != nil {
-		if _, err := s.db.Exec(`UPDATE users SET name_color = ? WHERE id = ?`, *nameColor, userID); err != nil {
+		if _, err := s.db.Exec(`UPDATE users SET name_color = ? WHERE id = ?`, nullIfEmpty(*nameColor), userID); err != nil {
 			return err
 		}
 	}
@@ -348,40 +494,229 @@ func (s *Store) CreateUserWithEmail(username, passwordHash, displayName, avatarC
 	return s.UserByID(id)
 }
 
-func (s *Store) SetEmail(userID int64, email, shown string) error {
-	_, err := s.db.Exec(`UPDATE users SET email = ?, email_shown = ? WHERE id = ?`, nullIfEmpty(email), nullIfEmpty(shown), userID)
-	return err
+// ChangeEmail commits the first password together with the verified address.
+// A concurrent change of address, credentials or session invalidates this request.
+func (s *Store) ChangeEmail(user *User, sessionID, email, firstPasswordHash string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := checkCurrentCredentials(tx, user, sessionID); err != nil {
+		return err
+	}
+	hash := user.PasswordHash
+	if firstPasswordHash != "" {
+		if hash != "" || email == "" {
+			return ErrCredentialsChanged
+		}
+		hash = firstPasswordHash
+	}
+	result, err := tx.Exec(`UPDATE users SET email = ?, email_shown = ?, password_hash = ?
+		WHERE id = ? AND coalesce(email, '') = ?`, nullIfEmpty(email), nullIfEmpty(email), hash, user.ID, user.Email)
+	if err != nil {
+		return err
+	}
+	if changed, err := result.RowsAffected(); err != nil {
+		return err
+	} else if changed != 1 {
+		return ErrCredentialsChanged
+	}
+	return tx.Commit()
 }
 
-func (s *Store) UpdatePassword(userID int64, hash string) error {
-	var previous string
-	_ = s.db.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&previous)
+// ResetPasswordAndRevokeSessions changes the password and invalidates all
+// existing sessions atomically, so a reset cannot succeed while old sessions survive.
+func (s *Store) ResetPasswordAndRevokeSessions(userID int64, hash string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := resetPasswordTx(tx, userID, hash); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ResetPasswordAndRevokeSessionsWithTotpStep atomically consumes TOTP and revokes all sessions.
+func (s *Store) ResetPasswordAndRevokeSessionsWithTotpStep(userID int64, hash string, step int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := resetPasswordTx(tx, userID, hash); err != nil {
+		return err
+	}
+	result, err := tx.Exec(`UPDATE users SET totp_last_step = ? WHERE id = ? AND totp_secret IS NOT NULL AND totp_last_step < ?`, step, userID, step)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed != 1 {
+		return ErrTotpStepAlreadyUsed
+	}
+	return tx.Commit()
+}
+
+func checkCurrentCredentials(tx *sql.Tx, user *User, currentSessionID string) error {
+	var previous, publicKey, totp string
+	err := tx.QueryRow(`SELECT password_hash, coalesce(public_key,''), coalesce(totp_secret,'') FROM users
+    WHERE id = ? AND coalesce(banned_at,0)=0 AND coalesce(suspended_at,0)=0 AND coalesce(deleted_at,0)=0
+    AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = users.id)`, user.ID, currentSessionID).Scan(&previous, &publicKey, &totp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if previous != user.PasswordHash || publicKey != user.PublicKey || totp != user.TotpSecret {
+		return ErrCredentialsChanged
+	}
+	return nil
+}
+
+// ChangePasswordAndRevokeOtherSessions keeps the authenticated device alive,
+// while making the password change and revoking every other session atomic.
+func (s *Store) ChangePasswordAndRevokeOtherSessions(user *User, currentSessionID, hash string, backup *KeyBackup) error {
+	userID := user.ID
+	if userID <= 0 || strings.TrimSpace(currentSessionID) == "" {
+		return fmt.Errorf("current session is required")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := checkCurrentCredentials(tx, user, currentSessionID); err != nil {
+		return err
+	}
+	previous := user.PasswordHash
+	if backup != nil {
+		if user.PublicKey == "" {
+			return ErrPublicKeyChanged
+		}
+		if err := putKeyBackup(tx, userID, *backup); err != nil {
+			return err
+		}
+	} else if err := markBackupForRewrap(tx, userID); err != nil {
+		// Pre-4.0 clients upload a new backup in a separate request.
+		return err
+	}
 	if previous != "" {
-		if err := s.rememberPasswordHash(userID, previous); err != nil {
+		if _, err := tx.Exec(`INSERT INTO password_history (user_id, password_hash, changed_at) VALUES (?, ?, ?)`, userID, previous, time.Now().Unix()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM password_history WHERE user_id = ? AND id NOT IN (SELECT id FROM password_history WHERE user_id = ? ORDER BY id DESC LIMIT 5)`, userID, userID); err != nil {
 			return err
 		}
 	}
-	_, err := s.db.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, hash, userID)
+	result, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, hash, userID)
+	if err != nil {
+		return err
+	}
+	if changed, err := result.RowsAffected(); err != nil {
+		return err
+	} else if changed != 1 {
+		return ErrNotFound
+	}
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ? AND id <> ?`, userID, currentSessionID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func resetPasswordTx(tx *sql.Tx, userID int64, hash string) error {
+	var previous string
+	if err := tx.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&previous); err != nil {
+		return err
+	}
+	if previous != "" {
+		if _, err := tx.Exec(`INSERT INTO password_history (user_id, password_hash, changed_at) VALUES (?, ?, ?)`, userID, previous, time.Now().Unix()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM password_history WHERE user_id = ? AND id NOT IN (SELECT id FROM password_history WHERE user_id = ? ORDER BY id DESC LIMIT 5)`, userID, userID); err != nil {
+			return err
+		}
+	}
+	result, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, hash, userID)
+	if err != nil {
+		return err
+	}
+	if changed, err := result.RowsAffected(); err != nil {
+		return err
+	} else if changed != 1 {
+		return ErrNotFound
+	}
+	// Mail and phone resets cannot re-encrypt an existing backup.
+	// Keep it intact until a device with the matching identity signs in.
+	if err := markBackupForRewrap(tx, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`DELETE FROM admin_sessions WHERE user_id = ?`, userID)
 	return err
 }
 
-// AddIdentity — привязать аккаунт сервиса; у профиля один аккаунт на сервис.
+// LinkIdentity checks the original session again after the provider round trip.
+func (s *Store) LinkIdentity(user *User, sid, provider, providerUserID, email string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = checkCurrentCredentials(tx, user, sid); err != nil {
+		return err
+	}
+	var linkedID string
+	err = tx.QueryRow("SELECT provider_user_id FROM identities WHERE user_id = ? AND provider = ?", user.ID, provider).Scan(&linkedID)
+	if err == nil && linkedID != providerUserID {
+		return ErrIdentityTaken
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err = addIdentityTx(tx, provider, providerUserID, user.ID, email); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) AddIdentity(provider, providerUserID string, userID int64, email string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM identities WHERE user_id = ? AND provider = ?`, userID, provider); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`
-		INSERT INTO identities (provider, provider_user_id, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT (provider, provider_user_id) DO UPDATE SET user_id = excluded.user_id, email = excluded.email`,
-		provider, providerUserID, userID, email, time.Now().UnixMilli()); err != nil {
+	if err := addIdentityTx(tx, provider, providerUserID, userID, email); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func addIdentityTx(tx *sql.Tx, provider, providerUserID string, userID int64, email string) error {
+	var currentUserID int64
+	err := tx.QueryRow(`SELECT user_id FROM identities WHERE provider = ? AND provider_user_id = ?`, provider, providerUserID).Scan(&currentUserID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil && currentUserID != userID {
+		return ErrIdentityTaken
+	}
+	if _, err := tx.Exec(`DELETE FROM identities WHERE user_id = ? AND provider = ? AND provider_user_id <> ?`, userID, provider, providerUserID); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO identities (provider, provider_user_id, user_id, email, created_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (provider, provider_user_id) DO UPDATE SET email = excluded.email
+		WHERE identities.user_id = excluded.user_id`, provider, providerUserID, userID, email, time.Now().UnixMilli())
+	return err
 }
 
 func (s *Store) FindIdentity(provider, providerUserID string) (int64, string, bool, error) {

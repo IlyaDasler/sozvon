@@ -33,14 +33,18 @@ function autoGrow(area) {
 
 
 // Загрузка с ходом в процентах (у fetch его нет)
-function uploadFile(file, onProgress) {
+async function uploadFile(file, onProgress, signal) {
+  const checkSession = Api.sessionGuard();
+  const deviceHeaders = await Api.deviceHeaders();
+  checkSession();
+  signal.throwIfAborted();
   const xhr = new XMLHttpRequest();
   const done = new Promise((resolve, reject) => {
     xhr.open('POST', `${Api.base}/api/uploads?name=${encodeURIComponent(file.name || 'файл')}`);
     xhr.setRequestHeader('Authorization', `Bearer ${Api.token}`);
-  for (const [name, value] of Object.entries(Api.versionHeaders())) xhr.setRequestHeader(name, value);
-  for (const [name, value] of Object.entries(Api.deviceHeaders())) xhr.setRequestHeader(name, value);
-    if (Api.clientVersion) xhr.setRequestHeader('X-Client-Version', Api.clientVersion);
+    for (const [name, value] of Object.entries({ ...Api.versionHeaders(), ...deviceHeaders })) {
+      xhr.setRequestHeader(name, value);
+    }
     xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
     xhr.onload = () => {
@@ -53,9 +57,14 @@ function uploadFile(file, onProgress) {
     };
     xhr.onerror = () => reject(new Error(Api.netError()));
     xhr.onabort = () => reject(new Error('Загрузка отменена'));
+    const abort = () => xhr.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    xhr.onloadend = () => signal.removeEventListener('abort', abort);
     xhr.send(file);
   });
-  return { done, abort: () => xhr.abort() };
+  const result = await done;
+  checkSession();
+  return result;
 }
 
 class Composer {
@@ -71,6 +80,7 @@ class Composer {
     this.preview = null; // { url, data }
     this.removedPreviews = new Set();
     this.previewTimer = null;
+    this.pending = new Set();
     this.draftKey = null; // чей черновик сейчас в поле: 'dm:7', 'room:3'
     this.drafts = new Map(); // черновики остальных чатов: ключ -> { text, files, preview, removedPreviews, reply }
     this.build();
@@ -151,7 +161,8 @@ class Composer {
     if (editDraft && composerOf(editDraft.chat) === this) cancelEdit();
     if (this.draftKey) this.drafts.set(this.draftKey, this.takeDraft());
     this.draftKey = key;
-    const draft = this.drafts.get(key) || { text: draftTexts()[key] || '' };
+    this.sendBtn.disabled = this.area.disabled || this.pending.has(key);
+    const draft = this.drafts.get(key) || loadComposerDraft(key);
     this.drafts.delete(key);
     this.files = draft.files || [];
     this.preview = draft.preview || null;
@@ -246,8 +257,20 @@ class Composer {
 
   /** Отправить файл сразу отдельным сообщением (гифка из «Моих гифок»): шифруем, загружаем, отправляем */
   async sendFileNow(file) {
+    const current = currentIdentitySession();
+    const key = this.draftKey;
+    if (!key || this.area.disabled) return;
+    const reply = replyChat && composerOf(replyChat) === this ? replyDraft : null;
     const attachment = await uploadEncrypted(file, () => {}).done;
-    await this.send({ text: '', files: [attachment], preview: null });
+    if (!current()) return;
+    await this.send({ text: '', files: [attachment], preview: null, reply }, key);
+    if (reply && current()) this.clearSentReply(key, reply);
+  }
+
+  clearSentReply(key, reply) {
+    if (key === this.draftKey && reply === replyDraft) clearReply();
+    const draft = this.drafts.get(key);
+    if (draft?.reply?.[0] === reply) draft.reply = null;
   }
 
   /** Перетаскивание файлов в область чата. skipWhenThread — пока открыто обсуждение,
@@ -274,6 +297,7 @@ class Composer {
 
   setDisabled(disabled, placeholder) {
     for (const el of [this.area, this.attachBtn, this.gifBtn, this.emojiBtn, this.sendBtn]) el.disabled = disabled;
+    this.sendBtn.disabled = disabled || this.pending.has(this.draftKey);
     this.area.placeholder = placeholder;
   }
 
@@ -309,7 +333,8 @@ class Composer {
   }
 
   removeFile(item) {
-    item.upload.abort();
+    item.upload?.abort();
+    if (item.attachment) forgetDraftSend(this.draftKey);
     if (item.url) URL.revokeObjectURL(item.url);
     this.files = this.files.filter((f) => f !== item);
     this.renderFiles();
@@ -389,72 +414,176 @@ class Composer {
   // ---------- Отправка ----------
 
   async submit() {
-    const text = this.area.value.trim();
+    const key = this.draftKey;
+    if (!key || this.area.disabled || this.pending.has(key)) return;
+    const current = currentIdentitySession();
+    const original = this.area.value;
+    const text = original.trim();
     if (this.files.some((f) => !f.attachment && !f.error)) return toast('Подождите, файлы ещё загружаются');
     const ready = this.files.filter((f) => f.attachment);
-    const editing = Boolean(editDraft && composerOf(editDraft.chat) === this);
+    const editing = editDraft && composerOf(editDraft.chat) === this ? editDraft : null;
     if (!text && !ready.length && !editing) return;
-    // Превью ссылки: при быстрой отправке таймер ещё не успел его запросить — забираем прямо сейчас
-    const link = editing ? null : findLinks(text).find((u) => !this.removedPreviews.has(u)) || null;
-    let preview = link && this.preview?.url === link ? this.preview.data : undefined;
-    if (link && preview === undefined && window.desktop?.preview) {
-      preview = await Promise.race([
-        window.desktop.preview(link).catch(() => null),
-        new Promise((r) => setTimeout(() => r(null), 3500)),
-      ]);
-      if (preview) this.preview = { url: link, data: preview };
-    }
-    const payload = { text, files: ready.map((f) => f.attachment), preview: preview || null };
+    const reply = replyChat && composerOf(replyChat) === this ? replyDraft : null;
+    this.pending.add(key);
     this.sendBtn.disabled = true;
-    const key = this.draftKey;
     try {
-      await this.send(payload);
-      // Пока отправлялось, человек мог уйти в другой чат — чистим только черновик отправленного
-      resetOwnTyping();
-      if (editing) return; // в поле вернулось то, что было набрано до правки
-      if (key === this.draftKey) this.reset();
-      else {
-        this.drafts.delete(key);
-        setDraftText(key, '');
+      if (editing) {
+        await finishEdit(editing, text);
+        return;
       }
-    } catch (err) {
-      toast(err.message);
-    } finally {
-      this.sendBtn.disabled = false;
-    }
-  }
+      this.saveDraftText();
+      const link = findLinks(text).find((u) => !this.removedPreviews.has(u));
+      let preview = link && this.preview?.url === link ? this.preview.data : undefined;
+      const files = ready.map(f => f.attachment);
+      const sendId = await draftSendId(key, original, files, reply);
+      if (!current()) return;
+      if (link && preview === undefined && window.desktop?.preview) {
+        preview = await Promise.race([
+          window.desktop.preview(link).catch(() => null),
+          new Promise((resolve) => setTimeout(() => resolve(null), 3500)),
+        ]);
+      }
+      if (!current()) return;
+      await this.send({ text, files, preview: preview || null, reply }, key, sendId);
+      if (!current()) return;
+      forgetDraftSend(key, sendId);
 
-  reset() {
-    emojiPopover?.classList.add('hidden');
-    for (const f of this.files) if (f.url) URL.revokeObjectURL(f.url);
-    this.files = [];
-    this.preview = null;
-    this.removedPreviews.clear();
-    clearTimeout(this.previewTimer);
-    this.area.value = '';
-    autoGrow(this.area);
-    this.saveDraftText();
-    this.renderFiles();
-    this.renderPreview();
+      // A late acknowledgement owns only the text, files and quote we sent.
+      const active = this.draftKey === key;
+      const draft = active ? this : this.drafts.get(key);
+      if (!draft) return;
+      const remaining = active ? this.area.value : draft.text;
+      if (remaining === original && !(active && editDraft && composerOf(editDraft.chat) === this)) {
+        if (active) this.area.value = '';
+        else draft.text = '';
+        draft.preview = null;
+        draft.removedPreviews.clear();
+        setDraftText(key, '');
+        if (active) resetOwnTyping();
+      }
+      for (const file of ready) if (file.url) URL.revokeObjectURL(file.url);
+      draft.files = draft.files.filter((f) => !ready.includes(f));
+      if (active) {
+        autoGrow(this.area);
+        this.renderFiles();
+        this.renderPreview();
+        emojiPopover?.classList.add('hidden');
+      }
+      if (reply) this.clearSentReply(key, reply);
+    } catch (err) {
+      if (current()) toast(err.message);
+    } finally {
+      if (current()) {
+        this.pending.delete(key);
+        if (key === this.draftKey) this.sendBtn.disabled = this.area.disabled;
+      }
+    }
   }
 }
 
 // Текст черновиков на диске — свой у каждого аккаунта
-const draftsStoreKey = () => `drafts:${state.me.id}`;
-const draftTexts = () => store.get(draftsStoreKey(), {});
+// Legacy desktop drafts belong to the default server. A custom server can
+// assign the same numeric user id and must never inherit these drafts.
+const draftsStoreKey = () => Api.base === DEFAULT_SERVER
+  ? `drafts:${state.me.id}`
+  : `drafts:${encodeURIComponent(Api.base)}:${state.me.id}`;
+let draftSession = null;
+let draftWrites = Promise.resolve();
+
+async function openDrafts() {
+  const session = { key: draftsStoreKey(), texts: {}, writable: false, queued: false };
+  draftSession = session;
+  await draftWrites;
+  if (draftSession !== session) return;
+  try {
+    session.texts = await store.getSecret(session.key, {});
+    session.writable = true;
+  } catch {
+    // Don't overwrite a sealed record that the OS keychain could not open.
+    if (draftSession === session) toast('Не удалось открыть черновики. Новые черновики останутся только в памяти.');
+  }
+}
 
 function setDraftText(key, text) {
-  const texts = draftTexts();
-  if (text) texts[key] = text;
-  else delete texts[key];
-  store.set(draftsStoreKey(), texts);
+  const session = draftSession;
+  if (!session || (session.texts[key] || '') === text) return;
+  delete session.texts['send:' + key];
+  if (text) session.texts[key] = text;
+  else delete session.texts[key];
+  saveDrafts(session);
+}
+
+function loadComposerDraft(key) {
+  const texts = draftSession?.texts;
+  const retry = texts?.['send:' + key];
+  const draft = { text: texts?.[key] || '' };
+  if (retry?.files) draft.files = retry.files.map(attachment => ({ file: attachment, attachment }));
+  if (retry?.reply) {
+    const [kind, id] = key.split(':');
+    const chat = kind === 'dm' ? { kind, peerId: Number(id) } : { kind, roomId: Number(id) };
+    draft.reply = [retry.reply, chat];
+  }
+  return draft;
+}
+
+// Preserve the encrypted draft's retry ID and the parts needed to recreate
+// the same send. Keep uploaded references only, never File objects or blobs.
+async function draftSendId(key, original, files, reply) {
+  const session = draftSession;
+  if (!session || (session.texts[key] || '') !== original) return crypto.randomUUID();
+  const slot = 'send:' + key;
+  const parts = JSON.stringify([reply?.id, files.map(file => file.id)]);
+  const previous = session.texts[slot];
+  if (previous?.parts === parts) return previous.id;
+  const id = crypto.randomUUID();
+  const retry = { id, parts };
+  if (files.length) retry.files = files;
+  if (reply && !key.startsWith('thread:')) retry.reply = reply;
+  session.texts[slot] = retry;
+  saveDrafts(session);
+  await draftWrites;
+  return id;
+}
+
+function forgetDraftSend(key, id) {
+  const slot = 'send:' + key;
+  const pending = draftSession?.texts[slot];
+  if (pending && (id === undefined || pending.id === id)) {
+    delete draftSession.texts[slot];
+    saveDrafts(draftSession);
+  }
+}
+
+function saveDrafts(session) {
+  if (!session.writable || session.queued) return;
+  // Coalesce keystrokes while a prior snapshot is being sealed. The captured
+  // account owns this write even if logout happens before the vault responds.
+  session.queued = true;
+  draftWrites = draftWrites.then(async () => {
+    session.queued = false;
+    try {
+      await store.setSecret(session.key, session.texts);
+      session.warned = false;
+    } catch {
+      if (!session.warned && session === draftSession) toast('Не удалось сохранить черновик на диске.');
+      session.warned = true;
+    }
+  });
 }
 
 /** Выход из аккаунта: черновики в памяти и в полях — следующему они не достаются */
 function closeDrafts() {
+  draftSession = null;
   for (const composer of [dmComposer, roomComposer]) {
     composer.openDraft(null);
+    for (const draft of composer.drafts.values()) {
+      for (const file of draft.files) {
+        file.upload?.abort();
+        if (file.url) URL.revokeObjectURL(file.url);
+      }
+    }
     composer.drafts.clear();
+    composer.pending.clear();
   }
 }
 
@@ -615,6 +744,7 @@ function renderReplyBars() {
 }
 
 function setReplyDraft(draft, chat) {
+  if (replyDraft?.id !== draft.id) forgetDraftSend(composerOf(chat).draftKey);
   replyDraft = draft;
   replyChat = chat;
   renderReplyBars();
@@ -622,6 +752,7 @@ function setReplyDraft(draft, chat) {
 }
 
 function clearReply() {
+  if (replyChat) forgetDraftSend(composerOf(replyChat).draftKey);
   replyDraft = null;
   replyChat = null;
   renderReplyBars();
@@ -654,39 +785,39 @@ function cancelEdit() {
 }
 
 /** Отправка из поля, пока идёт правка: сохраняем правку вместо нового сообщения */
-async function finishEdit(kind, payload) {
-  if (editDraft?.chat.kind !== kind) return false;
-  const { m, chat, kept } = editDraft;
+async function finishEdit(target, text) {
+  const { m, chat, kept } = target;
+  const composer = composerOf(chat);
+  await saveEdit(m, chat, text);
+  if (editDraft !== target || composer.area.value.trim() !== text) return;
   editDraft = null;
   renderReplyBars();
-  setComposerText(composerOf(chat), kept);
-  await saveEdit(m, chat, payload.text || '');
-  return true;
+  setComposerText(composer, kept);
 }
 
 // ---------- Два поля ввода: чат с другом и комната ----------
 
-const dmComposer = new Composer($('message-form'), $('message-input'), async (payload) => {
-  if (await finishEdit('dm', payload)) return;
-  const peerId = state.selectedId;
-  if (!peerId) return;
-  const reply = replyDraft && replyChat?.kind === 'dm' ? replyDraft : null;
-  const { body, plain } = await encryptOutgoing(dmConvOf(peerId), { ...payload, reply });
-  addMessage({ ...(await Api.post(`/messages/${peerId}`, body)), plain });
-  if (reply) clearReply();
+async function postChatMessage(path, body) {
+  const saved = await Api.post(path, body);
+  if (!Number.isSafeInteger(saved?.id) || saved.id < 1) {
+    throw new Error('Сервер не подтвердил отправку. Повторите попытку.');
+  }
+  return saved;
+}
+
+const dmComposer = new Composer($('message-form'), $('message-input'), async (payload, key, sendId) => {
+  const peerId = Number(key.slice(3));
+  const { body, plain } = await encryptOutgoing(dmConvOf(peerId), payload);
+  addMessage({ ...(await postChatMessage(`/messages/${peerId}`, { ...body, sendId })), plain });
 }, { mentionCandidates: () => [state.contacts.get(state.selectedId)] });
 dmComposer.acceptDrops($('chat'));
 
-const roomComposer = new Composer($('room-message-form'), $('room-message-input'), async (payload) => {
-  if (await finishEdit('room', payload)) return;
-  const roomId = state.selectedRoomId;
-  if (!roomId) return;
-  const reply = replyDraft && replyChat?.kind === 'room' ? replyDraft : null;
-  const { body, plain } = await encryptOutgoing(roomConvOf(roomId), { ...payload, reply });
+const roomComposer = new Composer($('room-message-form'), $('room-message-input'), async (payload, key, sendId) => {
+  const roomId = Number(key.slice(5));
+  const { body, plain } = await encryptOutgoing(roomConvOf(roomId), payload);
   // @all: текст зашифрован, поэтому серверу передаём отдельный флаг
   if (/@all\b/i.test(payload.text || '')) body.mentionAll = true;
-  addRoomMessage({ ...(await Api.post(`/rooms/${roomId}/messages`, body)), plain });
-  if (reply) clearReply();
+  addRoomMessage({ ...(await postChatMessage(`/rooms/${roomId}/messages`, { ...body, sendId })), plain });
 }, { mentionCandidates: () => (roomById(state.selectedRoomId)?.members || []).filter((m) => m.id !== state.me.id) });
 roomComposer.acceptDrops($('room-view'), true);
 

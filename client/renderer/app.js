@@ -35,41 +35,85 @@ const ICONS = {
 
 // Токен и закрытый ключ на диске — только зашифрованными (vault.js)
 // Секретным считается и ключ шифрования нового вида: e2ee:<сервер>:identity:<id>
-const isSecret = (key) => key === 'session' || (key.startsWith('e2ee:') && key.includes(':identity:'));
+const isSecret = (key) => key === 'session' || key.startsWith('drafts:') || (key.startsWith('e2ee:') && key.includes(':identity:'));
 
+const secretVault = () => isWeb ? window.SozvonBrowser?.vault : window.desktop?.vault;
+
+let sessionWrite = 0;
+let savedBrowserSession;
+function recordBrowserSession(storage, key) {
+  if (isWeb && key === 'session' && storage === localStorage) savedBrowserSession = storage.getItem(key);
+}
 const store = {
   get(key, fallback) {
     try {
       const value = JSON.parse(localStorage.getItem(key));
-      if (!isSecret(key) || !window.desktop?.vault) return value ?? fallback;
-      if (value?.vault) return JSON.parse(window.desktop.vault.open(value.vault)) ?? fallback;
-      if (value !== null) {
-        store.set(key, value); // миграция открытой записи прежней версии
-        try {
-          if (!JSON.parse(localStorage.getItem(key))?.vault) {
-            localStorage.removeItem(key);
-            return fallback;
-          }
-        } catch {
-          localStorage.removeItem(key);
-          return fallback;
-        }
-      }
+      // Secrets are read only through the async API. Never let a
+      // synchronous call expose legacy plaintext or mistake ciphertext for data.
+      if (isSecret(key)) return fallback;
       return value ?? fallback;
     } catch {
       return fallback;
     }
   },
+  async getSecret(key, fallback, resume = false) {
+    const storage = isWeb && key === 'session' && sessionStorage.getItem(key) !== null ? sessionStorage : localStorage;
+    const raw = storage.getItem(key);
+    if (raw === null) return fallback;
+    let value;
+    try { value = JSON.parse(raw); } catch { return fallback; }
+    if (!isSecret(key) || value == null) return value ?? fallback;
+    const vault = secretVault();
+    if (!vault) throw new Error('Защищённое хранилище недоступно. Перезапустите приложение и войдите снова.');
+    if (value?.vault) {
+      const opened = await vault.open(value.vault, key);
+      if (!opened?.ok) throw new Error('Не удалось открыть защищённые данные. Исходная запись сохранена.');
+      if (resume && storage.getItem(key) !== raw) throw new Error('Вход изменился в другой вкладке. Повторите вход.');
+      if (opened.sealed && storage.getItem(key) === raw) storage.setItem(key, JSON.stringify({ vault: opened.sealed }));
+      if (resume) recordBrowserSession(storage, key);
+      return JSON.parse(opened.value) ?? fallback;
+    }
+    const sealed = await vault.seal(JSON.stringify(value), key);
+    if (!sealed) throw new Error('Защищённое хранилище временно недоступно. Исходная запись сохранена.');
+    if (resume && storage.getItem(key) !== raw) throw new Error('Вход изменился в другой вкладке. Повторите вход.');
+    if (storage.getItem(key) === raw) storage.setItem(key, JSON.stringify({ vault: sealed }));
+    if (resume) recordBrowserSession(storage, key);
+    return value;
+  },
   set(key, value) {
     try {
-      // Нет хранилища системы (веб-версия) — остаётся как есть
-      const hasSecureVault = isSecret(key) && Boolean(window.desktop?.vault);
-      const sealed = value !== null && isSecret(key) ? window.desktop?.vault?.seal(JSON.stringify(value)) : null;
-      // Если Electron vault есть, но ОС не смогла зашифровать запись, не сохраняем
-      // bearer-сессию открытым текстом в localStorage.
-      if (value !== null && hasSecureVault && !sealed) return;
-      localStorage.setItem(key, JSON.stringify(sealed ? { vault: sealed } : value));
+      if (!isSecret(key)) {
+        localStorage.setItem(key, JSON.stringify(value));
+        return;
+      }
+      // Secret writes are async; fail closed rather than persisting plaintext.
+      void store.setSecret(key, value).catch((error) => console.error('Не удалось сохранить защищённые данные:', error));
     } catch {}
+  },
+  async setSecret(key, value) {
+    const revision = key === 'session' ? ++sessionWrite : 0;
+    const webSession = isWeb && key === 'session';
+    if (webSession && value === null && sessionStorage.getItem(key) !== null) {
+      sessionStorage.removeItem(key);
+      return;
+    }
+    if (webSession && value === null && savedBrowserSession !== undefined && savedBrowserSession !== localStorage.getItem(key)) return;
+    if (value === null || !isSecret(key)) {
+      localStorage.setItem(key, JSON.stringify(value));
+      return;
+    }
+    const vault = secretVault();
+    if (!vault) throw new Error('Защищённое хранилище недоступно. Перезапустите приложение и войдите снова.');
+    const storage = webSession && value.remember === false ? sessionStorage : localStorage;
+    const before = revision ? storage.getItem(key) : null;
+    const sealed = await vault.seal(JSON.stringify(value), key);
+    if (revision && (revision !== sessionWrite || storage.getItem(key) !== before)) {
+      throw new Error('Сеанс изменился. Повторите вход.');
+    }
+    if (!sealed) throw new Error('Защищённое хранилище временно недоступно.');
+    storage.setItem(key, JSON.stringify({ vault: sealed }));
+    recordBrowserSession(storage, key);
+    if (webSession && storage === localStorage) sessionStorage.removeItem(key);
   },
 };
 
@@ -261,11 +305,14 @@ function updateUser(id, patch) {
 // 'reset' — новый пароль по коду из письма. true / false — то же, что 'register' / 'login'
 function setAuthMode(mode) {
   if (typeof mode === 'boolean') mode = mode ? 'register' : 'login';
+  if (state.authMode === 'reset' && mode !== 'reset') resetPhoneReset();
+  if (state.authMode === 'register' && mode !== 'register') cancelPhoneSignup();
   state.authMode = mode;
   state.registerMode = mode === 'register';
   state.pendingSignup = null;
   $('auth-code').value = '';
   $('auth-totp').value = '';
+  $('auth-totp').placeholder = mode === 'reset' ? '6 цифр' : '6 цифр или резервный код';
   $('totp-field').classList.add('hidden');
   $('code-hint').textContent = '';
   $('auth-error').textContent = '';
@@ -282,7 +329,7 @@ function renderAuthFields() {
   $('username-field').classList.toggle('hidden', mode !== 'login');
   $('email-field').classList.toggle('hidden', mode === 'login');
   $('display-field').classList.toggle('hidden', !register);
-  $('code-field').classList.toggle('hidden', !reset && !register);
+  $('code-field').classList.toggle('hidden', (!reset && !register) || looksLikePhone($('auth-email').value));
   $('password-field').classList.remove('hidden');
   $('invite-field').classList.toggle('hidden', !register || !state.inviteRequired);
   $('forgot-row').classList.toggle('hidden', mode !== 'login');
@@ -291,7 +338,7 @@ function renderAuthFields() {
   $('auth-title').textContent = register ? 'Создайте аккаунт' : reset ? 'Сброс пароля' : 'Войдите в Созвон';
   $('auth-eyebrow').textContent = register ? 'Первый раз здесь' : reset ? 'Восстановление доступа' : 'С возвращением';
   $('auth-submit').textContent = register ? 'Создать аккаунт' : reset ? 'Сменить пароль' : 'Войти';
-  // Подпись под заголовком нужна только в регистрации и сбросе пароля; при входе её нет
+  // Подпись нужна при регистрации и восстановлении; на экране входа заголовка достаточно.
   const subtitle = register
     ? 'Создайте аккаунт по почте или телефону — это займёт полминуты'
     : reset
@@ -317,7 +364,9 @@ async function sendEmailCode() {
   }
   if (looksLikePhone(email)) {
     $('code-field').classList.add('hidden');
-    $('auth-error').textContent = 'Для телефона код из письма не нужен — нажмите «Создать аккаунт»';
+    $('auth-error').textContent = state.authMode === 'reset'
+      ? 'Введите новый пароль, затем нажмите «Сменить пароль».'
+      : 'Нажмите «Создать аккаунт», чтобы подтвердить номер в Telegram.';
     return false;
   }
   const button = $('auth-send-code');
@@ -333,7 +382,9 @@ async function sendEmailCode() {
     button.disabled = false;
     return false;
   }
-  $('code-hint').textContent = `Код отправлен на ${email}. Если письма нет, проверьте папку «Спам».`;
+  $('code-hint').textContent = state.authMode === 'reset'
+    ? 'Код придёт на подтверждённую почту аккаунта. Проверьте папку «Спам» или попробуйте восстановление по привязанному телефону.'
+    : `Код отправлен на ${email}. Если письма нет, проверьте папку «Спам».`;
   $('auth-code').focus();
   let left = 60;
   clearInterval(codeTimer);
@@ -353,6 +404,7 @@ $('auth-forgot').onclick = (e) => {
   const login = $('auth-username').value.trim();
   setAuthMode('reset');
   if (login) $('auth-email').value = login;
+  renderAuthFields();
   $('auth-email').focus();
 };
 
@@ -361,6 +413,7 @@ function showPendingSignup(ticket, provider) {
   const name = state.providers.find((p) => p.id === provider)?.name || 'сервиса';
   state.inviteRequired = true;
   setAuthMode(true);
+  $('auth-password').value = '';
   state.pendingSignup = { ticket };
   for (const id of ['username-field', 'email-field', 'code-field', 'password-field', 'display-field', 'oauth-block', 'forgot-row'])
     $(id).classList.add('hidden');
@@ -374,22 +427,31 @@ function showPendingSignup(ticket, provider) {
 
 let recoveryTimer = null;
 let recoveryPassword = '';
-let recoveryUser = null;
+let recoveryPasswordUntil = 0;
 
 function stopRecoveryTimer() {
   if (recoveryTimer) clearInterval(recoveryTimer);
   recoveryTimer = null;
+  recoveryPassword = '';
+  recoveryPasswordUntil = 0;
 }
 
 function showRecovery(user, password = '') {
   stopRecoveryTimer();
-  recoveryUser = user;
+  if (state.me && !state.me.deletedAt) {
+    closeActiveProfile();
+    clearSessionViews();
+  }
+  // A fresh device may need the login password on immediate restore.
+  // Never keep it for the lifetime of the deletion countdown.
   recoveryPassword = password;
+  recoveryPasswordUntil = Date.now() + 60000;
   state.me = user;
   $('recovery-error').textContent = '';
   $('recovery-btn').disabled = false;
   const deadline = (Number(user.deletedAt) || 0) * 1000 + 30 * 86400 * 1000;
   const tick = () => {
+    if (Date.now() >= recoveryPasswordUntil) recoveryPassword = '';
     const left = Math.max(0, deadline - Date.now());
     if (left <= 0) {
       $('recovery-timer').textContent = 'Срок истёк';
@@ -403,8 +465,8 @@ function showRecovery(user, password = '') {
     const secs = String(Math.floor((left % 60000) / 1000)).padStart(2, '0');
     $('recovery-timer').textContent = `${days} д ${hours}:${mins}:${secs}`;
   };
-  tick();
   recoveryTimer = setInterval(tick, 1000);
+  tick();
   showScreen('recovery');
 }
 
@@ -414,28 +476,45 @@ $('recovery-btn').onclick = async () => {
   $('recovery-error').textContent = '';
   try {
     const result = await Api.post('/account/restore', {});
+    if (!state.me?.deletedAt || result.user?.id !== state.me.id) throw new Error('Профиль изменился. Войдите заново.');
+    const password = Date.now() < recoveryPasswordUntil ? recoveryPassword : '';
     stopRecoveryTimer();
-    finishLogin(Api.base, { token: Api.token, user: result.user }, recoveryPassword);
+    await enterMain(result.user, password);
   } catch (err) {
     $('recovery-error').textContent = err.message;
     button.disabled = false;
   }
 };
 
-function finishLogin(base, { token, user, created }, password = '') {
+async function finishLogin(base, result, password = '') {
+  const { token, user, created, keyBackup } = result || {};
+  if (typeof token !== 'string' || !token.trim() || !Number.isSafeInteger(user?.id) || user.id <= 0) {
+    throw new Error('Сервер не подтвердил вход. Повторите попытку.');
+  }
   // «Запомнить меня»: без галочки вход действует до закрытия приложения
   const remember = $('auth-remember')?.checked !== false;
+  // Persist the credential before activating it. If the OS vault is
+  // unavailable, keep the auth screen unauthenticated instead of retaining a
+  // bearer that the user cannot safely resume after restart.
+  try {
+    await store.setSecret('session', { base, token, remember });
+  } catch (error) {
+    // Revoke only the login we couldn't persist, even if another account is active now.
+    await Api.revokeCurrentSession({ base, token }).catch(() => {});
+    throw error;
+  }
   Api.token = token;
-  store.set('session', { base, token, remember });
   if (remember) sessionStorage.removeItem('sozvon.tab');
   else sessionStorage.setItem('sozvon.tab', '1');
   store.set('server', base);
-  $('auth-password').value = '';
+  hideVisiblePasswords($('auth'));
+  for (const id of ['auth-password', 'auth-code', 'auth-totp', 'phone-reset-code', 'auth-invite']) $(id).value = '';
+  state.pendingSignup = null;
   if (user.deletedAt) {
     showRecovery(user, password);
     return;
   }
-  enterMain(user, password);
+  await enterMain(user, password, keyBackup);
   if (created) toast(`Профиль создан! Ваш логин для друзей: ${user.username}`, 8000);
 }
 
@@ -507,13 +586,17 @@ function renderOAuthButtons() {
 
 // PKCE: сервис входа вернёт код только тому, кто знает исходную случайную строку
 async function runOAuth(provider, mode, extra = {}) {
+  const checkSession = Api.sessionGuard();
   const verifier = randomToken(48);
   const stateToken = randomToken(16);
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
   const challenge = base64url(new Uint8Array(hash));
 
+  checkSession();
   const { url } = await Api.get(`/oauth/${provider}/url?state=${stateToken}&challenge=${challenge}`);
+  checkSession();
   const params = await window.desktop.oauth(url);
+  checkSession();
   if (params.error) throw new Error('Вход отменён');
   if (params.state !== stateToken || !params.code) throw new Error('Ответ сервиса не прошёл проверку, попробуйте ещё раз');
 
@@ -530,7 +613,7 @@ async function runOAuth(provider, mode, extra = {}) {
 async function oauthLogin(provider) {
   const base = isWeb ? location.origin : normalizeServer($('server-url').value);
   if (!base) return ($('auth-error').textContent = 'Укажите адрес сервера');
-  // В браузере код принимает сервер и возвращает нас сюда с токеном
+  // В браузере сервер возвращает одноразовый код в ту же вкладку
   if (isWeb) {
     location.href = `${base}/api/oauth/${provider}/web`;
     return;
@@ -541,7 +624,7 @@ async function oauthLogin(provider) {
   Api.base = base;
   Api.token = '';
   try {
-    finishLogin(base, await runOAuth(provider, 'login', { inviteCode: $('auth-invite').value.trim() }));
+    await finishLogin(base, await runOAuth(provider, 'login', { inviteCode: $('auth-invite').value.trim() }));
   } catch (err) {
     if (err.data?.needInvite) showPendingSignup(err.data.ticket, provider);
     else $('auth-error').textContent = cleanError(err);
@@ -563,12 +646,7 @@ $('server-change-btn').onclick = async () => {
     { title: 'Сменить сервер?', ok: 'Сменить' }
   );
   if (!ok) return;
-  store.set('session', null);
-  Api.token = '';
-  state.me = null;
-  // Ключ прежнего сервера в памяти не держим: на новом свои ключи и своя личность
-  resetE2EE();
-  showScreen('auth');
+  await signOutDevice();
   $('server-field').classList.remove('hidden');
   $('server-url').focus();
 };
@@ -580,22 +658,31 @@ $('auth-toggle').onclick = (e) => {
 
   // ---------- Телефон внутри общего окна входа/регистрации ----------
 
-  const looksLikePhone = (value) => {
+  function looksLikePhone(value) {
     const text = String(value || '').trim();
+    if (!/^\+?[\d\s().-]+$/.test(text)) return false;
     const digits = text.replace(/\D/g, '');
-    return digits.length >= 10 && digits.length <= 15 && (text.startsWith('+') || digits.length >= 10);
-  };
+    return digits.length >= (text.startsWith('+') ? 8 : 10) && digits.length <= 15;
+  }
+
+  function phoneLogin(phone) {
+    const digits = phone.replace(/\D/g, '');
+    return '+' + (!phone.startsWith('+') && /^8\d{10}$/.test(digits) ? '7' + digits.slice(1) : digits);
+  }
 
   let phoneSignup = null;
   let phoneTimer = null;
+  let signupRevision = 0;
 
   const phonePanel = () => document.getElementById('phone-confirm');
   const resetPhonePanel = () => {
+    signupRevision++;
     if (phoneTimer) clearTimeout(phoneTimer);
     phoneTimer = null;
     phoneSignup = null;
     phonePanel().classList.add('hidden');
     document.getElementById('phone-link-text').textContent = '';
+    showTelegramQR('phone-confirm-qr', '');
     document.getElementById('phone-confirm-status').textContent = 'Ожидаем подтверждение…';
     $('phone-cancel').disabled = false;
     $('auth-submit').disabled = false;
@@ -606,6 +693,20 @@ $('auth-toggle').onclick = (e) => {
     }
   };
 
+  function showTelegramQR(id, link) {
+    const container = $(id);
+    container.replaceChildren();
+    container.classList.toggle('hidden', !link || typeof qrcode !== 'function');
+    if (container.classList.contains('hidden')) return;
+    const qr = qrcode(0, 'M');
+    qr.addData(link);
+    qr.make();
+    const image = document.createElement('img');
+    image.alt = 'QR-код для открытия бота';
+    image.src = qr.createDataURL(3, 12);
+    container.append('Отсканируйте камерой телефона', image);
+  }
+
   const openTelegram = async () => {
     if (!phoneSignup) return;
     const status = document.getElementById('phone-confirm-status');
@@ -615,7 +716,7 @@ $('auth-toggle').onclick = (e) => {
       return;
     }
     if (!window.desktop?.openTelegram) {
-      if (status) status.textContent = 'Кнопка Telegram недоступна. Скопируйте ссылку ниже.';
+      window.open(https, '_blank', 'noopener');
       return;
     }
     try {
@@ -632,13 +733,31 @@ $('auth-toggle').onclick = (e) => {
   };
 
   const pollPhone = async () => {
-    if (!phoneSignup) return;
+    const signup = phoneSignup;
+    if (!signup) return;
+    const base = signup.base;
+    if (base !== Api.base || Api.token) return resetPhonePanel();
     try {
-      const result = await Api.post('/phone/signup/status', { id: phoneSignup.id, secret: phoneSignup.secret });
-      if (result.status === 'ready') {
-        const password = phoneSignup.password;
+      const result = await Api.post('/phone/signup/status', { id: signup.id, secret: signup.secret });
+      if (signup !== phoneSignup) {
+        if (result.token) await Api.revokeCurrentSession({ base, token: result.token });
+        return;
+      }
+      let login = result.status === 'ready' ? result : null;
+      if (result.status === 'used' && Number.isSafeInteger(result.userId) && result.userId > 0) {
+        const username = phoneLogin(signup.phone);
+        login = await Api.post(keyBackupPath('/login'), {
+          username, password: signup.password, expectedUserId: result.userId, includeKeyBackup: true,
+        });
+        if (signup !== phoneSignup || login.user?.id !== result.userId) {
+          if (login.token) await Api.revokeCurrentSession({ base, token: login.token });
+          if (signup === phoneSignup) throw new Error('Войдите заново по номеру телефона');
+          return;
+        }
+      }
+      if (login?.token && login.user) {
         resetPhonePanel();
-        finishLogin(Api.base, result, password);
+        await finishLogin(base, login, signup.password).catch(err => { $('auth-error').textContent = err.message; });
         return;
       }
       if (result.status === 'expired' || result.status === 'used') {
@@ -650,12 +769,18 @@ $('auth-toggle').onclick = (e) => {
       }
       phoneTimer = setTimeout(pollPhone, 2000);
     } catch (err) {
+      if (signup !== phoneSignup) return;
+      if ((err.network || err.status >= 500) && Number(signup.expiresAt) * 1000 > Date.now()) {
+        phoneTimer = setTimeout(pollPhone, 3000);
+        return;
+      }
       $('auth-error').textContent = err.message || 'Сервер не ответил';
       resetPhonePanel();
     }
   };
 
   async function startPhoneRegistration(base, phone, displayName, password, inviteCode) {
+    const revision = ++signupRevision;
     const button = $('auth-submit');
     button.disabled = true;
     $('auth-error').textContent = '';
@@ -669,14 +794,19 @@ $('auth-toggle').onclick = (e) => {
         password,
         inviteCode,
       });
+      if (signupRevision !== revision) {
+        if (result?.id && result?.secret) await Api.post('/phone/signup/cancel', { id: result.id, secret: result.secret });
+        return;
+      }
       const deepLink = window.SozvonTelegramLinks?.validateTelegramBotLink(result?.deepLink, result?.botUsername) || '';
       if (!result?.id || !result?.secret || !deepLink || !Number.isFinite(Number(result.expiresAt))) {
         throw new Error('Сервер вернул неполную или небезопасную ссылку Telegram. Начните регистрацию заново.');
       }
-      phoneSignup = { ...result, deepLink, password };
+      phoneSignup = { ...result, deepLink, password, phone, base };
       document.getElementById('phone-confirm-text').textContent =
         `Откройте Telegram @${result.botUsername} и нажмите «Отправить номер». Регистрация завершится сама.`;
       document.getElementById('phone-link-text').textContent = deepLink;
+      showTelegramQR('phone-confirm-qr', deepLink);
       document.getElementById('phone-confirm-status').textContent = 'Ожидаем подтверждение…';
       phonePanel().classList.remove('hidden');
       $('code-field').classList.add('hidden');
@@ -685,9 +815,9 @@ $('auth-toggle').onclick = (e) => {
         if (field) field.disabled = true;
       }
       button.classList.add('hidden');
-      await openTelegram();
       phoneTimer = setTimeout(pollPhone, 1500);
     } catch (err) {
+      if (revision !== signupRevision) return;
       button.disabled = false;
       $('auth-error').textContent = err.message || 'Не удалось начать регистрацию';
     }
@@ -724,12 +854,16 @@ $('auth-toggle').onclick = (e) => {
     if (event.key === 'Escape' && !phoneHelpPop.classList.contains('hidden')) setPhoneHelp(false);
   });
 
-  $('phone-cancel').onclick = async () => {
-    const current = phoneSignup;
+  $('phone-cancel').onclick = () => {
     $('auth-error').textContent = '';
-    resetPhonePanel();
+    cancelPhoneSignup();
     renderAuthFields();
-    if (current) {
+  };
+  async function cancelPhoneSignup() {
+    const current = phoneSignup;
+    resetPhonePanel();
+    $('auth-password').value = '';
+    if (current && current.base === Api.base) {
       try { await Api.post('/phone/signup/cancel', { id: current.id, secret: current.secret }); } catch {}
     }
   }
@@ -740,21 +874,26 @@ $('auth-toggle').onclick = (e) => {
   };
   $('auth-email').addEventListener('input', syncPhoneCodeVisibility);
   syncPhoneCodeVisibility();
-;
 
 
   // ---------- Сброс пароля по телефону через Telegram ----------
 
   let phoneResetSignup = null;
   let phoneResetTimer = null;
+  let phoneResetStart = null;
 
   const resetPhoneReset = () => {
     if (phoneResetTimer) clearTimeout(phoneResetTimer);
     phoneResetTimer = null;
     phoneResetSignup = null;
+    phoneResetStart = null;
     $('phone-reset').classList.add('hidden');
     $('phone-reset-link').textContent = '';
+    $('phone-reset-code').value = '';
+    $('phone-reset-code-field').classList.add('hidden');
+    showTelegramQR('phone-reset-qr', '');
     $('phone-reset-status').textContent = 'Ожидаем подтверждение…';
+    $('auth-email').disabled = false;
     $('auth-submit').disabled = false;
     $('auth-submit').classList.remove('hidden');
   };
@@ -767,56 +906,128 @@ $('auth-toggle').onclick = (e) => {
     try { window.open(link, '_blank', 'noopener'); } catch {}
   };
 
-  const pollPhoneReset = async () => {
-    if (!phoneResetSignup) return;
+  const finishPhoneReset = async (signup, code = '') => {
+    if (phoneResetSignup !== signup || signup.submitting) return;
+    if (Api.base !== signup.base || Api.token) return resetPhoneReset();
+    signup.submitting = true;
+    clearTimeout(phoneResetTimer);
+    $('auth-submit').disabled = true;
+    $('auth-error').textContent = '';
     try {
-      const result = await Api.post('/password/phone/status', { id: phoneResetSignup.id, secret: phoneResetSignup.secret });
+      const base = Api.base;
+      const password = $('auth-password').value;
+      const result = await Api.post('/password/phone/reset', {
+        signIn: true,
+        id: signup.id,
+        secret: signup.secret,
+        password,
+        code,
+        totpCode: $('auth-totp').value.trim(),
+      });
+      if (phoneResetSignup !== signup) {
+        if (result.token) await Api.revokeCurrentSession({ base, token: result.token });
+        return;
+      }
+      setAuthMode('login');
+      $('auth-username').value = phoneLogin(signup.phone);
+      if (result.token && result.user) {
+        $('auth-submit').disabled = true;
+        try {
+          await finishLogin(base, result, password);
+        } catch (err) {
+          $('auth-error').textContent = 'Пароль изменён. ' + err.message;
+        } finally {
+          $('auth-submit').disabled = false;
+        }
+        return;
+      }
+      $('auth-password').value = '';
+      toast('Пароль изменён — войдите с новым паролем');
+    } catch (err) {
+      if (phoneResetSignup !== signup) return;
+      $('auth-error').textContent = err.message;
+      if (err.data?.needTotp) {
+        $('totp-field').classList.remove('hidden');
+        $('auth-totp').focus();
+      }
+    } finally {
+      if (phoneResetSignup === signup) {
+        signup.submitting = false;
+        if (!signup.verified) phoneResetTimer = setTimeout(pollPhoneReset, 2000);
+        $('auth-submit').disabled = false;
+      }
+    }
+  };
+
+  const pollPhoneReset = async () => {
+    clearTimeout(phoneResetTimer);
+    const signup = phoneResetSignup;
+    if (!signup || signup.submitting) return;
+    if (Api.base !== signup.base || Api.token) return resetPhoneReset();
+    try {
+      const result = await Api.post('/password/phone/status', { id: signup.id, secret: signup.secret });
+      if (phoneResetSignup !== signup || signup.submitting) return;
       if (result.status === 'ready') {
-        const password = phoneResetSignup.password;
-        const signup = phoneResetSignup;
-        await Api.post('/password/phone/reset', { id: signup.id, secret: signup.secret, password });
-        resetPhoneReset();
-        setAuthMode('login');
-        $('auth-username').value = signup.phone;
-        $('auth-error').textContent = '';
-        toast('Пароль изменён — войдите с новым паролем');
+        signup.verified = true;
+        $('phone-reset-code-field').classList.add('hidden');
+        $('phone-reset-status').textContent = 'Номер подтверждён. Нажмите «Сменить пароль».';
         return;
       }
       if (result.status === 'expired') {
-        $('phone-reset-status').textContent = 'Срок подтверждения истёк. Начните заново.';
+        resetPhoneReset();
+        $('auth-error').textContent = 'Срок подтверждения истёк. Начните заново.';
         return;
       }
       phoneResetTimer = setTimeout(pollPhoneReset, 2000);
     } catch (err) {
-      $('auth-error').textContent = err.message;
-      resetPhoneReset();
+      if (phoneResetSignup !== signup || signup.submitting) return;
+      if (Number(signup.expiresAt) * 1000 <= Date.now()) {
+        resetPhoneReset();
+        $('auth-error').textContent = 'Срок подтверждения истёк. Начните заново.';
+        return;
+      }
+      phoneResetTimer = setTimeout(pollPhoneReset, 4000);
     }
   };
 
-  async function startPhoneReset(phone, password) {
+  async function startPhoneReset(base, phone) {
+    const request = {};
+    phoneResetStart = request;
     const button = $('auth-submit');
     button.disabled = true;
     $('auth-error').textContent = '';
+    Api.base = base;
     Api.token = '';
     try {
-      const result = await Api.post('/password/phone/start', { phone });
+      const result = await Api.post('/password/phone/start', { phone, telegramCode: true });
+      if (phoneResetStart !== request || state.authMode !== 'reset') {
+        if (result?.id && result?.secret) await Api.post('/phone/signup/cancel', { id: result.id, secret: result.secret });
+        return;
+      }
       const deepLink = window.SozvonTelegramLinks?.validateTelegramBotLink(result?.deepLink, result?.botUsername) || '';
       if (!result?.id || !result?.secret || !deepLink || !Number.isFinite(Number(result.expiresAt))) {
         button.disabled = false;
-        $('auth-error').textContent = 'Если номер зарегистрирован, бот придёт в Telegram. Проверьте номер.';
+        $('auth-error').textContent = 'Не удалось начать восстановление по номеру. Проверьте номер или выберите почту.';
         return;
       }
-      phoneResetSignup = { ...result, deepLink, phone, password };
+      phoneResetSignup = { ...result, deepLink, phone, base };
+      $('auth-email').disabled = true;
       $('phone-reset-link').textContent = deepLink;
+      showTelegramQR('phone-reset-qr', deepLink);
+      $('phone-reset-code-field').classList.toggle('hidden', result.telegramCode !== true);
       $('phone-reset-status').textContent = 'Ожидаем подтверждение…';
       $('phone-reset').classList.remove('hidden');
       $('code-field').classList.add('hidden');
-      button.classList.add('hidden');
-      await openPhoneReset();
+      button.disabled = false;
       phoneResetTimer = setTimeout(pollPhoneReset, 1500);
     } catch (err) {
-      button.disabled = false;
+      if (phoneResetStart !== request) return;
       $('auth-error').textContent = err.message;
+    } finally {
+      if (phoneResetStart === request) {
+        phoneResetStart = null;
+        button.disabled = false;
+      }
     }
   }
 
@@ -830,10 +1041,17 @@ $('auth-toggle').onclick = (e) => {
   $('phone-reset-cancel').onclick = async () => {
     const current = phoneResetSignup;
     resetPhoneReset();
-    if (current) {
+    $('auth-totp').value = '';
+    $('totp-field').classList.add('hidden');
+    if (current && current.base === Api.base) {
       try { await Api.post('/phone/signup/cancel', { id: current.id, secret: current.secret }); } catch {}
     }
   };
+
+function newPasswordError(value) {
+  const count = Array.from(value).length;
+  return count < 8 || count > 128 ? 'Пароль должен быть от 8 до 128 символов' : '';
+}
 
 $('auth-form').onsubmit = async (e) => {
   e.preventDefault();
@@ -849,15 +1067,22 @@ $('auth-form').onsubmit = async (e) => {
   if (!state.pendingSignup) {
     if (mode === 'login' && (!username || !password)) return ($('auth-error').textContent = 'Введите почту, логин или телефон и пароль');
     if (mode !== 'login' && (!email || !password || (mode === 'register' && !$('auth-display').value.trim())))
-      return ($('auth-error').textContent = mode === 'reset' ? 'Введите почту и новый пароль' : 'Введите почту или телефон, имя и пароль');
+      return ($('auth-error').textContent = mode === 'reset' ? 'Введите почту или телефон и новый пароль' : 'Введите почту или телефон, имя и пароль');
     // Сразу, а не после письма с кодом: иначе человек узнает о слабом пароле в самом конце
-    if (mode !== 'login' && password.length < 8) return ($('auth-error').textContent = 'Пароль должен быть не короче 8 символов');
+    const passwordError = mode !== 'login' && newPasswordError(password);
+    if (passwordError) return ($('auth-error').textContent = passwordError);
     // Телефон подтверждается в Telegram — и при регистрации, и при сбросе.
     if (mode === 'register' && looksLikePhone(email)) {
       return startPhoneRegistration(base, email, $('auth-display').value.trim(), password, inviteCode);
     }
     if (mode === 'reset' && looksLikePhone(email)) {
-      return startPhoneReset(email, password);
+      if (!phoneResetSignup) return startPhoneReset(base, email);
+      const telegramCode = $('phone-reset-code').value.trim();
+      if (!phoneResetSignup.verified && !/^\d{6}$/.test(telegramCode)) {
+        $('auth-error').textContent = 'Введите код из Telegram или подтвердите номер в боте.';
+        return;
+      }
+      return finishPhoneReset(phoneResetSignup, telegramCode);
     }
     // Кода ещё нет — сначала отправляем его на почту
     if (!code && mode !== 'login') return sendEmailCode();
@@ -870,22 +1095,26 @@ $('auth-form').onsubmit = async (e) => {
   Api.token = '';
   try {
     if (state.pendingSignup) {
-      finishLogin(base, await Api.post('/signup/complete', { ticket: state.pendingSignup.ticket, inviteCode }), password);
+      await finishLogin(base, await Api.post('/signup/complete', { ticket: state.pendingSignup.ticket, inviteCode }));
       return;
     }
     if (mode === 'reset') {
       const result = await Api.post('/password/reset', { email, code, password, totpCode: $('auth-totp').value.trim() });
       toast('Пароль изменён');
       // С двухфакторным входом письма мало: дальше обычный вход с кодом
-      if (result.needLogin) setAuthMode('login');
-      else finishLogin(base, result, password);
+      if (result.needLogin) {
+        setAuthMode('login');
+        $('auth-username').value = email;
+        $('auth-password').value = '';
+      }
+      else await finishLogin(base, result, password);
       return;
     }
     if (mode === 'register') {
-      finishLogin(base, await Api.post('/register', { email, password, displayName: $('auth-display').value.trim(), inviteCode, code }), password);
+      await finishLogin(base, await Api.post('/register', { email, password, displayName: $('auth-display').value.trim(), inviteCode, code }), password);
       return;
     }
-    finishLogin(base, await Api.post('/login', { username, password, totpCode: $('auth-totp').value.trim() }), password);
+    await finishLogin(base, await Api.post(keyBackupPath('/login'), { username, password, includeKeyBackup: true, totpCode: $('auth-totp').value.trim() }), password);
   } catch (err) {
     $('auth-error').textContent = err.message;
     if (err.data?.needTotp) {
@@ -897,18 +1126,26 @@ $('auth-form').onsubmit = async (e) => {
   }
 };
 
-function enterMain(user, password = '') {
+let initialE2eeSetup = Promise.resolve();
+
+async function enterMain(user, password = '', keyBackup) {
   if (user.deletedAt) {
     showRecovery(user, password);
     return;
   }
   state.me = user;
+  const checkSession = Api.sessionGuard();
+  await Promise.all([openDrafts(), prepareKeyNotes()]);
+  checkSession();
+  // The moderation panel can request /moderation/me before a restored or newly
+  // entered session has a token. Retry access once the authenticated session is live.
+  window.refreshModerationAccess?.();
   renderMe();
   if (!state.providers.length) loadProviders(Api.base);
   applyAudioState();
   showScreen('main');
   selectContact(null);
-  setupE2EE(password);
+  initialE2eeSetup = setupE2EE(password, keyBackup, { login: true });
   loadCustomSounds();
 
   socket = new ServerSocket({
@@ -917,6 +1154,9 @@ function enterMain(user, password = '') {
       net.socketOk = ok;
       renderConnDot();
       if (ok) {
+        // The backup notification may have been sent while this device was offline.
+        pendingBackup?.onConnected();
+        retryFailedKeyShares();
         catchUpHistory();
         refreshUnread();
         refreshContacts();
@@ -939,12 +1179,25 @@ function enterMain(user, password = '') {
       }
       onVoiceSocketStatus(ok);
     },
+    onDeleted: deletedAt => {
+      if (state.me && !state.me.deletedAt) showRecovery({ ...state.me, deletedAt });
+    },
     onUnauthorized: () => logout('Сессия истекла, войдите заново'),
   });
   socket.connect();
 }
 
-async function refreshContacts() {
+let contactsLoading = null;
+function refreshContacts() {
+  if (contactsLoading) return contactsLoading;
+  const task = loadContacts().finally(() => {
+    if (contactsLoading === task) contactsLoading = null;
+  });
+  contactsLoading = task;
+  return task;
+}
+
+async function loadContacts() {
   try {
     const list = await Api.get('/contacts');
     state.contacts = new Map(list.map((c) => [c.id, c]));
@@ -958,7 +1211,45 @@ async function refreshContacts() {
   }
 }
 
-function logout(message) {
+function clearSessionViews() {
+  stopRecoveryTimer();
+  tone.stop();
+  tone.stopEffects();
+  clearCustomSounds();
+  closeSettings();
+  hideVisiblePasswords(document);
+  closeDialog(false);
+  for (const button of document.querySelectorAll('.ask-text-card [data-cancel]')) button.click();
+  closePopovers();
+  closeScreenPicker();
+  closeImageViewer();
+  if (cropOpen()) closeCrop(null);
+  for (const id of ['room-create', 'room-manage', 'room-invite', 'room-kick', 'call-add-modal',
+    'event-create', 'event-view', 'nick-modal', 'delete-account-modal', 'toast', ...HUB_MODALS]) {
+    $(id).classList.add('hidden');
+  }
+  resetPhoneLink();
+  lastRoomOf.clear();
+  resetUnreadTracking();
+  window.refreshModerationAccess?.();
+  for (const id of ['messages', 'room-messages', 'chat-pinned', 'room-pinned', 'thread-list',
+    'profile-card', 'popup-menu', 'notif-list', 'device-list', 'identity-list', 'members-list',
+    'contact-list', 'room-list', 'rail-list', 'friends-list', 'me-avatar', 'me-name', 'me-username',
+    'empty-username', 'peer-avatar', 'peer-name', 'peer-status', 'hs-body', 'rs-body', 'image-viewer-name',
+    'incoming-avatar', 'incoming-name', 'room-title', 'room-sub', 'toast', 'admin-content', 'admin-error',
+    'tf-secret', 'tf-qr', 'tf-recovery']) $(id).replaceChildren();
+  delete $('me-info').dataset.profile;
+  $('image-viewer-img').attachment = null;
+  $('image-viewer-open').removeAttribute('href');
+  for (const id of ['auth-password', 'auth-email', 'auth-display', 'auth-invite', 'auth-username', 'link-email', 'link-code', 'link-phone', 'link-new-password',
+    'link-phone-password', 'tf-code', 'tf-password', 'tf-off-code', 'delete-password',
+    'set-cur-pass', 'set-new-pass', 'set-display', 'set-bio', 'friend-search', 'friend-add-input']) $(id).value = '';
+}
+
+function closeActiveProfile() {
+  contactsLoading = null;
+  window.closeThread?.();
+  hideReactionWho();
   closeDrafts();
   clearTyping();
   hangup();
@@ -966,7 +1257,8 @@ function logout(message) {
   if (state.incoming) declineIncoming();
   socket?.close();
   socket = null;
-  store.set('session', null);
+  net.socketOk = false;
+  renderConnDot();
   resetE2EE();
   Object.assign(state, {
     me: null,
@@ -988,10 +1280,20 @@ function logout(message) {
     requests: { incoming: [], outgoing: [] },
     blocked: [],
   });
-  for (const id of ['room-create', 'room-manage', 'room-invite', 'room-kick', 'screen-picker', ...HUB_MODALS]) $(id).classList.add('hidden');
-  closeSettings();
-  setAuthMode(false);
+}
+
+async function logout(message) {
+  closeActiveProfile();
+  Api.token = '';
+  const cleared = store.setSecret('session', null).then(() => true, () => false);
   showScreen('auth');
+  clearSessionViews();
+  setAuthMode(false);
+  if (!(await cleared)) {
+    if (!Api.token) $('auth-error').textContent = 'Не удалось удалить сохранённый сеанс. Перезапустите приложение и войдите снова.';
+    return;
+  }
+  if (Api.token) return;
   if (message) $('auth-error').textContent = message;
 }
 
@@ -1077,6 +1379,14 @@ $('remove-contact-btn').onclick = async () => {
 };
 
 async function selectContact(id) {
+  // The key can be ready before the initial contact list. Do not mark the
+  // chat read or change drafts until we can actually open it.
+  if (id && !state.contacts.has(id)) {
+    if (await resolveChatTarget({ contact: id })) return selectContact(id);
+    return;
+  }
+  hideReactionWho();
+  window.closeThread?.();
   state.view = 'home';
   state.selectedId = id;
   state.selectedRoomId = null;
@@ -1096,6 +1406,7 @@ async function selectContact(id) {
   $('chat').classList.toggle('hidden', !contact);
   $('room-view').classList.add('hidden');
   renderHubChrome();
+  window.sozvonGlassTabs?.refresh('rail');
   renderVoice();
   renderTyping();
   if (!contact) return;
@@ -1314,15 +1625,11 @@ async function saveEdit(m, chat, next) {
   const { files = [], preview = null, reply = null, forward = null } = m.plain || {};
   // Без текста может остаться только сообщение с вложением
   if ((!text && !files.length) || text === m.plain?.text) return;
-  try {
-    const conv = chat.kind === 'dm' ? dmConvOf(chat.peerId) : roomConvOf(chat.roomId);
-    // Конверт заменяется целиком: файлы (их ключи только здесь), цитата и превью должны перейти в новый
-    const { body, plain } = await encryptOutgoing(conv, { text, files, preview, reply, forward });
-    Object.assign(m, await Api.patch(chatPath(chat, m), { enc: body.enc }), { plain });
-    refreshChat(chat);
-  } catch (err) {
-    toast(err.message);
-  }
+  const conv = chat.kind === 'dm' ? dmConvOf(chat.peerId) : roomConvOf(chat.roomId);
+  // Конверт заменяется целиком: файлы (их ключи только здесь), цитата и превью должны перейти в новый
+  const { body, plain } = await encryptOutgoing(conv, { text, files, preview, reply, forward });
+  Object.assign(m, await Api.patch(chatPath(chat, m), { enc: body.enc }), { plain });
+  refreshChat(chat);
 }
 
 async function togglePin(m, chat) {
@@ -1347,6 +1654,14 @@ function loadedText(chat, id) {
 }
 
 async function refreshPinned(chat) {
+  const chatId = chat.kind === 'dm' ? Number(chat.peerId) : Number(chat.roomId);
+  const bar = $(chat.kind === 'dm' ? 'chat-pinned' : 'room-pinned');
+  if (!Number.isSafeInteger(chatId) || chatId <= 0) {
+    bar?.classList.add('hidden');
+    bar?.replaceChildren();
+    if (bar) bar.onclick = null;
+    return;
+  }
   const path = chat.kind === 'dm' ? `/messages/${chat.peerId}/pins` : `/rooms/${chat.roomId}/pins`;
   let list = [];
   try {
@@ -1354,7 +1669,6 @@ async function refreshPinned(chat) {
   } catch {
     list = [];
   }
-  const bar = $(chat.kind === 'dm' ? 'chat-pinned' : 'room-pinned');
   if (!bar) return;
   if (!list.length) {
     bar.classList.add('hidden');
@@ -1386,10 +1700,7 @@ async function refreshPinned(chat) {
 
 /** Сообщения нет среди загруженных — листаем историю назад, пока не дойдём до него */
 async function seekMessage(box, id) {
-  const first = () => Number(box.querySelector('[data-msg-id]')?.dataset.msgId);
-  while (first() > id && (await box.older()));
-  if (box.querySelector(`[data-msg-id="${id}"]`)) jumpToMessage(box, id);
-  else toast('Сообщение удалено');
+  return window.SozvonMessageSeek.seek(box, id, jumpToMessage, () => toast('Сообщение удалено'));
 }
 
 /** Пролистать ленту к сообщению и подсветить его; false — перейти некуда */
@@ -1400,10 +1711,13 @@ function jumpToMessage(box, id) {
     seekMessage(box, id);
     return true;
   }
-  // Человек сам ушёл от низа — лента больше не держится внизу, видна плашка «Перейти к последним»
-  box.stick = false;
-  box.userScrolled = true;
-  syncJumpBar(box);
+  const isMessageFeed = box.id === 'messages' || box.id === 'room-messages';
+  if (isMessageFeed) {
+    // Человек сам ушёл от низа — лента больше не держится внизу, видна плашка «Перейти к последним»
+    box.stick = false;
+    box.userScrolled = true;
+    syncJumpBar(box);
+  }
   // Прокручиваем только саму ленту. scrollIntoView мог утащить за собой
   // горизонтальную прокрутку всего окна, из-за чего интерфейс уезжал вбок.
   const boxRect = box.getBoundingClientRect();
@@ -1419,7 +1733,11 @@ function jumpToMessage(box, id) {
 
 // Корзина у сообщения: Shift — удалить сразу, без вопроса
 async function deleteMessage(m, remove, skipConfirm) {
-  if (!skipConfirm && !(await ask('Его больше не увидит никто. Совет: с Shift сообщение удаляется сразу, без этого вопроса.', { title: 'Удалить сообщение?', ok: 'Удалить', danger: true }))) return;
+  const threadReplies = !m.threadRoot ? Number(m.replies || 0) : 0;
+  const warning = threadReplies > 0
+    ? `При удалении корня также удалятся ответы обсуждения: ${threadReplies}. Это нельзя отменить.`
+    : 'Его больше не увидит никто. Совет: с Shift сообщение удаляется сразу, без этого вопроса.';
+  if (!skipConfirm && !(await ask(warning, { title: 'Удалить сообщение?', ok: 'Удалить', danger: true }))) return;
   try {
     await remove(m);
   } catch (err) {
@@ -1498,6 +1816,7 @@ function hideReactionWho() {
   clearTimeout(whoTimer);
   whoChip = null;
   $('reaction-who').classList.add('hidden');
+  $('reaction-who').textContent = '';
 }
 
 function whoNames(users) {
@@ -1510,7 +1829,7 @@ async function showReactionWho(chip, chat) {
   const m = chip.closest('.msg')?.message;
   if (!m) return;
   const list = await Api.get(chatPath(chat, m, '/reactions')).catch(() => null);
-  if (whoChip !== chip) return;
+  if (whoChip !== chip || !chip.isConnected || !reactionsOpen(chat)) return;
   const users = list?.find((r) => r.emoji === chip.dataset.emoji)?.users;
   if (!users?.length) return;
   const box = $('reaction-who');
@@ -1524,13 +1843,14 @@ async function showReactionWho(chip, chat) {
 
 /** Видно ли в этом чате, кто поставил: в канале это выключается в настройках */
 function reactionsOpen(chat) {
-  if (chat.kind === 'dm') return true;
-  const hubId = roomById(chat.roomId)?.hubId;
-  return !hubId || hubById(hubId)?.reactionsVisible !== false;
+  if (chat.kind === 'dm') return state.selectedId === chat.peerId;
+  const room = roomById(chat.roomId);
+  if (!room || state.selectedRoomId !== chat.roomId) return false;
+  return !room.hubId || hubById(room.hubId)?.reactionsVisible === true;
 }
 
 function watchReactionChips(feedId, chatOf) {
-  $(feedId).addEventListener('mouseover', (e) => {
+  const hover = (e) => {
     const chip = e.target.closest('.reaction-chip');
     if (chip === whoChip) return;
     hideReactionWho();
@@ -1538,7 +1858,9 @@ function watchReactionChips(feedId, chatOf) {
     if (!chip || !reactionsOpen(chat)) return;
     whoChip = chip;
     whoTimer = setTimeout(() => showReactionWho(chip, chat), WHO_DELAY_MS);
-  });
+  };
+  $(feedId).addEventListener('mouseover', hover);
+  $(feedId).addEventListener('mousemove', hover);
   $(feedId).addEventListener('mouseleave', hideReactionWho);
   $(feedId).addEventListener('click', hideReactionWho);
 }
@@ -1920,14 +2242,18 @@ function syncJumpBar(box) {
 function addMessage(m) {
   const peerId = m.fromId === state.me.id ? m.toId : m.fromId;
   stopTyping(`dm:${peerId}`, m.fromId);
-  const list = state.history.get(peerId);
-  // Своё сообщение приходит дважды (ответ на отправку и событие) — храним одно, с расшифровкой
-  const known = list?.find((x) => x.id === m.id);
-  if (known) {
-    known.plain ??= m.plain;
-    m = known;
-  } else list?.push(m);
-  decryptMessages([m], dmConvOf(peerId)).then(() => showNewMessage(m, peerId));
+  let list = state.history.get(peerId);
+  // При первом открытии начальная история ещё может загружаться; не теряем live-сообщение в этом окне.
+  if (!list && state.selectedId === peerId) {
+    list = [];
+    state.history.set(peerId, list);
+  }
+  // Ответы параллельных отправок могут приходить не по ID; сохраняем серверный порядок и дедупликацию.
+  m = insertMessageChronologically(list, m);
+  const history = state.history;
+  decryptMessages([m], dmConvOf(peerId)).then(() => {
+    if (state.me && history === state.history) showNewMessage(m, peerId);
+  });
 }
 
 function showNewMessage(m, peerId) {
@@ -1938,13 +2264,14 @@ function showNewMessage(m, peerId) {
 
   const visible = peerId === state.selectedId && document.hasFocus();
   if (peerId === state.selectedId) renderMessages();
-  if (visible) markRead(`dm:${peerId}`);
+  if (m.id <= (readThrough.get(`dm:${peerId}`) || 0)) return;
+  if (visible) markRead(`dm:${peerId}`, m.id);
   else {
     if (peerId !== state.selectedId) state.unread.set(peerId, (state.unread.get(peerId) || 0) + 1);
     noteUnread(`dm:${peerId}`, m.id);
     renderContacts();
     renderRail();
-    notify(state.contacts.get(peerId)?.displayName || 'Новое сообщение', messageSummary(m), { kind: 'message', open: { contact: peerId } });
+    notify(state.contacts.get(peerId)?.displayName || 'Новое сообщение', messageSummary(m), { kind: 'message', open: { contact: peerId, message: m.id } });
   }
 }
 
@@ -2012,12 +2339,11 @@ function handleEvent(msg) {
       } else onUserKey(msg.user);
       return updateUser(msg.user.id, msg.user);
     case 'read':
-      forgetUnread(msg.conv);
-      renderContacts();
-      renderRooms();
-      return renderRail();
+      return receiveRead(msg.conv, msg.lastId);
     case 'typing':
       return showTyping(msg);
+    case 'key-backup:updated':
+      return pendingBackup?.refresh();
     case 'keys:updated':
       return refreshConv(msg.conv);
     case 'message':
@@ -2119,12 +2445,19 @@ function newCall(peer, callId, phase) {
   return call;
 }
 
+async function callContact(id) {
+  const session = state.history;
+  await selectContact(id);
+  if (session === state.history && state.selectedId === id) return startCall();
+}
+
 async function startCall() {
   const peer = state.contacts.get(state.selectedId);
   if (!peer || state.call || state.incoming) return;
   if (!isAvailable(peer)) return toast('Друг не в сети');
   if (state.room) {
     if (!(await ask('Вы в голосовой комнате. Выйти из неё и позвонить?', { title: 'Позвонить?', ok: 'Выйти и позвонить' }))) return;
+    if (state.selectedId !== peer.id || !state.contacts.has(peer.id) || state.call || state.incoming) return;
     leaveRoomVoice();
   }
 
@@ -2392,23 +2725,11 @@ let pickedColor = null;
 let pickedBanner = null;
 let pickedName = null;
 
-async function fillDeviceSelect(select, kind, selected) {
-  let devices = await navigator.mediaDevices.enumerateDevices();
-  // Без разрешения названия устройств пустые. Для камеры тоже просим доступ:
-  // иначе в списке нет нормальных имён, а «Проверить камеру» молча падает.
-  if (devices.some((d) => d.kind === kind && !d.label)) {
-    try {
-      const s = await navigator.mediaDevices.getUserMedia(
-        kind === 'videoinput' ? { video: true } : { audio: true }
-      );
-      s.getTracks().forEach((t) => t.stop());
-      devices = await navigator.mediaDevices.enumerateDevices();
-    } catch {}
-  }
+function fillDeviceSelect(select, devices, kind, selected) {
   select.replaceChildren(new Option('По умолчанию', ''));
   let n = 0;
   for (const d of devices) {
-    if (d.kind !== kind || d.deviceId === 'default' || d.deviceId === 'communications') continue;
+    if (d.kind !== kind || !d.deviceId || d.deviceId === 'default' || d.deviceId === 'communications') continue;
     n++;
     select.append(new Option(d.label || (kind === 'videoinput' ? `Камера ${n}` : 'Устройство'), d.deviceId));
   }
@@ -2594,17 +2915,29 @@ function showBannerPeek(swatch) {
   peek.style.top = `${top}px`;
 }
 
+async function setupFirstPassword(password) {
+  const current = currentIdentitySession();
+  await initialE2eeSetup;
+  if (!current()) return false;
+  initialE2eeSetup = setupE2EE(password);
+  return initialE2eeSetup;
+}
+
 let phoneLink = null;
 let phoneLinkTimer = null;
+let phoneLinkRevision = 0;
 
 function resetPhoneLink() {
+  phoneLinkRevision++;
   if (phoneLinkTimer) clearTimeout(phoneLinkTimer);
   phoneLinkTimer = null;
   phoneLink = null;
+  $('link-phone-password').value = '';
   $('phone-link-form').classList.add('hidden');
   $('link-phone-pending').classList.add('hidden');
   $('link-phone-hint').textContent = '';
   $('link-phone-link').textContent = '';
+  showTelegramQR('link-phone-qr', '');
   $('link-phone').disabled = false;
   $('link-phone-start').disabled = false;
   $('link-phone-start').classList.remove('hidden');
@@ -2619,27 +2952,33 @@ const openPhoneLink = async () => {
 };
 
 async function pollPhoneLink() {
-  if (!phoneLink) return;
+  const pending = phoneLink;
+  if (!pending) return;
+  const current = currentIdentitySession();
   try {
-    const result = await Api.post('/me/phone/status', { id: phoneLink.id, secret: phoneLink.secret });
+    const result = await Api.post('/me/phone/status', { id: pending.id, secret: pending.secret });
+    if (!current() || pending !== phoneLink) return;
     if (result.status === 'ready') {
-      const needsPassword = phoneLink.needsPassword;
-      const password = phoneLink.password;
+      if (result.user?.id !== state.me.id) throw new Error('Профиль изменился. Войдите заново.');
       state.me = result.user;
       resetPhoneLink();
-      if (needsPassword) await backupKeyWithPassword(password);
+      const backupSaved = !pending.needsPassword || await setupFirstPassword(pending.password);
+      if (!current()) return;
       renderIdentities();
       renderPasswordSection();
-      toast('Телефон привязан');
+      if (backupSaved) toast('Телефон привязан');
+      else notifyKeyBackupFailure('Телефон привязан');
       return;
     }
     if (result.status === 'expired') {
-      $('link-phone-status').textContent = 'Срок истёк. Начните заново.';
+      resetPhoneLink();
+      $('phone-link-form').classList.remove('hidden');
+      $('link-phone-hint').textContent = 'Срок истёк. Начните заново.';
       return;
     }
     phoneLinkTimer = setTimeout(pollPhoneLink, 2000);
   } catch (err) {
-    $('link-phone-status').textContent = err.message;
+    if (pending === phoneLink) $('link-phone-status').textContent = err.message;
   }
 }
 
@@ -2686,24 +3025,32 @@ $('link-phone-start').onclick = async () => {
   const password = $('link-phone-password').value;
   const needsPassword = !state.me?.hasPassword;
   if (!phone) return ($('link-phone-hint').textContent = 'Введите номер');
-  if (needsPassword && !password) return ($('link-phone-hint').textContent = 'Придумайте пароль для аккаунта');
+  const passwordError = needsPassword && newPasswordError(password);
+  if (passwordError) return ($('link-phone-hint').textContent = passwordError);
+  const revision = ++phoneLinkRevision;
   $('link-phone-start').disabled = true;
   $('link-phone-hint').textContent = '';
   try {
     const result = await Api.post('/me/phone/start', { phone, newPassword: needsPassword ? password : '' });
+    if (revision !== phoneLinkRevision) {
+      if (result?.id && result?.secret) await Api.post('/phone/signup/cancel', { id: result.id, secret: result.secret });
+      return;
+    }
     const deepLink = window.SozvonTelegramLinks?.validateTelegramBotLink(result?.deepLink, result?.botUsername) || '';
     if (!result?.id || !result?.secret || !deepLink || !Number.isFinite(Number(result.expiresAt))) {
       throw new Error('Сервер вернул неполную или небезопасную ссылку Telegram. Начните привязку заново.');
     }
-    phoneLink = { ...result, deepLink, password, needsPassword };
+    phoneLink = { ...result, deepLink, password: needsPassword ? password : '', needsPassword };
+    $('link-phone-password').value = '';
     $('link-phone-link').textContent = deepLink;
+    showTelegramQR('link-phone-qr', deepLink);
     $('link-phone-pending').classList.remove('hidden');
     $('link-phone-start').classList.add('hidden');
     $('link-phone').disabled = true;
     $('link-phone-status').textContent = 'Ожидаем подтверждение в Telegram…';
-    await openPhoneLink();
     phoneLinkTimer = setTimeout(pollPhoneLink, 1500);
   } catch (err) {
+    if (revision !== phoneLinkRevision) return;
     $('link-phone-start').disabled = false;
     $('link-phone-hint').textContent = err.message;
   }
@@ -2749,7 +3096,10 @@ function renderIdentities() {
       button.disabled = true;
       $('settings-error').textContent = '';
       try {
-        state.me = linked ? await Api.del(`/me/identities/${p.id}`) : await runOAuth(p.id, 'link');
+        const checkSession = Api.sessionGuard();
+        const profile = linked ? await Api.del(`/me/identities/${p.id}`) : await runOAuth(p.id, 'link');
+        checkSession();
+        state.me = profile;
         renderIdentities();
         renderPasswordSection();
       } catch (err) {
@@ -2795,9 +3145,11 @@ function emailIdentityRow() {
       return;
     }
     if (!(await ask(`Входить по почте ${email} будет нельзя.`, { title: 'Отвязать почту?', ok: 'Отвязать', danger: true }))) return;
+    const credentials = await emailChangeCredentials();
+    if (!credentials) return;
     button.disabled = true;
     try {
-      state.me = await Api.del('/me/email');
+      state.me = await Api.del('/me/email', credentials);
       renderIdentities();
     } catch (err) {
       $('settings-error').textContent = err.message;
@@ -2836,21 +3188,48 @@ $('link-send').onclick = async () => {
   linkTimer = setInterval(tick, 1000);
 };
 
+async function emailChangeCredentials() {
+  const credentials = {};
+  if (state.me?.hasPassword) {
+    credentials.currentPassword = await askText('Подтвердите текущий пароль', '', {
+      hint: 'Пароль нужен для защиты почты и восстановления доступа.',
+      type: 'password', autocomplete: 'current-password', maxlength: 256
+    });
+    if (credentials.currentPassword === null || !credentials.currentPassword) return null;
+  }
+  // A passwordless OAuth account must use a recently authenticated session.
+  if (state.me?.twoFactor) {
+    credentials.totpCode = await askText('Код двухфакторной аутентификации', '', {
+      hint: 'Введите текущий код из приложения-аутентификатора.',
+      autocomplete: 'one-time-code', maxlength: 8
+    });
+    if (credentials.totpCode === null || !credentials.totpCode) return null;
+  }
+  return credentials;
+}
+
 $('link-confirm').onclick = async () => {
+  const current = currentIdentitySession();
   const email = $('link-email').value.trim();
   const code = $('link-code').value.trim();
   const newPassword = $('link-new-password').value;
   const needsPassword = !state.me.hasPassword;
   if (!email || !code) return ($('settings-error').textContent = 'Введите почту и код из письма');
-  if (!state.me.hasPassword && !newPassword) return ($('settings-error').textContent = 'Придумайте пароль для аккаунта');
+  const passwordError = needsPassword && newPasswordError(newPassword);
+  if (passwordError) return ($('settings-error').textContent = passwordError);
+  const credentials = await emailChangeCredentials();
+  if (!credentials || !current()) return;
   $('link-confirm').disabled = true;
   $('settings-error').textContent = '';
   try {
-    state.me = await Api.put('/me/email', { email, code, ...(state.me.hasPassword ? {} : { newPassword }) });
-    if (needsPassword) await backupKeyWithPassword(newPassword);
+    state.me = await Api.put('/me/email', { email, code, ...credentials, ...(state.me.hasPassword ? {} : { newPassword }) });
+    $('link-new-password').value = '';
+    const backupSaved = !needsPassword || await setupFirstPassword(newPassword);
+    if (!current()) return;
     $('email-link').classList.add('hidden');
     renderIdentities();
-    toast('Почта привязана');
+    if (backupSaved) toast('Почта привязана');
+    else notifyKeyBackupFailure('Почта привязана');
   } catch (err) {
     $('settings-error').textContent = err.message;
   } finally {
@@ -2973,10 +3352,12 @@ const SETTINGS_TABS = {
   admin: 'Администрирование',
 };
 
-function showSettingsTab(tab) {
+function showSettingsTab(tab, { loadAdmin = true } = {}) {
+  if (!state.me) return;
   const current = SETTINGS_TABS[tab] ? tab : 'profile';
   $('set-title').textContent = SETTINGS_TABS[current];
   for (const b of document.querySelectorAll('#set-nav [data-tab]')) b.classList.toggle('active', b.dataset.tab === current);
+  window.sozvonGlassTabs?.refresh('set-nav');
   for (const p of document.querySelectorAll('#settings .set-pane')) p.classList.toggle('hidden', p.dataset.pane !== current);
   document.getElementById('privacy-subnav')?.classList.toggle('hidden', current !== 'privacy');
   document.getElementById('settings')?.classList.toggle('privacy-mode', current === 'privacy');
@@ -2984,6 +3365,7 @@ function showSettingsTab(tab) {
   document.getElementById('settings')?.classList.toggle('look-preview', current === 'look');
   document.getElementById('settings')?.classList.toggle('admin-mode', current === 'admin');
   $('settings').querySelector('.set-body').scrollTop = 0;
+  if (settingsOpen()) syncSettingsMedia();
   if (current === 'privacy') {
     showPrivacyPage(window.privacyPage || 'data');
     renderPrivacySettings();
@@ -2992,14 +3374,17 @@ function showSettingsTab(tab) {
     renderDevices();
     renderTwoFactor();
   }
-  if (current === 'admin') window.openAdminTab?.();
+  if (current === 'admin' && loadAdmin) window.openAdminTab?.();
 }
 
 for (const b of document.querySelectorAll('#set-nav [data-tab]')) b.onclick = () => showSettingsTab(b.dataset.tab);
 
 /** tab — раздел, который открыть (по кнопке настроек приходит событие щелчка — тогда «Профиль») */
-async function openSettings(tab) {
-  showSettingsTab(typeof tab === 'string' ? tab : 'profile');
+async function openSettings(tab, options) {
+  if (!state.me) return;
+  if (settingsOpen()) closeSettings();
+  soundSelection = { ...state.settings };
+  showSettingsTab(typeof tab === 'string' ? tab : 'profile', options);
   // Компоненты стекла перерисовываем после того, как вкладка показана
   setTimeout(() => {
     window.initGlassControls?.();
@@ -3028,26 +3413,54 @@ async function openSettings(tab) {
   $('settings-error').textContent = '';
   $('set-speaker').closest('.field').classList.toggle('hidden', !HTMLMediaElement.prototype.setSinkId);
   $('settings').classList.remove('hidden');
-  try {
-    await fillDeviceSelect($('set-mic'), 'audioinput', state.settings.micId);
-    await fillDeviceSelect($('set-speaker'), 'audiooutput', state.settings.speakerId);
-    await fillDeviceSelect($('set-cam'), 'videoinput', state.settings.camId);
-  } catch (err) {
-    console.warn(err);
-  }
-  startMicMeter();
+  window.sozvonGlassTabs?.refresh('set-nav');
+  await syncSettingsMedia();
 }
 
 function closeSettings() {
   $('settings').classList.add('hidden');
+  hideVisiblePasswords($('settings'));
+  $('set-cur-pass').value = '';
+  $('set-new-pass').value = '';
   hideBannerPeek();
-  stopMicMeter();
-  stopCamPreview();
+  stopSettingsMedia();
 }
 
 // ---------- Проверка микрофона, динамиков и камеры ----------
 
 const settingsOpen = () => !$('settings').classList.contains('hidden');
+const soundOpen = () => settingsOpen() && !!document.querySelector('#settings .set-pane[data-pane="sound"]:not(.hidden)');
+let soundSelection = {};
+let mediaTabRequest = 0;
+let devicesRequest = 0;
+
+async function refreshSoundDevices() {
+  const request = ++devicesRequest;
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    if (request !== devicesRequest || !soundOpen()) return;
+    fillDeviceSelect($('set-mic'), devices, 'audioinput', soundSelection.micId);
+    fillDeviceSelect($('set-speaker'), devices, 'audiooutput', soundSelection.speakerId);
+    fillDeviceSelect($('set-cam'), devices, 'videoinput', soundSelection.camId);
+  } catch (err) {
+    if (request === devicesRequest) console.warn(err);
+  }
+}
+
+function stopSettingsMedia() {
+  mediaTabRequest++;
+  devicesRequest++;
+  stopMicMeter();
+  closeCameraPicker();
+}
+
+async function syncSettingsMedia() {
+  if (!soundOpen()) return stopSettingsMedia();
+  const request = ++mediaTabRequest;
+  await refreshSoundDevices();
+  if (request === mediaTabRequest && !micTest && soundOpen()) await startMicMeter();
+}
+
 const formAudioSettings = () => ({ micId: $('set-mic').value, noiseLevel: Number($('set-ns-level').value) });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -3056,26 +3469,34 @@ let micTestRequest = 0;
 
 // Полоска двигается, когда говоришь: сразу видно, что микрофон выбран правильный
 async function startMicMeter() {
-  const request = ++micTestRequest;
+  if (!soundOpen()) return;
   const listening = Boolean(micMonitor);
   stopMicMeter();
+  const request = micTestRequest;
+  let stream;
   $('mic-test-hint').textContent = '';
   try {
-    const stream = await navigator.mediaDevices.getUserMedia(micConstraints(formAudioSettings()));
-    if (request !== micTestRequest || !settingsOpen()) return stream.getTracks().forEach((t) => t.stop());
+    stream = await navigator.mediaDevices.getUserMedia(micConstraints(formAudioSettings()));
+    if (request !== micTestRequest || !soundOpen()) return stream.getTracks().forEach((t) => t.stop());
     const fill = $('mic-meter');
     const meter = new LevelMeter(stream, null, (level) => {
       fill.style.width = `${Math.round(level * 100)}%`;
       fill.classList.toggle('loud', level > 0.9);
     });
     micTest = { stream, meter };
+    void refreshSoundDevices();
     if (listening) startMicMonitor();
   } catch (err) {
+    if (stream && micTest?.stream !== stream) stream.getTracks().forEach((t) => t.stop());
     if (request === micTestRequest) $('mic-test-hint').textContent = mediaErrorText(err);
   }
 }
 
 function stopMicMeter() {
+  micTestRequest++;
+  micTest?.cancelPlayback?.();
+  $('mic-test-btn').textContent = 'Проверить микрофон';
+  $('mic-test-btn').disabled = false;
   stopMicMonitor();
   micTest?.meter.stop();
   micTest?.stream.getTracks().forEach((t) => t.stop());
@@ -3117,8 +3538,11 @@ async function toggleMicMonitor() {
 async function recordMicTest() {
   if (!micTest) await startMicMeter();
   if (!micTest) return;
+  const test = micTest;
   const btn = $('mic-test-btn');
+  if (btn.disabled) return;
   btn.disabled = true;
+  let url;
   stopMicMonitor(); // иначе запись наложится на живой звук
   try {
     const recorder = new MediaRecorder(micTest.stream);
@@ -3129,35 +3553,49 @@ async function recordMicTest() {
     for (let i = 5; i > 0; i--) {
       btn.textContent = `Говорите… ${i}`;
       await sleep(1000);
+      if (micTest !== test) return;
     }
     recorder.stop();
     await stopped;
+    if (micTest !== test) return;
     btn.textContent = 'Слушаем запись…';
-    const url = URL.createObjectURL(new Blob(chunks, { type: recorder.mimeType }));
+    url = URL.createObjectURL(new Blob(chunks, { type: recorder.mimeType }));
     const audio = new Audio(url);
     if ($('set-speaker').value && audio.setSinkId) await audio.setSinkId($('set-speaker').value).catch(() => {});
-    const ended = new Promise((r) => (audio.onended = audio.onerror = r));
+    if (micTest !== test) return;
+    const ended = new Promise((resolve) => {
+      audio.onended = audio.onerror = resolve;
+      test.cancelPlayback = () => { audio.pause(); resolve(); };
+    });
     await audio.play();
     await ended;
-    URL.revokeObjectURL(url);
   } catch (err) {
-    $('mic-test-hint').textContent = 'Не получилось записать: ' + err.message;
+    if (micTest === test) $('mic-test-hint').textContent = 'Не получилось записать: ' + err.message;
   } finally {
-    btn.textContent = 'Проверить микрофон';
-    btn.disabled = false;
+    if (url) URL.revokeObjectURL(url);
+    test.cancelPlayback = null;
+    if (micTest === test) {
+      btn.textContent = 'Проверить микрофон';
+      btn.disabled = false;
+    }
   }
 }
 
+let camPreviewRequest = 0;
 let camPreview = null;
 
 async function startCameraPreview(deviceId = '') {
-  if (camPreview) {
-    camPreview.getTracks().forEach((t) => t.stop());
-    camPreview = null;
-  }
+  if (!soundOpen() || !$('camera-picker').open) return;
+  stopCamPreview();
+  const request = camPreviewRequest;
   $('camera-error').textContent = '';
   try {
-    camPreview = await navigator.mediaDevices.getUserMedia(cameraConstraints({ camId: deviceId }));
+    const stream = await navigator.mediaDevices.getUserMedia(cameraConstraints({ camId: deviceId }));
+    if (request !== camPreviewRequest || !soundOpen() || !$('camera-picker').open) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    camPreview = stream;
     for (const id of ['cam-preview', 'camera-preview']) {
       const el = $(id);
       if (!el) continue;
@@ -3165,14 +3603,18 @@ async function startCameraPreview(deviceId = '') {
       el.classList.remove('hidden');
     }
     $('cam-test-btn').textContent = 'Закрыть камеру';
+    await refreshSoundDevices();
+    if (request === camPreviewRequest) renderCameraList();
   } catch (err) {
-    camPreview = null;
+    if (request !== camPreviewRequest) return;
+    stopCamPreview();
     $('camera-error').textContent = mediaErrorText(err, 'камера');
     $('camera-hint').textContent = 'Камера недоступна. Проверьте, что она не занята другим приложением и разрешение выдано.';
   }
 }
 
 function stopCamPreview() {
+  camPreviewRequest++;
   camPreview?.getTracks().forEach((t) => t.stop());
   camPreview = null;
   for (const id of ['cam-preview', 'camera-preview']) {
@@ -3182,7 +3624,7 @@ function stopCamPreview() {
   $('cam-test-btn').textContent = 'Проверить камеру';
 }
 
-async function renderCameraList() {
+function renderCameraList() {
   const select = $('set-cam');
   const list = $('camera-list');
   if (!select || !list) return;
@@ -3198,9 +3640,9 @@ async function renderCameraList() {
     label.textContent = option.textContent;
     button.append(dot, label);
     button.onclick = async () => {
-      select.value = option.value;
+      soundSelection.camId = select.value = option.value;
       updateCamLabel();
-      await renderCameraList();
+      renderCameraList();
       await startCameraPreview(option.value);
     };
     list.append(button);
@@ -3211,13 +3653,13 @@ async function renderCameraList() {
 }
 
 async function openCameraPicker() {
+  if (!soundOpen()) return;
   const dialog = $('camera-picker');
   dialog.classList.remove('hidden');
   if (typeof dialog.showModal === 'function' && !dialog.open) {
     try { dialog.showModal(); } catch { /* уже открыт */ }
   }
-  await fillDeviceSelect($('set-cam'), 'videoinput', $('set-cam').value).catch(() => {});
-  await renderCameraList();
+  renderCameraList();
   await startCameraPreview($('set-cam').value);
 }
 
@@ -3228,11 +3670,10 @@ function closeCameraPicker() {
   stopCamPreview();
 }
 
-async function toggleCamPreview() {
-  await openCameraPicker();
-}
-
-$('set-mic').onchange = startMicMeter;
+$('set-mic').onchange = () => {
+  soundSelection.micId = $('set-mic').value;
+  startMicMeter();
+};
 // Шумоподавление переключается сразу — и в разговоре тоже
 $('set-ns-level').oninput = () => {
   if ($('set-ns-value')) $('set-ns-value').textContent = NOISE_LEVELS.find((l) => l.value === Number($('set-ns-level').value))?.name || '';
@@ -3241,7 +3682,10 @@ $('set-ns-level').onchange = () => {
   setNoiseLevel(Number($('set-ns-level').value));
   startMicMeter();
 };
-$('set-speaker').onchange = () => micMonitor && startMicMonitor();
+$('set-speaker').onchange = () => {
+  soundSelection.speakerId = $('set-speaker').value;
+  if (micMonitor) startMicMonitor();
+};
 $('mic-monitor-btn').onclick = toggleMicMonitor;
 $('mic-test-btn').onclick = recordMicTest;
 $('speaker-test-btn').onclick = () => tone.blip('test', $('set-speaker').value, 0.15);
@@ -3249,10 +3693,12 @@ $('cam-test-btn').onclick = openCameraPicker;
 $('cam-picker-btn').onclick = openCameraPicker;
 $('camera-close').onclick = closeCameraPicker;
 $('camera-picker').addEventListener('close', () => {
+  if ($('camera-picker').open) return;
   $('camera-picker').classList.add('hidden');
   stopCamPreview();
 });
 $('set-cam').onchange = () => {
+  soundSelection.camId = $('set-cam').value;
   updateCamLabel();
   if (!$('camera-picker').classList.contains('hidden')) startCameraPreview($('set-cam').value);
 };
@@ -3260,7 +3706,12 @@ $('set-cam').onchange = () => {
 // Удаление аккаунта: мягкое удаление на 30 дней с восстановлением.
 const deleteAccountModal = document.getElementById('delete-account-modal');
 const deleteAccountOpen = document.getElementById('delete-account-btn');
-const deleteAccountClose = () => deleteAccountModal.classList.add('hidden');
+const deleteAccountClose = () => {
+  deleteAccountModal.classList.add('hidden');
+  $('delete-password').value = '';
+  $('delete-confirm').value = '';
+  hideVisiblePasswords(deleteAccountModal);
+};
 const deletePasswordField = document.getElementById('delete-password-field');
 const resetDeleteModal = () => {
   document.getElementById('delete-account-error').textContent = '';
@@ -3297,7 +3748,7 @@ document.getElementById('delete-account-confirm').onclick = async () => {
     const result = await Api.post('/account/delete', { password, confirm });
     deleteAccountClose();
     closeSettings();
-    showRecovery({ ...state.me, deletedAt: result.deletedAt }, password);
+    if (state.me && !state.me.deletedAt) showRecovery({ ...state.me, deletedAt: result.deletedAt });
   } catch (err) {
     error.textContent = err.message;
   } finally {
@@ -3313,26 +3764,55 @@ $('settings-form').onsubmit = async (e) => {
   const displayName = $('set-display').value.trim();
   if (displayName !== state.me.displayName) body.displayName = displayName;
   if (pickedColor !== state.me.avatarColor) body.avatarColor = pickedColor;
-  if (pickedBanner !== (state.me.bannerColor || null)) body.bannerColor = pickedBanner;
-  if (pickedName !== (state.me.nameColor || null)) body.nameColor = pickedName;
+  if (pickedBanner !== (state.me.bannerColor || null)) body.bannerColor = pickedBanner || '';
+  if (pickedName !== (state.me.nameColor || null)) body.nameColor = pickedName || '';
   const bio = $('set-bio').value.trim();
   if (bio !== (state.me.bio || '')) body.bio = bio;
   if ($('set-new-pass').value) {
     body.currentPassword = $('set-cur-pass').value;
     body.newPassword = $('set-new-pass').value;
+    const passwordError = newPasswordError(body.newPassword);
+    if (passwordError) return ($('settings-error').textContent = passwordError);
   }
 
   try {
     if (Object.keys(body).length) {
-      const { token, ...me } = await Api.patch('/me', body);
-      rememberToken(token);
+      const current = currentIdentitySession();
+      if (body.newPassword) {
+        await initialE2eeSetup;
+        if (!current()) return;
+        if (state.me.publicKey) {
+          if (!e2eeReady() || state.me.publicKey !== e2ee.identity?.publicKey) {
+            openKeyUnlock();
+            return;
+          }
+          body.publicKey = state.me.publicKey;
+          body.keyBackup = await identityProvider().wrapBackup(identityContext(), body.newPassword, state.me.id);
+          if (!current()) return;
+          if (body.keyBackup.publicKey !== body.publicKey) throw new Error('Ключ аккаунта изменился. Войдите заново.');
+        }
+        if (state.me.twoFactor) {
+          body.totpCode = await askText('Код двухфакторной аутентификации', '', {
+            hint: 'Введите код из приложения-аутентификатора или резервный код.',
+            autocomplete: 'one-time-code', maxlength: 12
+          });
+          if (!current() || !body.totpCode) return;
+        }
+      }
+      // Отдельный маршрут не позволит старому серверу молча проигнорировать новую копию.
+      const { token, ...me } = await Api.patch(body.newPassword ? '/me/password' : '/me', body);
+      if (!current()) return;
+      await rememberToken(token);
+      if (!current()) return;
       state.me = me;
       renderMe();
       renderMessages();
       renderVoice();
       if (body.newPassword) {
-        const rewrapped = await backupKeyWithPassword(body.newPassword);
-        toast(rewrapped ? 'Пароль сохранён' : 'Пароль сохранён, но ключ шифрования не сохранён на сервере');
+        $('set-cur-pass').value = '';
+        $('set-new-pass').value = '';
+        if (!body.keyBackup) await setupE2EE(body.newPassword);
+        toast('Пароль сохранён');
       }
     }
   } catch (err) {
@@ -3342,9 +3822,9 @@ $('settings-form').onsubmit = async (e) => {
 
   const prev = state.settings;
   state.settings = {
-    micId: $('set-mic').value,
-    speakerId: $('set-speaker').value,
-    camId: $('set-cam').value,
+    micId: soundSelection.micId,
+    speakerId: soundSelection.speakerId,
+    camId: soundSelection.camId,
     noiseLevel: Number($('set-ns-level').value),
     ptt: document.querySelector('input[name="mic-mode"]:checked')?.value === 'ptt' && Boolean(pickedPtt),
     pttBinding: pickedPtt,
@@ -3365,6 +3845,9 @@ $('settings-form').onsubmit = async (e) => {
 
 let updateStatus = { state: 'idle' };
 let updateRequested = false; // нажали «Обновить»: после загрузки сразу ставим
+let approvedCall = null;
+let installTimer = null;
+let installWatchdog = null;
 let manualCheck = false; // проверка по кнопке показывает окно даже для пропущенной версии
 
 const UPDATE_TEXT = {
@@ -3373,6 +3856,7 @@ const UPDATE_TEXT = {
   downloading: (s) => `Скачивается версия ${s.version} (${s.percent ?? 0}%)`,
   unpacking: (s) => `Распаковываем версию ${s.version}…`,
   ready: (s) => `Версия ${s.version} скачана и готова к установке`,
+  installing: () => 'Запрашиваем разрешение macOS…',
   latest: () => 'У вас последняя версия',
   error: () => 'Не удалось проверить обновления',
   unsupported: () => 'Обновления работают только в установленной версии',
@@ -3504,7 +3988,7 @@ window.addEventListener('resize', () => requestAnimationFrame(placeUpdateBar));
 
 function renderUpdate() {
   const s = updateStatus;
-  const busy = s.state === 'downloading' || (s.state === 'ready' && updateRequested);
+  const busy = ['downloading', 'unpacking', 'installing'].includes(s.state) || (s.state === 'ready' && updateRequested);
 
   // Окно обновления: во время загрузки вместо кнопок — прогресс
   $('update-progress').classList.toggle('hidden', !busy);
@@ -3540,31 +4024,61 @@ function renderUpdate() {
   $('update-status').title = s.state === 'error' ? s.message || '' : '';
   $('update-check-btn').textContent =
     s.state === 'ready' ? 'Перезапустить и обновить' : s.state === 'available' ? 'Обновить…' : 'Проверить обновления';
-  $('update-check-btn').disabled = s.state === 'checking' || s.state === 'downloading';
+  $('update-check-btn').disabled = s.state === 'checking' || busy;
   requestAnimationFrame(placeUpdateBar);
 }
 
 // Сначала говорим, что происходит: иначе окно просто исчезает, и человек жмёт на ярлык,
 // пока установщик меняет файлы, — Windows отвечает «Отсутствует ярлык»
 function installUpdate() {
+  if (installTimer) return;
+  // The download can outlast the call the user agreed to end.
+  if ((activeSession() && activeSession() !== approvedCall) || state.incoming) {
+    updateRequested = false;
+    approvedCall = null;
+    closeUpdateModal();
+    return;
+  }
+  approvedCall = null;
   hangup();
   leaveRoomVoice();
   for (const el of document.querySelectorAll('.modal')) el.classList.add('hidden');
   $('updating').classList.remove('hidden');
-  setTimeout(() => window.desktop.update.install(), 1500);
+  installTimer = setTimeout(() => {
+    if (updateStatus.state !== 'ready' || !updateRequested || activeSession() || state.incoming) {
+      cancelUpdateInstall();
+      return;
+    }
+    window.desktop.update.install();
+  }, 1500);
   // Если установка не закрыла приложение за 25 секунд — не оставляем человека на экране-заглушке.
-  setTimeout(() => {
+  installWatchdog = setTimeout(() => {
     if (updateStatus.state !== 'ready') return;
-    $('updating').classList.add('hidden');
-    toast('Не удалось установить обновление автоматически. Скачайте новую версию со страницы релиза.');
+    if (!installTimer) return;
+    cancelUpdateInstall();
+    toast('Не удалось установить обновление. Повторите попытку в настройках.');
   }, 25000);
 }
 
+function cancelUpdateInstall() {
+  clearTimeout(installTimer);
+  clearTimeout(installWatchdog);
+  installTimer = null;
+  installWatchdog = null;
+  approvedCall = null;
+  updateRequested = false;
+  $('updating').classList.add('hidden');
+  renderUpdate();
+}
+
 async function startUpdate() {
-  if (activeSession() && !(await ask('После загрузки приложение перезапустится, и звонок завершится.', { title: 'Сейчас идёт звонок', ok: 'Обновить' })))
+  if (updateRequested || state.incoming) return;
+  const session = activeSession();
+  if (session && !(await ask('После загрузки приложение перезапустится, и звонок завершится.', { title: 'Сейчас идёт звонок', ok: 'Обновить' })))
     return;
-  // macOS без сертификата Apple: приложение качает архив с GitHub и подменяет себя само,
-  // поэтому здесь тот же путь, что и в Windows
+  if (updateRequested || state.incoming || (activeSession() && activeSession() !== session)) return;
+  approvedCall = session;
+  // На обеих платформах установка запускается после проверки загруженного файла.
   updateRequested = true;
   $('update-error').textContent = '';
   if (updateStatus.state === 'ready') return installUpdate();
@@ -3573,8 +4087,14 @@ async function startUpdate() {
 }
 
 function onUpdateStatus(s) {
+  const cancelled = updateStatus.state === 'installing' && s.state === 'ready';
   updateStatus = { ...updateStatus, ...s };
-  const { state: st, version } = updateStatus;
+  if (cancelled) {
+    cancelUpdateInstall();
+    if (versionGateInfo) showVersionGate(versionGateInfo);
+    return;
+  }
+  const { state: st } = updateStatus;
   // Окно «Что нового» само открывается только по кнопке; при запуске — плашка и точка (renderUpdate)
   if (st === 'available' && manualCheck) openUpdateModal();
   if (manualCheck && st === 'latest') openUpdateModal('latest');
@@ -3584,10 +4104,8 @@ function onUpdateStatus(s) {
   if (['available', 'latest', 'error', 'unsupported'].includes(st)) manualCheck = false;
   if (st === 'ready' && updateRequested) installUpdate();
   if (st === 'error') {
-    $('updating').classList.add('hidden');
     if (updateRequested) {
-      updateRequested = false;
-      $('update-error').textContent = 'Не удалось установить обновление. Скачайте новую версию со страницы релиза.';
+      cancelUpdateInstall();
       openUpdateModal('error');
     }
   }
@@ -3618,7 +4136,7 @@ if (window.desktop?.update) {
   const checkUpdatesManually = () => {
     if (updateStatus.state === 'ready') return startUpdate();
     if (updateStatus.state === 'available') return openUpdateModal();
-    if (updateStatus.state === 'checking' || updateStatus.state === 'downloading') return;
+    if (['checking', 'downloading', 'unpacking', 'installing'].includes(updateStatus.state)) return;
     manualCheck = true;
     window.desktop.update.check();
     renderUpdate();
@@ -3644,7 +4162,22 @@ $('call-deafen').onclick = toggleDeafen;
 $('settings-btn').onclick = openSettings;
 $('settings-cancel').onclick = closeSettings;
 $('settings-close').onclick = closeSettings;
-$('logout-btn').onclick = () => logout();
+async function signOutDevice() {
+  const revoked = Api.revokeCurrentSession().then(() => true, err => err.status === 401);
+  await logout();
+  if (!(await revoked) && !Api.token && !state.me && !$('auth-error').textContent) {
+    $('auth-error').textContent = 'Вы вышли на этом устройстве. Сервер не подтвердил завершение сеанса. Проверьте список устройств в настройках аккаунта.';
+  }
+}
+$('logout-btn').onclick = signOutDevice;
+
+if (isWeb) window.addEventListener('storage', (event) => {
+  if (event.storageArea !== localStorage || (event.key !== null && event.key !== 'session')) return;
+  if (!Api.token || sessionStorage.getItem('session') !== null) return;
+  if (localStorage.getItem('session') !== savedBrowserSession) {
+    void logout('Вход изменился в другой вкладке. Войдите заново.');
+  }
+});
 
 window.desktop?.onHotkey((name) => (name === 'toggle-mute' ? toggleMute() : toggleDeafen()));
 
@@ -3714,7 +4247,7 @@ async function probeServer(timeout = 4000) {
 
 /** Сервер ответил или перестал отвечать: обновляем карточку, точку и переподключаемся */
 function setServerReachable(ok) {
-  const recovered = net.reachable === false && ok;
+  const recovered = net.reachable !== true && ok;
   net.reachable = ok;
   renderNetOverlay();
   renderConnDot();
@@ -3729,8 +4262,7 @@ function setServerReachable(ok) {
   }
   if (!recovered) return;
   if (net.pendingBoot) {
-    resumeBoot();
-    return;
+    return resumeBoot();
   }
   if (!state.providers.length) loadProviders(Api.base);
   if (state.me && socket && !socket.ws) socket.connect();
@@ -3740,12 +4272,21 @@ function setServerReachable(ok) {
 async function checkServerNow() {
   net.reachable = null;
   renderNetOverlay();
-  setServerReachable(await probeServer());
+  await refreshReachability();
+}
+
+let probeRevision = 0;
+async function refreshReachability() {
+  const revision = ++probeRevision;
+  const base = Api.base;
+  const ok = await probeServer();
+  if (revision !== probeRevision || base !== Api.base) return;
+  return setServerReachable(ok);
 }
 
 function watchConnection() {
   if (net.timer) return;
-  const tick = () => probeServer().then((ok) => setServerReachable(ok));
+  const tick = refreshReachability;
   net.timer = setInterval(tick, 15_000);
   for (const event of ['online', 'offline']) window.addEventListener(event, tick);
   window.addEventListener('focus', tick);
@@ -3778,7 +4319,7 @@ async function completeWebOAuth() {
       showPendingSignup(result.ticket, 'yandex');
       return false;
     }
-    finishLogin(Api.base, result);
+    await finishLogin(Api.base, result);
     return true;
   } catch (err) {
     $('auth-error').textContent = err.message || 'Не удалось войти через сервис';
@@ -3799,28 +4340,37 @@ async function bootAfterConnection() {
   // Вернулись из Яндекса — входим сразу, экран авторизации не показываем
   if (await completeWebOAuth()) return;
 
-  let session = store.get('session', null);
+  let session;
+  try {
+    session = await store.getSecret('session', null, true);
+  } catch (err) {
+    // Preserve ciphertext so a transient OS-keychain failure or copied profile
+    // never destroys the saved account; explain why we returned to sign-in.
+    $('auth-error').textContent = err.message || 'Не удалось открыть сохранённый вход. Войдите снова.';
+    showScreen('auth');
+    return;
+  }
   // «Запомнить меня» снят на странице входа: сессия живёт только в этой вкладке
   if (session && session.remember === false && !sessionStorage.getItem('sozvon.tab')) {
-    store.set('session', null);
+    await store.setSecret('session', null);
     session = null;
   }
   if (session && !isWeb && session.base === SAME_SERVER_OLD) {
     session = { ...session, base: DEFAULT_SERVER };
-    store.set('session', session);
+    await store.setSecret('session', session);
   }
   if (session && !isWeb && LEGACY_SERVERS.includes(session.base)) {
-    store.set('session', null);
+    await store.setSecret('session', null);
     session = null;
   }
   if (session) {
     const safeBase = normalizeServer(session.base);
     if (!safeBase || (isWeb && safeBase !== normalizeServer(location.origin))) {
-      store.set('session', null);
+      await store.setSecret('session', null);
       session = null;
     } else if (safeBase !== session.base) {
       session = { ...session, base: safeBase };
-      store.set('session', session);
+      await store.setSecret('session', session);
     }
   }
   if (session && (!isWeb || session.base === normalizeServer(location.origin))) {
@@ -3828,10 +4378,18 @@ async function bootAfterConnection() {
     Api.token = session.token;
     $('server-current-main').textContent = session.base.replace(/^https?:\/\//, '');
     try {
-      return enterMain(await Api.get('/me'));
+      const profile = await Api.get('/me');
+      if (!Number.isSafeInteger(profile?.id) || profile.id <= 0) throw Api.networkError();
+      return enterMain(profile);
     } catch (err) {
-      if (err.status === 401) store.set('session', null);
-      if (err.network) {
+      if (Api.base !== session.base || Api.token !== session.token) return;
+      // Keep the saved credential for a retry, but never use it on the sign-in screen.
+      Api.token = '';
+      if (err.status === 401) {
+        resetE2EE();
+        await store.setSecret('session', null);
+      }
+      if (err.network || [502, 503, 504].includes(err.status)) {
         // Сеть пропала между проверкой и запросом: возвращаемся к карточке «нет соединения»
         net.pendingBoot = true;
         showScreen('boot');
@@ -3855,7 +4413,7 @@ async function boot() {
   setAuthMode(false);
   applySpeaker();
   Api.onUpdateRequired = showVersionGate;
-  // Сервер по умолчанию общий; свой адрес можно указать в настройках приложения
+  // Сервер по умолчанию общий; свой адрес настраивается в разделе сервера приложения.
   const applyServer = () => {
     const url = isWeb ? normalizeServer(location.origin) : normalizeServer($('server-url').value) || DEFAULT_SERVER;
     if (!url) return '';
@@ -3867,7 +4425,18 @@ async function boot() {
   $('server-url').onchange = () => {
     if (isWeb) return;
     const url = normalizeServer($('server-url').value);
-    if (!url) return;
+    if (!url || Api.token) return;
+    if (Api.base && url !== Api.base) {
+      // Pending codes and credentials belong to the server that issued them.
+      sessionWrite++;
+      setAuthMode('login');
+      clearInterval(codeTimer);
+      $('auth-send-code').disabled = false;
+      $('auth-send-code').textContent = 'Отправить код';
+      $('auth-submit').disabled = false;
+      hideVisiblePasswords($('auth'));
+      for (const id of ['auth-password', 'auth-email', 'auth-display', 'auth-invite', 'auth-username', 'phone-reset-code']) $(id).value = '';
+    }
     store.set('customServer', url === DEFAULT_SERVER ? '' : url);
     $('server-url').value = url;
     applyServer();
@@ -3883,13 +4452,9 @@ async function boot() {
   showScreen('boot');
   renderNetOverlay();
   renderConnDot();
+  net.pendingBoot = true;
   watchConnection();
-  setServerReachable(await probeServer());
-  if (net.reachable === false) {
-    net.pendingBoot = true;
-    return;
-  }
-  await bootAfterConnection();
+  await refreshReachability();
 }
 
 window.addEventListener('DOMContentLoaded', boot);
@@ -3924,6 +4489,14 @@ $('banner-remove-btn').onclick = async () => {
   }
 };
 
+const passwordControls = new WeakMap();
+
+function hideVisiblePasswords(root) {
+  for (const input of root.querySelectorAll('input.password-visible[data-password-eye]')) {
+    passwordControls.get(input)?.(false);
+  }
+}
+
 // Кнопка «показать пароль» для всех полей с паролем.
 function enhancePasswordFields() {
   const eye = '<svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
@@ -3940,17 +4513,16 @@ function enhancePasswordFields() {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'password-eye';
-    button.setAttribute('aria-label', 'Показать пароль');
-    button.title = 'Показать пароль';
-    button.innerHTML = eyeOff;
-    button.onclick = () => {
-      const show = input.type === 'password';
+    const showPassword = (show) => {
       input.type = show ? 'text' : 'password';
       input.classList.toggle('password-visible', show);
       button.innerHTML = show ? eye : eyeOff;
       button.setAttribute('aria-label', show ? 'Скрыть пароль' : 'Показать пароль');
       button.title = show ? 'Скрыть пароль' : 'Показать пароль';
     };
+    passwordControls.set(input, showPassword);
+    showPassword(false);
+    button.onclick = () => showPassword(input.type === 'password');
     wrap.append(button);
   });
 }

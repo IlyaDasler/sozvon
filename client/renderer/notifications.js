@@ -169,7 +169,7 @@ function renderNotifPanel() {
       markNotifsRead((item) => item.id === n.id);
       if (n.serverNoticeId != null) void markModerationNotifsRead([n.serverNoticeId]);
       closeNotifPanel();
-      openNotifTarget(n.open, n);
+      void openNotifTarget(n.open, n);
     };
     list.append(row);
   }
@@ -181,14 +181,30 @@ function formatNotifTime(at) {
   return today ? d.toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('ru', { day: 'numeric', month: 'short' });
 }
 
-function openNotifTarget(open, notification = null) {
+async function openNotifTarget(open, notification = null) {
   window.desktop?.focus();
+  if ((open?.contact && !state.contacts.has(open.contact)) || (open?.room && !state.rooms.has(open.room))) {
+    if (!(await resolveChatTarget(open))) return;
+  }
+  if (await window.SozvonNotificationMessageNavigation?.navigate(open, {
+    state,
+    selectContact,
+    selectRoom,
+    dmHistory,
+    roomHistory,
+    loadHistory,
+    seekMessage,
+    openThread: window.openThread,
+    jumpToMessage,
+    element: (id) => $(id),
+  })) return;
   if (open?.reportDecision) {
     toast(notification?.body || notification?.title || 'Жалоба рассмотрена', 6500);
   } else if (open?.moderationReport != null) {
-    openSettings();
-    showSettingsTab('admin');
-    window.openModerationReport?.(Number(open.moderationReport));
+    await window.openModerationNotification?.(open.moderationReport, {
+      openSettings,
+      openReport: (reportId) => window.openModerationReport?.(reportId),
+    });
   } else if (open?.contact && state.contacts.has(open.contact)) selectContact(open.contact);
   else if (open?.room && state.rooms.has(open.room)) {
     selectRoom(open.room);
@@ -303,8 +319,9 @@ function notify(title, body, { kind = 'message', open = null, hub = null, server
   const show = () => {
     const n = new Notification(title, { body: s.preview || (kind !== 'message' && kind !== 'room') ? body : 'Новое сообщение', silent: true });
     n.onclick = () => {
+      markNotifsRead((entry) => entry.id === item.id);
       if (serverNoticeId != null) void markModerationNotifsRead([serverNoticeId]);
-      openNotifTarget(open, { kind, title, body, open });
+      void openNotifTarget(open, { kind, title, body, open });
     };
   };
   if (Notification.permission === 'granted') show();

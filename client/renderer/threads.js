@@ -15,9 +15,36 @@
   const headEl = () => document.getElementById('thread-title');
   const form = () => document.getElementById('thread-form');
   const input = () => document.getElementById('thread-input');
+  const draftKey = ({ roomId, rootId }) => `thread:${roomId}:${rootId}`;
+
+  function rememberReply() {
+    if (!thread || thread.locked || editing || !draftSession) return;
+    const key = draftKey(thread);
+    const text = input().value;
+    setDraftText(key, text);
+    const slot = 'quote:' + key;
+    const id = text ? threadReply?.id : undefined;
+    if (draftSession.texts[slot] === id) return;
+    if (id) draftSession.texts[slot] = id;
+    else delete draftSession.texts[slot];
+    delete draftSession.texts['send:' + key];
+    saveDrafts(draftSession);
+  }
+
+  function restoreReply() {
+    if (!thread || thread.locked || editing || !draftSession) return;
+    const key = draftKey(thread);
+    input().value = draftSession.texts[key] || '';
+    // Store only the ID. A deleted or unreadable quote must not reappear from disk.
+    const id = draftSession.texts['quote:' + key];
+    const quoted = id && rowCache.find(row => row.id === id && row.plain);
+    if (quoted) replyInThread(quoted);
+  }
 
   /** Правка сообщения в треде: текст уходит в поле ответа, кнопка меняется на «Сохранить» */
   function editThreadMessage(m, chat) {
+    if (!thread || thread.locked) return;
+    rememberReply();
     editing = { m, chat };
     const area = input();
     if (!area) return;
@@ -32,6 +59,7 @@
     if (!editing) return;
     editing = null;
     const area = input(); if (area) area.value = '';
+    restoreReply();
     const btn = document.getElementById('thread-send');
     if (btn) btn.title = '\u041e\u0442\u043f\u0440\u0430\u0432\u0438\u0442\u044c';
   }
@@ -68,6 +96,7 @@
     close.textContent = '×';
     close.onclick = () => {
       threadReply = null;
+      rememberReply();
       renderThreadReply();
     };
     bar.replaceChildren(name, text, close);
@@ -76,8 +105,9 @@
 
   /** Ответить в обсуждении: цитата попадёт в это же обсуждение */
   function replyInThread(m) {
-    if (!m) return;
+    if (!m || !thread || thread.locked) return;
     threadReply = { id: m.id, fromId: m.fromId, text: m.plain?.text || '' };
+    rememberReply();
     renderThreadReply();
     input()?.focus();
   }
@@ -127,7 +157,7 @@
 
   function appendThreadRow(m) {
     const box = listEl();
-    if (!box || !thread) return;
+    if (!box || !thread || thread.locked || rowCache.some((row) => row.id === m.id)) return;
     box.querySelector('.thread-empty')?.remove();
     const actions = { ...threadActions(thread.roomId), scope: 'thread' };
     const prev = rowCache.at(-1) || null;
@@ -146,17 +176,47 @@
     const prev = idx ? rowCache[idx - 1] : null;
     rowCache[idx] = m;
     const shown = messageRow(m, prev, rowCache, actions, null, false);
+    if (m.id === thread.rootId) shown.row.classList.add('thread-root');
     const old = box.querySelectorAll('.msg')[idx];
     if (old) old.replaceWith(shown.row);
     else box.append(shown.row);
+  }
+
+  // History-key migration and message edits arrive through the room event
+  // stream. The thread owns a separate row cache, so refresh it as well or an
+  // already-open thread can keep showing a stale locked envelope indefinitely.
+  function threadMessageEdited(message) {
+    if (!thread || Number(message?.roomId) !== Number(thread.roomId)) return;
+    const targetThread = thread;
+    const idx = rowCache.findIndex((row) => Number(row.id) === Number(message.id));
+    if (idx < 0) return;
+    const updated = { ...rowCache[idx], ...message, plain: null };
+    rowCache[idx] = updated;
+    const render = () => {
+      if (thread !== targetThread || !rowCache.includes(updated)) return;
+      if (updated.id === thread.rootId && updated.enc && !updated.plain) {
+        lockThread();
+        return;
+      }
+      updateThreadRow(updated);
+    };
+    if (typeof decryptMessages === 'function' && typeof roomConvOf === 'function') {
+      return decryptMessages([updated], roomConvOf(targetThread.roomId)).then(render, render);
+    }
+    render();
+    return Promise.resolve();
   }
 
   /** Сообщение удалили — убираем строку из открытого обсуждения */
   function removeThreadRow(id) {
     if (!thread) return;
     if (id === thread.rootId) {
-      rowCache = [];
+      const key = draftKey(thread);
       closeThread();
+      if (draftSession) {
+        delete draftSession.texts['quote:' + key];
+        setDraftText(key, '');
+      }
       return;
     }
     const idx = rowCache.findIndex((m) => m.id === id);
@@ -164,23 +224,49 @@
     const old = listEl()?.querySelectorAll('.msg')[idx];
     rowCache.splice(idx, 1);
     old?.remove();
+    if (threadReply?.id === id) {
+      threadReply = null;
+      rememberReply();
+      renderThreadReply();
+    }
   }
 
   /** Поле ответа доступно только если сервер умеет треды */
-  function setComposerEnabled(on) {
+  function setComposerEnabled(on, unavailableReason = 'Обсуждения недоступны на этом сервере') {
     const area = input();
     const btn = document.getElementById('thread-send');
     if (area) {
       area.disabled = !on;
-      area.placeholder = on ? 'Ответить в обсуждении' : 'Обсуждения недоступны на этом сервере';
+      area.placeholder = on ? 'Ответить в обсуждении' : unavailableReason;
     }
     if (btn) btn.disabled = !on;
+  }
+
+  function lockThread() {
+    rememberReply();
+    thread.locked = true;
+    thread.waitingForKey = true;
+    rowCache = [];
+    cancelThreadEdit();
+    if (input()) input().value = '';
+    threadReply = null;
+    renderThreadReply();
+    if (mentions) closeMentions();
+    const notice = document.createElement('div');
+    notice.className = 'thread-empty muted small';
+    notice.textContent = 'Обсуждение недоступно: на этом устройстве нет ключа исходного сообщения.';
+    listEl().replaceChildren(notice);
+    setComposerEnabled(false, 'Нет ключа исходного сообщения');
   }
 
   async function openThread(message, chat) {
     const roomId = chat.roomId || message.roomId;
     const rootId = message.threadRoot || message.id;
-    thread = { rootId, roomId };
+    if (thread) closeThread();
+    const activeThread = { rootId, roomId, locked: true };
+    rowCache = [];
+    setComposerEnabled(false, 'Загружаем обсуждение…');
+    thread = activeThread;
     panel().classList.remove('hidden');
     panel().classList.add('thread-open');
     renderThreadReply();
@@ -192,24 +278,55 @@
     listEl().innerHTML = '<div class="thread-empty muted small">Загружаем обсуждение…</div>';
     try {
       const rows = await Api.get(`/rooms/${roomId}/messages/${rootId}/thread`);
+      if (thread !== activeThread) return;
       const known = new Map((state.roomHistory.get(roomId) || []).map((m) => [m.id, m]));
       for (const m of rows) {
         const cached = known.get(m.id);
-        if (cached?.plain && !m.plain) m.plain = cached.plain;
+        if (cached?.plain && !m.plain && Number(cached.editedAt || 0) === Number(m.editedAt || 0)) m.plain = cached.plain;
       }
-      if (typeof decryptMessages === 'function' && typeof roomConvOf === 'function') {
-        try { await decryptMessages(rows, roomConvOf(roomId)); } catch {}
+      // Ответы обсуждения могут быть расшифрованы отдельным ключом. Не показываем
+      // их, пока клиент не подтвердил доступ к исходному сообщению: иначе тред
+      // становится обходным способом прочитать недоступное сообщение.
+      const root = rows.find((m) => Number(m.id) === Number(rootId));
+      if (!root) throw new Error('Исходное сообщение обсуждения не найдено');
+      const canDecrypt = typeof decryptMessages === 'function' && typeof roomConvOf === 'function';
+      if (canDecrypt && root.enc && !root.plain) {
+        try { await decryptMessages([root], roomConvOf(roomId)); } catch {}
       }
+      if (thread !== activeThread) return;
+      if (root.enc && !root.plain) {
+        lockThread();
+        return;
+      }
+      // The thread endpoint can carry a newer key copy than the main-room page
+      // already in memory. Once this device has decrypted the root, refresh the
+      // room cache so the same message no longer appears locked in the channel.
+      const cachedRoot = known.get(root.id);
+      if (cachedRoot && root.enc && root.plain) {
+        cachedRoot.enc = root.enc;
+        cachedRoot.plain = root.plain;
+        if (root.editedAt != null) cachedRoot.editedAt = root.editedAt;
+        if (root.attachments) cachedRoot.attachments = root.attachments;
+        delete cachedRoot.locked;
+      }
+      if (canDecrypt) {
+        const replies = rows.filter((m) => Number(m.id) !== Number(rootId));
+        try { await decryptMessages(replies, roomConvOf(roomId)); } catch {}
+      }
+      if (thread !== activeThread) return;
       paint(rows, roomId);
       thread.unsupported = false;
+      thread.locked = false;
       setComposerEnabled(true);
+      restoreReply();
       input()?.focus();
     } catch (err) {
+      if (thread !== activeThread) return;
       // Старый сервер не знает про треды: не показываем «не найдено», объясняем причину
       // и ГЛУШИМ отправку, чтобы ответ не улетел обычным сообщением в общий чат
       const oldServer = /не найдено|not found|404/i.test(err.message || '');
       thread.unsupported = oldServer;
-      setComposerEnabled(!oldServer);
+      setComposerEnabled(false, oldServer ? 'Обсуждения недоступны на этом сервере' : 'Обсуждение не удалось загрузить');
       const notice = document.createElement('div');
       notice.className = oldServer ? 'thread-empty muted small' : 'error small';
       notice.textContent = oldServer ? 'Обсуждения появятся после обновления сервера до 3.0' : err.message;
@@ -218,7 +335,14 @@
   }
 
   function closeThread() {
+    if (!thread) return;
+    rememberReply();
     thread = null;
+    cancelThreadEdit();
+    if (input()) input().value = '';
+    if (mentions) closeMentions();
+    rowCache = [];
+    listEl()?.replaceChildren();
     threadReply = null;
     renderThreadReply();
     panel()?.classList.add('hidden');
@@ -328,6 +452,7 @@
     const after = area.value.slice(area.selectionStart);
     const insert = `@${user.username} `;
     area.value = area.value.slice(0, at) + insert + after;
+    rememberReply();
     const caret = at + insert.length;
     area.setSelectionRange(caret, caret);
     closeMentions();
@@ -335,61 +460,74 @@
   }
 
   async function sendReply() {
-    if (!thread) return;
+    if (!thread || thread.locked || thread.sending) return;
+    const target = thread;
+    const { roomId, rootId } = target;
     const area = input();
-    const text = area.value.trim();
-    if (editing) {
-      const next = area.value.trim();
-      if (!next) return;
-      const target = editing;
-      editing = null;
-      const sendBtn = document.getElementById('thread-send');
-      if (sendBtn) sendBtn.title = '\u041e\u0442\u043f\u0440\u0430\u0432\u0438\u0442\u044c';
-      try {
-        await saveEdit(target.m, target.chat, next);
-        area.value = '';
-        // Строку обновляем на месте: список не перезагружаем, чтобы он не мигал
-        updateThreadRow(target.m);
-        if (typeof renderRoomMessages === 'function') renderRoomMessages();
-      } catch (err) {
-        toast(err.message);
-      }
-      return;
-    }
+    const original = area.value;
+    const text = original.trim();
     if (!text) return;
-    area.value = '';
-    area.style.height = '';
+    const edit = editing;
     const quoted = threadReply;
+    const current = currentIdentitySession();
+    target.sending = true;
     try {
-      const { body, plain } = await encryptOutgoing(roomConvOf(thread.roomId), { text, reply: quoted });
-      body.threadRootId = thread.rootId;
+      if (edit) {
+        await saveEdit(edit.m, edit.chat, text);
+        if (thread !== target) return;
+        if (edit === editing && area.value === original) cancelThreadEdit();
+        updateThreadRow(edit.m);
+        if (typeof renderRoomMessages === 'function') renderRoomMessages();
+        return;
+      }
+      rememberReply();
+      const key = draftKey(target);
+      const sendId = await draftSendId(key, original, [], quoted);
+      if (!current() || target.locked) return;
+      const { body, plain } = await encryptOutgoing(roomConvOf(roomId), { text, reply: quoted });
+      if (!current() || target.locked) return;
+      body.sendId = sendId;
+      body.threadRootId = rootId;
       // @all внутри треда: сервер разошлёт всем участникам канала, а не только треду
       if (/@all\b/i.test(text)) body.mentionAll = true;
       // Кого именно позвали: сервер пришлёт им событие, даже если они ещё не в треде
       const mentioned = typeof findMentions === 'function' ? findMentions(text) : [];
-      const mentionIds = (roomById(thread.roomId)?.members || [])
+      const mentionIds = (roomById(roomId)?.members || [])
         .filter((u) => u.id !== state.me?.id && mentioned.includes(String(u.username || '').toLowerCase()))
         .map((u) => u.id);
       if (mentionIds.length) body.mentionIds = mentionIds;
-      const saved = await Api.post(`/rooms/${thread.roomId}/messages`, body);
-      const msg = { ...saved, plain, roomId: thread.roomId };
-      const history = state.roomHistory.get(thread.roomId);
+      const saved = await postChatMessage(`/rooms/${roomId}/messages`, body);
+      if (!current()) return;
+      const ownsDraft = draftSession?.texts['send:' + key]?.id === sendId;
+      if (ownsDraft) {
+        delete draftSession.texts['quote:' + key];
+        setDraftText(key, '');
+      }
+      if (!thread || thread.locked || draftKey(thread) !== key) return;
+      if (ownsDraft && !editing && area.value === original) {
+        area.value = '';
+        area.style.height = '';
+      }
+      const msg = { ...saved, plain, roomId };
+      const history = state.roomHistory.get(roomId);
       // Ответ на сообщение внутри обсуждения: полоса цитаты больше не нужна
-      if (quoted) {
+      if (quoted && (threadReply === quoted || (ownsDraft && threadReply?.id === quoted.id))) {
         threadReply = null;
+        rememberReply();
         renderThreadReply();
       }
       // В общую ленту не добавляем: ответ живёт только в треде.
       // В список добавляем сразу, без перезагрузки — он не должен мигать
       appendThreadRow(msg);
-      const root = history?.find((m) => m.id === thread.rootId);
+      const root = history?.find((m) => m.id === rootId);
       // Сервер уже вернул точное число ответов. Не прибавляем +1: это давало
       // 6 вместо 5, когда событие треда и ответ на запрос приходили оба.
       if (root && Number.isFinite(Number(saved.replies))) root.replies = Number(saved.replies);
       if (typeof renderRoomMessages === 'function') renderRoomMessages();
     } catch (err) {
-      toast(err.message);
-      area.value = text;
+      if (thread === target) toast(err.message);
+    } finally {
+      target.sending = false;
     }
   }
 
@@ -411,23 +549,28 @@
 
   /** Файлы и гифки в треде: шифруем, загружаем и отправляем ответом в тред */
   async function sendThreadFiles(files) {
-    if (!thread || !files.length) return;
-    const rootId = thread.rootId;
-    const roomId = thread.roomId;
+    if (!thread || thread.locked || !files.length) return;
+    const target = thread;
+    const { roomId, rootId } = target;
+    const current = currentIdentitySession();
     try {
       for (const file of files) {
+        if (!current() || target.locked) return;
         const { done } = uploadEncrypted(file, () => {});
         const attachment = await done;
+        if (!current() || target.locked) return;
         const { body, plain } = await encryptOutgoing(roomConvOf(roomId), { text: '', files: [attachment] });
+        if (!current() || target.locked) return;
         body.threadRootId = rootId;
-        const saved = await Api.post(`/rooms/${roomId}/messages`, body);
+        body.sendId = crypto.randomUUID();
+        const saved = await postChatMessage(`/rooms/${roomId}/messages`, body);
         // Тред мог закрыться или смениться, пока файл загружался
-        if (!thread || thread.rootId !== rootId) continue;
+        if (thread !== target) continue;
         appendThreadRow({ ...saved, plain, roomId });
       }
-      if (typeof renderRoomMessages === 'function') renderRoomMessages();
+      if (current() && thread === target && typeof renderRoomMessages === 'function') renderRoomMessages();
     } catch (err) {
-      toast(err.message);
+      if (current()) toast(err.message);
     }
   }
 
@@ -461,12 +604,13 @@
       e.preventDefault();
       sendReply();
     });
+    input()?.addEventListener('input', rememberReply);
     input()?.addEventListener('input', updateMentions);
     input()?.addEventListener('click', updateMentions);
     input()?.addEventListener('blur', () => setTimeout(closeMentions, 140));
     input()?.addEventListener('keydown', (e) => {
       if (mentionKey(e)) return;
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         sendReply();
       }
@@ -549,11 +693,12 @@
       }
     }
     // Если тред этого сообщения открыт — добавляем новый ответ строкой, без перезагрузки списка
-    if (thread && thread.rootId === rootId && data.message) {
+    if (thread && !thread.locked && thread.roomId === roomId && thread.rootId === rootId && data.message) {
+      const target = thread;
       const incoming = data.message;
       if (incoming.fromId !== state.me?.id && !rowCache.some((m) => m.id === incoming.id)) {
         const roomIdOfMsg = roomId;
-        const finish = () => appendThreadRow(incoming);
+        const finish = () => { if (thread === target) appendThreadRow(incoming); };
         if (typeof decryptMessages === 'function' && typeof roomConvOf === 'function' && !incoming.plain) {
           decryptMessages([incoming], roomConvOf(roomIdOfMsg)).then(finish).catch(finish);
         } else finish();
@@ -562,6 +707,18 @@
     if (state.selectedRoomId === roomId && typeof renderRoomMessages === 'function') renderRoomMessages();
   }
 
+  window.retryThreadKeys = async () => {
+    const active = thread;
+    if (!active) return;
+    if (active.waitingForKey) return openThread({ id: active.rootId }, { roomId: active.roomId });
+    const locked = rowCache.filter((row) => row.locked);
+    if (!locked.length) return;
+    await decryptMessages(locked, roomConvOf(active.roomId));
+    if (thread !== active) return;
+    for (const row of locked) {
+      if (row.plain && rowCache.includes(row)) updateThreadRow(row);
+    }
+  };
   window.openThread = openThread;
   window.closeThread = closeThread;
   window.editThreadMessage = editThreadMessage;
@@ -569,6 +726,7 @@
   window.isThreadOpen = isThreadOpen;
   window.refreshOpenThread = refreshOpenThread;
   window.threadMessageRemoved = removeThreadRow;
+  window.threadMessageEdited = threadMessageEdited;
   window.bumpThreadReplies = bumpReplies;
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);

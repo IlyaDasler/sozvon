@@ -1,8 +1,11 @@
-﻿; Перед установкой и удалением освобождаем папку Созвона сами (build/free-files.ps1): закрываем всё,
-; что запущено из неё, ждём, пока антивирус отпустит файлы, а запущенный от администратора Созвон
-; закрываем с подтверждением Windows. Иначе старый деинсталлятор не может перенести занятые файлы,
-; и установщик показывает «Не удалось закрыть Sozvon».
+; Перед установкой и удалением освобождаем папку Созвона (build/free-files.ps1):
+; просим приложение штатно закрыться и ждём, пока файлы отпустят другие программы.
+; Если процесс не завершился, показываем его имя и предлагаем закрыть вручную,
+; чтобы не терять несохранённые данные принудительным завершением.
 !macro customCheckAppRunning
+  !ifndef BUILD_UNINSTALLER
+    !include "${BUILD_RESOURCES_DIR}\update-in-place.nsh"
+  !endif
   DetailPrint "Закрываем Созвон…"
   InitPluginsDir
   File /oname=$PLUGINSDIR\free-files.ps1 "${BUILD_RESOURCES_DIR}\free-files.ps1"
@@ -19,20 +22,34 @@
       FileClose $1
     ${endIf}
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Файлы Созвона сейчас заняты программой: $2.$\r$\n$\r$\nЗакройте её (или перезагрузите компьютер) и нажмите «Повтор»." /SD IDCANCEL IDRETRY freeFiles
+    SetErrorLevel 3
     Quit
   ${elseIf} $0 != 0
-    ; PowerShell недоступен — закрываем по имени, как раньше
-    nsExec::Exec `"$SYSDIR\cmd.exe" /C taskkill /F /IM "${APP_EXECUTABLE_FILENAME}"`
-    Pop $0
-    Sleep 1500
+    ; Не закрываем все процессы с этим именем: другая копия может работать из другого каталога.
+    MessageBox MB_OK|MB_ICONSTOP "Не удалось безопасно проверить файлы Созвона. Убедитесь, что Windows PowerShell доступен, и повторите установку." /SD IDOK
+    SetErrorLevel 2
+    Quit
   ${endIf}
 !macroend
 
-; Удаление старых файлов без «всё или ничего»: файл, который не удалось удалить, просто перезапишется новой версией.
-; Стандартный способ переносит все файлы и при одном занятом прерывает обновление
+; Do not descend into directory links or junctions, including a replaced root.
+!macro beginPackageDir DIR
+  System::Call 'kernel32::GetFileAttributesW(w "${DIR}") i.r0'
+  IntOp $0 $0 & 0x410
+  ${If} $0 = 16
+!macroend
+
 !macro customRemoveFiles
   SetOutPath $TEMP
-  RMDir /r $INSTDIR
+  !insertmacro beginPackageDir "$INSTDIR"
+    !tempfile packageList
+    !system 'node "${PROJECT_DIR}\scripts\windows-uninstall-list.js" "${packageList}"' = 0
+    !include "${packageList}"
+    !delfile "${packageList}"
+    !undef packageList
+    Delete "$INSTDIR\${UNINSTALL_FILENAME}"
+    RMDir "$INSTDIR"
+  ${EndIf}
 !macroend
 
 ; Обновление ставится молча, без окна установщика, даже если версия приложения 1.6.2–1.7.2 попросила его показать.
@@ -50,17 +67,12 @@
   ; (папку может быть нельзя даже просмотреть, поэтому проверяем попыткой создать файл)
   ${if} $INSTDIR != "$LOCALAPPDATA\Programs\${APP_FILENAME}"
     ClearErrors
-    FileOpen $0 "$INSTDIR\.sozvon-write-test" w
+    GetTempFileName $0 "$INSTDIR"
     ${if} ${Errors}
       WriteRegStr HKCU "Software\Sozvon" "OldInstallLocation" "$INSTDIR"
-      DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
-      !ifdef UNINSTALL_REGISTRY_KEY_2
-        DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY_2}" "UninstallString"
-      !endif
       StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${APP_FILENAME}"
     ${else}
-      FileClose $0
-      Delete "$INSTDIR\.sozvon-write-test"
+      Delete "$0"
     ${endIf}
   ${endIf}
 !macroend

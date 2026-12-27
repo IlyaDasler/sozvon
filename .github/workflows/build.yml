@@ -8,12 +8,11 @@ env:
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # Go — единственный сервер. Тесты включают сторожа контракта:
@@ -24,13 +23,23 @@ jobs:
       run:
         working-directory: server-go
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: server-go/go.mod
           cache-dependency-path: server-go/go.sum
       - run: go vet ./...
       - run: go test ./...
+      - name: Проверка скриптов VPS и шифрования offsite backup
+        run: |
+          bash -n ../deploy/vps/setup.sh ../deploy/vps/backup-offsite.sh ../deploy/vps/test-backup-offsite.sh ../deploy/vps/test-setup-contract.sh ../deploy/vps/publish-update-feeds.sh
+          bash ../deploy/vps/test-setup-contract.sh
+          bash -n ../deploy/vps/publish-update-feeds.sh
+          python3 ../deploy/vps/test-update-feeds.py
+      - name: Проверка шифрования offsite backup
+        run: bash ../deploy/vps/test-backup-offsite.sh
       - run: go build -o /tmp/sozvon-server-go .
       # Утилита резервных копий собирается отдельно: её запускает таймер на сервере
       - run: go build -o /tmp/sozvon-backup ./cmd/backup
@@ -47,25 +56,12 @@ jobs:
               -o dist-go/sozvon-mailtest-linux-$arch ./cmd/mailtest
           done
           (cd dist-go && sha256sum sozvon-go-linux-* sozvon-backup-linux-* sozvon-mailtest-linux-* > SHA256SUMS-go.txt)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: sozvon-go-linux
           path: server-go/dist-go/*
           if-no-files-found: error
-
-  # Бинарники Go прикрепляются к релизу: их скачивает deploy/vps/setup.sh
-  go-release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: go-tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: sozvon-go-linux
-          path: dist
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: dist/*
 
   # Сквозные сценарии на каждом PR: интерфейс, группы, голос, чат, треды.
   # Отдельный Windows-раннер, потому что e2e запускает настоящий Electron.
@@ -78,14 +74,17 @@ jobs:
       run:
         working-directory: client
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: server-go/go.mod
           cache-dependency-path: server-go/go.sum
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          package-manager-cache: false
       - run: npm ci
       - name: Клиентские unit-тесты
         run: npm test
@@ -104,6 +103,7 @@ jobs:
           $env:AUTH_RATE_LIMIT = '500'
           $env:MESSAGE_RATE_LIMIT = '200'
           $env:MAIL_TEST_FILE = Join-Path $env:RUNNER_TEMP 'mail.log'
+          $env:SOZVON_E2E = '1'
           $env:LINK_PREVIEW_ALLOW_PRIVATE = '1'
           $env:LIVEKIT_MIN_MEMBERS = '5'
           $env:UPDATE_SIGNING_KEY = Join-Path $env:RUNNER_TEMP 'update-signing.key'
@@ -124,7 +124,7 @@ jobs:
               } catch {}
               Start-Sleep -Milliseconds 500
             }
-            node scripts/run-e2e.js e2e-layout e2e-phone-link e2e-e2ee e2e-multidevice e2e-look e2e-spacing e2e-hubs e2e-contrast e2e-fuji e2e-themes e2e-call-multi-device e2e-screen-web-stop e2e-room-groups e2e-threads e2e-groups e2e-chat e2e-friends e2e-unread e2e-call-in-room
+            node scripts/run-e2e.js e2e-layout e2e-window e2e-phone-link e2e-e2ee e2e-multidevice e2e-look e2e-spacing e2e-hubs e2e-contrast e2e-fuji e2e-themes e2e-call-multi-device e2e-screen-web-stop e2e-room-groups e2e-threads e2e-groups e2e-chat e2e-drafts e2e-friends e2e-unread e2e-call-in-room e2e-oauth
             $code = $LASTEXITCODE
           } finally {
             Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
@@ -134,78 +134,86 @@ jobs:
             }
           }
           exit $code
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - uses: ./.github/actions/upgrade-history
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        continue-on-error: true
         with:
           name: e2e-logs
           path: client/e2e-logs/*
 
   # macOS собирается только на macOS-раннере: electron-builder не умеет делать .dmg с Windows.
-  # Сборка без сертификата Apple: приложение не подписано, автообновление на macOS отключено в main.js
+  # Сборка без сертификата Apple: updater macOS проверяет подписанный production feed
   mac-builder:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          - runner: macos-26-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
     needs: go-tests
-    # Пустой секрет нельзя передавать как CSC_LINK: electron-builder примет его за путь к файлу.
-    # Поэтому значение поднимаем в переменную и выбираем шаг сборки по ней
-    env:
-      MAC_CERT: ${{ secrets.MAC_CERT_P12 }}
-      GH_TOKEN: ${{ github.token }}
+    # On main, validate the client even if the unrelated Ubuntu server runner cannot start.
+    # Release tags remain gated on successful server tests.
+    if: always() && (github.ref == 'refs/heads/main' || needs.go-tests.result == 'success')
     defaults:
       run:
         working-directory: client
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Проверка версии релиза
+        working-directory: client
+        run: node scripts/verify-release-version.js
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          package-manager-cache: false
       - run: npm ci
       # НЕРУШИМО: автообновление macOS проверяется до сборки. Красный тест = нет релиза.
       - name: Тест автообновления macOS
         run: node --test test/mac-update.test.js
-      # Своего нативного захвата экрана для macOS нет: трансляция идёт через Chromium
-      - name: Сборка без подписи
-        if: env.MAC_CERT == ''
+      # Своего нативного захвата экрана для macOS нет: трансляция идёт через Chromium.
+      # Без Developer ID macOS покажет системное предупреждение при первом запуске.
+      - name: Сборка macOS без сертификата разработчика
         run: npm run dist:mac
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      # Включается само, когда в репозитории появятся секреты (docs/macos-signing.md)
-      - name: Сборка с подписью Apple
-        if: env.MAC_CERT != ''
-        run: npm run dist:mac
-        env:
-          CSC_LINK: ${{ secrets.MAC_CERT_P12 }}
-          CSC_KEY_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CSC_NAME: '-'
       # Реальный e2e: локальный фид → prepare → sha512 → ditto → swap .app.
       # Падает — релиз и артефакты не уходят.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 0398421a8be585e657084eede7d13205920e67de # v3.9.2
+          path: .mac-392
+          sparse-checkout: |
+            client/mac-update.js
+            client/update-signature.js
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: E2E автообновления macOS
         run: node scripts/e2e-mac-update.js
+        env:
+          EXPECTED_MAC_ARCH: ${{ matrix.arch }}
       # Контрольные суммы: если загрузка оборвалась, macOS скажет «образ повреждён» —
       # по этой сумме человек проверит файл до установки
       - name: Контрольные суммы
         working-directory: client/dist
         run: shasum -a 256 *.dmg *.zip > SHA256SUMS-mac.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(github.ref, 'refs/tags/v')
         with:
-          name: Sozvon-mac
+          name: Sozvon-mac-${{ matrix.arch }}
           path: |
             client/dist/*.dmg
             client/dist/*.zip
             client/dist/SHA256SUMS-mac.txt
             client/dist/latest-mac.yml
           if-no-files-found: error
-      # latest-mac.yml нужен автообновлению (если когда-нибудь появится подпись Apple)
-      - if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          fail_on_unmatched_files: false
-          files: |
-            client/dist/*.dmg
-            client/dist/*.zip
-            client/dist/latest-mac.yml
-            client/dist/SHA256SUMS-mac.txt
+      # latest-mac.yml нужен собственному проверенному updater macOS
 
   windows-installer:
     runs-on: windows-latest
@@ -214,25 +222,40 @@ jobs:
       run:
         working-directory: client
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Use SignPath if configured; otherwise publish the unsigned setup package.
+      - id: signpath
+        shell: pwsh
+        env:
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          $available = -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID) -and -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)
+          "available=$($available.ToString().ToLowerInvariant())" | Add-Content -Path $env:GITHUB_OUTPUT
+          if (-not $available) { Write-Host 'SignPath is not configured; publishing the unsigned setup package.' }
+      - name: Проверка версии релиза
+        working-directory: client
+        run: node scripts/verify-release-version.js
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          package-manager-cache: false
       - run: npm ci
       # Свой захват экрана (native/capture) — компилируется MSVC раннера
       - run: npm run native
       - run: npm run dist
-      # Подпись релиза (docs/code-signing.md): включается, когда в настройках репозитория задана переменная
-      # SIGNPATH_ORGANIZATION_ID и секрет SIGNPATH_API_TOKEN. Шаг ждёт ручного подтверждения на signpath.io
+      # При наличии credentials подпись заменит установщик и обновит latest.yml.
       - id: unsigned
-        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
-        uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v') && steps.signpath.outputs.available == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-installer
           path: client/dist/Sozvon-Setup-*.exe
           if-no-files-found: error
       - if: steps.unsigned.outcome == 'success'
-        uses: signpath/github-action-submit-signing-request@v3
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -246,30 +269,22 @@ jobs:
         run: node scripts/use-signed-installer.js dist dist-signed
       # Контрольная сумма установщика: по ней видно, что файл докачался целиком
       - name: Контрольные суммы
-        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         working-directory: client/dist
         run: |
           Get-FileHash -Algorithm SHA256 *.exe | ForEach-Object {
             "{0}  {1}" -f $_.Hash.ToLower(), (Split-Path $_.Path -Leaf)
           } | Set-Content -Encoding utf8 SHA256SUMS-win.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: Sozvon-Setup
           path: |
             client/dist/*.exe
-            client/dist/SHA256SUMS-win.txt
-      # При пуше тега vX.Y.Z установщик прикрепляется к релизу.
-      # latest.yml и .blockmap нужны автообновлению: по ним приложение узнаёт о новой версии
-      - if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          fail_on_unmatched_files: false # у подписанного релиза нет .blockmap
-          files: |
-            client/dist/*.exe
             client/dist/*.exe.blockmap
             client/dist/latest.yml
             client/dist/SHA256SUMS-win.txt
+          if-no-files-found: error
 
 
-
+# Production releases are handled only by release.yml after its main-branch gate and feed deployment.

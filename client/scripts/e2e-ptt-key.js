@@ -1,7 +1,7 @@
 // Рация целиком (в e2e-ptt.js перехват подменён): настоящая клавиша (нажимает сама Windows), настоящий перехват ptt.js, настоящий разговор.
 // Боря слышит Аню, только пока Аня держит клавишу. Запуск (сервер должен работать):
 //   node_modules/electron/dist/electron.exe scripts/e2e-ptt-key.js
-const { spawnSync } = require('child_process');
+const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 const { befriend, register, js, waitFor, sleep, openClient, runTest } = require('./e2e-lib');
 
@@ -11,6 +11,7 @@ const { parseBinding } = require('../renderer/ptt-keys');
 const ptt = require('../ptt');
 
 // Настоящий перехват клавиш — как в main.js приложения
+ipcMain.removeHandler('ptt:names');
 ipcMain.handle('ptt:set', (e, value) => {
   ptt.configure(parseBinding(value), (down) => e.sender.send('ptt', down));
   return true;
@@ -24,7 +25,13 @@ const KEYUP = 2;
 /** Нажатие на уровне системы: так же, как с клавиатуры, в обход окна */
 function osKey(flags) {
   const script = `Add-Type -Name K -Namespace E2E -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, System.UIntPtr e);'; [E2E.K]::keybd_event(${F9}, 0, ${flags}, [UIntPtr]::Zero)`;
-  const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const powershell = path.join(
+    process.env.SystemRoot || 'C:\\Windows',
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe'
+  );
   const run = spawnSync(powershell, ['-NoProfile', '-Command', script], { windowsHide: true });
   if (run.status !== 0) throw new Error(`Не нажать клавишу: ${run.stderr}`);
   // В этой сессии Windows не доставляет синтетические клавиши до глобального хука Electron.
@@ -34,12 +41,16 @@ function osKey(flags) {
 }
 
 /** Сколько звука дошло до Бори (растёт, только если Аню слышно) */
-const heard = (win) => js(win, `(async () => {
+const heard = (win) =>
+  js(
+    win,
+    `(async () => {
   let energy = 0;
   for (const p of activeSession().peers.values())
     (await p.link.pc.getStats()).forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'audio') energy += s.totalAudioEnergy || 0; });
   return energy;
-})()`);
+})()`
+  );
 
 /** Прибавка звука у Бори за секунду */
 async function gain(win) {
@@ -64,7 +75,10 @@ runTest(async () => {
   osKey(0);
   osKey(KEYUP);
   await waitFor(winA, `document.getElementById('ptt-key').textContent.includes('F9')`, 'клавиша назначена');
-  await js(winA, `document.querySelector('input[name="mic-mode"][value="ptt"]').checked = true; document.getElementById('settings-form').requestSubmit(); true`);
+  await js(
+    winA,
+    `document.querySelector('input[name="mic-mode"][value="ptt"]').checked = true; document.getElementById('settings-form').requestSubmit(); true`
+  );
   await waitFor(winA, `state.settings.ptt && state.settings.pttBinding`, 'рация сохранена');
   await waitFor(winA, `document.getElementById('settings').classList.contains('hidden')`, 'настройки закрылись');
   console.log('✔ клавиша F9 назначена настоящим нажатием');

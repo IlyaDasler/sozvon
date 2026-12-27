@@ -8,6 +8,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -33,12 +35,19 @@ func hashAdminToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func randomToken(bytes int) string {
-	raw := make([]byte, bytes)
-	if _, err := rand.Read(raw); err != nil {
-		return auth.RandomID(bytes)
+func randomTokenWithReader(reader io.Reader, bytes int) (string, error) {
+	if bytes <= 0 {
+		return "", errors.New("token size must be positive")
 	}
-	return base64.RawURLEncoding.EncodeToString(raw)
+	raw := make([]byte, bytes)
+	if _, err := io.ReadFull(reader, raw); err != nil {
+		return "", errors.Join(errors.New("secure token generation failed"), err)
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+func randomToken(bytes int) (string, error) {
+	return randomTokenWithReader(rand.Reader, bytes)
 }
 
 func (a *server) adminValueHMAC(kind, value string) string {
@@ -57,20 +66,22 @@ func (a *server) adminIPHash(r *http.Request) string {
 }
 
 func (a *server) setAdminCookie(w http.ResponseWriter, r *http.Request, token string, maxAge int) {
+	// #nosec G124 -- Secure is set from TLS or validated PUBLIC_URL; HttpOnly and SameSite are explicit below.
 	cookie := &http.Cookie{
 		Name:     adminCookieName,
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
-		Secure:   r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"),
+		Secure:   a.secureCookie(r),
 		MaxAge:   maxAge,
 	}
 	http.SetCookie(w, cookie)
 }
 
 func (a *server) clearAdminCookie(w http.ResponseWriter, r *http.Request) {
-	cookie := &http.Cookie{Name: adminCookieName, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"), MaxAge: -1}
+	// #nosec G124 -- Secure is set from TLS or validated PUBLIC_URL; HttpOnly and SameSite are explicit below.
+	cookie := &http.Cookie{Name: adminCookieName, Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: a.secureCookie(r), MaxAge: -1}
 	http.SetCookie(w, cookie)
 }
 
@@ -88,15 +99,11 @@ func (a *server) adminLogin(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
 	}
-	login := auth.NormalizeUsername(body.Username)
-	var user *store.User
-	var err error
-	if phone, ok := normalizePhone(body.Username); ok && strings.HasPrefix(strings.TrimSpace(body.Username), "+") {
-		user, err = a.store.UserByPhoneHMAC(a.phoneDigest(phone))
-	} else if strings.Contains(login, "@") {
-		user, err = a.store.UserByEmail(login)
-	} else {
-		user, err = a.store.UserByUsername(login)
+	user, err := a.loginUser(body.Username)
+	login := loginLimitKey(user, body.Username)
+	if a.loginLocked(login) {
+		fail(http.StatusTooManyRequests, "Слишком много неудачных попыток. Попробуйте через 15 минут или восстановите пароль").write(w)
+		return
 	}
 	if err != nil || !auth.VerifyPassword(body.Password, userPasswordHash(user)) {
 		_ = auth.VerifyPassword(body.Password, a.dummyHash)
@@ -113,13 +120,26 @@ func (a *server) adminLogin(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, "Аккаунт заблокирован").write(w)
 		return
 	}
+	if role.IsSuper() && user.TotpSecret == "" {
+		fail(http.StatusForbidden, "Суперадминистратору нужно сначала включить двухфакторный вход в приложении Sozvon: Настройки → Аккаунт → Двухфакторный вход.").write(w)
+		return
+	}
 	if user.TotpSecret != "" && !a.secondFactorOK(user, body.TotpCode) {
+		a.loginFailed(login)
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "Введите код из приложения-аутентификатора", "needTotp": true})
 		return
 	}
 	a.loginSucceeded(login)
-	token := randomToken(32)
-	csrf := randomToken(24)
+	token, err := randomToken(32)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось создать безопасную сессию").write(w)
+		return
+	}
+	csrf, err := randomToken(24)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось создать безопасную сессию").write(w)
+		return
+	}
 	expires := time.Now().Add(12 * time.Hour).UnixMilli()
 	if err := a.store.CreateAdminSession(hashAdminToken(token), user.ID, expires, a.adminIPHash(r), hashAdminToken(csrf)); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
@@ -177,6 +197,12 @@ func (a *server) adminAuth(next http.Handler) http.Handler {
 			fail(http.StatusForbidden, "Аккаунт заблокирован").write(w)
 			return
 		}
+		if role.IsSuper() && user.TotpSecret == "" {
+			_ = a.store.DeleteAdminSession(session.TokenHash)
+			a.clearAdminCookie(w, r)
+			fail(http.StatusForbidden, "Суперадминистратору нужно сначала включить двухфакторный вход в приложении Sozvon: Настройки → Аккаунт → Двухфакторный вход.").write(w)
+			return
+		}
 		token := strings.TrimSpace(r.Header.Get("X-CSRF-Token"))
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			if token == "" || !hmac.Equal([]byte(hashAdminToken(token)), []byte(session.CSRFHash)) {
@@ -210,7 +236,11 @@ func (a *server) adminMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// После перезагрузки страницы raw CSRF-токен неизвестен: ротируем его.
-	csrf := randomToken(24)
+	csrf, err := randomToken(24)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось обновить сессию").write(w)
+		return
+	}
 	if err := a.store.UpdateAdminSessionCSRF(info.Session.TokenHash, hashAdminToken(csrf)); err != nil {
 		fail(http.StatusInternalServerError, "Не удалось обновить сессию").write(w)
 		return
@@ -321,27 +351,25 @@ func (a *server) adminGrantRole(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверные данные роли").write(w)
 		return
 	}
-	if target, err := a.store.UserByID(body.UserID); err != nil || target.BannedAt != 0 || target.SuspendedAt != 0 {
-		fail(http.StatusBadRequest, "Пользователь заблокирован").write(w)
-		return
-	}
 	if body.Role == "super_admin" {
 		body.Permissions = store.AdminPermAllModerator
 	}
 	if body.Permissions == 0 {
 		body.Permissions = store.AdminPermAllModerator
 	}
-	target, err := a.store.UserByID(body.UserID)
-	if err != nil {
-		fail(http.StatusNotFound, "Пользователь не найден").write(w)
-		return
-	}
-	if err := a.store.EnsureAdminRole(target.ID, body.Role, body.Permissions, adminInfo(r).User.ID, body.ExpiresAt); err != nil {
+	if err := a.store.GrantAdminRole(body.UserID, body.Role, body.Permissions, adminInfo(r).User.ID, body.ExpiresAt); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(http.StatusNotFound, "Пользователь не найден").write(w)
+			return
+		}
+		if errors.Is(err, store.ErrAdminTargetIneligible) {
+			fail(http.StatusBadRequest, "Нельзя выдать роль заблокированному, замороженному или удаляемому аккаунту").write(w)
+			return
+		}
 		fail(http.StatusInternalServerError, "Не удалось выдать роль").write(w)
 		return
 	}
-	_ = a.store.DeleteAdminSessionsForUser(target.ID)
-	a.audit(r, "admin.role.grant", "user", target.ID, body.Reason, map[string]any{"role": body.Role, "permissions": body.Permissions, "expiresAt": body.ExpiresAt})
+	a.audit(r, "admin.role.grant", "user", body.UserID, body.Reason, map[string]any{"role": body.Role, "permissions": body.Permissions, "expiresAt": body.ExpiresAt})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -409,16 +437,20 @@ func (a *server) adminSuspend(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Нельзя заморозить себя").write(w)
 		return
 	}
-	if targetRole, _ := a.store.ActiveAdminRole(userID); targetRole != nil && !adminInfo(r).Role.IsSuper() {
-		fail(http.StatusForbidden, "Заморозить администратора может только super admin").write(w)
+	targetRole, roleErr := a.store.ActiveAdminRole(userID)
+	if roleErr != nil && !errors.Is(roleErr, store.ErrNotFound) {
+		fail(http.StatusInternalServerError, "Не удалось проверить роль пользователя").write(w)
+		return
+	}
+	if targetRole != nil && (targetRole.IsSuper() || !adminInfo(r).Role.IsSuper()) {
+		fail(http.StatusForbidden, "Нет права замораживать этого администратора").write(w)
 		return
 	}
 	if err := a.store.SetUserSuspended(userID, adminInfo(r).User.ID, 0, body.Reason); err != nil {
 		fail(http.StatusNotFound, "Пользователь не найден").write(w)
 		return
 	}
-	_ = a.store.DeleteSessionsForUser(userID)
-	_ = a.store.DeleteAdminSessionsForUser(userID)
+	a.hub.CloseUserSessions(userID)
 	a.audit(r, "user.suspend", "user", userID, body.Reason, nil)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -429,7 +461,30 @@ func (a *server) adminUnsuspend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID, _ := strconv.ParseInt(chiURLParam(r, "id"), 10, 64)
-	if err := a.store.ClearUserSuspension(userID); err != nil {
+	if userID <= 0 {
+		fail(http.StatusBadRequest, "Неверный пользователь").write(w)
+		return
+	}
+	target, err := a.store.UserByID(userID)
+	if err != nil || target.SuspendedAt == 0 {
+		fail(http.StatusNotFound, "Приостановленная учётная запись не найдена").write(w)
+		return
+	}
+	info := adminInfo(r)
+	targetRole, roleErr := a.store.ActiveAdminRole(userID)
+	if roleErr != nil && !errors.Is(roleErr, store.ErrNotFound) {
+		fail(http.StatusInternalServerError, "Не удалось проверить роль пользователя").write(w)
+		return
+	}
+	if !info.Role.IsSuper() && (targetRole != nil || target.SuspendedBy != info.User.ID) {
+		fail(http.StatusForbidden, "Снять приостановку может только установивший её модератор или super admin").write(w)
+		return
+	}
+	if err := a.store.ClearUserSuspension(userID, info.User.ID, info.Role.IsSuper()); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(http.StatusNotFound, "Приостановленная учётная запись не найдена").write(w)
+			return
+		}
 		fail(http.StatusInternalServerError, "Не удалось снять заморозку").write(w)
 		return
 	}
@@ -459,6 +514,10 @@ func (a *server) adminAudit(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := int64(0)
 	if !info.Role.IsSuper() {
+		if !info.Role.Can(store.AdminPermAuditOwn) {
+			fail(http.StatusForbidden, "Нет права просмотра аудита").write(w)
+			return
+		}
 		actor = info.User.ID
 	}
 	list, err := a.store.AdminAudit(actor, 200)
@@ -482,6 +541,24 @@ func (a *server) adminReports(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"reports": list})
 }
 
+func (a *server) adminReportByID(w http.ResponseWriter, r *http.Request) {
+	if !a.requireAdminPermission(r, store.AdminPermReports) {
+		fail(http.StatusForbidden, "Нет права просмотра жалоб").write(w)
+		return
+	}
+	id, err := strconv.ParseInt(chiURLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		fail(http.StatusBadRequest, "Неверный номер жалобы").write(w)
+		return
+	}
+	report, err := a.store.ModerationReportByID(id)
+	if err != nil {
+		fail(http.StatusNotFound, "Жалоба не найдена").write(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"report": report})
+}
+
 func (a *server) adminResolveReport(w http.ResponseWriter, r *http.Request) {
 	if !a.requireAdminPermission(r, store.AdminPermReports) {
 		fail(http.StatusForbidden, "Нет права решать жалобы").write(w)
@@ -496,19 +573,23 @@ func (a *server) adminResolveReport(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный статус").write(w)
 		return
 	}
-	if err := a.store.ResolveReport(id, adminInfo(r).User.ID, body.Status, body.Resolution); err != nil {
-		fail(http.StatusNotFound, "Жалоба не найдена").write(w)
+	body.Resolution = strings.TrimSpace(body.Resolution)
+	if len([]rune(body.Resolution)) < 3 || len([]rune(body.Resolution)) > 2000 {
+		fail(http.StatusBadRequest, "Укажите ответ автору от 3 до 2000 символов").write(w)
 		return
 	}
-	if report, err := a.store.ModerationReportByID(id); err == nil {
-		if notice, err := a.store.CreateReportDecisionNotification(*report); err == nil && notice != nil {
-			a.hub.Send(notice.UserID, map[string]any{"type": "moderation:notification", "notification": notice})
-			a.pushModerationNotification(*notice)
-		} else if err != nil {
-			slogWarn("create report decision notification", err)
+	notice, err := a.store.ResolveReportWithNotification(id, adminInfo(r).User.ID, body.Status, body.Resolution)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(http.StatusNotFound, "Жалоба уже рассмотрена или не найдена").write(w)
+		} else {
+			fail(http.StatusInternalServerError, "Не удалось сохранить решение жалобы").write(w)
 		}
-	} else {
-		slogWarn("read resolved report", err)
+		return
+	}
+	if notice != nil {
+		a.hub.Send(notice.UserID, map[string]any{"type": "moderation:notification", "notification": notice})
+		a.pushModerationNotification(*notice)
 	}
 	a.audit(r, "report.resolve", "report", id, body.Resolution, map[string]any{"status": body.Status})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -553,13 +634,32 @@ func (a *server) audit(r *http.Request, action, targetType string, targetID int6
 	if info == nil {
 		return
 	}
-	prev, _ := a.store.LastAdminAuditHash()
-	raw, _ := json.Marshal(details)
-	payload := strings.Join([]string{prev, strconv.FormatInt(info.User.ID, 10), action, targetType, strconv.FormatInt(targetID, 10), reason, string(raw), a.adminIPHash(r)}, "|")
-	mac := hmac.New(sha256.New, a.secret)
-	mac.Write([]byte(payload))
-	hash := hex.EncodeToString(mac.Sum(nil))
-	_, _ = a.store.AppendAdminAudit(info.User.ID, action, targetType, targetID, reason, string(raw), a.adminIPHash(r), prev, hash)
+	raw, err := json.Marshal(details)
+	if err != nil {
+		slogWarn("marshal admin audit details", err)
+		raw = []byte("null")
+	}
+	ipHash := a.adminIPHash(r)
+	for attempt := 0; attempt < 5; attempt++ {
+		prev, err := a.store.LastAdminAuditHash()
+		if err != nil {
+			slogWarn("read admin audit head", err)
+			return
+		}
+		payload := strings.Join([]string{prev, strconv.FormatInt(info.User.ID, 10), action, targetType, strconv.FormatInt(targetID, 10), reason, string(raw), ipHash}, "|")
+		mac := hmac.New(sha256.New, a.secret)
+		mac.Write([]byte(payload))
+		hash := hex.EncodeToString(mac.Sum(nil))
+		if _, err := a.store.AppendAdminAudit(info.User.ID, action, targetType, targetID, reason, string(raw), ipHash, prev, hash); err == nil {
+			return
+		} else if errors.Is(err, store.ErrAdminAuditHeadChanged) {
+			continue
+		} else {
+			slogWarn("append admin audit", err)
+			return
+		}
+	}
+	slogWarn("append admin audit", errors.New("could not append after concurrent updates"))
 }
 
 func chiURLParam(r *http.Request, name string) string {
@@ -600,14 +700,18 @@ func (a *server) adminBan(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusNotFound, "Пользователь не найден").write(w)
 		return
 	}
-	role, _ := a.store.ActiveAdminRole(targetID)
+	role, err := a.store.ActiveAdminRole(targetID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		fail(http.StatusInternalServerError, "Не удалось проверить роль пользователя").write(w)
+		return
+	}
 	info := adminInfo(r)
 	if role != nil && (role.IsSuper() || !info.Role.IsSuper()) {
 		fail(http.StatusForbidden, "Забанить администратора может только super admin").write(w)
 		return
 	}
 	if info.Role.IsSuper() {
-		if err := a.executeBan(target, info.User.ID, body.Reason); err != nil {
+		if err := a.executeBan(target, info.User.ID, body.Reason, 0, 0); err != nil {
 			fail(http.StatusInternalServerError, "Не удалось забанить").write(w)
 			return
 		}
@@ -624,17 +728,18 @@ func (a *server) adminBan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "approvalId": approval, "pending": true})
 }
 
-func (a *server) executeBan(target *store.User, by int64, reason string) error {
+func (a *server) executeBan(target *store.User, by int64, reason string, approvalID, approvedBy int64) error {
 	ids, err := a.store.UserIdentifiers(target.ID)
 	if err != nil {
 		return err
 	}
+	entries := make([]store.BlacklistEntry, 0, 4+len(ids.OAuthIDs)+len(ids.Devices)+len(ids.IPHashes))
 	add := func(kind, value string) {
 		value = strings.TrimSpace(value)
 		if value == "" {
 			return
 		}
-		_ = a.store.AddBlacklist(kind, a.adminValueHMAC(kind, value), target.ID, reason, by)
+		entries = append(entries, store.BlacklistEntry{Kind: kind, ValueHMAC: a.adminValueHMAC(kind, value)})
 	}
 	add("username", ids.Username)
 	add("email", ids.Email)
@@ -648,10 +753,15 @@ func (a *server) executeBan(target *store.User, by int64, reason string) error {
 	for _, value := range ids.IPHashes {
 		add("ip", value)
 	}
-	if err := a.store.PurgeUser(target.ID, by, reason); err != nil {
+	if approvalID > 0 {
+		err = a.store.ApproveBanAndPurgeUser(target.ID, by, reason, entries, approvalID, approvedBy)
+	} else {
+		err = a.store.BanAndPurgeUser(target.ID, by, reason, entries)
+	}
+	if err != nil {
 		return err
 	}
-	_ = a.store.DeleteAdminSessionsForUser(target.ID)
+	a.hub.CloseUserSessions(target.ID)
 	return nil
 }
 
@@ -671,17 +781,24 @@ func (a *server) adminUnban(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, "Разбанить может только забанивший или super admin").write(w)
 		return
 	}
-	password := randomToken(18)
+	password, err := randomToken(18)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось создать пароль").write(w)
+		return
+	}
 	hash, err := auth.HashPassword(password)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Не удалось создать пароль").write(w)
 		return
 	}
-	if err := a.store.RestoreBannedUser(targetID, hash); err != nil {
-		fail(http.StatusNotFound, "Пользователь не найден").write(w)
+	if err := a.store.RestoreBannedUserAndClearBlacklist(targetID, info.User.ID, hash); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(http.StatusNotFound, "Пользователь не найден").write(w)
+			return
+		}
+		fail(http.StatusInternalServerError, "Не удалось восстановить пользователя").write(w)
 		return
 	}
-	_ = a.store.ClearBlacklistForUser(targetID, info.User.ID)
 	a.audit(r, "user.unban", "user", targetID, "", nil)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "temporaryPassword": password, "historyRestored": false})
 }
@@ -739,6 +856,7 @@ func (a *server) adminApprove(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Нельзя подтвердить собственную заявку").write(w)
 		return
 	}
+	approvalResolved := false
 	switch approval.Action {
 	case "ban_user":
 		target, err := a.store.UserByID(approval.TargetID)
@@ -746,22 +864,43 @@ func (a *server) adminApprove(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusNotFound, "Пользователь не найден").write(w)
 			return
 		}
-		if err := a.executeBan(target, approval.RequestedBy, approval.Reason); err != nil {
+		role, err := a.store.ActiveAdminRole(target.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			fail(http.StatusInternalServerError, "Не удалось проверить роль пользователя").write(w)
+			return
+		}
+		if role != nil {
+			fail(http.StatusConflict, "Роль пользователя изменилась. Проверьте заявку заново").write(w)
+			return
+		}
+		if err := a.executeBan(target, approval.RequestedBy, approval.Reason, id, info.User.ID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				fail(http.StatusNotFound, "Заявка уже решена или цель не найдена").write(w)
+				return
+			}
 			fail(http.StatusInternalServerError, "Не удалось забанить").write(w)
 			return
 		}
+		approvalResolved = true
 	case "delete_channel":
-		if err := a.store.DeleteChannel(approval.TargetType, approval.TargetID); err != nil {
+		if err := a.store.ApproveAndDeleteChannel(approval.TargetType, approval.TargetID, id, info.User.ID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				fail(http.StatusNotFound, "Заявка уже решена или канал не найден").write(w)
+				return
+			}
 			fail(http.StatusNotFound, "Канал не найден").write(w)
 			return
 		}
+		approvalResolved = true
 	default:
 		fail(http.StatusBadRequest, "Неизвестное действие").write(w)
 		return
 	}
-	if err := a.store.ResolveApproval(id, true, info.User.ID, "approved"); err != nil {
-		fail(http.StatusInternalServerError, "Не удалось подтвердить заявку").write(w)
-		return
+	if !approvalResolved {
+		if err := a.store.ResolveApproval(id, true, info.User.ID, "approved"); err != nil {
+			fail(http.StatusInternalServerError, "Не удалось подтвердить заявку").write(w)
+			return
+		}
 	}
 	a.audit(r, "approval.approve", approval.TargetType, approval.TargetID, approval.Reason, map[string]any{"approvalId": id, "action": approval.Action})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -869,6 +1008,13 @@ func (a *server) moderationAuth(next http.Handler) http.Handler {
 		role, err := a.store.ActiveAdminRole(user.ID)
 		if err != nil {
 			fail(http.StatusForbidden, "Нет доступа к модерации").write(w)
+			return
+		}
+		if role.IsSuper() && user.TotpSecret == "" {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error":     "Суперадминистратору нужно включить двухфакторный вход в приложении Sozvon: Настройки → Аккаунт → Двухфакторный вход.",
+				"needsTotp": true,
+			})
 			return
 		}
 		info := &adminSessionInfo{User: user, Role: role}

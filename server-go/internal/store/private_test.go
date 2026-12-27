@@ -68,3 +68,43 @@ func TestTotpStepCannotBeReplayed(t *testing.T) {
 		t.Fatalf("следующий шаг не принят: used=%v err=%v", used, err)
 	}
 }
+
+func TestEnablingTotpConsumesConfirmationStepAtomically(t *testing.T) {
+	store := newStore(t)
+	user, err := store.CreateUser("totp-enable-step", "hash", "Код", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const step = int64(812)
+	if err := store.SetTotpPending(user.ID, "pending-secret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnableTotpAtStep(user.ID, "pending-secret", "[]", step); err != nil {
+		t.Fatal(err)
+	}
+	if used, err := store.UseTotpStep(user.ID, step); err != nil || used {
+		t.Fatalf("confirmation step replayed after enabling: used=%v err=%v", used, err)
+	}
+	if used, err := store.UseTotpStep(user.ID, step+1); err != nil || !used {
+		t.Fatalf("next step rejected: used=%v err=%v", used, err)
+	}
+}
+
+func TestTotpRecoveryCodeCannotBeConsumedTwiceFromSameSnapshot(t *testing.T) {
+	store := newStore(t)
+	user, err := store.CreateUser("totprecovery", "hash", "Код", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const previous = `[{"code":"ABCDE-12345","used":false}]`
+	const updated = `[{"code":"ABCDE-12345","used":true}]`
+	if err := store.EnableTotp(user.ID, "secret", previous); err != nil {
+		t.Fatal(err)
+	}
+	if consumed, err := store.ConsumeTotpRecovery(user.ID, previous, updated); err != nil || !consumed {
+		t.Fatalf("первое списание не прошло: consumed=%v err=%v", consumed, err)
+	}
+	if consumed, err := store.ConsumeTotpRecovery(user.ID, previous, updated); err != nil || consumed {
+		t.Fatalf("повторное списание из устаревшего состояния прошло: consumed=%v err=%v", consumed, err)
+	}
+}

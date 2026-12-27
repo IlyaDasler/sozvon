@@ -12,9 +12,10 @@ test('all privileged main IPC is routed through the trusted renderer gate', () =
   assert.deepEqual(direct, ['pip:close', 'pip:frame', 'pip:open']);
   assert.match(main, /ipcMain\.handle\('pip:open',[\s\S]*?if \(!isTrustedMainIpc\(event\)\)/);
   assert.match(main, /ipcMain\.on\('pip:frame',[\s\S]*?if \(!isTrustedMainIpc\(event\)\) return/);
-  assert.match(main, /ipcMain\.on\('pip:close',[\s\S]*?isTrustedIpcEvent\(event, pipWin\?\.webContents, pipEntry\)/);
+  assert.match(main, /ipcMain\.on\('pip:close',[\s\S]*?const pipContents = getLiveWebContents\(pipWin\)/);
+  assert.match(main, /isTrustedIpcEvent\(event, pipContents, pipEntry\)/);
   for (const module of ['screen-native.js', 'vault.js', 'clipboard-image.js', 'identity-vault.js', 'device-key.js']) {
     const source = fs.readFileSync(path.join(root, module), 'utf8');
-    assert.match(source, /function register\w+\([^)]*ipc = ipcMain\)/, module);
+    assert.match(source, /function register\w+\([^)]*ipc = ipcMain/, module);
   }
 });

@@ -1,10 +1,72 @@
 package auth
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestSecretTightensExistingFilePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits are not enforced on Windows")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "secret.key")
+	if err := os.WriteFile(path, []byte("existing-secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Secret(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "existing-secret" {
+		t.Fatalf("secret = %q", got)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("secret.key permissions = %04o, want 0600", mode)
+	}
+}
+
+func TestSecretRejectsSymlinkInsteadOfReadingOutsideDataDirectory(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside-secret")
+	if err := os.WriteFile(outside, []byte("attacker-controlled"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "secret.key")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("Windows did not allow creating a symlink in this environment: %v", err)
+		}
+		t.Fatal(err)
+	}
+	if _, err := Secret(dir); err == nil {
+		t.Fatal("Secret accepted a symlink as the JWT secret")
+	}
+	body, err := os.ReadFile(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "attacker-controlled" {
+		t.Fatalf("outside target changed: %q", body)
+	}
+}
+
+func TestSecretRejectsEmptyExistingFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "secret.key"), []byte(" \n\t"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Secret(dir); err == nil {
+		t.Fatal("Secret accepted an empty signing key")
+	}
+}
 
 func TestPasswordRoundTrip(t *testing.T) {
 	hash, err := HashPassword("test-pass-1")
@@ -104,5 +166,20 @@ func TestDeviceKeyHash(t *testing.T) {
 	}
 	if CheckDeviceKey("", "device-secret") {
 		t.Fatal("empty hash accepted")
+	}
+}
+
+func TestPasswordLengthCountsUnicodeCodePoints(t *testing.T) {
+	for _, unit := range []string{"a", "я", "🦉"} {
+		for _, size := range []int{7, 8, 128, 129} {
+			if ValidPassword(strings.Repeat(unit, size)) != (size == 8 || size == 128) {
+				t.Errorf("unexpected result for %q x %d", unit, size)
+			}
+		}
+	}
+	legacy := " кот "
+	hash, err := HashPassword(legacy)
+	if err != nil || !VerifyPassword(legacy, hash) || VerifyPassword(strings.TrimSpace(legacy), hash) {
+		t.Fatal("legacy password must still verify with its original spaces")
 	}
 }

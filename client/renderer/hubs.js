@@ -90,6 +90,7 @@ async function refreshHubs() {
 
 /** Свежие данные канала: столбец, шапка, права в его комнатах и открытые окна */
 function applyHub(hub) {
+  if (hub.reactionsVisible === false && roomById(state.selectedRoomId)?.hubId === hub.id) hideReactionWho();
   state.hubs.set(hub.id, hub);
   state.hubInvites = state.hubInvites.filter((i) => i.hub.id !== hub.id);
   renderRooms();
@@ -220,11 +221,15 @@ function renderRail() {
   list.replaceChildren();
   if (indicator) list.append(indicator);
   for (const invite of state.hubInvites) list.append(inviteItem(invite));
-  if (!state.hubsLoaded) return;
+  if (!state.hubsLoaded) {
+    window.sozvonGlassTabs?.refresh('rail');
+    return;
+  }
   const layout = currentLayout();
   // Битые или устаревшие сохранённые данные чиним сразу
   if (JSON.stringify(layout) !== JSON.stringify(store.get(layoutKey(), null))) store.set(layoutKey(), layout);
   for (const item of layout.items) list.append(typeof item === 'number' ? hubItem(hubById(item)) : folderItem(item));
+  window.sozvonGlassTabs?.refresh('rail');
 }
 
 /** Значок идущего личного звонка: аватарка собеседника (или «+N» для группы) и зелёная пульсация */
@@ -1719,7 +1724,8 @@ function handleHubEvent(msg) {
       forgetHub(msg.hubId);
       if (!hub || msg.reason === 'left') return;
       const text =
-        msg.reason === 'banned' ? `Вас забанили в канале «${hub.name}»`
+        msg.reason === 'moderated' ? `Канал «${hub.name}» заблокирован модерацией`
+        : msg.reason === 'banned' ? `Вас забанили в канале «${hub.name}»`
         : msg.reason === 'kicked' ? `Вас выгнали из канала «${hub.name}»`
         : hub.ownerId !== state.me.id ? `Канал «${hub.name}» распустили`
         : '';

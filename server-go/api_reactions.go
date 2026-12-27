@@ -1,8 +1,11 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -11,18 +14,18 @@ import (
 
 // Реакции, пины, правка и удаление сообщений в комнате.
 
-func (a *server) enrichRoomMessages(roomID int64, bodies []map[string]any, messages []*store.Message, viewer int64) {
+func (a *server) enrichRoomMessages(roomID int64, bodies []map[string]any, messages []*store.Message, viewer int64) error {
 	ids := make([]int64, 0, len(messages))
 	for _, message := range messages {
 		ids = append(ids, message.ID)
 	}
 	reactions, err := a.store.ReactionsFor("room", ids, viewer)
 	if err != nil {
-		reactions = map[int64][]map[string]any{}
+		return err
 	}
 	pinned, err := a.store.PinnedSet("room", roomID)
 	if err != nil {
-		pinned = map[int64]bool{}
+		return err
 	}
 	for index, body := range bodies {
 		if index >= len(messages) {
@@ -36,30 +39,49 @@ func (a *server) enrichRoomMessages(roomID int64, bodies []map[string]any, messa
 		body["reactions"] = list
 		body["pinned"] = pinned[id]
 	}
+	return nil
 }
 
 func (a *server) roomMessageReactions(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
-	roomID, _ := parseInt64(chi.URLParam(r, "id"))
-	messageID, _ := parseInt64(chi.URLParam(r, "messageId"))
-	if roomID == 0 || messageID == 0 {
+	roomID, roomErr := parseInt64(chi.URLParam(r, "id"))
+	messageID, messageErr := parseInt64(chi.URLParam(r, "messageId"))
+	if roomErr != nil || messageErr != nil || roomID <= 0 || messageID <= 0 {
 		fail(http.StatusBadRequest, "Неверные параметры").write(w)
 		return
 	}
 	member, err := a.store.IsRoomMember(roomID, user.ID)
-	if err != nil || !member {
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось проверить доступ к комнате").write(w)
+		return
+	}
+	if !member {
 		fail(http.StatusNotFound, "Комната не найдена").write(w)
 		return
 	}
 	roomMessageRoom, _, err := a.store.MessageRoom(messageID)
-	if err != nil || roomMessageRoom != roomID {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && roomMessageRoom != roomID) {
 		fail(http.StatusNotFound, "Сообщение не найдено").write(w)
+		return
+	}
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось проверить сообщение").write(w)
 		return
 	}
 	if r.Method == http.MethodGet {
 		// Канал может скрывать, кто поставил реакцию
-		if room, err := a.store.RoomByID(roomID); err == nil && room.HubID != nil {
-			if hub, err := a.store.HubByID(*room.HubID); err == nil && !hub.ReactionsVisible {
+		room, err := a.store.RoomByID(roomID)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Не удалось проверить настройки комнаты").write(w)
+			return
+		}
+		if room.HubID != nil {
+			hub, err := a.store.HubByID(*room.HubID)
+			if err != nil {
+				fail(http.StatusInternalServerError, "Не удалось проверить настройки канала").write(w)
+				return
+			}
+			if !hub.ReactionsVisible {
 				fail(http.StatusForbidden, "В этом канале скрыто, кто поставил реакцию").write(w)
 				return
 			}
@@ -75,9 +97,15 @@ func (a *server) roomMessageReactions(w http.ResponseWriter, r *http.Request) {
 			users := make([]map[string]any, 0)
 			if ids, ok := group["userIds"].([]int64); ok {
 				for _, id := range ids {
-					if member, err := a.store.UserByID(id); err == nil {
-						users = append(users, a.publicUser(member))
+					member, err := a.store.UserByID(id)
+					if errors.Is(err, store.ErrNotFound) {
+						continue
 					}
+					if err != nil {
+						fail(http.StatusInternalServerError, "Не удалось загрузить участников реакции").write(w)
+						return
+					}
+					users = append(users, a.publicUser(member))
 				}
 			}
 			named = append(named, map[string]any{"emoji": group["emoji"], "users": users})
@@ -92,12 +120,20 @@ func (a *server) roomMessageReactions(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный смайлик").write(w)
 		return
 	}
+	if !a.userLimit(user.ID, "reaction", 60, time.Minute) {
+		fail(http.StatusTooManyRequests, "Слишком много реакций, попробуйте позже").write(w)
+		return
+	}
+	ids, err := a.store.RoomMemberIDs(roomID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось получить участников комнаты").write(w)
+		return
+	}
 	list, err := a.store.ToggleReaction("room", messageID, user.ID, request.Emoji)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	ids, _ := a.store.RoomMemberIDs(roomID)
 	event := map[string]any{"type": "room:message:reactions", "id": messageID, "roomId": roomID, "reactions": list}
 	for _, id := range ids {
 		a.hub.Send(id, event)
@@ -111,9 +147,17 @@ func (a *server) roomPins(w http.ResponseWriter, _ *http.Request) {
 
 func (a *server) roomPinsList(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
-	roomID, _ := parseInt64(chi.URLParam(r, "id"))
+	roomID, err := parseInt64(chi.URLParam(r, "id"))
+	if err != nil || roomID <= 0 {
+		fail(http.StatusBadRequest, "Неверная комната").write(w)
+		return
+	}
 	member, err := a.store.IsRoomMember(roomID, user.ID)
-	if err != nil || !member {
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось проверить доступ к комнате").write(w)
+		return
+	}
+	if !member {
 		fail(http.StatusNotFound, "Комната не найдена").write(w)
 		return
 	}
@@ -124,9 +168,18 @@ func (a *server) roomPinsList(w http.ResponseWriter, r *http.Request) {
 	}
 	messages := make([]*store.Message, 0, len(ids))
 	for _, id := range ids {
-		if message, err := a.store.RoomMessageByID(id); err == nil {
-			messages = append(messages, message)
+		message, err := a.store.RoomMessageByID(id)
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
+			continue // The message was removed after the pinned IDs were read.
 		}
+		if err != nil {
+			fail(http.StatusInternalServerError, "Не удалось загрузить закреплённые сообщения").write(w)
+			return
+		}
+		if message.RoomID != roomID {
+			continue // Ignore stale/corrupt pin rows that point at another room.
+		}
+		messages = append(messages, message)
 	}
 	bodies := make([]map[string]any, 0, len(messages))
 	for _, message := range messages {
@@ -134,22 +187,42 @@ func (a *server) roomPinsList(w http.ResponseWriter, r *http.Request) {
 		body["replies"] = message.Replies
 		bodies = append(bodies, body)
 	}
-	a.enrichRoomMessages(roomID, bodies, messages, user.ID)
+	if err := a.enrichRoomMessages(roomID, bodies, messages, user.ID); err != nil {
+		fail(http.StatusInternalServerError, "Не удалось загрузить реакции и закрепления").write(w)
+		return
+	}
 	writeJSON(w, http.StatusOK, bodies)
 }
 
 func (a *server) roomPin(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
-	roomID, _ := parseInt64(chi.URLParam(r, "id"))
-	messageID, _ := parseInt64(chi.URLParam(r, "messageId"))
+	roomID, roomErr := parseInt64(chi.URLParam(r, "id"))
+	messageID, messageErr := parseInt64(chi.URLParam(r, "messageId"))
+	if roomErr != nil || messageErr != nil || roomID <= 0 || messageID <= 0 {
+		fail(http.StatusBadRequest, "Неверные параметры").write(w)
+		return
+	}
 	member, err := a.store.IsRoomMember(roomID, user.ID)
-	if err != nil || !member {
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось проверить доступ к комнате").write(w)
+		return
+	}
+	if !member {
 		fail(http.StatusNotFound, "Комната не найдена").write(w)
 		return
 	}
 	roomIDOfMessage, _, err := a.store.MessageRoom(messageID)
-	if err != nil || roomIDOfMessage != roomID {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && roomIDOfMessage != roomID) {
 		fail(http.StatusNotFound, "Сообщение не найдено").write(w)
+		return
+	}
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось проверить сообщение").write(w)
+		return
+	}
+	ids, err := a.store.RoomMemberIDs(roomID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось получить участников комнаты").write(w)
 		return
 	}
 	pinned := r.Method == http.MethodPut
@@ -162,7 +235,6 @@ func (a *server) roomPin(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	ids, _ := a.store.RoomMemberIDs(roomID)
 	event := map[string]any{"type": "room:message:pinned", "id": messageID, "pinned": pinned, "roomId": roomID}
 	for _, id := range ids {
 		a.hub.Send(id, event)
@@ -172,8 +244,12 @@ func (a *server) roomPin(w http.ResponseWriter, r *http.Request) {
 
 func (a *server) roomEditMessage(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
-	roomID, _ := parseInt64(chi.URLParam(r, "id"))
-	messageID, _ := parseInt64(chi.URLParam(r, "messageId"))
+	roomID, roomErr := parseInt64(chi.URLParam(r, "id"))
+	messageID, messageErr := parseInt64(chi.URLParam(r, "messageId"))
+	if roomErr != nil || messageErr != nil || roomID <= 0 || messageID <= 0 {
+		fail(http.StatusBadRequest, "Неверные параметры").write(w)
+		return
+	}
 	member, err := a.store.IsRoomMember(roomID, user.ID)
 	if err != nil || !member {
 		fail(http.StatusNotFound, "Комната не найдена").write(w)
@@ -199,14 +275,33 @@ func (a *server) roomEditMessage(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный зашифрованный конверт").write(w)
 		return
 	}
-	message, err := a.store.SetMessageEnc(messageID, string(request.Enc))
+	message, err := a.store.RoomMessageByID(messageID)
+	if errors.Is(err, store.ErrNotFound) {
+		fail(http.StatusNotFound, "Сообщение не найдено").write(w)
+		return
+	}
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось загрузить сообщение").write(w)
+		return
+	}
+	before := withMeta(a.messageJSON(message), message)
+	if err := a.enrichRoomMessages(roomID, []map[string]any{before}, []*store.Message{message}, user.ID); err != nil {
+		fail(http.StatusInternalServerError, "Не удалось загрузить реакции и закрепления").write(w)
+		return
+	}
+	ids, err := a.store.RoomMemberIDs(roomID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось получить участников комнаты").write(w)
+		return
+	}
+	message, err = a.store.SetMessageEnc(messageID, string(request.Enc))
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
 	body := withMeta(a.messageJSON(message), message)
-	a.enrichRoomMessages(roomID, []map[string]any{body}, []*store.Message{message}, user.ID)
-	ids, _ := a.store.RoomMemberIDs(roomID)
+	body["reactions"] = before["reactions"]
+	body["pinned"] = before["pinned"]
 	for _, id := range ids {
 		a.hub.Send(id, map[string]any{"type": "room:message:edited", "message": body})
 	}
@@ -215,30 +310,58 @@ func (a *server) roomEditMessage(w http.ResponseWriter, r *http.Request) {
 
 func (a *server) roomDeleteMessage(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
-	roomID, _ := parseInt64(chi.URLParam(r, "id"))
-	messageID, _ := parseInt64(chi.URLParam(r, "messageId"))
+	roomID, roomErr := parseInt64(chi.URLParam(r, "id"))
+	messageID, messageErr := parseInt64(chi.URLParam(r, "messageId"))
+	if roomErr != nil || messageErr != nil || roomID <= 0 || messageID <= 0 {
+		fail(http.StatusBadRequest, "Неверные параметры").write(w)
+		return
+	}
 	messageRoomID, fromID, err := a.store.MessageRoom(messageID)
-	if err != nil || messageRoomID != roomID {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && messageRoomID != roomID) {
 		fail(http.StatusNotFound, "Сообщение не найдено").write(w)
 		return
 	}
-	member, _ := a.store.IsRoomMember(roomID, user.ID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось проверить сообщение").write(w)
+		return
+	}
+	member, err := a.store.IsRoomMember(roomID, user.ID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось проверить доступ к комнате").write(w)
+		return
+	}
 	if !member {
 		fail(http.StatusNotFound, "Комната не найдена").write(w)
 		return
 	}
 	if fromID != user.ID {
 		room, err := a.store.RoomByID(roomID)
-		if err != nil || !a.roomManager(room, user.ID) {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(http.StatusNotFound, "Комната не найдена").write(w)
+			return
+		}
+		if err != nil {
+			fail(http.StatusInternalServerError, "Не удалось проверить права в комнате").write(w)
+			return
+		}
+		if !a.roomManager(room, user.ID) {
 			fail(http.StatusForbidden, "Удалять чужие сообщения может только тот, кто настраивает комнату").write(w)
 			return
 		}
 	}
-	if err := a.store.DeleteMessage(messageID); err != nil {
-		fail(http.StatusNotFound, "Сообщение не найдено").write(w)
+	ids, err := a.store.RoomMemberIDs(roomID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось получить участников комнаты").write(w)
 		return
 	}
-	ids, _ := a.store.RoomMemberIDs(roomID)
+	if err := a.store.DeleteMessage(messageID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			fail(http.StatusNotFound, "Сообщение не найдено").write(w)
+		} else {
+			fail(http.StatusInternalServerError, "Не удалось удалить сообщение").write(w)
+		}
+		return
+	}
 	for _, id := range ids {
 		a.hub.Send(id, map[string]any{"type": "room:message:deleted", "roomId": roomID, "id": messageID})
 	}

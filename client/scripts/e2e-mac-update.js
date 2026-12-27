@@ -1,19 +1,19 @@
-'use strict';
-// Реальный e2e автообновления macOS: скачиваем предыдущий релиз, ставим его
-// во временную папку, затем текущим updater'ом (локальный фид) заменяем .app
-// и проверяем CFBundleShortVersionString. Запускается только на macOS после dist:mac.
+// Проверяем замену .app обоими обновляторами, из предыдущего релиза и текущего дерева.
+// Временная установка и локальная лента. Только macOS после dist:mac.
 process.env.SOZVON_UPDATE_TEST = '1';
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
-const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const mac = require('../mac-update');
+const asar = require('@electron/asar');
+const { fetchSignedManifest, signedManifestUpdateInfo } = require('../update-signature');
 
 if (process.platform !== 'darwin') {
+  if (process.env.EXPECTED_MAC_ARCH) throw new Error('Проверку обновления необходимо выполнить на macOS');
   console.log('SKIP: macOS-only e2e');
   process.exit(0);
 }
@@ -21,107 +21,116 @@ if (process.platform !== 'darwin') {
 const client = path.resolve(__dirname, '..');
 const dist = path.join(client, 'dist');
 const version = require('../package.json').version;
-const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+const arch = process.arch;
+assert.ok(['arm64', 'x64'].includes(arch), `Неизвестная архитектура macOS: ${arch}`);
+if (process.env.EXPECTED_MAC_ARCH) {
+  assert.equal(arch, process.env.EXPECTED_MAC_ARCH);
+  assert.equal(process.env.RUNNER_ARCH?.toLowerCase(), arch);
+}
+console.log(`macOS updater architecture: ${arch}`);
 const zipName = mac.assetName(version, arch);
 const zipPath = path.join(dist, zipName);
 const manifestPath = path.join(dist, 'latest-mac.yml');
 assert.ok(fs.existsSync(zipPath), `нет ${zipPath}: сначала npm run dist:mac`);
 assert.ok(fs.existsSync(manifestPath), `нет ${manifestPath}`);
 
-const REPO = 'IlyaDasler/sozvon';
-const API = `https://api.github.com/repos/${REPO}/releases?per_page=10`;
-const GH_TOKEN = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '';
-
-function getJson(url) {
+function runDriver(driver, args, env) {
   return new Promise((resolve, reject) => {
-    https
-      .get(
-        url,
-        {
-          headers: {
-            'User-Agent': 'Sozvon-E2E',
-            Accept: 'application/vnd.github+json',
-            ...(GH_TOKEN && { Authorization: `Bearer ${GH_TOKEN}` }),
-          },
-        },
-        (res) => {
-        if (res.statusCode !== 200) {
-          res.resume();
-          reject(new Error(`GitHub API ${res.statusCode}`));
-          return;
-        }
-        let body = '';
-        res.setEncoding('utf8');
-        res.on('data', (c) => (body += c));
-        res.on('end', () => {
-          try {
-            resolve(JSON.parse(body));
-          } catch (err) {
-            reject(err);
-          }
-        });
-      })
-      .on('error', reject);
+    const child = spawn(process.execPath, [driver, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.once('error', reject);
+    child.once('close', (status, signal) => resolve({ status, signal, stdout, stderr }));
   });
-}
-
-function downloadFile(url, dest, hops = 0) {
-  return new Promise((resolve, reject) => {
-    if (hops > 6) return reject(new Error('слишком много редиректов'));
-    https
-      .get(url, { headers: { 'User-Agent': 'Sozvon-E2E' } }, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          res.resume();
-          downloadFile(res.headers.location, dest, hops + 1).then(resolve, reject);
-          return;
-        }
-        if (res.statusCode !== 200) {
-          res.resume();
-          reject(new Error(`скачивание ${res.statusCode}`));
-          return;
-        }
-        const out = fs.createWriteStream(dest);
-        res.pipe(out);
-        out.on('finish', () => out.close(() => resolve(dest)));
-        out.on('error', reject);
-        res.on('error', reject);
-      })
-      .on('error', reject);
-  });
-}
-
-function plistVersion(app) {
-  const text = fs.readFileSync(path.join(app, 'Contents', 'Info.plist'), 'utf8');
-  return /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/.exec(text)?.[1] || '';
 }
 
 (async () => {
-  // Предыдущий опубликованный релиз, а не фикстура: список нужен и после
-  // того, как текущая версия станет latest.
-  const releases = await getJson(API);
-  const previous = releases.find((r) => String(r.tag_name || '').replace(/^v/, '') !== version);
-  assert.ok(previous, 'не найден предыдущий релиз');
-  const previousVersion = String(previous.tag_name).replace(/^v/, '');
+  // Используем production feed, как реальный updater, и криптографически
+  // проверяем предыдущий опубликованный манифест вместо GitHub Releases API.
+  const productionFeed = mac.feedBase();
+  const previousManifestText = await fetchSignedManifest(productionFeed, 'latest-mac.yml');
+  const previousManifest = signedManifestUpdateInfo(previousManifestText);
+  const previousVersion = previousManifest.version;
+  if (previousVersion === version) {
+    console.log(`Повторно проверяем подмену приложения для версии ${version}`);
+  }
   const previousName = mac.assetName(previousVersion, arch);
-  const previousAsset = (previous.assets || []).find((a) => a.name === previousName);
-  assert.ok(previousAsset?.browser_download_url, `в ${previousVersion} нет ${previousName}`);
+  const previousAsset = previousManifest.files.find((file) => file.url === previousName);
+  assert.ok(
+    previousAsset && Number.isSafeInteger(previousAsset.size) && previousAsset.size > 0,
+    `в подписанном feed нет ${previousName}`
+  );
+  assert.match(previousAsset.sha512, /^[A-Za-z0-9+/]{86}==$/, 'в подписанном feed некорректный SHA-512');
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-mac-e2e-'));
   const previousZip = path.join(root, previousName);
   console.log(`предыдущая версия: ${previousVersion}`);
   // GitHub release-assets из России и на macOS-раннере отдаёт 504.
   // Тест качает тот же предыдущий архив с нашего сервера обновлений.
-  const previousZipUrl = `https://135-106-226-12.sslip.io/updates/mac/${previousName}`;
-  await downloadFile(previousZipUrl, previousZip);
+  const previousZipUrl = `${productionFeed}/${previousName}`;
+  try {
+    await mac.downloadVerified(previousZipUrl, previousZip, previousAsset);
+    await testUpgrade(root, previousZip, previousVersion, 'installed');
+    if (process.env.EXPECTED_MAC_ARCH) await testUpgrade(root, previousZip, previousVersion, 'updater-3.9.2');
+    await testUpgrade(root, previousZip, previousVersion, 'current');
+    await testUpgrade(root, previousZip, previousVersion, 'staged');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+})().catch((err) => {
+  console.error(`✖ macOS updater e2e: ${err.message}`);
+  process.exitCode = 1;
+});
 
-  const previousDir = path.join(root, 'previous');
+function appPid(app) {
+  const executable = fs.realpathSync(path.join(app, 'Contents', 'MacOS', 'Sozvon'));
+  const ps = spawnSync('/bin/ps', ['-axww', '-o', 'pid=,comm='], { encoding: 'utf8' });
+  assert.equal(ps.status, 0, ps.stderr);
+  for (const line of ps.stdout.split('\n')) {
+    const row = line.match(/^\s*(\d+)\s+(.+)$/);
+    if (row && (row[2] === executable || row[2] === path.join(app, 'Contents', 'MacOS', 'Sozvon')))
+      return Number(row[1]);
+  }
+  return null;
+}
+
+async function testUpgrade(root, previousZip, previousVersion, source) {
+  const previousDir = path.join(root, source);
   const unpack = spawnSync('ditto', ['-x', '-k', previousZip, previousDir], { encoding: 'utf8' });
   assert.equal(unpack.status, 0, `не распаковали предыдущий релиз: ${unpack.stderr}`);
-  const oldApp = fs.readdirSync(previousDir).map((n) => path.join(previousDir, n)).find((p) => p.endsWith('.app'));
+  const oldApp = fs
+    .readdirSync(previousDir)
+    .map((n) => path.join(previousDir, n))
+    .find((p) => p.endsWith('.app'));
   assert.ok(oldApp, 'в предыдущем релизе нет .app');
-  assert.equal(plistVersion(oldApp), previousVersion, `старая версия ${plistVersion(oldApp)}, ждали ${previousVersion}`);
+  console.log('проверяем unsigned production archive');
+  assert.equal(
+    mac.bundleVersion(oldApp),
+    previousVersion,
+    `старая версия ${mac.bundleVersion(oldApp)}, ждали ${previousVersion}`
+  );
 
-  // Локальный фид отдаёт собранный текущий архив. prepare проверяет sha512.
+  const args = [version, '', oldApp];
+  if (source === 'installed') {
+    // Use the exact updater shipped inside the verified production archive.
+    const archive = path.join(oldApp, 'Contents', 'Resources', 'app.asar');
+    for (const file of ['mac-update.js', 'update-signature.js']) {
+      fs.writeFileSync(path.join(root, file), asar.extractFile(archive, file), { flag: 'wx' });
+    }
+    args.push(path.join(root, 'mac-update.js'));
+  } else if (source === 'updater-3.9.2') {
+    // Same disposable app, but use the updater and manifest parser from the pinned 3.9.2 tag.
+    args.push(path.resolve(client, '../.mac-392/client/mac-update.js'));
+  } else if (source === 'staged') {
+    args.push('--test-staging', zipPath, manifestPath, path.join(previousDir, 'staged.log'));
+  }
+  // На loopback сверяется SHA-512 собранного архива. Релизный .app намеренно остаётся неподписанным.
   const server = http.createServer((req, res) => {
     const rel = decodeURIComponent((req.url || '').replace(/^\/updates\/mac\/?/, ''));
     const file = rel === 'latest-mac.yml' ? manifestPath : path.join(dist, path.basename(rel));
@@ -137,42 +146,57 @@ function plistVersion(app) {
   try {
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${server.address().port}`;
-    const newApp = await mac.prepare({
-      version,
-      base,
-      onProgress: (p) => process.stdout.write(`\rскачано ${p}%`),
+    // prepare и apply обязаны жить в одном процессе: проверенный payload
+    // привязан к private preparedUpdates map этого процесса. Потом дочерний
+    // updater завершается, чтобы отдельный swap-процесс смог заменить его .app.
+    const driver = path.join(__dirname, 'mac-update-driver.js');
+    // Keep the HTTP feed alive while the child downloads from it. spawnSync
+    // blocks this event loop and starves the local server until updater timeout.
+    args[1] = base;
+    const applied = await runDriver(driver, args, {
+      ...process.env,
+      TMPDIR: previousDir,
+      SOZVON_UPDATE_TEST: '1'
     });
-    console.log('\nраспаковано:', newApp);
-    assert.equal(plistVersion(newApp), version, `в новом архиве ${plistVersion(newApp)}, ждали ${version}`);
+    assert.equal(applied.status, 0, `prepare/apply упал: ${applied.stderr || applied.stdout}`);
+    assert.match(applied.stdout, /APPLY_ACCEPTED/, 'дочерний процесс не подтвердил запуск подмены');
+    const swapLogPath = /^SWAP_LOG=(.+)$/m.exec(applied.stdout)?.[1]?.trim();
 
-    // apply ждёт выхода своего pid. Вызываем в дочернем процессе и проверяем,
-    // что настоящий .app предыдущего релиза заменён новой версией.
-    const driver = path.join(root, 'driver.js');
-    fs.writeFileSync(
-      driver,
-      `const mac = require(${JSON.stringify(path.join(client, 'mac-update.js'))});\n` +
-        `mac.apply({ newApp: process.argv[2], app: process.argv[3], onQuit: () => {} });\n`
-    );
-    const applied = spawnSync(process.execPath, [driver, newApp, oldApp], {
-      env: { ...process.env, SOZVON_UPDATE_TEST: '1' },
-      encoding: 'utf8',
-    });
-    assert.equal(applied.status, 0, `apply упал: ${applied.stderr || applied.stdout}`);
-
+    assert.ok(swapLogPath, 'нет пути к журналу установки');
     let installed = '';
+    let pid;
+    const launched = /^(?:новая версия запущена|приложение запущено)$/m;
     for (let i = 0; i < 60; i++) {
       try {
-        installed = plistVersion(oldApp);
+        installed = mac.bundleVersion(oldApp);
       } catch {}
-      if (installed === version) break;
+      if (installed === version && fs.existsSync(swapLogPath) && launched.test(fs.readFileSync(swapLogPath, 'utf8'))) {
+        pid = appPid(oldApp);
+        if (pid) break;
+      }
       await new Promise((r) => setTimeout(r, 500));
     }
-    assert.equal(installed, version, `после swap версия ${installed || 'нет'}, ждали ${version}`);
-    console.log(`✔ macOS updater e2e: ${previousVersion} → ${version}, swap и проверка версии`);
+    if (installed !== version) {
+      let swapLog = '';
+      try {
+        if (swapLogPath) swapLog = fs.readFileSync(swapLogPath, 'utf8');
+      } catch (error) {
+        swapLog = `не удалось прочитать ${swapLogPath || 'swap.log'}: ${error.message}`;
+      }
+      assert.equal(
+        installed,
+        version,
+        `после swap версия ${installed || 'нет'}, ждали ${version}. Журнал: ${swapLog || 'пуст'}`
+      );
+    }
+    assert.ok(pid, 'команда запуска прошла, но процесс новой копии не найден');
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    assert.equal(appPid(oldApp), pid, 'новая копия закрылась при запуске');
+    process.kill(pid, 'SIGTERM');
+    for (let i = 0; i < 30 && appPid(oldApp); i++) await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal(appPid(oldApp), null, 'тестовая копия не закрылась');
+    console.log(`✔ macOS updater e2e (${source}): ${previousVersion} → ${version}, swap и запуск`);
   } finally {
     server.close();
   }
-})().catch((err) => {
-  console.error(`✖ macOS updater e2e: ${err.message}`);
-  process.exitCode = 1;
-});
+}

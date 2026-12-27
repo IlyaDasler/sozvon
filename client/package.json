@@ -1,7 +1,7 @@
 {
   "name": "sozvon",
   "productName": "Sozvon",
-  "version": "3.8.7",
+  "version": "4.0.0",
   "description": "Созвон — голосовые звонки и чат с друзьями",
   "author": "IlyaDasler",
   "license": "MIT",
@@ -9,19 +9,27 @@
   "scripts": {
     "start": "electron .",
     "icon": "electron scripts/make-icon.js",
-    "native": "cd native/capture && npm ci --ignore-scripts && npx node-gyp rebuild",
-    "dist": "electron-builder --win --x64 --publish never && node scripts/check-package.js",
-    "dist:mac": "electron-builder --mac --publish never && node scripts/check-package-mac.js",
+    "native": "cd native/capture && npm ci --ignore-scripts && node ../../scripts/patch-node-gyp-tar8.js && npx node-gyp rebuild",
+    "dist": "node scripts/check-build-path.js && node scripts/prepare-release-notes.js && electron-builder --win --x64 --publish never && node scripts/check-package.js && node scripts/e2e-windows-update.js",
+    "test:mac-startup": "node --test test/main-log.test.js test/startup.test.js",
+    "dist:mac": "node scripts/check-build-path.js && npm run test:mac-startup && node scripts/prepare-release-notes.js && electron-builder --mac --publish never && node scripts/check-package-mac.js",
+    "dist:mac:release": "node scripts/check-build-path.js && npm run test:mac-startup && node scripts/prepare-release-notes.js && electron-builder --mac --publish never --config electron-builder.mac-release.cjs && node scripts/check-package-mac.js",
     "test": "node --test test/*.test.js",
-    "lint": "biome check renderer/update-bar.mjs scripts/run-e2e.js scripts/e2e-mac-update.js test/update-bar.test.js",
-    "format": "biome format --write renderer/update-bar.mjs scripts/run-e2e.js scripts/e2e-mac-update.js test/update-bar.test.js"
+    "lint": "biome check e2e-safety-policy.js identity-open-rate-limit.js oauth-callback-policy.js renderer/update-bar.mjs scripts/check-build-path.js scripts/check-package.js scripts/e2e-entry.js scripts/e2e-result-file.js scripts/e2e-window.js scripts/run-e2e.js scripts/e2e-mac-update.js scripts/e2e-oauth-window.js scripts/validate-key-witness.js test/check-build-path.test.js test/e2e-result-file.test.js test/e2e-safety-policy.test.js test/identity-open-rate-limit.test.js test/oauth-callback-policy.test.js test/update-bar.test.js test/key-witness.test.js test/webcontents-send.test.js && biome lint atomic-file.js chromium-flags.js clipboard-image.js device-key.js display-media-policy.js download-verifier.js external-open.js identity-open-rate-limit.js identity-vault.js identity-worker.js install-repair.js ipc-policy.js link-preview.js mac-update.js main-log.js main.js navigation-policy.js oauth-callback-policy.js oauth-loopback.js oauth-navigation-policy.js permissions.js pip-bridge-policy.js preload-pip.js preload.js profile-path.js ptt.js ratchet-mutation.js runtime-security-policy.js safe-storage.js screen-native.js screen-size.js startup.js telegram-open.js update-schedule.js update-signature.js update-state.js vault.js webcontents-send.js window-state.js",
+    "format": "biome format --write e2e-safety-policy.js renderer/update-bar.mjs scripts/run-e2e.js scripts/e2e-mac-update.js scripts/e2e-oauth-window.js test/e2e-safety-policy.test.js test/update-bar.test.js"
   },
   "build": {
     "appId": "ru.ilyadasler.sozvon",
     "productName": "Sozvon",
     "copyright": "© IlyaDasler",
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true
+    },
     "npmRebuild": false,
-    "afterPack": "scripts/after-pack.js",
     "files": [
       "*.js",
       "renderer/**/*",
@@ -33,21 +41,23 @@
       "native/capture/build/Release/*.node",
       "identity-worker.js",
       "node_modules/hash-wasm/**",
+      "renderer/identity-core.js",
       "renderer/x3dh.js",
       "renderer/ratchet-dh.js"
     ],
-    "publish": {
-      "provider": "github",
-      "owner": "IlyaDasler",
-      "repo": "sozvon"
-    },
     "directories": {
       "output": "dist",
       "buildResources": "build"
     },
     "win": {
       "target": "nsis",
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "publish": [
+        {
+          "provider": "generic",
+          "url": "https://135-106-226-12.sslip.io/updates/win"
+        }
+      ]
     },
     "mac": {
       "category": "public.app-category.social-networking",
@@ -76,7 +86,14 @@
         "NSAudioCaptureUsageDescription": "Созвон передаёт звук с вашего экрана, чтобы друзья слышали видео и музыку при трансляции."
       },
       "hardenedRuntime": false,
-      "gatekeeperAssess": false
+      "gatekeeperAssess": false,
+      "publish": [
+        {
+          "provider": "generic",
+          "url": "https://135-106-226-12.sslip.io/updates/mac"
+        }
+      ],
+      "identity": "-"
     },
     "nsis": {
       "oneClick": false,
@@ -93,8 +110,9 @@
     }
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.6",
-    "electron": "^45.0.0",
+    "@biomejs/biome": "^2.6.9",
+    "@electron/fuses": "^2.1.3",
+    "electron": "^45.5.0",
     "electron-builder": "^26.18.0"
   },
   "dependencies": {
@@ -103,7 +121,12 @@
     "uiohook-napi": "^1.5.5"
   },
   "overrides": {
-    "minimatch": "11.0.6",
+    "semver@7": "7.8.6",
+    "minimatch": "11.0.10",
+    "glob@7": {
+      "minimatch": "3.1.5"
+    },
+    "tar": "8.1.2",
     "js-yaml": "4.3.2"
   }
 }

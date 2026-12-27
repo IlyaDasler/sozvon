@@ -57,14 +57,66 @@ func TestPhoneSignupCompletesAndLogsIn(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &completed); err != nil {
 		t.Fatal(err)
 	}
-	if completed.Status != "ready" || completed.Token == "" {
+	if completed.Status != "ready" || completed.Token == "" || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("answer: %s", rec.Body.String())
 	}
-	loginBody, _ := json.Marshal(map[string]any{"username": phone, "password": password})
-	loginRec := httptest.NewRecorder()
-	app.login(loginRec, httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(loginBody)))
-	if loginRec.Code != http.StatusOK {
-		t.Fatalf("login: %d %s", loginRec.Code, loginRec.Body.String())
+	login := func(value string) int64 {
+		t.Helper()
+		loginBody, _ := json.Marshal(map[string]string{"username": value, "password": password})
+		loginRec := httptest.NewRecorder()
+		app.login(loginRec, httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(loginBody)))
+		var result struct{ User struct{ ID int64 } }
+		if loginRec.Code != http.StatusOK || json.Unmarshal(loginRec.Body.Bytes(), &result) != nil || result.User.ID == 0 {
+			t.Fatalf("login %q: %d", value, loginRec.Code)
+		}
+		return result.User.ID
+	}
+	id := login(phone)
+	// Simulate the app losing the first response after Telegram confirmation.
+	repeat := httptest.NewRecorder()
+	app.phoneSignupStatus(repeat, httptest.NewRequest(http.MethodPost, "/api/phone/signup/status", bytes.NewReader(body)))
+	var used struct {
+		Status string
+		UserID int64
+		Token  string
+	}
+	if repeat.Code != 200 || json.Unmarshal(repeat.Body.Bytes(), &used) != nil || used.Status != "used" || used.UserID != id || used.Token != "" {
+		t.Fatalf("expected the original account id without a session on repeated confirmation, status=%d", repeat.Code)
+	}
+	for _, expected := range []int64{id + 1, id} {
+		data, _ := json.Marshal(map[string]any{"username": phone, "password": password, "expectedUserId": expected})
+		rec := httptest.NewRecorder()
+		app.login(rec, httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(data)))
+		if (expected == id && rec.Code != 200) || (expected != id && rec.Code != http.StatusConflict) {
+			t.Fatalf("login after interrupted signup: %d", rec.Code)
+		}
+	}
+
+	account, err := app.loginUser(phone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := loginLimitKey(account, phone)
+	for _, alias := range []string{"8 (999) 000-11-22", "79990001122", "+7 999 000 11 22", "phoneapi"} {
+		candidate, err := app.loginUser(alias)
+		if err != nil || loginLimitKey(candidate, alias) != limit {
+			t.Fatalf("different account limit for %q", alias)
+		}
+		if login(alias) != id {
+			t.Fatal("different account", alias)
+		}
+	}
+	numeric, err := st.CreateUser("79990001122", hash, "Digits", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if login("79990001122") != numeric.ID || login(phone) != id {
+		t.Fatal("numeric username collision")
+	}
+	for _, invalid := range []string{"user79990001122", "+79990001122@example.com", "++79990001122"} {
+		if _, ok := normalizePhone(invalid); ok {
+			t.Fatalf("invalid phone %q", invalid)
+		}
 	}
 }
 
@@ -83,6 +135,10 @@ func TestPhoneLinkDoesNotSetPasswordBeforeTelegramConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.WithValue(context.Background(), userKey, user)
+	if err := st.CreateSession("active", user.ID, "desktop"); err != nil {
+		t.Fatal(err)
+	}
+	ctx = context.WithValue(ctx, sessionKey, &store.Session{ID: "active", UserID: user.ID, CreatedAt: time.Now().UnixMilli()})
 	body, _ := json.Marshal(map[string]string{"phone": "+79991234567", "newPassword": "secure-pass-123"})
 	req := httptest.NewRequest(http.MethodPost, "/api/me/phone/start", bytes.NewReader(body)).WithContext(ctx)
 	rec := httptest.NewRecorder()
@@ -110,6 +166,13 @@ func TestPhoneLinkDoesNotSetPasswordBeforeTelegramConfirmation(t *testing.T) {
 	if err := st.MarkPhoneSignupVerified(pending.ID, 42); err != nil {
 		t.Fatal(err)
 	}
+	verified, err := st.PhoneSignupByID(pending.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CompletePhoneLink(user, "revoked", verified); err == nil {
+		t.Fatal("linked from a revoked session")
+	}
 	statusBody, _ := json.Marshal(pending)
 	statusReq := httptest.NewRequest(http.MethodPost, "/api/me/phone/status", bytes.NewReader(statusBody)).WithContext(ctx)
 	statusRec := httptest.NewRecorder()
@@ -123,6 +186,9 @@ func TestPhoneLinkDoesNotSetPasswordBeforeTelegramConfirmation(t *testing.T) {
 	}
 	if stored.PhoneHMAC != app.phoneDigest("+79991234567") || !auth.VerifyPassword("secure-pass-123", stored.PasswordHash) {
 		t.Fatal("verified phone link did not atomically apply phone and pending password")
+	}
+	if err := st.CompletePhoneLink(stored, "active", verified); err != store.ErrPhoneSignupNotFound {
+		t.Fatalf("replayed link: %v", err)
 	}
 }
 
@@ -151,5 +217,48 @@ func TestPhoneLinkStartRateLimitedPerAccount(t *testing.T) {
 		if i == 3 && rec.Code != http.StatusTooManyRequests {
 			t.Fatalf("fourth attempt should be rate limited, got %d %s", rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestCancelledPhoneLinkCannotCreatePassword(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	u, err := st.CreateUser("cancelphone", "", "User", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession("active", u.ID, "desktop"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	pending := store.PhoneSignup{ID: "link", UserID: u.ID, Username: u.Username, PollHash: "poll", Purpose: "link", PasswordHash: "new", PhoneHMAC: "phone", CreatedAt: now, ExpiresAt: now + 600}
+	if err := st.CreatePhoneSignup(pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BindPhoneSignupChat(pending.ID, 42); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkPhoneSignupVerified(pending.ID, 42); err != nil {
+		t.Fatal(err)
+	}
+	verified, err := st.PhoneSignupByID(pending.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeletePhoneSignup(pending.ID, pending.PollHash); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CompletePhoneLink(u, "active", verified); err != store.ErrPhoneSignupNotFound {
+		t.Fatalf("cancelled link: %v", err)
+	}
+	after, err := st.UserByID(u.ID)
+	if err != nil || after.PhoneHMAC != "" || after.PasswordHash != "" {
+		t.Fatal("cancelled request changed the account")
 	}
 }

@@ -20,7 +20,7 @@ func (a *server) publicUser(user *store.User) map[string]any {
 		"id":          user.ID,
 		"username":    user.Username,
 		"displayName": user.DisplayName,
-		"avatarColor": user.AvatarColor,
+		"avatarColor": safeHexColor(user.AvatarColor, "#555555"),
 		"avatarUrl":   nil,
 		"bio":         user.Bio,
 		"bannerColor": nil,
@@ -36,13 +36,13 @@ func (a *server) publicUser(user *store.User) map[string]any {
 	if user.Banner != "" {
 		body["bannerUrl"] = "/api/banners/" + user.Banner
 	}
-	if user.BannerColor != "" {
+	if isHexColor(user.BannerColor) {
 		body["bannerColor"] = user.BannerColor
 	}
 	if user.Game != "" && user.PrivacyGame {
 		body["game"] = user.Game
 	}
-	if user.NameColor != "" {
+	if isHexColor(user.NameColor) {
 		body["nameColor"] = user.NameColor
 	}
 	if user.PublicKey != "" {
@@ -128,12 +128,25 @@ func (a *server) addContact(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Это вы").write(w)
 		return
 	}
-	if blocked, _ := a.store.AreBlocked(target.ID, user.ID); blocked {
+	blocked, err := a.store.AreBlocked(target.ID, user.ID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
+	if blocked {
 		fail(http.StatusForbidden, "Пользователь ограничил переписку").write(w)
 		return
 	}
-	alreadyFriends, _ := a.store.AreFriends(user.ID, target.ID)
-	reverse, _ := a.store.FriendRequestFrom(target.ID, user.ID)
+	alreadyFriends, err := a.store.AreFriends(user.ID, target.ID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
+	reverse, err := a.store.FriendRequestFrom(target.ID, user.ID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
 	friendship := "pending"
 	switch {
 	case alreadyFriends:
@@ -320,7 +333,14 @@ func (a *server) unblockUser(w http.ResponseWriter, r *http.Request) {
 // ---------- каналы ----------
 
 func (a *server) roleJSON(role store.RoleRow) map[string]any {
-	return map[string]any{"id": role.ID, "name": role.Name, "color": role.Color, "perms": role.Perms}
+	return map[string]any{"id": role.ID, "name": role.Name, "color": safeHexColor(role.Color, "#8a93a6"), "perms": role.Perms}
+}
+
+func safeHexColor(value, fallback string) string {
+	if isHexColor(value) {
+		return value
+	}
+	return fallback
 }
 
 func (a *server) hubJSON(hub *store.HubRow) map[string]any {
@@ -367,7 +387,7 @@ func (a *server) hubJSON(hub *store.HubRow) map[string]any {
 		"id":               hub.ID,
 		"name":             hub.Name,
 		"ownerId":          hub.OwnerID,
-		"iconColor":        hub.IconColor,
+		"iconColor":        safeHexColor(hub.IconColor, "#0090ff"),
 		"iconUrl":          iconURL,
 		"createdAt":        hub.CreatedAt,
 		"defaultPerms":     hub.DefaultPerms,
@@ -414,6 +434,9 @@ func (a *server) createHub(w http.ResponseWriter, r *http.Request) {
 	color := request.IconColor
 	if color == "" {
 		color = colors[time.Now().UnixNano()%int64(len(colors))]
+	} else if !isHexColor(color) {
+		fail(http.StatusBadRequest, "Неверный цвет канала").write(w)
+		return
 	}
 	hub, err := a.store.CreateHub(user.ID, name, color)
 	if err != nil {
@@ -421,6 +444,18 @@ func (a *server) createHub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, a.hubJSON(hub))
+}
+
+func isHexColor(value string) bool {
+	if len(value) != 7 || value[0] != '#' {
+		return false
+	}
+	for _, char := range value[1:] {
+		if !((char >= '0' && char <= '9') || (char >= 'a' && char <= 'f') || (char >= 'A' && char <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *server) patchHub(w http.ResponseWriter, r *http.Request) {
@@ -445,33 +480,36 @@ func (a *server) patchHub(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
 	}
+	name := strings.TrimSpace(request.Name)
+	if len([]rune(name)) > 40 {
+		fail(http.StatusBadRequest, "Название канала: не более 40 символов").write(w)
+		return
+	}
+	var nameValue *string
+	if name != "" {
+		nameValue = &name
+	}
+	var colorValue *string
+	if request.IconColor != nil && *request.IconColor != "" {
+		if !isHexColor(*request.IconColor) {
+			fail(http.StatusBadRequest, "Неверный цвет канала").write(w)
+			return
+		}
+		colorValue = request.IconColor
+	}
 	if request.Privacy != nil {
 		if *request.Privacy != "public" && *request.Privacy != "hidden" {
 			fail(http.StatusBadRequest, "Неверная приватность").write(w)
 			return
 		}
-		if err := a.store.SetChannelPrivacy("hub", id, *request.Privacy); err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-			return
-		}
 	}
-	if request.ReactionsVisible != nil {
-		if err := a.store.SetHubReactionsVisible(id, *request.ReactionsVisible); err != nil {
+	if err := a.store.UpdateHubSettings(id, nameValue, colorValue, request.Privacy, request.ReactionsVisible); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(http.StatusNotFound, "Канал не найден").write(w)
+		} else {
 			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-			return
 		}
-	}
-	if request.IconColor != nil && *request.IconColor != "" {
-		if err := a.store.SetHubIconColor(id, *request.IconColor); err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-			return
-		}
-	}
-	if name := strings.TrimSpace(request.Name); name != "" {
-		if err := a.store.RenameHub(id, name); err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-			return
-		}
+		return
 	}
 	updated, err := a.store.HubByID(id)
 	if err != nil {
@@ -485,7 +523,7 @@ func (a *server) patchHub(w http.ResponseWriter, r *http.Request) {
 
 func (a *server) hubInviteBody(invite store.HubInvite) map[string]any {
 	return map[string]any{
-		"hub":       map[string]any{"id": invite.HubID, "name": invite.HubName, "iconColor": invite.IconColor, "iconUrl": nil, "memberCount": invite.MemberCount},
+		"hub":       map[string]any{"id": invite.HubID, "name": invite.HubName, "iconColor": safeHexColor(invite.IconColor, "#0090ff"), "iconUrl": nil, "memberCount": invite.MemberCount},
 		"from":      a.publicUser(invite.From),
 		"createdAt": invite.CreatedAt,
 	}
@@ -628,12 +666,29 @@ func (a *server) createRoom(w http.ResponseWriter, r *http.Request) {
 	// а участники — только создатель и позванные друзья.
 	if request.HubID == 0 {
 		hubID := int64(0)
-		if hubs, err := a.store.HubsOf(user.ID); err == nil {
-			for _, hub := range hubs {
-				if hub.OwnerID == user.ID {
-					hubID = hub.ID
-					break
-				}
+		hubs, err := a.store.HubsOf(user.ID)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+			return
+		}
+		for _, hub := range hubs {
+			if hub.OwnerID == user.ID {
+				hubID = hub.ID
+				break
+			}
+		}
+		for _, memberID := range request.MemberIDs {
+			if memberID == user.ID {
+				continue
+			}
+			friends, err := a.store.AreFriends(user.ID, memberID)
+			if err != nil {
+				fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+				return
+			}
+			if !friends {
+				fail(http.StatusBadRequest, "Добавлять в комнату можно только своих друзей").write(w)
+				return
 			}
 		}
 		if hubID == 0 {
@@ -648,24 +703,10 @@ func (a *server) createRoom(w http.ResponseWriter, r *http.Request) {
 			}
 			hubID = hub.ID
 		}
-		for _, memberID := range request.MemberIDs {
-			if memberID == user.ID {
-				continue
-			}
-			if friends, err := a.store.AreFriends(user.ID, memberID); err != nil || !friends {
-				fail(http.StatusBadRequest, "Добавлять в комнату можно только своих друзей").write(w)
-				return
-			}
-		}
-		room, err := a.store.CreateLegacyRoom(hubID, user.ID, name, request.Kind, request.Private)
+		room, err := a.store.CreateRoomWithMembers(hubID, user.ID, name, request.Kind, request.Private, false, nil, request.MemberIDs)
 		if err != nil {
 			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 			return
-		}
-		for _, memberID := range request.MemberIDs {
-			if memberID != user.ID {
-				_ = a.store.AddRoomMember(room.ID, memberID)
-			}
 		}
 		a.broadcastHub(hubID)
 		a.notifyRoom(room.ID)
@@ -675,6 +716,10 @@ func (a *server) createRoom(w http.ResponseWriter, r *http.Request) {
 	member, err := a.store.IsHubMember(request.HubID, user.ID)
 	if err != nil || !member {
 		fail(http.StatusNotFound, "Канал не найден").write(w)
+		return
+	}
+	if !a.hubManager(request.HubID, user.ID) {
+		fail(http.StatusForbidden, "Создавать комнаты может только владелец или менеджер канала").write(w)
 		return
 	}
 	// В комнату канала можно звать только участников этого канала:
@@ -688,18 +733,10 @@ func (a *server) createRoom(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	room, err := a.store.CreateRoom(request.HubID, user.ID, name, request.Kind, request.Private)
+	room, err := a.store.CreateRoomWithMembers(request.HubID, user.ID, name, request.Kind, request.Private, !request.Private, request.GroupID, request.MemberIDs)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
-	}
-	if request.GroupID != nil {
-		_ = a.store.SetRoomGroup(room.ID, request.GroupID)
-	}
-	for _, memberID := range request.MemberIDs {
-		if memberID != user.ID {
-			_ = a.store.AddRoomMember(room.ID, memberID)
-		}
 	}
 	a.notifyRoom(room.ID)
 	writeJSON(w, http.StatusOK, a.roomJSON(room))
@@ -721,7 +758,11 @@ func (a *server) deleteHub(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, "Удалить канал может только создатель").write(w)
 		return
 	}
-	rooms, _ := a.store.RoomsOfHub(hubID)
+	rooms, err := a.store.RoomsOfHub(hubID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
 	members := make([]int64, 0, len(hub.Members))
 	for _, member := range hub.Members {
 		members = append(members, member.User.ID)
@@ -864,15 +905,17 @@ func (a *server) setMyStatus(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неизвестный статус").write(w)
 		return
 	}
+	a.statusMu.Lock()
 	if err := a.store.UpdateUserStatus(user.ID, request.Status); err != nil {
+		a.statusMu.Unlock()
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
+	a.statusMu.Unlock()
 	// Как в Node: текущее устройство сразу узнаёт, что статус применился
-	a.hub.Send(user.ID, map[string]any{"type": "me:status", "status": request.Status})
+	a.broadcastMyStatus(user.ID, request.Status)
 	a.broadcastPresence(user.ID)
-	fresh, _ := a.store.UserByID(user.ID)
-	self, err := a.self(fresh)
+	self, err := a.currentSelf(user.ID)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
@@ -934,17 +977,33 @@ func (a *server) setMyKey(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
 	// Сверяемся со свежей записью: ключ могли сменить с другого устройства
 	// между запросами, и решение о пароле нельзя принимать по старым данным.
-	if fresh, err := a.store.UserByID(user.ID); err == nil {
-		user = fresh
+	fresh, err := a.store.UserByID(user.ID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Не удалось проверить текущий ключ").write(w)
+		return
 	}
+	user = fresh
 	var request struct {
-		PublicKey string `json:"publicKey"`
-		Password  string `json:"password"`
-		TotpCode  string `json:"totpCode"`
+		PublicKey   string         `json:"publicKey"`
+		InitialOnly bool           `json:"initialOnly"`
+		KeyBackup   *keyBackupBody `json:"keyBackup"`
+		Password    string         `json:"password"`
+		TotpCode    string         `json:"totpCode"`
 	}
 	if err := decode(r, &request); err != nil || len(request.PublicKey) < 16 || len(request.PublicKey) > 4096 {
 		fail(http.StatusBadRequest, "Неверный ключ").write(w)
 		return
+	}
+	var backup *store.KeyBackup
+	if (request.InitialOnly || request.KeyBackup != nil) && user.PublicKey != "" {
+		fail(http.StatusConflict, "Ключ уже создан на другом устройстве").write(w)
+		return
+	}
+	if request.KeyBackup != nil {
+		if !request.KeyBackup.valid(w) {
+			return
+		}
+		backup = request.KeyBackup.stored()
 	}
 	// Публикация ключа — операция уровня аккаунта. Для аккаунта с паролем
 	// нужен пароль и при первой публикации: одной сессии недостаточно.
@@ -970,41 +1029,48 @@ func (a *server) setMyKey(w http.ResponseWriter, r *http.Request) {
 				fail(http.StatusUnauthorized, "Неверный код").write(w)
 				return
 			}
-			if used, err := a.store.UseTotpStep(user.ID, step); err == nil && !used {
+			used, err := a.store.UseTotpStep(user.ID, step)
+			if err != nil {
+				fail(http.StatusInternalServerError, "Не удалось проверить код подтверждения").write(w)
+				return
+			}
+			if !used {
 				fail(http.StatusUnauthorized, "Код уже использован").write(w)
 				return
 			}
 		}
 	}
-	keyChanged := user.PublicKey != "" && user.PublicKey != request.PublicKey
-	if err := a.store.SetPublicKey(user.ID, request.PublicKey); err != nil {
-		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+	currentSession, ok := r.Context().Value(sessionKey).(*store.Session)
+	if !ok || currentSession == nil || currentSession.ID == "" {
+		fail(http.StatusUnauthorized, "Не удалось проверить текущую сессию").write(w)
 		return
 	}
-	if user.PublicKey != request.PublicKey {
-		_ = a.store.RecordKeyHistory(user.ID, request.PublicKey, a.signKeyHistory)
-		kind := "key.change"
-		if user.PublicKey == "" {
-			kind = "key.publish"
+	previousKey, keyWasChanged, revokedSessions, err := a.store.SetPublicKeyWithHistory(user, request.PublicKey, clientIP(r), currentSession.ID, a.signKeyHistory, backup)
+	if err != nil {
+		if errors.Is(err, store.ErrPublicKeyChanged) || errors.Is(err, store.ErrCredentialsChanged) || errors.Is(err, store.ErrNotFound) {
+			fail(http.StatusConflict, "Ключ аккаунта уже изменился на другом устройстве. Обновите данные и подтвердите смену заново.").write(w)
+			return
 		}
-		_ = a.store.AddSecurityEvent(user.ID, kind, "", clientIP(r))
+		if errors.Is(err, store.ErrKeyHistorySignerUnavailable) {
+			fail(http.StatusServiceUnavailable, "Смена ключа временно недоступна: серверная подпись истории не настроена.").write(w)
+			return
+		}
+		fail(http.StatusInternalServerError, "Не удалось безопасно сохранить ключ и историю его изменений").write(w)
+		return
 	}
+	keyChanged := keyWasChanged && previousKey != ""
 	if keyChanged {
-		// Смена ключа — событие уровня аккаунта: остальные сессии должны
-		// заново войти, чтобы подтвердить пароль и получить новый ключ.
-		current := ""
-		if session, ok := r.Context().Value(sessionKey).(*store.Session); ok && session != nil {
-			current = session.ID
-		}
-		if sessions, err := a.store.SessionsOf(user.ID); err == nil {
-			for _, session := range sessions {
-				if session.ID != current {
-					_ = a.store.DeleteSession(session.ID)
-				}
-			}
+		// Key rotation and session deletion committed together. Close matching
+		// live sockets only after the database transaction has succeeded.
+		for _, id := range revokedSessions {
+			a.hub.CloseSession(user.ID, id)
 		}
 	}
-	fresh, _ := a.store.UserByID(user.ID)
+	fresh, err = a.store.UserByID(user.ID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Ключ сохранён, но не удалось обновить профиль").write(w)
+		return
+	}
 	// Друзья должны узнать ключ, иначе не смогут запечатать для нас сообщение
 	event := map[string]any{"type": "user:updated", "user": a.publicUser(fresh)}
 	if ids, err := a.store.RelatedUserIDs(fresh.ID); err == nil {
@@ -1027,8 +1093,7 @@ func (a *server) contactTheme(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Неверный собеседник").write(w)
 		return
 	}
-	if _, ok := a.dmPeer(peerID, user.ID); !ok {
-		fail(http.StatusNotFound, "Этого человека нет в друзьях").write(w)
+	if !a.requireDMPeer(w, peerID, user.ID, "Этого человека нет в друзьях") {
 		return
 	}
 	var request struct {

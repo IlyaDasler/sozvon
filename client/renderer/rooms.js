@@ -89,6 +89,7 @@ async function refreshRooms() {
     const list = await Api.get('/rooms');
     noteServerNow(list[0]?.now);
     state.rooms = new Map(list.map((r) => [r.id, r]));
+    scheduleRoomHistoryBackfill();
     renderRooms();
     scheduleKickExpiry();
     if (state.selectedRoomId && !state.rooms.has(state.selectedRoomId)) leaveSelectedRoom();
@@ -539,6 +540,10 @@ function openRoom(id) {
 
 function selectRoom(id) {
   const room = roomById(id);
+  if (state.selectedRoomId !== room?.id) {
+    hideReactionWho();
+    window.closeThread?.();
+  }
   if (room) {
     state.view = room.hubId;
     lastRoomOf.set(room.hubId, room.id);
@@ -559,6 +564,7 @@ function selectRoom(id) {
   $('room-view').classList.toggle('hidden', !room);
   $('empty-state').classList.toggle('hidden', Boolean(room) || state.view !== 'home');
   renderHubChrome();
+  window.sozvonGlassTabs?.refresh('rail');
   renderVoice();
   renderTyping();
   if (!room) return;
@@ -566,7 +572,7 @@ function selectRoom(id) {
   renderRoomView();
   renderRoomMessages();
   roomComposer.focus();
-  if (!state.roomHistory.has(room.id)) loadHistory(roomHistory(room.id));
+  if (!state.roomHistory.has(room.id)) return loadHistory(roomHistory(room.id));
 }
 
 function renderRoomView() {
@@ -670,20 +676,25 @@ function addRoomMessage(m) {
     room.lastActivity = Math.max(Number(room.lastActivity || 0), Number(m.createdAt || 0));
     renderRooms();
   }
-  const list = state.roomHistory.get(m.roomId);
-  const known = list?.find((x) => x.id === m.id);
-  if (known) {
-    known.plain ??= m.plain;
-    m = known;
-  } else list?.push(m);
-  decryptMessages([m], roomConvOf(m.roomId)).then(() => showNewRoomMessage(m));
+  let list = state.roomHistory.get(m.roomId);
+  // Не теряем сообщение, если первое открытие комнаты ещё ждёт начальную страницу истории.
+  if (!list && state.selectedRoomId === m.roomId) {
+    list = [];
+    state.roomHistory.set(m.roomId, list);
+  }
+  m = insertMessageChronologically(list, m);
+  const history = state.roomHistory;
+  decryptMessages([m], roomConvOf(m.roomId)).then(() => {
+    if (state.me && history === state.roomHistory) showNewRoomMessage(m);
+  });
 }
 
 function showNewRoomMessage(m) {
   const viewing = m.roomId === state.selectedRoomId;
   if (viewing) renderRoomMessages();
   if (m.fromId === state.me.id) return;
-  if (viewing && document.hasFocus()) markRead(`room:${m.roomId}`);
+  if (m.id <= (readThrough.get(`room:${m.roomId}`) || 0)) return;
+  if (viewing && document.hasFocus()) markRead(`room:${m.roomId}`, m.id);
   else {
     if (!viewing) state.roomUnread.set(m.roomId, (state.roomUnread.get(m.roomId) || 0) + 1);
     noteUnread(`room:${m.roomId}`, m.id);
@@ -704,7 +715,7 @@ function showNewRoomMessage(m) {
         hub: room?.hubId,
       });
     } else {
-      notify(title, `${who}: ${messageSummary(m)}`, { kind: 'room', open: { room: m.roomId }, hub: room?.hubId });
+      notify(title, `${who}: ${messageSummary(m)}`, { kind: 'room', open: { room: m.roomId, message: m.id }, hub: room?.hubId });
     }
   }
 }
@@ -767,9 +778,12 @@ function handleRoomEvent(msg) {
         toast(text);
         notify('Комната', text, { kind: 'room-removed', open: { room: room.id } });
       } else if (old && timeoutOf(old) && !until) toast(`Кик в «${room.name}» снят — права вернулись`);
+      const membershipChanged = roomMembershipChanged(old, room);
       applyRoomUpdate(room);
-      // Состав мог поменяться: новичку нужен ключ, после ухода — новая версия ключа
-      refreshConv(roomConvOf(room.id));
+      // Текст/права/настройки комнаты не меняют ключ переписки. Перечитываем его
+      // только при реальном изменении состава, чтобы параллельные обновления не
+      // запускали повторные открытия ключей и гонки смены ключа голоса.
+      if (membershipChanged) refreshConv(roomConvOf(room.id));
       return;
     }
     case 'room:removed': {
@@ -777,7 +791,9 @@ function handleRoomEvent(msg) {
       forgetRoom(msg.roomId);
       // hub — ушли из канала целиком: об этом скажет hub:removed
       if (!room || msg.reason === 'left' || msg.reason === 'hub') return;
-      if (msg.reason === 'banned' || msg.reason === 'kicked') {
+      if (msg.reason === 'moderated') {
+        toast(`Комната «${room.name}» заблокирована модерацией`);
+      } else if (msg.reason === 'banned' || msg.reason === 'kicked') {
         const text = msg.reason === 'banned' ? `Вас забанили в комнате «${room.name}»` : `Вас убрали из комнаты «${room.name}»`;
         toast(text);
         notify('Комната', text, { kind: 'room-removed' });
@@ -787,7 +803,7 @@ function handleRoomEvent(msg) {
     }
     case 'room:message':
       return addRoomMessage(msg.message);
-    case 'room:thread:new':
+    case 'room:thread:new': {
       bumpThreadReplies(msg.rootId, msg.roomId, {
         replies: msg.replies,
         participants: msg.participants,
@@ -804,10 +820,11 @@ function handleRoomEvent(msg) {
         notify(
           mentioned ? `${who} упоминает вас в обсуждении` : `${who} ответил в обсуждении`,
           room?.name || 'Комната',
-          { kind: 'message', open: { room: msg.roomId, thread: msg.rootId }, hub: room?.hubId }
+          { kind: 'message', open: { room: msg.roomId, thread: msg.rootId, message: msg.message.id }, hub: room?.hubId }
         );
       }
       return;
+    }
     case 'room:message:deleted':
       if (dropMessage(state.roomHistory, msg.roomId, msg.id) && msg.roomId === state.selectedRoomId) renderRoomMessages();
       // Удалили сообщение в открытом обсуждении — убираем строку точечно, без перезагрузки
@@ -823,6 +840,10 @@ function handleRoomEvent(msg) {
           if (msg.message.roomId === state.selectedRoomId) renderRoomMessages();
         });
       }
+      // Ответы треда не входят в основной roomHistory, а открытая панель
+      // держит собственный кеш. Передаём событие независимо от наличия строки
+      // в ленте комнаты, чтобы миграция ключа обновила и открытое обсуждение.
+      window.threadMessageEdited?.(msg.message);
       return;
     }
     case 'room:message:reactions': {

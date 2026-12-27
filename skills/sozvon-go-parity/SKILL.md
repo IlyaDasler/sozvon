@@ -15,7 +15,7 @@ description: Проверка и развитие Go-сервера «Созво
    `GOCACHE=<workspace>\_tools\go-cache`, `GOTMPDIR=...\go-tmp`, `GOPATH=...\gopath`,
    `GOPROXY=https://goproxy.cn,direct`, `GOSUMDB=off`.
 3. Запускать сервер с `DATA_DIR=<workspace>\_e2e\data`, `MAIL_TEST_FILE=...\mail.log`,
-   `LINK_PREVIEW_ALLOW_PRIVATE=1`.
+   `SOZVON_E2E=1` and `LINK_PREVIEW_ALLOW_PRIVATE=1`.
 4. Если нужны почтовые коды и превью — эти переменные обязательны, иначе сценарии падают.
 
 ## Прогон e2e

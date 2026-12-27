@@ -4,6 +4,8 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -65,5 +67,29 @@ func TestAdminToken(t *testing.T) {
 	video, _ := payload["video"].(map[string]any)
 	if video["roomAdmin"] != true || video["room"] != "sozvon-room-5" {
 		t.Fatalf("права администратора: %+v", video)
+	}
+}
+
+func TestControlRequestsDoNotFollowRedirects(t *testing.T) {
+	targetHits := 0
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer origin.Close()
+
+	opts := Options{URL: "wss://media.example", APIURL: origin.URL, Key: "key", Secret: "secret", MinMembers: 1}
+	if err := opts.RemoveParticipant(7, 42); err == nil {
+		t.Fatal("redirect response unexpectedly succeeded")
+	}
+	if _, err := opts.ListRooms(); err != nil {
+		t.Fatalf("ListRooms should report the non-redirect response status, got: %v", err)
+	}
+	if targetHits != 0 {
+		t.Fatalf("redirect target received %d requests, want none", targetHits)
 	}
 }

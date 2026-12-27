@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function createStore(vault) {
+function createStore(vault, isWeb = false) {
   const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
   const start = app.indexOf('const isSecret =');
   const end = app.indexOf('/** Старые настройки звука:', start);
@@ -17,29 +17,116 @@ function createStore(vault) {
     setItem: (key, value) => values.set(key, String(value)),
     removeItem: (key) => values.delete(key),
   };
-  const context = { window: { desktop: vault ? { vault } : undefined }, localStorage };
+  const tab = new Map();
+  const sessionStorage = {
+    getItem: key => tab.get(key) ?? null,
+    setItem: (key, value) => tab.set(key, value),
+    removeItem: key => tab.delete(key),
+  };
+  const context = {
+    sessionStorage,
+    window: isWeb ? { SozvonBrowser: { vault } } : { desktop: vault ? { vault } : undefined },
+    location: { protocol: isWeb ? 'https:' : 'file:' },
+    localStorage
+  };
   context.globalThis = context;
-  vm.runInNewContext(`${app.slice(start, end)}\nglobalThis.testStore = store;`, context);
-  return { store: context.testStore, values };
+  vm.runInNewContext(`const isWeb = location.protocol.startsWith('http');\n${app.slice(start, end)}\nglobalThis.testStore = store;`, context);
+  return { store: context.testStore, values, tab };
 }
 
-test('desktop does not save a new session in plaintext if vault encryption fails', () => {
-  const { store, values } = createStore({ seal: () => null, open: () => null });
-  store.set('session', { base: 'https://server.test', token: 'secret' });
+test('desktop does not save a new session in plaintext if vault encryption fails', async () => {
+  const { store, values } = createStore({ seal: async () => null, open: async () => null });
+  await assert.rejects(store.setSecret('session', { base: 'https://server.test', token: 'secret' }), /временно недоступно/);
   assert.equal(values.has('session'), false);
 });
 
-test('desktop discards a legacy plaintext session if it cannot migrate it to the vault', () => {
-  const { store, values } = createStore({ seal: () => null, open: () => null });
+test('desktop preserves a legacy plaintext session if it cannot migrate it to the vault', async () => {
+  const { store, values } = createStore({ seal: async () => null, open: async () => null });
   values.set('session', JSON.stringify({ base: 'https://server.test', token: 'secret' }));
-  assert.equal(store.get('session', null), null);
-  assert.equal(values.has('session'), false);
+  await assert.rejects(store.getSecret('session', null), /исходная запись сохранена/i);
+  assert.equal(JSON.parse(values.get('session')).token, 'secret');
 });
 
-test('desktop migrates a legacy plaintext session when vault encryption succeeds', () => {
-  const { store, values } = createStore({ seal: () => 'ciphertext', open: () => null });
+test('desktop migrates a legacy plaintext session when vault encryption succeeds', async () => {
+  const { store, values } = createStore({ seal: async () => 'ciphertext', open: async () => ({ ok: true, value: JSON.stringify({}), sealed: null }) });
   const session = { base: 'https://server.test', token: 'secret' };
   values.set('session', JSON.stringify(session));
-  assert.equal(JSON.stringify(store.get('session', null)), JSON.stringify(session));
+  assert.equal(JSON.stringify(await store.getSecret('session', null)), JSON.stringify(session));
   assert.equal(JSON.parse(values.get('session')).vault, 'ciphertext');
+});
+
+test('desktop keeps ciphertext when decryption fails instead of treating it as a missing session', async () => {
+  const { store, values } = createStore({ seal: async () => 'unused', open: async () => ({ ok: false }) });
+  values.set('session', JSON.stringify({ vault: 'preserve-me' }));
+  await assert.rejects(store.getSecret('session', null), /не удалось открыть/i);
+  assert.equal(JSON.parse(values.get('session')).vault, 'preserve-me');
+});
+
+test('desktop refuses legacy plaintext when the preload vault is unavailable', async () => {
+  const { store, values } = createStore(null);
+  const legacy = { base: 'https://server.test', token: 'secret' };
+  values.set('session', JSON.stringify(legacy));
+
+  await assert.rejects(store.getSecret('session', null), /защищённое хранилище недоступно/i);
+  await assert.rejects(store.setSecret('session', legacy), /защищённое хранилище недоступно/i);
+  assert.deepEqual(JSON.parse(values.get('session')), legacy);
+});
+
+test('browser migrates the persisted session, keeping temporary sign-ins in the current tab', async () => {
+  const { store, values, tab } = createStore({
+    seal: async text => Buffer.from(text).toString('base64'),
+    open: async blob => ({ ok: true, value: Buffer.from(blob, 'base64').toString() }),
+  }, true);
+  const session = { base: 'https://server.test', token: 'web-session' };
+  values.set('session', JSON.stringify(session));
+  assert.equal((await store.getSecret('session', null)).token, session.token);
+  const sealed = values.get('session');
+  assert.ok(JSON.parse(sealed).vault);
+  assert.ok(!sealed.includes(session.token));
+  await store.setSecret('session', { ...session, remember: false, token: 'temporary' });
+  assert.equal((await store.getSecret('session', null)).token, 'temporary');
+  assert.equal(values.get('session'), sealed);
+  assert.ok(!tab.get('session').includes('temporary'));
+  await store.setSecret('session', null);
+  assert.equal(tab.has('session'), false);
+  assert.equal((await store.getSecret('session', null)).token, session.token);
+});
+
+test('desktop seals legacy per-server drafts only after a successful vault write', async () => {
+  const key = 'drafts:https%3A%2F%2Fother.test:42';
+  const raw = JSON.stringify({ 'dm:7': 'unfinished' });
+  const vault = { seal: async () => null };
+  const { store, values } = createStore(vault);
+  values.set(key, raw);
+  await assert.rejects(store.getSecret(key, {}));
+  assert.equal(values.get(key), raw);
+  vault.seal = async (value) => {
+    assert.equal(value, raw);
+    return 'sealed';
+  };
+  assert.equal((await store.getSecret(key, {}))['dm:7'], 'unfinished');
+  assert.deepEqual(JSON.parse(values.get(key)), { vault: 'sealed' });
+  assert.equal(store.get(key, null), null);
+});
+
+test('a delayed vault write cannot restore a session after logout or overwrite another tab', async () => {
+  for (const otherTab of [false, true]) {
+    const seal = Promise.withResolvers();
+    const { store, values } = createStore({ seal: () => seal.promise }, true);
+    const pending = store.setSecret('session', { token: 'old' });
+    if (otherTab) values.set('session', '{"vault":"new"}');
+    else await store.setSecret('session', null);
+    seal.resolve('stale');
+    await assert.rejects(pending, /Сеанс изменился/);
+    assert.equal(values.get('session'), otherTab ? '{"vault":"new"}' : 'null');
+  }
+});
+
+test('logout in an older browser tab preserves a newer saved login', async () => {
+  const { store, values } = createStore({ open: async () => ({ ok: true, value: '{"token":"first"}' }) }, true);
+  values.set('session', '{"vault":"first"}');
+  await store.getSecret('session', null, true);
+  values.set('session', '{"vault":"second"}');
+  await store.setSecret('session', null);
+  assert.equal(values.get('session'), '{"vault":"second"}');
 });

@@ -29,8 +29,8 @@ export function placeUpdateBar(doc = document) {
   if (!bar) return;
   const voice = doc.getElementById('voice-panel');
   const sidebar = doc.querySelector('.sidebar');
-  const voiceRect = voice && voice.getClientRects().length ? voice.getBoundingClientRect() : null;
-  const sidebarRect = sidebar && sidebar.getClientRects().length ? sidebar.getBoundingClientRect() : null;
+  const voiceRect = voice?.getClientRects().length ? voice.getBoundingClientRect() : null;
+  const sidebarRect = sidebar?.getClientRects().length ? sidebar.getBoundingClientRect() : null;
   const radius =
     voiceRect && voice
       ? getComputedStyle(voice).borderRadius

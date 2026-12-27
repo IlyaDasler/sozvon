@@ -103,10 +103,7 @@ function friendRow(user, tab) {
   if (isFriend) {
     actions.append(
       roundButton(FRIEND_ICONS.chat, 'Написать', () => selectContact(user.id)),
-      roundButton(FRIEND_ICONS.call, 'Позвонить', async () => {
-        await selectContact(user.id);
-        startCall();
-      }),
+      roundButton(FRIEND_ICONS.call, 'Позвонить', () => callContact(user.id)),
       roundButton(FRIEND_ICONS.unfriend, 'Удалить из друзей', () => removeFriend(user), 'danger'),
       roundButton(FRIEND_ICONS.block, 'Заблокировать', () => blockUser(user), 'danger')
     );
@@ -134,6 +131,7 @@ function renderFriends() {
   renderRail();
   $('friends-nav').classList.toggle('active', !state.selectedId && !state.selectedRoomId);
   for (const t of document.querySelectorAll('#friend-tabs [data-tab]')) t.classList.toggle('active', t.dataset.tab === friendsTab);
+  window.sozvonGlassTabs?.refresh('friend-tabs');
   const adding = friendsTab === 'add';
   $('friend-add-form').classList.toggle('hidden', !adding);
   $('friends-listing').classList.toggle('hidden', adding);
@@ -163,6 +161,7 @@ function renderFriends() {
 }
 
 function showFriendsTab(tab) {
+  cancelPendingNavigation();
   friendsTab = tab;
   readNotifsOf({ friends: tab });
   if (state.selectedId || state.selectedRoomId || state.view !== 'home') selectContact(null);

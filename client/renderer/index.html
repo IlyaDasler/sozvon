@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self' http: https: ws: wss: blob:; media-src 'self' blob: mediastream: http: https:; img-src 'self' data: blob: http: https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://www.instagram.com https://www.tiktok.com">
+        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:* blob:; media-src 'self' blob: mediastream: sozvon-preview:; img-src 'self' https: http://localhost:* http://127.0.0.1:* data: blob: sozvon-preview:; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://www.instagram.com https://www.tiktok.com">
   <title>Созвон</title>
   <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="themes.css">
@@ -191,16 +191,22 @@
             <button type="button" class="btn" id="phone-cancel">Отмена</button>
           </div>
           <p class="hint-text phone-link-text" id="phone-link-text"></p>
+          <div class="phone-qr hidden" id="phone-confirm-qr"></div>
           <p class="muted small" id="phone-confirm-status">Ожидаем подтверждение…</p>
         </div>
         <div id="phone-reset" class="phone-confirm hidden">
-          <p class="hint-text" id="phone-reset-text">Подтвердите номер в Telegram, затем задайте новый пароль.</p>
+          <label class="field hidden" id="phone-reset-code-field">
+            <span>Код из Telegram</span>
+            <input id="phone-reset-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 цифр">
+          </label>
+          <p class="hint-text" id="phone-reset-text">Если вы уже подтверждали номер в боте, проверьте сообщения в Telegram на любом устройстве. Иначе откройте бота и поделитесь своим номером.</p>
           <div class="row phone-open-actions">
             <button type="button" class="btn primary" id="phone-reset-open">Открыть Telegram</button>
             <button type="button" class="btn" id="phone-reset-copy">Скопировать ссылку</button>
             <button type="button" class="btn" id="phone-reset-cancel">Отмена</button>
           </div>
           <p class="hint-text phone-link-text" id="phone-reset-link"></p>
+          <div class="phone-qr hidden" id="phone-reset-qr"></div>
           <p class="muted small" id="phone-reset-status">Ожидаем подтверждение…</p>
         </div>
         <label class="field hidden" id="invite-field">
@@ -228,6 +234,7 @@
           <span id="auth-switch-text">Нет аккаунта?</span>
           <a href="#" id="auth-toggle">Зарегистрироваться</a>
         </p>
+        <!-- Свой сервер: по умолчанию общий, но можно указать адрес своего (docs/self-hosting.md) -->
         <p class="muted center small auth-version hidden" id="auth-version-row">
           <span id="auth-version"></span> · <a href="#" id="auth-update-check">Проверить обновления</a>
         </p>
@@ -711,6 +718,7 @@
                     <button type="button" class="btn" id="link-phone-cancel">Отмена</button>
                   </div>
                   <p class="hint-text phone-link-text" id="link-phone-link"></p>
+                  <div class="phone-qr hidden" id="link-phone-qr"></div>
                   <p class="muted small" id="link-phone-status"></p>
                 </div>
                 <p class="hint-text" id="link-phone-hint"></p>
@@ -735,6 +743,7 @@
             </div>
             <div class="set-block" id="devices-section">
               <h4>Устройства</h4>
+              <div id="devices-load-error" class="error small hidden" role="alert" aria-live="polite"></div>
               <div id="device-list" class="identity-list"></div>
               <button type="button" class="btn danger-outline hidden" id="devices-revoke">Выйти на всех других устройствах</button>
               <div id="devices-revoke-error" class="error small hidden" role="alert" aria-live="polite"></div>
@@ -1498,8 +1507,10 @@
   <script src="markdown.js"></script>
   <script src="url-policy.js"></script>
   <script src="server-url.js"></script>
+  <script src="web-identity.js"></script>
   <script type="module" src="api.mjs"></script>
   <script src="call-code.js"></script>
+  <script src="screen-acquire.js"></script>
   <script src="call.js"></script>
   <script src="vendor/livekit-client.umd.js"></script>
   <script src="sfu.js"></script>
@@ -1519,26 +1530,33 @@
     </div>
   </div>
   <script src="presence-policy.js"></script>
+  <script src="message-seek.js"></script>
   <script src="telegram-link.js"></script>
   <script src="owl.js"></script>
-<script src="app.js"></script>
+  <script src="app.js"></script>
+  <script src="moderation-capabilities.js"></script>
   <script src="moderation.js"></script>
 <script type="module" src="room-utils.mjs"></script>
 <script type="module" src="update-bar.mjs"></script>
   <script src="ptt-keys.js"></script>
   <script src="voice-ui.js"></script>
+  <script src="room-membership.js"></script>
   <script src="rooms.js"></script>
   <script src="stream-peek.js"></script>
   <script src="room-settings.js"></script>
   <script src="rail-layout.js"></script>
   <script src="hubs.js"></script>
   <script src="friends.js"></script>
+  <script src="notification-message-navigation.js"></script>
+  <script src="moderation-notification-navigation.js"></script>
   <script src="notifications.js"></script>
   <script src="composer.js"></script>
   <script src="mascot.js"></script>
   <script src="sounds.js"></script>
   <script src="gifs.js"></script>
   <script src="chat-theme.js"></script>
+  <script src="history-merge.js"></script>
+  <script src="ratchet-decrypt-queue.js"></script>
   <script src="history.js"></script>
   <script src="typing.js"></script>
   <script src="devices.js"></script>
@@ -1546,6 +1564,10 @@
   <script src="two-factor.js"></script>
   <script src="chat-content.js"></script>
   <script src="e2ee-crypto.js"></script>
+  <script src="e2ee-share-retry.js"></script>
+  <script src="account-copy-queue.js"></script>
+    <script src="e2ee-recovery-policy.js"></script>
+  <script src="key-history.js"></script>
   <script src="e2ee.js"></script>
   <script src="appearance.js"></script>
   <script src="profile-card.js"></script>

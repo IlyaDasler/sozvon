@@ -177,3 +177,45 @@ func TestUnreadDMCountsOnlyIncoming(t *testing.T) {
 		t.Fatalf("после нового входящего: %v", unread)
 	}
 }
+
+func TestDMReadThroughKeepsLaterMessagesUnread(t *testing.T) {
+	st := newStore(t)
+	me, err := st.CreateUser("reader", "hash", "Я", "#0090ff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := st.CreateUser("sender", "hash", "Друг", "#12a594")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := st.InsertDM(peer.ID, me.ID, "первое", "", "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := st.InsertDM(peer.ID, me.ID, "второе", "", "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.MarkDMReadThrough(me.ID, peer.ID, second.ID+1); err != ErrNotFound {
+		t.Fatalf("future: %v", err)
+	}
+	if _, err := st.MarkDMReadThrough(peer.ID, me.ID, first.ID); err != ErrNotFound {
+		t.Fatalf("outgoing: %v", err)
+	}
+	if _, err := st.MarkDMReadThrough(me.ID, peer.ID, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.UnreadDM(me.ID)
+	if err != nil || len(got) != 1 || got[0]["count"] != int64(1) || got[0]["lastId"] != second.ID || got[0]["lastRead"] != first.ID {
+		t.Fatalf("unexpected unread after delayed read: %v %v", got, err)
+	}
+	if err := st.MarkDMRead(me.ID, peer.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.MarkDMReadThrough(me.ID, peer.ID, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.UnreadDM(me.ID); err != nil || len(got) != 0 {
+		t.Fatalf("older read regressed: %v %v", got, err)
+	}
+}

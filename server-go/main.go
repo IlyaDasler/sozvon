@@ -11,10 +11,12 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -30,6 +32,7 @@ import (
 	"sozvon/server/internal/mail"
 	"sozvon/server/internal/oauth"
 	"sozvon/server/internal/realtime"
+	"sozvon/server/internal/securefile"
 	"sozvon/server/internal/store"
 )
 
@@ -40,12 +43,14 @@ type server struct {
 	store         *store.Store
 	secret        []byte
 	mu            sync.Mutex
+	statusMu      sync.Mutex
 	tickets       map[string]ticket
 	hub           *realtime.Hub
 	mail          *mail.Mailer
 	push          *pushService
 	preview       *linkpreview.Fetcher
 	oauth         oauth.Options
+	webOAuth      oauthState
 	calls         *callManager
 	voice         *voiceManager
 	livekit       livekit.Options
@@ -63,6 +68,13 @@ type server struct {
 
 func authRandomID() string { return auth.RandomID(16) }
 
+func resolveListenAddr(configured, port string) string {
+	if address := strings.TrimSpace(configured); address != "" {
+		return address
+	}
+	return "127.0.0.1:" + port
+}
+
 type ticket struct {
 	userID  int64
 	sid     string
@@ -70,11 +82,18 @@ type ticket struct {
 }
 
 func (a *server) backfillKeyHistory() {
+	if len(a.keySigningKey) == 0 {
+		slog.Warn("подпись истории ключей недоступна; новые записи не будут создаваться до настройки UPDATE_SIGNING_KEY")
+		return
+	}
 	unsigned, err := a.store.UnsignedKeyHistory()
-	if err == nil {
+	if err != nil {
+		slog.Error("key history signature backfill query", "error", err)
+	} else {
 		for _, entry := range unsigned {
 			signature := a.signKeyHistory(entry.EntryHash)
 			if signature == "" {
+				slog.Error("key history signature backfill stopped: signing key unavailable")
 				break
 			}
 			if err := a.store.SetKeyHistorySignature(entry.ID, signature); err != nil {
@@ -84,6 +103,7 @@ func (a *server) backfillKeyHistory() {
 	}
 	users, err := a.store.UsersMissingKeyHistory()
 	if err != nil {
+		slog.Error("key history backfill query", "error", err)
 		return
 	}
 	for _, user := range users {
@@ -96,25 +116,44 @@ func (a *server) backfillKeyHistory() {
 	}
 }
 
-func loadKeySigningKey() ed25519.PrivateKey {
-	path := strings.TrimSpace(os.Getenv("UPDATE_SIGNING_KEY"))
+func loadKeySigningKey() (ed25519.PrivateKey, error) {
+	configuredPath := strings.TrimSpace(os.Getenv("UPDATE_SIGNING_KEY"))
+	path := configuredPath
 	if path == "" {
 		path = "/etc/sozvon-update-signing.key"
 	}
-	data, err := os.ReadFile(path)
+	file, info, err := securefile.OpenRegular(path)
 	if err != nil {
-		return nil
+		if configuredPath == "" && errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, errors.Join(errors.New("read update signing key"), err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		_ = file.Close()
+		return nil, errors.New("update signing key permissions must be owner-only")
+	}
+	data, readErr := io.ReadAll(io.LimitReader(file, 16*1024+1))
+	closeErr := file.Close()
+	if readErr != nil || closeErr != nil {
+		return nil, errors.Join(errors.New("read update signing key"), readErr, closeErr)
+	}
+	if len(data) > 16*1024 {
+		return nil, errors.New("update signing key file is too large")
 	}
 	block, _ := pem.Decode(data)
-	if block == nil {
-		return nil
+	if block == nil || block.Type != "PRIVATE KEY" {
+		return nil, errors.New("update signing key is not a PKCS#8 PEM private key")
 	}
 	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	if err != nil {
-		return nil
+		return nil, errors.Join(errors.New("parse update signing key"), err)
 	}
-	signingKey, _ := key.(ed25519.PrivateKey)
-	return signingKey
+	signingKey, ok := key.(ed25519.PrivateKey)
+	if !ok {
+		return nil, errors.New("update signing key is not Ed25519")
+	}
+	return signingKey, nil
 }
 
 func (a *server) signKeyHistory(entryHash string) string {
@@ -139,7 +178,11 @@ func main() {
 		logger.Error("не удалось применить миграции", "error", err)
 		os.Exit(1)
 	}
-	applied, _ := st.Applied()
+	applied, err := st.Applied()
+	if err != nil {
+		logger.Error("не удалось прочитать применённые миграции", "error", err)
+		os.Exit(1)
+	}
 	logger.Info("миграции применены", "versions", applied)
 
 	secret, err := auth.Secret(cfg.DataDir)
@@ -148,7 +191,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	app := &server{cfg: cfg, store: st, secret: secret, tickets: map[string]ticket{}, hub: realtime.NewHub(), calls: newCallManager(), voice: newVoiceManager(), oauth: oauth.Options{ClientID: cfg.YandexClientID, ClientSecret: cfg.YandexClientSecret, TestBase: cfg.OAuthTestBase}, preview: linkpreview.New(os.Getenv("LINK_PREVIEW_ALLOW_PRIVATE") == "1"), mail: mail.New(mail.Options{Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.SMTPFrom, TestFile: cfg.MailTestFile}), livekit: livekit.Options{URL: cfg.LiveKitURL, APIURL: cfg.LiveKitAPIURL, Key: cfg.LiveKitKey, Secret: cfg.LiveKitSecret, MinMembers: cfg.LiveKitMinMembers}, limits: newLimiter(), keySigningKey: loadKeySigningKey()}
+	allowPrivatePreview := linkpreview.AllowPrivateForTests(os.Getenv("SOZVON_E2E"), os.Getenv("LINK_PREVIEW_ALLOW_PRIVATE"))
+	keySigningKey, err := loadKeySigningKey()
+	if err != nil {
+		logger.Error("не удалось загрузить ключ подписи обновлений", "error", err)
+		os.Exit(1)
+	}
+	app := &server{cfg: cfg, store: st, secret: secret, tickets: map[string]ticket{}, hub: realtime.NewHub(), calls: newCallManager(), voice: newVoiceManager(), oauth: oauth.Options{ClientID: cfg.YandexClientID, ClientSecret: cfg.YandexClientSecret, TestBase: cfg.OAuthTestBase}, preview: linkpreview.New(allowPrivatePreview), mail: mail.New(mail.Options{Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.SMTPFrom, TestFile: cfg.MailTestFile}), livekit: livekit.Options{URL: cfg.LiveKitURL, APIURL: cfg.LiveKitAPIURL, Key: cfg.LiveKitKey, Secret: cfg.LiveKitSecret, MinMembers: cfg.LiveKitMinMembers}, limits: newLimiter(), keySigningKey: keySigningKey}
 	if push, err := newPushService(os.Getenv("FIREBASE_SERVICE_ACCOUNT")); err != nil {
 		logger.Warn("FCM выключен", "error", err)
 	} else if push != nil {
@@ -156,7 +205,11 @@ func main() {
 		logger.Info("FCM включён", "project", push.projectID)
 	}
 	// Хеш для «пустой» проверки пароля (см. login): та же стоимость scrypt.
-	app.dummyHash, _ = auth.HashPassword(auth.RandomID(32))
+	app.dummyHash, err = auth.HashPassword(auth.RandomID(32))
+	if err != nil {
+		logger.Error("не удалось подготовить проверку пароля", "error", err)
+		os.Exit(1)
+	}
 	app.backfillKeyHistory()
 	app.ensureSuperAdmins()
 
@@ -168,13 +221,8 @@ func main() {
 
 	router := app.routes()
 
-	httpServer := &http.Server{
-		Addr:              ":" + cfg.Port,
-		Handler:           router,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    64 << 10,
-	}
+	listenAddr := resolveListenAddr(os.Getenv("LISTEN_ADDR"), cfg.Port)
+	httpServer := newHTTPServer(listenAddr, router, defaultRequestReadTimeout)
 	// Напоминания о событиях: раз в полминуты, как в серверной логике
 	go app.eventRemindersLoop()
 	go app.accountPurgeLoop()
@@ -212,13 +260,16 @@ func (a *server) securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-// mobileCORS — Capacitor WebView запросы проходят с https://localhost.
+// appCORS разрешает только локальные origin оболочек приложения.
+// Electron сериализует свой file:// origin отдельно от opaque origin "null".
 // Оборачиваем весь chi router, чтобы OPTIONS не попадал в его 405 handler.
-func (a *server) mobileCORS(next http.Handler) http.Handler {
+func (a *server) appCORS(next http.Handler) http.Handler {
 	allowed := map[string]bool{
 		"https://localhost":     true,
 		"capacitor://localhost": true,
 		"http://localhost":      true,
+		"file://":               true,
+		"file://localhost":      true,
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
@@ -226,7 +277,7 @@ func (a *server) mobileCORS(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Client-Version")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Client-Version, X-Device-Key")
 			w.Header().Set("Access-Control-Max-Age", "600")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
@@ -242,6 +293,11 @@ func (a *server) mobileCORS(next http.Handler) http.Handler {
 func (a *server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		if os.Getenv("E2E_TRACE") == "1" {
+			// E2E diagnostics only: identify a request stalled inside middleware or
+			// a handler without recording query strings, headers, or credentials.
+			slog.Info("http start", "method", r.Method, "path", r.URL.Path)
+		}
 		wrapped := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		next.ServeHTTP(wrapped, r)
 		slog.Info("http",
@@ -256,7 +312,7 @@ func (a *server) logRequests(next http.Handler) http.Handler {
 
 func (a *server) routes() http.Handler {
 	router := chi.NewRouter()
-	router.Use(middleware.RequestID, middleware.Recoverer, middleware.Timeout(30*time.Second), a.securityHeaders, a.logRequests)
+	router.Use(middleware.RequestID, middleware.Recoverer, requestTimeout(30*time.Second, uploadReadTimeout), a.securityHeaders, a.logRequests)
 	router.Get("/api/files/{id}/{name}", a.serveFile)
 	router.Get("/api/avatars/{name}", a.serveMedia)
 	router.Get("/api/banners/{name}", a.serveBanner)
@@ -311,6 +367,7 @@ func (a *server) routes() http.Handler {
 			r.Post("/admin/roles", a.adminGrantRole)
 			r.Delete("/admin/roles/{id}", a.adminRevokeRole)
 			r.Patch("/admin/channels/{kind}/{id}/privacy", a.adminSetPrivacy)
+			r.Put("/admin/channels/{kind}/{id}/block", a.adminBlockChannel)
 			r.Delete("/admin/channels/{kind}/{id}", a.adminDeleteChannel)
 			r.Post("/admin/users/{id}/suspend", a.adminSuspend)
 			r.Delete("/admin/users/{id}/suspend", a.adminUnsuspend)
@@ -321,6 +378,7 @@ func (a *server) routes() http.Handler {
 			r.Post("/admin/approvals/{id}/reject", a.adminReject)
 			r.Get("/admin/audit", a.adminAudit)
 			r.Get("/admin/reports", a.adminReports)
+			r.Get("/admin/reports/{id}", a.adminReportByID)
 			r.Post("/admin/reports/{id}/resolve", a.adminResolveReport)
 			r.Get("/admin/appeals", a.adminAppeals)
 			r.Post("/admin/appeals/{id}/resolve", a.adminResolveAppeal)
@@ -344,6 +402,7 @@ func (a *server) routes() http.Handler {
 				mr.Post("/roles", a.adminGrantRole)
 				mr.Delete("/roles/{id}", a.adminRevokeRole)
 				mr.Patch("/channels/{kind}/{id}/privacy", a.adminSetPrivacy)
+				mr.Put("/channels/{kind}/{id}/block", a.adminBlockChannel)
 				mr.Delete("/channels/{kind}/{id}", a.adminDeleteChannel)
 				mr.Post("/users/{id}/suspend", a.adminSuspend)
 				mr.Delete("/users/{id}/suspend", a.adminUnsuspend)
@@ -354,6 +413,7 @@ func (a *server) routes() http.Handler {
 				mr.Post("/approvals/{id}/reject", a.adminReject)
 				mr.Get("/audit", a.adminAudit)
 				mr.Get("/reports", a.adminReports)
+				mr.Get("/reports/{id}", a.adminReportByID)
 				mr.Post("/reports/{id}/resolve", a.adminResolveReport)
 				mr.Get("/appeals", a.adminAppeals)
 				mr.Post("/appeals/{id}/resolve", a.adminResolveAppeal)
@@ -366,6 +426,7 @@ func (a *server) routes() http.Handler {
 			r.Get("/me", a.me)
 			r.Patch("/me/privacy", a.updatePrivacy)
 			r.Patch("/me", a.patchMe)
+			r.Patch("/me/password", a.patchMe)
 			r.Put("/me/status", a.setMyStatus)
 			r.Put("/me/key", a.setMyKey)
 			r.Post("/key-transfer", a.keyTransferPut)
@@ -383,6 +444,7 @@ func (a *server) routes() http.Handler {
 			r.Get("/messages/{peerId}", a.dmMessages)
 			r.Get("/messages/{peerId}/pins", a.dmPins)
 			r.Post("/messages/{peerId}", a.sendDM)
+			r.Post("/messages/{peerId}/{id}/account-copy", a.addDMMessageAccountCopy)
 			r.Patch("/messages/{peerId}/{id}", a.editDM)
 			r.Delete("/messages/{peerId}/{id}", a.deleteDM)
 			r.Get("/messages/{peerId}/{id}/reactions", a.dmReactions)
@@ -396,6 +458,7 @@ func (a *server) routes() http.Handler {
 			r.Delete("/me/banner", a.uploadBanner)
 			r.Post("/ws-ticket", a.wsTicket)
 			r.Get("/sessions", a.sessions)
+			r.Delete("/sessions/current", a.deleteCurrentSession)
 			r.Delete("/sessions/{id}", a.deleteSession)
 			r.Post("/sessions/revoke-others", a.revokeOtherSessions)
 
@@ -432,6 +495,7 @@ func (a *server) routes() http.Handler {
 			r.Delete("/rooms/{id}/background", a.roomBackground)
 			r.Get("/rooms/{id}/messages", a.roomMessages)
 			r.Post("/rooms/{id}/messages", a.sendRoomMessage)
+			r.Post("/rooms/{id}/messages/{messageId}/account-copy", a.roomMessageAccountCopy)
 			r.Get("/rooms/{id}/messages/{messageId}/thread", a.threadMessages)
 			r.Get("/rooms/{id}/pins", a.roomPinsList)
 			r.Post("/rooms/{id}/events", a.roomEventCreate)
@@ -487,7 +551,7 @@ func (a *server) routes() http.Handler {
 			r.Post("/uploads", a.upload)
 		})
 	})
-	// Веб-версия клиента: Веб-версия клиента раздаётся из WEB_DIR.
+	// Веб-клиент раздаётся из WEB_DIR.
 	fileServer := a.staticHandler()
 	router.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		// Неизвестный API — JSON-ошибка, как в Node; остальное — файлы клиента
@@ -501,7 +565,7 @@ func (a *server) routes() http.Handler {
 		}
 		http.NotFound(w, r)
 	})
-	return a.mobileCORS(router)
+	return a.appCORS(router)
 }
 
 // staticHandler — раздача веб-клиента из WEB_DIR (если каталог задан и существует).
@@ -514,7 +578,14 @@ func (a *server) staticHandler() http.Handler {
 	if err != nil || !info.IsDir() {
 		return nil
 	}
-	return http.FileServer(http.Dir(dir))
+	files := http.FileServer(http.Dir(dir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Browser modules require JavaScript even when the host registry says text/plain.
+		if strings.HasSuffix(r.URL.Path, ".mjs") || strings.HasSuffix(r.URL.Path, ".js") {
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		}
+		files.ServeHTTP(w, r)
+	})
 }
 
 // ---------- ответы ----------
@@ -543,7 +614,11 @@ func (e *apiError) Error() string {
 }
 
 func decode(r *http.Request, target any) error {
-	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 16<<10))
+	return decodeLimit(r, target, 16<<10)
+}
+
+func decodeLimit(r *http.Request, target any, maxBytes int64) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBytes))
 	return decoder.Decode(target)
 }
 
@@ -563,26 +638,27 @@ type privacyJSON struct {
 }
 
 type selfJSON struct {
-	ID          int64          `json:"id"`
-	Username    string         `json:"username"`
-	DisplayName string         `json:"displayName"`
-	AvatarColor string         `json:"avatarColor"`
-	AvatarURL   *string        `json:"avatarUrl"`
-	Bio         string         `json:"bio"`
-	BannerColor *string        `json:"bannerColor"`
-	BannerURL   *string        `json:"bannerUrl"`
-	Game        *string        `json:"game"`
-	NameColor   *string        `json:"nameColor"`
-	MemberSince int64          `json:"memberSince"`
-	PublicKey   *string        `json:"publicKey"`
-	Email       *string        `json:"email"`
-	Status      string         `json:"status"`
-	HasPassword bool           `json:"hasPassword"`
-	TwoFactor   bool           `json:"twoFactor"`
-	Identities  []identityJSON `json:"identities"`
-	Privacy     privacyJSON    `json:"privacy"`
-	DeletedAt   int64          `json:"deletedAt"`
-	HasPhone    bool           `json:"hasPhone"`
+	ID             int64          `json:"id"`
+	Username       string         `json:"username"`
+	DisplayName    string         `json:"displayName"`
+	AvatarColor    string         `json:"avatarColor"`
+	AvatarURL      *string        `json:"avatarUrl"`
+	Bio            string         `json:"bio"`
+	BannerColor    *string        `json:"bannerColor"`
+	BannerURL      *string        `json:"bannerUrl"`
+	Game           *string        `json:"game"`
+	NameColor      *string        `json:"nameColor"`
+	MemberSince    int64          `json:"memberSince"`
+	PublicKey      *string        `json:"publicKey"`
+	Email          *string        `json:"email"`
+	Status         string         `json:"status"`
+	HasPassword    bool           `json:"hasPassword"`
+	TwoFactor      bool           `json:"twoFactor"`
+	Identities     []identityJSON `json:"identities"`
+	Privacy        privacyJSON    `json:"privacy"`
+	DeletedAt      int64          `json:"deletedAt"`
+	HasPhone       bool           `json:"hasPhone"`
+	AtomicKeySetup bool           `json:"atomicKeySetup"`
 }
 
 func optional(value string) *string {
@@ -599,21 +675,21 @@ func (a *server) self(user *store.User) (selfJSON, error) {
 		email = user.Email
 	}
 	body := selfJSON{
-		ID:          user.ID,
-		DeletedAt:   user.DeletedAt,
-		HasPhone:    user.PhoneHMAC != "",
-		Username:    user.Username,
-		DisplayName: user.DisplayName,
-		AvatarColor: user.AvatarColor,
-		Bio:         user.Bio,
-		MemberSince: user.CreatedAt,
-		Status:      user.Status,
-		HasPassword: user.PasswordHash != "",
-		TwoFactor:   user.TotpSecret != "",
-		Email:       optional(email),
-		PublicKey:   optional(user.PublicKey),
-		NameColor:   optional(user.NameColor),
-		Game:        optional(user.Game),
+		ID:             user.ID,
+		DeletedAt:      user.DeletedAt,
+		HasPhone:       user.PhoneHMAC != "",
+		AtomicKeySetup: true,
+		Username:       user.Username,
+		DisplayName:    user.DisplayName,
+		AvatarColor:    safeHexColor(user.AvatarColor, "#555555"),
+		Bio:            user.Bio,
+		MemberSince:    user.CreatedAt,
+		Status:         user.Status,
+		HasPassword:    user.PasswordHash != "",
+		TwoFactor:      user.TotpSecret != "",
+		Email:          optional(email),
+		PublicKey:      optional(user.PublicKey),
+		Game:           optional(user.Game),
 		Privacy: privacyJSON{
 			Typing:         user.PrivacyTyping,
 			ReadReceipts:   user.PrivacyRead,
@@ -627,10 +703,16 @@ func (a *server) self(user *store.User) (selfJSON, error) {
 		body.AvatarURL = &url
 	}
 	if user.Banner != "" {
-		url := "/api/avatars/" + user.Banner + ".webp"
+		// /api/banners supports both current avatar-directory WebP IDs and
+		// legacy Node banner files kept in the banners directory.
+		url := "/api/banners/" + user.Banner
 		body.BannerURL = &url
 	}
-	if user.BannerColor != "" {
+	if isHexColor(user.NameColor) {
+		nameColor := user.NameColor
+		body.NameColor = &nameColor
+	}
+	if isHexColor(user.BannerColor) {
 		color := user.BannerColor
 		body.BannerColor = &color
 	}
@@ -645,24 +727,35 @@ func (a *server) self(user *store.User) (selfJSON, error) {
 	return body, nil
 }
 
+func (a *server) currentSelf(userID int64) (selfJSON, error) {
+	user, err := a.store.UserByID(userID)
+	if err != nil {
+		return selfJSON{}, err
+	}
+	return a.self(user)
+}
+
 // ---------- вход и регистрация ----------
 
 func (a *server) openSession(user *store.User, r *http.Request) (string, error) {
+	token, _, err := a.startSession(user, r, false, nil)
+	return token, err
+}
+
+func (a *server) startSession(user *store.User, r *http.Request, includeBackup bool, identity *store.LoginIdentity) (string, *store.KeyBackup, error) {
 	sid := auth.RandomID(16)
 	device := auth.DeviceNameWithVersion(r.UserAgent(), r.Header.Get("X-Client-Version"))
 	keyHash := ""
 	if key := strings.TrimSpace(r.Header.Get("X-Device-Key")); key != "" {
 		keyHash = auth.HashDeviceKey(key)
 	}
-	if keyHash != "" {
-		_ = a.store.DeleteOtherSessionsByDeviceKey(user.ID, keyHash, sid)
-	}
-	if err := a.store.CreateSessionWithKey(sid, user.ID, device, keyHash); err != nil {
-		return "", err
+	backup, err := a.store.CreateLoginSession(sid, user, device, keyHash, includeBackup, identity)
+	if err != nil {
+		return "", nil, err
 	}
 	_ = a.store.SetSessionIPHash(sid, a.adminIPHash(r))
 	_ = a.store.MarkLogin(user.ID)
-	return auth.SignToken(a.secret, user.ID, sid), nil
+	return auth.SignToken(a.secret, user.ID, sid), backup, nil
 }
 
 func (a *server) health(w http.ResponseWriter, _ *http.Request) {
@@ -670,7 +763,7 @@ func (a *server) health(w http.ResponseWriter, _ *http.Request) {
 		"ok":             true,
 		"app":            "sozvon",
 		"inviteRequired": a.cfg.InviteCode != "",
-		"emailCodes":     a.cfg.EmailCodes(),
+		"emailCodes":     a.mail != nil && a.mail.Enabled(),
 		"phoneAuth":      a.getTelegramBotUsername() != "",
 		"latestVersion":  a.cfg.LatestClientVersion,
 		"minClient":      a.cfg.MinClientVersion,
@@ -679,6 +772,7 @@ func (a *server) health(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (a *server) register(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !a.authLimit(r, "register") {
 		fail(http.StatusTooManyRequests, "Слишком много попыток, подождите минуту").write(w)
 		return
@@ -749,29 +843,24 @@ func (a *server) register(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *server) login(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !a.authLimit(r, "login") {
 		fail(http.StatusTooManyRequests, "Слишком много попыток, подождите минуту").write(w)
 		return
 	}
 	var body struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		TotpCode string `json:"totpCode"`
+		Username         string `json:"username"`
+		Password         string `json:"password"`
+		TotpCode         string `json:"totpCode"`
+		IncludeKeyBackup bool   `json:"includeKeyBackup"`
+		ExpectedUserID   int64  `json:"expectedUserId"`
 	}
 	if err := decode(r, &body); err != nil {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
 	}
-	login := auth.NormalizeUsername(body.Username)
-	var user *store.User
-	var err error
-	if phone, ok := normalizePhone(body.Username); ok && strings.HasPrefix(strings.TrimSpace(body.Username), "+") {
-		user, err = a.store.UserByPhoneHMAC(a.phoneDigest(phone))
-	} else if strings.Contains(login, "@") {
-		user, err = a.store.UserByEmail(login)
-	} else {
-		user, err = a.store.UserByUsername(login)
-	}
+	user, err := a.loginUser(body.Username)
+	login := loginLimitKey(user, body.Username)
 	if err == nil && user.BannedAt != 0 {
 		appeal := "/appeal"
 		if base := strings.TrimRight(a.cfg.PublicURL, "/"); base != "" {
@@ -815,8 +904,18 @@ func (a *server) login(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusUnauthorized, "Неверный код").write(w)
 		return
 	}
+	if body.ExpectedUserID != 0 && body.ExpectedUserID != user.ID {
+		fail(http.StatusConflict, "Данные аккаунта изменились. Войдите заново").write(w)
+		return
+	}
 	a.loginSucceeded(login)
-	token, err := a.openSession(user, r)
+	includeBackup := body.IncludeKeyBackup && user.DeletedAt == 0 && !keyBackupClientTooOld(r) &&
+		a.authLimit(r, "key-backup") && a.userLimit(user.ID, "key-backup-read", 10, time.Minute)
+	token, backup, err := a.startSession(user, r, includeBackup, nil)
+	if errors.Is(err, store.ErrCredentialsChanged) {
+		fail(http.StatusConflict, "Данные аккаунта изменились. Войдите снова").write(w)
+		return
+	}
 	if err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
@@ -826,7 +925,19 @@ func (a *server) login(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": self})
+	response := map[string]any{"token": token, "user": self}
+	if backup != nil {
+		response["keyBackup"] = keyBackupResponse(backup, false, true)
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+// Use one failure counter for all sign-in methods on the same account.
+func loginLimitKey(user *store.User, input string) string {
+	if user != nil {
+		return "account:" + itoa(user.ID)
+	}
+	return "unknown:" + auth.NormalizeUsername(input)
 }
 
 func userPasswordHash(user *store.User) string {
@@ -845,6 +956,10 @@ const sessionKey contextKey = "session"
 
 func (a *server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tracePrekey := os.Getenv("E2E_TRACE") == "1" && strings.HasSuffix(r.URL.Path, "/prekeys")
+		if tracePrekey {
+			slog.Info("e2e prekeys auth start")
+		}
 		header := r.Header.Get("Authorization")
 		token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
 		payload, err := auth.ReadToken(a.secret, token)
@@ -852,10 +967,16 @@ func (a *server) requireAuth(next http.Handler) http.Handler {
 			fail(http.StatusUnauthorized, "Требуется вход").write(w)
 			return
 		}
+		if tracePrekey {
+			slog.Info("e2e prekeys session lookup start")
+		}
 		session, err := a.store.SessionByID(payload.SID)
 		if err != nil || session.UserID != payload.UID {
 			fail(http.StatusUnauthorized, "Сессия недействительна").write(w)
 			return
+		}
+		if tracePrekey {
+			slog.Info("e2e prekeys session lookup done")
 		}
 		deviceKey := strings.TrimSpace(r.Header.Get("X-Device-Key"))
 		if session.DeviceKeyHash != "" {
@@ -864,15 +985,29 @@ func (a *server) requireAuth(next http.Handler) http.Handler {
 				return
 			}
 		} else if deviceKey != "" {
-			// Старую сессию привязываем при первом запросе с ключом устройства.
-			if err := a.store.SetSessionDeviceKeyHash(session.ID, auth.HashDeviceKey(deviceKey)); err == nil {
-				session.DeviceKeyHash = auth.HashDeviceKey(deviceKey)
+			// Привязываем legacy-сессию только один раз. При конкурентном запросе
+			// другого устройства сравниваем с ключом, который записался первым.
+			bound, err := a.store.BindSessionDeviceKey(session.ID, auth.HashDeviceKey(deviceKey))
+			if err != nil {
+				fail(http.StatusServiceUnavailable, "Не удалось проверить привязку устройства. Повторите запрос.").write(w)
+				return
 			}
+			if !auth.CheckDeviceKey(bound, deviceKey) {
+				fail(http.StatusUnauthorized, "Сессия привязана к другому устройству").write(w)
+				return
+			}
+			session.DeviceKeyHash = bound
+		}
+		if tracePrekey {
+			slog.Info("e2e prekeys auth user lookup start")
 		}
 		user, err := a.store.UserByID(session.UserID)
 		if err != nil {
 			fail(http.StatusUnauthorized, "Требуется вход").write(w)
 			return
+		}
+		if tracePrekey {
+			slog.Info("e2e prekeys auth user lookup done")
 		}
 		if user.BannedAt != 0 {
 			fail(http.StatusForbidden, "Аккаунт забанен").write(w)
@@ -882,8 +1017,12 @@ func (a *server) requireAuth(next http.Handler) http.Handler {
 			fail(http.StatusForbidden, "Аккаунт временно заморожен").write(w)
 			return
 		}
-		if user.DeletedAt != 0 && r.URL.Path != "/api/me" && r.URL.Path != "/api/account/restore" {
-			fail(http.StatusForbidden, "Аккаунт удаляется. Восстановите его или дождитесь окончания срока").write(w)
+		if user.DeletedAt != 0 && !(r.Method == http.MethodGet && r.URL.Path == "/api/me") &&
+			!(r.Method == http.MethodPost && r.URL.Path == "/api/account/restore") &&
+			!(r.Method == http.MethodDelete && r.URL.Path == "/api/sessions/current") {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": "Аккаунт удаляется. Восстановите его или дождитесь окончания срока", "deletedAt": user.DeletedAt,
+			})
 			return
 		}
 		if time.Now().UnixMilli()-session.LastSeen > 5*60*1000 {
@@ -917,49 +1056,20 @@ func (a *server) me(w http.ResponseWriter, r *http.Request) {
 func (a *server) patchMe(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
 	var request struct {
-		DisplayName     *string `json:"displayName"`
-		AvatarColor     *string `json:"avatarColor"`
-		Bio             *string `json:"bio"`
-		BannerColor     *string `json:"bannerColor"`
-		NameColor       *string `json:"nameColor"`
-		NewPassword     string  `json:"newPassword"`
-		CurrentPassword string  `json:"currentPassword"`
+		DisplayName     *string        `json:"displayName"`
+		AvatarColor     *string        `json:"avatarColor"`
+		Bio             *string        `json:"bio"`
+		BannerColor     *string        `json:"bannerColor"`
+		NameColor       *string        `json:"nameColor"`
+		NewPassword     string         `json:"newPassword"`
+		KeyBackup       *keyBackupBody `json:"keyBackup"`
+		PublicKey       string         `json:"publicKey"`
+		TotpCode        string         `json:"totpCode"`
+		CurrentPassword string         `json:"currentPassword"`
 	}
-	if err := decode(r, &request); err != nil {
+	if err := decodeLimit(r, &request, 40<<10); err != nil {
 		fail(http.StatusBadRequest, "Неверный формат запроса").write(w)
 		return
-	}
-	if request.NewPassword != "" {
-		if user.PasswordHash != "" && !auth.VerifyPassword(request.CurrentPassword, user.PasswordHash) {
-			fail(http.StatusBadRequest, "Текущий пароль указан неверно").write(w)
-			return
-		}
-		if !auth.ValidPassword(request.NewPassword) {
-			fail(http.StatusBadRequest, "Пароль должен быть от 8 до 128 символов").write(w)
-			return
-		}
-		hash, err := auth.HashPassword(request.NewPassword)
-		if err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-			return
-		}
-		if err := a.store.UpdatePassword(user.ID, hash); err != nil {
-			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
-			return
-		}
-		// Пароль сменили — остальные устройства выходят, текущее остаётся
-		current := ""
-		if session, ok := r.Context().Value(sessionKey).(*store.Session); ok && session != nil {
-			current = session.ID
-		}
-		if sessions, err := a.store.SessionsOf(user.ID); err == nil {
-			for _, session := range sessions {
-				if session.ID != current {
-					_ = a.store.DeleteSession(session.ID)
-				}
-			}
-		}
-		a.hub.CloseOtherSessions(user.ID, current)
 	}
 	if request.DisplayName != nil {
 		name := strings.TrimSpace(*request.DisplayName)
@@ -968,6 +1078,72 @@ func (a *server) patchMe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		request.DisplayName = &name
+	}
+	if request.AvatarColor != nil && !isHexColor(*request.AvatarColor) {
+		fail(http.StatusBadRequest, "Неверный цвет аватара").write(w)
+		return
+	}
+	if request.BannerColor != nil && *request.BannerColor != "" && !isHexColor(*request.BannerColor) {
+		fail(http.StatusBadRequest, "Неверный цвет баннера").write(w)
+		return
+	}
+	if request.NameColor != nil && *request.NameColor != "" && !isHexColor(*request.NameColor) {
+		fail(http.StatusBadRequest, "Неверный цвет имени").write(w)
+		return
+	}
+	atomicChange := strings.HasSuffix(r.URL.Path, "/me/password")
+	if atomicChange && request.NewPassword == "" {
+		fail(http.StatusBadRequest, "Введите новый пароль").write(w)
+		return
+	}
+	if request.NewPassword != "" {
+		if !a.userLimit(user.ID, "password-change", 10, time.Minute) {
+			fail(http.StatusTooManyRequests, "Слишком много попыток, подождите минуту").write(w)
+			return
+		}
+		if user.PasswordHash != "" && !auth.VerifyPassword(request.CurrentPassword, user.PasswordHash) {
+			fail(http.StatusBadRequest, "Текущий пароль указан неверно").write(w)
+			return
+		}
+		if !auth.ValidPassword(request.NewPassword) {
+			fail(http.StatusBadRequest, "Пароль должен быть от 8 до 128 символов").write(w)
+			return
+		}
+		var backup *store.KeyBackup
+		if atomicChange || request.KeyBackup != nil {
+			if request.PublicKey != user.PublicKey || (user.PublicKey != "") != (request.KeyBackup != nil) {
+				fail(http.StatusConflict, "Сначала восстановите ключ переписки на этом устройстве").write(w)
+				return
+			}
+			if request.KeyBackup != nil {
+				if !request.KeyBackup.valid(w) {
+					return
+				}
+				backup = request.KeyBackup.stored()
+			}
+		}
+		if !a.confirmKeyChange(w, user, request.TotpCode) {
+			return
+		}
+		hash, err := auth.HashPassword(request.NewPassword)
+		if err != nil {
+			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+			return
+		}
+		current := ""
+		if session, ok := r.Context().Value(sessionKey).(*store.Session); ok && session != nil {
+			current = session.ID
+		}
+		if err := a.store.ChangePasswordAndRevokeOtherSessions(user, current, hash, backup); err != nil {
+			if err == store.ErrCredentialsChanged || err == store.ErrNotFound {
+				fail(http.StatusConflict, "Данные аккаунта изменились. Войдите заново").write(w)
+				return
+			}
+			fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+			return
+		}
+		// Сессии уже отозваны в транзакции смены пароля; закрываем их живые сокеты.
+		a.hub.CloseOtherSessions(user.ID, current)
 	}
 	if err := a.store.UpdateProfile(user.ID, request.DisplayName, request.AvatarColor, request.Bio, request.BannerColor, request.NameColor); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
@@ -1031,6 +1207,16 @@ func (a *server) sessions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, body)
 }
 
+func (a *server) deleteCurrentSession(w http.ResponseWriter, r *http.Request) {
+	user := r.Context().Value(userKey).(*store.User)
+	session, ok := r.Context().Value(sessionKey).(*store.Session)
+	if !ok || session == nil || session.UserID != user.ID || session.ID == "" {
+		fail(http.StatusUnauthorized, "Войдите заново").write(w)
+		return
+	}
+	a.endSession(w, user.ID, session.ID)
+}
+
 func (a *server) deleteSession(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
 	id := chi.URLParam(r, "id")
@@ -1039,36 +1225,35 @@ func (a *server) deleteSession(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusNotFound, "Устройство не найдено").write(w)
 		return
 	}
+	a.endSession(w, user.ID, id)
+}
+
+func (a *server) endSession(w http.ResponseWriter, userID int64, id string) {
 	if err := a.store.DeleteSession(id); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
 	// Живое соединение устройства закрываем сразу
-	a.hub.CloseSession(user.ID, id)
+	a.hub.CloseSession(userID, id)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (a *server) revokeOtherSessions(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
-	current := ""
-	if session, ok := r.Context().Value(sessionKey).(*store.Session); ok && session != nil {
-		const minimumAge = 24 * time.Hour
-		if time.Since(time.UnixMilli(session.CreatedAt)) < minimumAge {
-			fail(http.StatusForbidden, "Нельзя завершить другие сессии в течение 24 часов после входа на этом устройстве. Попробуйте позже.").write(w)
-			return
-		}
-		current = session.ID
-	}
-	list, err := a.store.SessionsOf(user.ID)
-	if err != nil {
-		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+	session, ok := r.Context().Value(sessionKey).(*store.Session)
+	if !ok || session == nil || session.ID == "" || session.CreatedAt <= 0 {
+		fail(http.StatusForbidden, "Не удалось проверить время входа на этом устройстве. Обновите список устройств и попробуйте снова.").write(w)
 		return
 	}
-	for _, session := range list {
-		if session.ID == current {
-			continue
-		}
-		_ = a.store.DeleteSession(session.ID)
+	const minimumAge = 24 * time.Hour
+	if time.Since(time.UnixMilli(session.CreatedAt)) < minimumAge {
+		fail(http.StatusForbidden, "Нельзя завершить другие сессии в течение 24 часов после входа на этом устройстве. Попробуйте позже.").write(w)
+		return
+	}
+	current := session.ID
+	if err := a.store.DeleteOtherSessions(user.ID, current); err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
 	}
 	a.hub.CloseOtherSessions(user.ID, current)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

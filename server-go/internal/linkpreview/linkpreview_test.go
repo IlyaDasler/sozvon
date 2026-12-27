@@ -7,6 +7,24 @@ import (
 	"testing"
 )
 
+func TestAllowPrivateForTestsRequiresBothFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name, testMode, allowPrivate string
+		want                         bool
+	}{
+		{name: "neither", want: false},
+		{name: "private opt-in alone", allowPrivate: "1", want: false},
+		{name: "test marker alone", testMode: "1", want: false},
+		{name: "both explicit test flags", testMode: "1", allowPrivate: "1", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := AllowPrivateForTests(tc.testMode, tc.allowPrivate); got != tc.want {
+				t.Fatalf("AllowPrivateForTests(%q, %q) = %v, want %v", tc.testMode, tc.allowPrivate, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestPreviewableURLRejectsCredentialsAndUnsupportedURLs(t *testing.T) {
 	for _, raw := range []string{
 		"https://user:secret@example.com/path",
@@ -27,7 +45,8 @@ func TestPreviewableURLRejectsCredentialsAndUnsupportedURLs(t *testing.T) {
 func TestIsPublicIPRejectsLocalAndReservedRanges(t *testing.T) {
 	for _, raw := range []string{
 		"0.0.0.0", "10.0.0.1", "100.64.0.1", "127.0.0.1", "169.254.169.254",
-		"172.16.0.1", "192.168.1.1", "::", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1",
+		"172.16.0.1", "192.168.1.1", "::", "::1", "::192.168.1.1", "fd00::1", "fe80::1", "fec0::1", "::ffff:127.0.0.1",
+		"2001:2::1", "2001:10::1", "2001:20::1", "100:0:0:1::1", "5f00::1",
 	} {
 		ip := net.ParseIP(raw)
 		if ip == nil {

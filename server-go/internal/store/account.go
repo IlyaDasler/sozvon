@@ -1,5 +1,7 @@
 package store
 
+import "errors"
+
 // SoftDeleteUser оставляет аккаунт и всю историю на 30 дней.
 func (s *Store) SoftDeleteUser(userID, at int64) error {
 	res, err := s.db.Exec(`UPDATE users SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL`, at, userID)
@@ -97,6 +99,7 @@ func (s *Store) MediaNames() (map[string]bool, error) {
 		`SELECT banner FROM users WHERE COALESCE(banner, '') <> ''`,
 		`SELECT background FROM rooms WHERE COALESCE(background, '') <> ''`,
 		`SELECT icon FROM hubs WHERE COALESCE(icon, '') <> ''`,
+		`SELECT file FROM hub_emojis WHERE COALESCE(file, '') <> ''`,
 	} {
 		rows, err := s.db.Query(query)
 		if err != nil {
@@ -105,16 +108,16 @@ func (s *Store) MediaNames() (map[string]bool, error) {
 		for rows.Next() {
 			var name string
 			if err := rows.Scan(&name); err != nil {
-				rows.Close()
-				return nil, err
+				return nil, errors.Join(err, rows.Close())
 			}
 			names[name] = true
 		}
 		if err := rows.Err(); err != nil {
-			rows.Close()
+			return nil, errors.Join(err, rows.Close())
+		}
+		if err := rows.Close(); err != nil {
 			return nil, err
 		}
-		rows.Close()
 	}
 	return names, nil
 }

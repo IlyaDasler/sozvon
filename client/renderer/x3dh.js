@@ -62,4 +62,6 @@ async function responderSecret({ identityPrivateJwk, signedPrekeyPrivateJwk, ini
   return b64(await hkdf(concat(dh1, dh2, dh3), 'sozvon-x3dh-root-v1'));
 }
 
-module.exports = { verifyBundle, initiatorSecret, responderSecret, bundleMessage };
+const x3dh = { verifyBundle, initiatorSecret, responderSecret, bundleMessage };
+if (typeof module !== 'undefined') module.exports = x3dh;
+else globalThis.SozvonX3dh = x3dh;

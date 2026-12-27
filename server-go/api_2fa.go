@@ -3,7 +3,7 @@ package main
 import (
 	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha1"
+	"crypto/sha1" // #nosec G505 -- TOTP (RFC 6238) requires HMAC-SHA1; verification is constant-time.
 	"crypto/subtle"
 	"encoding/base32"
 	"encoding/binary"
@@ -44,6 +44,9 @@ func totpStep(secret, value string, now time.Time) (int64, bool) {
 	counter := int64(now.Unix() / 30)
 	for _, step := range []int64{-1, 0, 1} {
 		candidate := counter + step
+		if candidate < 0 {
+			continue
+		}
 		expected, err := totpCode(secret, uint64(candidate))
 		if err == nil && subtle.ConstantTimeCompare([]byte(expected), []byte(value)) == 1 {
 			return candidate, true
@@ -123,8 +126,8 @@ func (a *server) secondFactorOK(user *store.User, code string) bool {
 		return false
 	}
 	if updated, ok := spendRecovery(recovery, code); ok {
-		_ = a.store.SetTotpRecovery(user.ID, updated)
-		return true
+		consumed, err := a.store.ConsumeTotpRecovery(user.ID, recovery, updated)
+		return err == nil && consumed
 	}
 	return false
 }
@@ -187,14 +190,15 @@ func (a *server) totpEnable(w http.ResponseWriter, r *http.Request) {
 		list = append(list, recoveryState{Code: code})
 	}
 	raw, _ := json.Marshal(list)
-	if err := a.store.EnableTotp(user.ID, pending, string(raw)); err != nil {
+	if err := a.store.EnableTotpAtStep(user.ID, pending, string(raw), step); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	// Тот же код не должен сработать повторно при первом входе.
-	_, _ = a.store.UseTotpStep(user.ID, step)
-	fresh, _ := a.store.UserByID(user.ID)
-	self, _ := a.self(fresh)
+	self, err := a.currentSelf(user.ID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"recoveryCodes": codes, "user": self})
 }
 
@@ -215,7 +219,10 @@ func (a *server) totpDisable(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}
-	fresh, _ := a.store.UserByID(user.ID)
-	self, _ := a.self(fresh)
+	self, err := a.currentSelf(user.ID)
+	if err != nil {
+		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
+		return
+	}
 	writeJSON(w, http.StatusOK, self)
 }

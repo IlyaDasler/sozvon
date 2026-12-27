@@ -1,26 +1,34 @@
 // Проверяет, что в собранное для macOS приложение попали все файлы, которые подключает main.js
 // и страница. Без этого .app может собраться, но падать при запуске.
 const fs = require('node:fs');
+const os = require('node:os');
+const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const path = require('node:path');
 const asar = require('@electron/asar');
+const { assetName, bundleVersion } = require('../mac-update');
 
 const root = path.join(__dirname, '..');
 const dist = path.join(root, 'dist');
 
-const apps = fs
-  .readdirSync(dist, { withFileTypes: true })
-  .filter((d) => d.isDirectory() && d.name.startsWith('mac'))
-  .map((d) => ({ dir: d.name, app: path.join(dist, d.name, 'Sozvon.app') }))
-  .filter((a) => fs.existsSync(a.app));
+const version = require('../package.json').version;
 
-if (!apps.length) {
-  console.error('✖ В dist нет собранного Sozvon.app');
-  process.exit(1);
-}
-
-for (const { dir, app } of apps) {
+async function checkApp(app, arch, dir) {
+  if (!fs.lstatSync(app).isDirectory() || bundleVersion(app) !== version) {
+    throw new Error(`${dir}: неверное приложение или версия в архиве`);
+  }
   const resources = path.join(app, 'Contents', 'Resources');
+  require('./check-identity-worker')(path.join(resources, 'app.asar.unpacked'));
   const archive = path.join(resources, 'app.asar');
+  await require('./check-electron-fuses')(app);
+  const plist = path.join(app, 'Contents', 'Info.plist');
+  const integrity = key => execFileSync('/usr/libexec/PlistBuddy', [
+    '-c', 'Print :ElectronAsarIntegrity:Resources/app.asar:' + key, plist,
+  ], { encoding: 'utf8' }).trim();
+  const digest = createHash('sha256').update(asar.getRawHeader(archive).headerString).digest('hex');
+  if (integrity('algorithm') !== 'SHA256' || integrity('hash') !== digest) {
+    throw new Error(`${dir}: Info.plist не соответствует app.asar`);
+  }
   const packed = new Set(asar.listPackage(archive).map((f) => f.replace(/\\/g, '/').replace(/^\//, '')));
 
   const required = new Set(['main.js', 'package.json']);
@@ -41,23 +49,54 @@ for (const { dir, app } of apps) {
 
   const missing = [...required].filter((f) => !packed.has(f));
   if (missing.length) {
-    console.error(`✖ ${dir}: в app.asar нет файлов: ${missing.join(', ')}`);
-    process.exit(1);
+    throw new Error(`${dir}: в app.asar нет файлов: ${missing.join(', ')}`);
   }
+
+  const count = require('./verify-app-sources')(archive, root);
+  console.log(`✔ ${dir}: файлы app.asar совпадают с исходниками (${count})`);
 
   // Без него приложение не знает, откуда брать обновления (проверка версий, даже ручная)
   if (!fs.existsSync(path.join(resources, 'app-update.yml'))) {
-    console.error(`✖ ${dir}: нет app-update.yml`);
-    process.exit(1);
+    throw new Error(`${dir}: нет app-update.yml`);
+  }
+
+  const updateConfig = fs.readFileSync(path.join(resources, 'app-update.yml'), 'utf8');
+  const updateConfigLines = updateConfig.split('\n').map((line) => line.trim());
+  if (!updateConfigLines.includes('provider: generic') || !updateConfigLines.includes('url: https://135-106-226-12.sslip.io/updates/mac')) {
+    throw new Error(`${dir}: неверно настроен Generic feed автообновления`);
   }
 
   // Рация: нативный модуль должен быть распакован рядом с app.asar, иначе голос по клавише не работает
   const unpacked = path.join(resources, 'app.asar.unpacked', 'node_modules', 'uiohook-napi', 'prebuilds');
-  const arch = dir.includes('arm64') ? 'darwin-arm64' : 'darwin-x64';
-  if (!fs.existsSync(path.join(unpacked, arch, 'uiohook-napi.node'))) {
-    console.error(`✖ ${dir}: нет uiohook-napi для ${arch} — рация работать не будет`);
-    process.exit(1);
+  const cpu = arch === 'x64' ? 'x86_64' : 'arm64';
+  for (const binary of [
+    path.join(app, 'Contents', 'MacOS', 'Sozvon'),
+    path.join(app, 'Contents', 'Frameworks', 'Electron Framework.framework', 'Electron Framework'),
+    path.join(unpacked, 'darwin-' + arch, 'uiohook-napi.node'),
+  ]) {
+    execFileSync('/usr/bin/lipo', [binary, '-verify_arch', cpu]);
   }
 
   console.log(`✔ ${dir}: файлы на месте (${required.size}), рация для ${arch} распакована`);
 }
+
+// Inspect the exact ZIPs clients will download. Correct hashes alone cannot
+// detect swapped architecture labels or an older bundle in a fresh archive.
+async function checkArchives() {
+  await require('./check-mac-feed')(dist, version);
+  for (const arch of ['x64', 'arm64']) {
+    const zip = assetName(version, arch);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sozvon-package-'));
+    try {
+      execFileSync('/usr/bin/ditto', ['-x', '-k', path.join(dist, zip), dir]);
+      const apps = fs.readdirSync(dir).filter(name => name.endsWith('.app'));
+      if (apps.length !== 1 || apps[0] !== 'Sozvon.app') throw new Error(`${zip}: ожидалось одно приложение Sozvon.app`);
+      await checkApp(path.join(dir, apps[0]), arch, zip);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  console.log('✔ latest-mac.yml соответствует архивам и образам для Intel и Apple Silicon');
+}
+
+checkArchives().catch(error => { console.error(error.message); process.exitCode = 1; });
