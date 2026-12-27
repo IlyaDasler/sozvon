@@ -7,6 +7,11 @@ check="$repo_dir/deploy/vps/check.sh"
 caddyfile="$repo_dir/deploy/Caddyfile"
 compose="$repo_dir/deploy/docker-compose.yml"
 
+# Renamed production branch must also work in old single-branch deployments.
+grep -Fq 'SOZVON_BRANCH=${SOZVON_BRANCH:-master}' "$setup"
+grep -Fq 'fetch -q origin "refs/heads/$SOZVON_BRANCH:refs/remotes/origin/$SOZVON_BRANCH"' "$setup"
+grep -Fq 'compare/$TAG...master?' "$repo_dir/deploy/vps/sozvon-web-sync"
+
 # Docker and VPS must keep the same response-header policy; Caddy's pass-through
 # reverse-proxy shortcut would preserve duplicate or conflicting backend values.
 grep -Fq '{$DOMAIN} {' "$caddyfile"

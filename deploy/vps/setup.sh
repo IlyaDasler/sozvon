@@ -4,7 +4,7 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/IlyaDasler/sozvon/master/deploy/vps/setup.sh | sudo bash
 #   или: sudo INVITE_CODE=код bash deploy/vps/setup.sh
-#   Другая ветка репозитория: sudo SOZVON_BRANCH=master bash deploy/vps/setup.sh
+#   Для stage используйте отдельный тестовый сервер с собственными данными и ключами.
 #   (база, настройки и секреты сохраняются при повторном запуске)
 #
 # Повторный запуск обновляет код и сохраняет базу, код приглашения и секреты.
@@ -32,7 +32,8 @@ apt-get install -y -qq coturn git ufw caddy build-essential cmake pkg-config lib
 
 log "Скачиваю код (ветка $SOZVON_BRANCH)"
 if [ -d "$APP_DIR/.git" ]; then
-  git -C "$APP_DIR" fetch -q origin "$SOZVON_BRANCH"
+  # A single-branch installation can still track only the old branch name.
+  git -C "$APP_DIR" fetch -q origin "refs/heads/$SOZVON_BRANCH:refs/remotes/origin/$SOZVON_BRANCH"
   git -C "$APP_DIR" checkout -q "$SOZVON_BRANCH" 2>/dev/null ||
     git -C "$APP_DIR" checkout -q -b "$SOZVON_BRANCH" "origin/$SOZVON_BRANCH"
   git -C "$APP_DIR" reset -q --hard "origin/$SOZVON_BRANCH"
