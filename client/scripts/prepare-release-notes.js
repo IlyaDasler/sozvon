@@ -21,7 +21,10 @@ function verifyReleaseNotes(info, version) {
 
 if (require.main === module) {
   const { version } = require('../package.json');
-  fs.writeFileSync(path.join(__dirname, '../build/release-notes.md'), `${releaseNotes(version)}\n`);
+  const text = `${releaseNotes(version)}\n`;
+  for (const dir of ['build', 'assets']) {
+    fs.writeFileSync(path.join(__dirname, '..', dir, 'release-notes.md'), text);
+  }
 }
 
 module.exports = { releaseNotes, verifyReleaseNotes };

@@ -1,6 +1,7 @@
 node_modules/
 client/dist/
 client/build/release-notes.md
+client/assets/release-notes.md
 server-go/data/
 .env
 .env.*

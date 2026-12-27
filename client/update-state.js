@@ -16,6 +16,17 @@ function configureWindowsUpdater(updater, resources, url) {
   updater.setFeedURL({ provider: 'generic', url });
 }
 
+// Only call after verifying the signature. Optional notes must never block installation.
+function signedReleaseNotes(manifest) {
+  try {
+    const yaml = require('js-yaml');
+    const notes = yaml.load(manifest, { schema: yaml.JSON_SCHEMA })?.releaseNotes;
+    return typeof notes === 'string' ? notes.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
 // The splash and main window listen to the same update-available event.
 // Both must see the same verification result even if the feed changes.
 function shareCandidateCheck(verify) {
@@ -75,4 +86,4 @@ function updaterErrorAction(message, alreadyRetried) {
   return { state: 'error', retry: !alreadyRetried, retried: !alreadyRetried };
 }
 
-module.exports = { configureWindowsUpdater, shareCandidateCheck, canCheckForUpdates, startWindowsInstaller, updaterErrorAction };
+module.exports = { configureWindowsUpdater, signedReleaseNotes, shareCandidateCheck, canCheckForUpdates, startWindowsInstaller, updaterErrorAction };

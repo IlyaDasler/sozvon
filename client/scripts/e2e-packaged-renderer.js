@@ -10,6 +10,15 @@ runTest(async () => {
   const archiveRoot = process.env.E2E_PACKAGED_ROOT;
   if (!archiveRoot) throw new Error('E2E_PACKAGED_ROOT is required');
   const { version } = require('../package.json');
+  const { signedReleaseNotes } = require(path.join(archiveRoot, 'update-state.js'));
+  const manifest = process.platform === 'darwin' ? 'latest-mac.yml' : 'latest.yml';
+  const dist = process.env.SOZVON_PACKAGE_DIR || path.resolve(__dirname, '../dist');
+  const notes = signedReleaseNotes(fs.readFileSync(path.join(dist, manifest), 'utf8'));
+  const installed = fs.readFileSync(path.join(archiveRoot, 'assets', 'release-notes.md'), 'utf8').trim();
+  if (!notes || notes !== installed || notes !== require('./prepare-release-notes').releaseNotes(version)) {
+    throw new Error('Описание в пакете не совпадает с лентой и заметками о выпуске');
+  }
+  console.log('✔ Описание в установленном приложении совпадает с заметками в ' + manifest);
   if (process.platform === 'win32') {
     // Load through the same wrapper as screen-native.js. It returns null on
     // ABI or DLL errors, silently switching monitor sharing to Chromium.

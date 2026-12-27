@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { configureWindowsUpdater, shareCandidateCheck, canCheckForUpdates, startWindowsInstaller, updaterErrorAction } = require('../update-state');
+const { configureWindowsUpdater, signedReleaseNotes, shareCandidateCheck, canCheckForUpdates, startWindowsInstaller, updaterErrorAction } = require('../update-state');
 const { snapshotDownload } = require('../download-verifier');
 
 test('NSIS can stage a verified download when the external app-update.yml is missing', async (t) => {
@@ -98,6 +98,41 @@ test('splash and settings share one signed check and a later check revalidates t
   assert.equal(checks, 4);
 });
 
+test('release notes come from the verified feed or the installed package, never provider metadata', async () => {
+  const { EventEmitter } = require('node:events');
+  const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const setup = source.indexOf('function setupUpdater(');
+  const manifest = 'version: 4.0.1\r\nreleaseNotes: |\r\n  Проверено\r\n  Вторая строка\r\n';
+  assert.equal(signedReleaseNotes(manifest), 'Проверено\nВторая строка');
+  for (const bad of ['version: 4.0.1', 'releaseNotes: [bad]', 'releaseNotes: [']) {
+    assert.equal(signedReleaseNotes(bad), '');
+  }
+  for (const platform of ['darwin', 'win32']) {
+    const updater = new EventEmitter();
+    const context = {
+      process: { platform, env: {} }, manualUpdate: () => platform === 'darwin', autoUpdater: updater,
+      win: new EventEmitter(), powerMonitor: new EventEmitter(), setInterval() {}, UPDATE_EVERY_MS: 600000,
+      configureUpdateFeed() {}, checkForUpdates() {}, READ_ONLY_INSTALL: false, lastUpdateCheck: 0,
+      macDownload: null, macUpdateApp: null, updateStatus: { state: 'idle' },
+      updateCandidateGeneration: 0, updateRetried: false, quitting: false,
+      shareCandidateCheck, signedReleaseNotes, updateInfoMatchesSignedManifest: () => true,
+      verifyUpdateFeed: async () => manifest, installedReleaseNotes: () => 'Текущая версия',
+      setUpdateStatus(next) { Object.assign(context.updateStatus, next); }
+    };
+    const candidate = source.slice(source.indexOf('const verifyUpdateCandidate ='), source.indexOf('const verifyDownloadedUpdate ='));
+    require('node:vm').runInNewContext(candidate + source.slice(setup, source.indexOf('\n}', setup) + 2), context);
+    context.setupUpdater({ checkNow: false });
+    updater.emit('update-available', { version: '4.0.1', releaseNotes: 'Другой ответ' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(context.updateStatus.state, 'available');
+    assert.match(context.updateStatus.notes, /^Проверено\nВторая строка/);
+    assert.doesNotMatch(context.updateStatus.notes, /Другой ответ/);
+    assert.equal(context.updateStatus.notes.includes('macOS'), platform === 'darwin');
+    updater.emit('update-not-available', { version: '3.9.5', releaseNotes: 'Старая версия' });
+    assert.equal(context.updateStatus.notes, 'Текущая версия');
+  }
+});
+
 test('macOS ignores unrelated updater events during ZIP installation and after an authorization cancellation', async () => {
   const { EventEmitter } = require('node:events');
   const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
@@ -112,7 +147,7 @@ test('macOS ignores unrelated updater events during ZIP installation and after a
     updateCandidateGeneration: 0, updateRetried: false, quitting: false,
     verifyUpdateCandidate: () => new Promise(resolve => { resolveVerification = resolve; }),
     setUpdateStatus(next) { Object.assign(context.updateStatus, next); },
-    updaterErrorAction, releaseNotes: () => '', setTimeout() {},
+    updaterErrorAction, installedReleaseNotes: () => '', setTimeout() {},
   };
   require('node:vm').runInNewContext(source.slice(start, source.indexOf('\n}', start) + 2), context);
   context.setupUpdater({ checkNow: false });

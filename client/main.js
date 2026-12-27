@@ -68,7 +68,7 @@ const { applyChromiumFlags } = require('./chromium-flags');
 const { UPDATE_EVERY_MS, checkDue } = require('./update-schedule');
 const { fetchSignedManifest, manifestHashForFile, updateInfoMatchesSignedManifest, fileSha512Base64, verifyKeyHistorySignature, PUBLIC_KEY } = require('./update-signature');
 const { createDownloadVerifier, snapshotDownload, deleteDownloadedPayloadIfUnchanged, isCurrentDownloadVersion } = require('./download-verifier');
-const { configureWindowsUpdater, shareCandidateCheck, canCheckForUpdates, startWindowsInstaller, updaterErrorAction } = require('./update-state');
+const { configureWindowsUpdater, signedReleaseNotes, shareCandidateCheck, canCheckForUpdates, startWindowsInstaller, updaterErrorAction } = require('./update-state');
 const { activeDisplaySource, canGrantDisplayCapture, canGrantDisplayAudio, shouldClearDisplayChoiceAfterNativeCapture } = require('./display-media-policy');
 const { isTrustedLocalNavigation } = require('./navigation-policy');
 const { canOpenPip, canSendPipFrame, canClosePip, isSafePipFrameData } = require('./pip-bridge-policy');
@@ -464,11 +464,12 @@ async function verifyUpdateFeed() {
 }
 
 const verifyUpdateCandidate = shareCandidateCheck(async (info) => {
-  if (process.env.SOZVON_UPDATE_TEST === '1') return;
+  if (process.env.SOZVON_UPDATE_TEST === '1') return '';
   const signedManifest = await verifyUpdateFeed();
   if (!updateInfoMatchesSignedManifest(info, signedManifest)) {
     throw new Error('Кандидат обновления не совпал с подписанным манифестом');
   }
+  return signedReleaseNotes(signedManifest);
 });
 
 const verifyDownloadedUpdate = createDownloadVerifier(async (snapshot, info) => {
@@ -505,11 +506,13 @@ const manualUpdate = () => process.platform === 'darwin';
 let macUpdateApp = null;
 let macDownload = null;
 
-// Описание релиза с GitHub приходит строкой HTML или списком по версиям
-function releaseNotes(info) {
-  const notes = info.releaseNotes;
-  if (Array.isArray(notes)) return notes.map((n) => n.note || '').join('\n');
-  return typeof notes === 'string' ? notes : '';
+// The installed version can be newer than the live feed, e.g. after a rollback.
+function installedReleaseNotes() {
+  try {
+    return fs.readFileSync(path.join(__dirname, 'assets', 'release-notes.md'), 'utf8').trim();
+  } catch {
+    return '';
+  }
 }
 
 // The updater config file is not guaranteed to exist in older or repaired installs.
@@ -547,8 +550,9 @@ function setupUpdater({ checkNow = true } = {}) {
     updateDownloadVerified = null;
     updateFeedVerified = false;
     updateStatus = { ...updateStatus, state: 'checking', version: String(info?.version || '') };
+    let notes;
     try {
-      await verifyUpdateCandidate(info);
+      notes = await verifyUpdateCandidate(info);
       if (generation !== updateCandidateGeneration || updateStatus.version !== String(info?.version || '')) return;
       updateFeedVerified = true;
       updateRetried = false;
@@ -564,8 +568,8 @@ function setupUpdater({ checkNow = true } = {}) {
       version: info.version,
       // На macOS ставим сами: предупреждаем, что система заново спросит разрешения
       notes: manualUpdate()
-        ? `${releaseNotes(info)}\n\nПосле обновления macOS заново спросит доступ к микрофону, камере и экрану — это нормально.`
-        : releaseNotes(info),
+        ? `${notes}\n\nПосле обновления macOS может снова запросить доступ к микрофону, камере и экрану.`
+        : notes,
       percent: 0,
       checkedAt: Date.now(),
     });
@@ -575,13 +579,13 @@ function setupUpdater({ checkNow = true } = {}) {
     setUpdateStatus({ state: 'downloading', percent: Math.round(p.percent) });
   });
   // Последняя версия — вместе с её описанием: в окне проверки видно, что нового
-  autoUpdater.on('update-not-available', (info) => {
+  autoUpdater.on('update-not-available', () => {
     if (ignoreProvider()) return;
     updateCandidateGeneration++;
     updateRetried = false;
     updateFeedVerified = false;
     updateDownloadVerified = null;
-    setUpdateStatus({ state: 'latest', notes: releaseNotes(info), checkedAt: Date.now() });
+    setUpdateStatus({ state: 'latest', notes: installedReleaseNotes(), checkedAt: Date.now() });
   });
   autoUpdater.on('update-downloaded', async (info) => {
     // macOS ставит обновление только через mac-update; Squirrel здесь не источник ready.
