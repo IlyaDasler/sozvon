@@ -80,23 +80,30 @@ func (a *server) canPlayMusic(user int64, sid string, hub, roomID int64, online 
 		return false
 	}
 	perms, reason := a.voicePermissions(roomID, user)
-	return reason == "" && perms&2 != 0 && a.store.CanLeadAssistant(hub, user, role.DJRole)
+	return reason == "" && perms&2 != 0 && a.store.CanHostMusic(hub, user, role.AssistantRules)
 }
 
 func (a *server) canAskAssistant(user, roomID int64, cloud bool) bool {
+	return a.assistantForQuestion(user, roomID, cloud) != nil
+}
+
+func (a *server) assistantForQuestion(user, roomID int64, cloud bool) *store.AssistantRole {
 	perms, err := a.store.RoomPerms(roomID, user)
 	if err != nil || perms&8 == 0 {
-		return false
+		return nil
 	}
 	until, err := a.store.RoomTimeout(roomID, user)
 	if err != nil || until > time.Now().UnixMilli() {
-		return false
+		return nil
 	}
 	room, err := a.store.RoomByID(roomID)
 	if err != nil || room == nil || room.HubID == nil {
-		return false
+		return nil
 	}
 	hub := *room.HubID
 	role, err := a.store.Assistant(hub)
-	return err == nil && role != nil && role.Replies && (!cloud || role.Cloud) && (!role.AdminOnly || a.store.CanLeadAssistant(hub, user, role.GuestRole))
+	if err != nil || role == nil || !role.Replies || cloud && !role.Cloud || role.AdminOnly && !a.store.CanLeadAssistant(hub, user, role.GuestRole) {
+		return nil
+	}
+	return role
 }

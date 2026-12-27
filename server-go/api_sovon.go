@@ -109,7 +109,11 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 		fail(400, "Проверь текст или выбранный канал.").write(w)
 		return
 	}
-	if q.Room > 0 && !a.canAskAssistant(user.ID, q.Room, q.Cloud) {
+	var roomRole *store.AssistantRole
+	if q.Room > 0 {
+		roomRole = a.assistantForQuestion(user.ID, q.Room, q.Cloud)
+	}
+	if q.Room > 0 && roomRole == nil {
 		fail(403, "Совон не может ответить в этой комнате. Проверь права канала.").write(w)
 		return
 	}
@@ -125,10 +129,11 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	local := sovonLocal(q.Text)
-	if local == "Я Совон" {
+	local := sovonLocal(q.Text, roomRole)
+	// These answers are fixed public text and never use the request or the conversation history.
+	if local != "" {
 		route = "local"
-		reply("Я Совон", "Созвон")
+		reply(local, "Созвон")
 		return
 	}
 	for _, s := range append(q.Context, q.Text) {
@@ -137,15 +142,10 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if local != "" {
-		route = "local"
-		reply(local, "Созвон")
-		return
-	}
 	topics := sovonSearch(q.Text)
 	provider := a.sovon.configured()
 	cloud := provider != nil && provider.key != ""
-	if !q.Cloud || !cloud || sovonProduct.MatchString(q.Text) {
+	if !q.Cloud || !cloud || sovonProduct.MatchString(q.Text) || len(topics) > 0 && sovonHelpQuestion.MatchString(strings.Join(sovonWords(q.Text), " ")) {
 		route = "help"
 		if len(topics) > 0 {
 			reply(topics[0].Answer, "Справка · "+topics[0].Title)

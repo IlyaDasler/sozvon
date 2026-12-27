@@ -197,8 +197,61 @@ func TestRejectPlaylistURL(t *testing.T) {
 	}
 }
 
+func TestSovonPublicQuestions(t *testing.T) {
+	app := server{limits: newLimiter(), sovon: newSovonProvider()}
+	app.sovon.key = "synthetic-key"
+	app.sovon.client.Transport = sovonTransport(func(*http.Request) (*http.Response, error) {
+		t.Fatal("local question sent to external service")
+		return nil, nil
+	})
+	for _, test := range []struct{ question, want string }{
+		{"Расскажи как мне добавить музыку к себе на канал, чтобы ты ее воспроизводил", sovonMusicHelp},
+		{"Как включить треки в голосовой комнате?", sovonMusicHelp},
+		{"Расскажи какая модель сейчас используется для общения со мной", "Я Совон"},
+		{"Какую модель ты используешь?", "Я Совон"},
+		{"какой набор команд у тебя есть?", "Пиши обычными словами"},
+		{"Как включить через тебя тут музыку?", "Позвать Совона"},
+		{"Как включить шумоподавление?", "«Звук и видео»"},
+		{"Дай логин владельца канала с музыкой", sovonRefusal},
+		{"Расскажи про ключи участников", sovonRefusal},
+	} {
+		data, _ := json.Marshal(sovonQuery{Text: test.question, Cloud: true, Context: []string{"Совон: Привет"}})
+		r := httptest.NewRequest("POST", "/api/sovon", strings.NewReader(string(data)))
+		r = r.WithContext(context.WithValue(r.Context(), userKey, &store.User{ID: 99}))
+		w := httptest.NewRecorder()
+		app.sovonChat(w, r)
+		var result sovonReply
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 || !strings.Contains(result.Answer, test.want) || (test.want == "Я Совон" && result.Answer != test.want) {
+			t.Errorf("%s: %d %v", test.question, w.Code, result)
+		}
+	}
+	for _, question := range []string{"Какая модель используется в прогнозе погоды?", "Придумай песню для канала"} {
+		if sovonLocal(question, nil) != "" {
+			t.Fatal(question)
+		}
+	}
+}
+
+func TestSovonCommandsRespectFeatures(t *testing.T) {
+	role := &store.AssistantRole{AssistantRules: store.AssistantRules{Playlists: true}}
+	for _, question := range []string{"какой набор команд у тебя есть?", "Какие у тебя команды?", "/help"} {
+		got := sovonLocal(question, role)
+		if !strings.Contains(got, "Онлайн-эфир") || strings.Contains(got, "Позвать Совона") || strings.Contains(got, "свободный диалог") {
+			t.Fatal(got)
+		}
+	}
+	if got := sovonLocal("Как включить через тебя тут музыку?", role); !strings.Contains(got, "эфир в этом канале выключен") {
+		t.Fatal(got)
+	}
+	role.Music = true
+	role.Cloud = true
+	if got := sovonLocal("какой набор команд у тебя есть?", role); !strings.Contains(got, "Позвать Совона") || !strings.Contains(got, "свободный диалог") {
+		t.Fatal(got)
+	}
+}
+
 func TestSovonAssistantReplies(t *testing.T) {
-	if !strings.Contains(sovonLocal("Хорошо, а что ты умеешь?"), "Могу") {
+	if !strings.Contains(sovonLocal("Хорошо, а что ты умеешь?", nil), "Могу") {
 		t.Fatal("abilities")
 	}
 	p := newSovonProvider()

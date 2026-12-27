@@ -88,14 +88,13 @@ window.SovonChat = (() => {
   }
   function toggle(value) {
     state.sovonOpen = value;
-    if (value) window.OwlPlaylist?.close();
     box.classList.toggle('hidden', !value);
     $('sovon-nav').classList.toggle('active', value);
     disarm();
     $('sovon-consent').classList.add('hidden');
     if (!value) {
       window.PersonalPlayer?.close();
-      if (feed.querySelector('iframe')) window.OwlPlaylist?.closeEmbed();
+      window.OwlPlaylist?.closePersonal();
       if (!chat?.pending) clearTimeout(retryTimer);
       feed.replaceChildren();
       return;

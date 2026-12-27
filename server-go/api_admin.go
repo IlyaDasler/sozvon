@@ -149,6 +149,7 @@ func (a *server) broadcastHubRooms(hubID int64) {
 	}
 }
 func (a *server) broadcastHub(hubID int64) {
+	a.recheckOnline(hubID)
 	hub, err := a.store.HubByID(hubID)
 	if err != nil {
 		return

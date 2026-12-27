@@ -9,19 +9,20 @@ import (
 )
 
 type AssistantRules struct {
-	GuestRole int64  `json:"guestRole"`
-	DJRole    int64  `json:"djRole"`
-	Replies   bool   `json:"replies"`
-	Cloud     bool   `json:"cloud"`
-	AdminOnly bool   `json:"adminOnly"`
-	Playlists bool   `json:"playlists"`
-	Links     bool   `json:"links"`
-	Repeats   bool   `json:"repeats"`
-	Words     string `json:"words"`
+	GuestRole  int64  `json:"guestRole"`
+	DJRole     int64  `json:"djRole"`
+	DJEveryone bool   `json:"djEveryone"`
+	Replies    bool   `json:"replies"`
+	Cloud      bool   `json:"cloud"`
+	AdminOnly  bool   `json:"adminOnly"`
+	Playlists  bool   `json:"playlists"`
+	Links      bool   `json:"links"`
+	Repeats    bool   `json:"repeats"`
+	Words      string `json:"words"`
 }
 
 func (r AssistantRules) Valid() bool {
-	if r.DJRole < 0 || r.GuestRole < 0 || (r.GuestRole != 0 && !r.AdminOnly) || (!r.Replies && (r.Cloud || r.AdminOnly)) || utf8.RuneCountInString(r.Words) > 500 {
+	if (r.DJEveryone && r.DJRole != 0) || r.DJRole < 0 || r.GuestRole < 0 || (r.GuestRole != 0 && !r.AdminOnly) || (!r.Replies && (r.Cloud || r.AdminOnly)) || utf8.RuneCountInString(r.Words) > 500 {
 		return false
 	}
 	words := strings.Split(r.Words, ",")
@@ -91,9 +92,17 @@ func (s *Store) SetAssistant(hub, owner int64, enabled bool, role AssistantRole)
 }
 
 func (s *Store) CanLeadAssistant(hub, user, delegate int64) bool {
+	return s.assistantMember(hub, user, delegate, false)
+}
+
+func (s *Store) CanHostMusic(hub, user int64, role AssistantRules) bool {
+	return s.assistantMember(hub, user, role.DJRole, role.DJEveryone)
+}
+
+func (s *Store) assistantMember(hub, user, delegate int64, everyone bool) bool {
 	var ok bool
 	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM hubs h JOIN hub_members m ON m.hub_id=h.id
  LEFT JOIN hub_roles r ON r.hub_id=h.id AND r.id=m.role_id WHERE h.id=? AND m.user_id=?
- AND h.moderation_blocked_at=0 AND (h.owner_id=m.user_id OR m.manager=1 OR r.perms & 256 <> 0 OR (r.id=? AND r.id>0)))`, hub, user, delegate).Scan(&ok)
+ AND h.moderation_blocked_at=0 AND (? OR h.owner_id=m.user_id OR m.manager=1 OR r.perms & 256 <> 0 OR (r.id=? AND r.id>0)))`, hub, user, everyone, delegate).Scan(&ok)
 	return err == nil && ok
 }

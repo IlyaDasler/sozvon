@@ -102,7 +102,7 @@ input:not([type=checkbox]):not([type=range]):not([type=radio]):not([type=color])
 }
 input:not([type=checkbox]):not([type=range]):not([type=radio]):not([type=color]):focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
 .check { display: flex; gap: 8px; align-items: center; margin: 0 0 14px; cursor: pointer; }
-.check input { accent-color: var(--accent); width: 16px; height: 16px; }
+.check input:not(.switch) { accent-color: var(--accent); width: 16px; height: 16px; }
 
 /* ---------- Р С’Р Р†Р В°РЎвЂљР В°РЎР‚РЎвЂ№ ---------- */
 
@@ -903,7 +903,7 @@ video.mirror { transform: scaleX(-1); }
   opacity: 0; transform: translateY(4px); pointer-events: none;
   transition: opacity var(--fast), transform var(--mid) var(--ease-out);
 }
-.msg:hover .msg-tools { opacity: 1; transform: none; pointer-events: auto; }
+.msg:hover .msg-tools, .msg-tools:focus-within, .msg-tools:has(.msg-react[aria-expanded="true"]) { opacity: 1; transform: none; pointer-events: auto; }
 .msg-tool { width: 30px; height: 28px; display: grid; place-items: center; border: 0; border-radius: var(--r-s); background: none; color: var(--muted); cursor: pointer; }
 .msg-tool svg { width: 16px; height: 16px; }
 .msg-tool:hover { background: var(--bg-4); color: var(--text); }
@@ -1380,10 +1380,13 @@ kbd {
 
 /* ---------- Р В Р В°Р В·Р Т‘Р ВµР В» Р’В«Р вЂќРЎР‚РЎС“Р В·РЎРЉРЎРЏР’В» ---------- */
 
-.friends-nav { width: calc(100% - 16px); margin: 8px 8px 0; border: 0; background: none; font: inherit; text-align: left; }
+.home-nav-item { width: calc(100% - 16px); margin: 8px 8px 0; border: 0; background: none; text-align: left; }
+.home-nav-item + .home-nav-item { margin-top: 4px; }
+.home-nav-item:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+.home-nav-item .room-icon { width: 34px; }
 .friends-nav .room-icon svg { width: 20px; height: 20px; }
-.friends-nav .name { color: var(--text-2); font-weight: 600; }
-.friends-nav.active .name, .friends-nav:hover .name { color: var(--text); }
+.home-nav-item .name { color: var(--text-2); font-weight: 600; }
+.home-nav-item.active .name, .home-nav-item:hover .name { color: var(--text); }
 .friends-nav .badge, .friend-tabs .badge { background: var(--danger); }
 .friends-view { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .friends-head { gap: 8px; }
@@ -1584,6 +1587,7 @@ kbd {
 /* «Капля»: в момент щелчка бегунок вытягивается и пружинно возвращается */
 .switch:active::after,
 .switch.switch-morph::after { width: 28px; }
+.switch:checked:active::after,
 .switch:checked.switch-morph::after { transform: translateX(10px); }
 .switch:disabled { opacity: .45; cursor: default; }
 .rs-holders { margin-bottom: 8px; }

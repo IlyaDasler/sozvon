@@ -933,6 +933,10 @@ function handleRoomEvent(msg) {
       }
       return;
     }
+    case 'room:online':
+    case 'room:online:denied':
+      if (state.room?.roomId === msg.roomId) window.OwlOnline?.receive(state.room,msg);
+      return;
     case 'room:music':
       if (state.room?.joined && state.room.roomId === msg.roomId && Array.isArray(msg.hosts)) {
         state.room.owlHosts = msg.hosts.filter(id => Number.isSafeInteger(id) && id !== state.me.id);
@@ -1066,6 +1070,7 @@ async function onRoomJoined({ roomId, peers, media, livekit }) {
   v.joined = true;
   v.reconnecting = false;
   v.connectedAt ??= Date.now();
+  window.OwlOnline?.resume(v);
   v.lastIds = null;
   v.sentState = '';
   for (const id of peers) v.session.addPeer(id, true);
@@ -1104,6 +1109,7 @@ function leaveRoomVoice() {
 function finishRoomVoice(message) {
   const v = state.room;
   if (!v) return;
+  window.OwlOnline?.reset();
   window.ChannelOwl?.dismiss();
   state.room = null;
   v.session.close();
@@ -1152,6 +1158,7 @@ function onVoiceSocketStatus(ok) {
   if (!ok) {
     if (v.joined && !v.reconnecting) {
       v.reconnecting = true;
+      window.OwlOnline?.reset();
       toast('Связь с сервером прервалась, переподключаемся…');
       renderVoice();
     }

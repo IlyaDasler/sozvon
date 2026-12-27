@@ -25,6 +25,18 @@ func TestAssistantRoleIsolation(t *testing.T) {
 	if h.Sovon != nil || s.CanLeadAssistant(h.ID, member.ID, 0) {
 		t.Fatal("enabled by default")
 	}
+	all := AssistantRole{Music: true, AssistantRules: AssistantRules{DJEveryone: true}}
+	if err = s.SetAssistant(h.ID, owner.ID, true, all); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.Assistant(h.ID)
+	if err != nil || saved == nil || !saved.DJEveryone || !s.CanHostMusic(h.ID, member.ID, saved.AssistantRules) || s.CanHostMusic(h.ID, member.ID+100, saved.AssistantRules) || s.CanLeadAssistant(h.ID, member.ID, 0) {
+		t.Fatal("everyone must be limited to channel members and music")
+	}
+	all.DJRole = 1
+	if all.Valid() {
+		t.Fatal("contradictory settings")
+	}
 	if err = s.SetAssistant(h.ID, owner.ID, true, AssistantRole{Music: false}); err != nil {
 		t.Fatal(err)
 	}

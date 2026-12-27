@@ -206,7 +206,7 @@
     <aside class="sidebar">
       <div class="sidebar-head">
         <span class="head-home" id="head-home"><span>Созвон</span></span>
-        <button type="button" class="hub-menu-btn hidden" id="hub-menu-btn" title="Меню канала">
+        <button type="button" class="hub-menu-btn hidden" id="hub-menu-btn" aria-haspopup="true" aria-controls="popup-menu" aria-label="Меню канала">
           <span class="ellipsis" id="hub-menu-name"></span>
           <span class="hub-muted hidden" id="hub-muted" title="Уведомления канала выключены">
             <svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-9.3-5.2M6 9v-1a6 6 0 0 0-.9 3c0 7-3 9-3 9h14"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/><path d="M3 3l18 18"/></svg>
@@ -226,12 +226,12 @@
       <input type="search" id="local-find" class="hidden" aria-label="Поиск в списке">
       <div class="sidebar-scroll">
         <div id="home-nav">
-        <button type="button" class="contact friends-nav" id="friends-nav">
+        <button type="button" class="contact friends-nav home-nav-item" id="friends-nav">
           <span class="room-icon"><svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg></span>
           <div class="name">Друзья</div>
           <span class="badge hidden" id="friends-nav-badge"></span>
         </button>
-        <button type="button" class="contact" id="sovon-nav"><img src="studio/owl.png" alt="" width="34" height="34"><span class="name">Совон</span><span class="sovon-tag">ИИ</span></button>
+        <button type="button" class="contact home-nav-item" id="sovon-nav"><img src="studio/owl.png" alt="" width="34" height="34"><span class="name">Совон</span><span class="sovon-tag">ИИ</span></button>
         <div class="list-title">Личные чаты — <span id="contact-count">0</span></div>
         <ul id="contact-list" class="contact-list"></ul>
         </div>
@@ -443,6 +443,7 @@
           </button>
           <button class="icon-btn members-toggle" title="Скрыть участников"><svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg></button>
         </header>
+        <div id="owl-resume" class="hidden"><span>Совон · Эфир YouTube</span><button type="button" class="btn">Слушать</button></div>
         <div id="owl-listen" class="hidden"></div>
         <div id="owl-live" class="hidden"><img src="studio/owl.png" width="36" height="36" alt=""><div><b>Совон · В эфире</b><div class="muted small">Громкость музыки и голоса ведущего</div></div><div id="owl-gains"></div></div>
         <div id="owl-player" class="hidden">
@@ -465,7 +466,7 @@
             <button type="button" class="btn hidden" id="owl-pick" title="До 20 файлов MP3, WAV, OGG, M4A по 25 МБ">＋ Свои треки</button>
             <input type="file" id="owl-files" class="hidden" multiple accept="audio/mpeg,audio/ogg,audio/wav,audio/mp4">
             <button type="button" class="btn hidden" id="owl-tracks" aria-expanded="false">Очередь</button>
-            <button type="button" class="btn hidden" id="owl-link">Личная ссылка</button>
+            <button type="button" class="btn hidden" id="owl-link">Онлайн-эфир</button>
             <button type="button" class="btn" id="owl-invite">Позвать Совона</button>
           </div>
           <div class="owl-queue hidden" id="owl-queue"></div>
@@ -1566,6 +1567,7 @@
   <script src="studio/sovon.js"></script>
   <script src="studio/deck.js"></script>
   <script src="studio/personal-player.js"></script>
+  <script src="studio/online.js"></script>
   <script src="studio/playlist.js"></script>
   <script src="studio/room-assistant.js"></script>
   <script src="studio/channel-owl.js"></script>

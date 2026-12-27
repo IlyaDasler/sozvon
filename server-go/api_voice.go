@@ -32,6 +32,7 @@ type voiceParticipant struct {
 }
 
 type voiceRoom struct {
+	online    *onlinePlayback
 	media     string
 	startedAt int64
 	parts     map[int64]*voiceParticipant
@@ -173,6 +174,9 @@ func (v *voiceManager) join(roomID, userID int64, conn *realtime.Conn, media str
 			peers = append(peers, id)
 		}
 	}
+	if room.online != nil && room.online.Host == userID {
+		room.online = nil
+	}
 	room.parts[userID] = &voiceParticipant{conn: conn, sid: conn.SID, generation: conn.Generation(), perms: perms, muted: muted, deafened: deafened, joinedAt: time.Now().UnixMilli()}
 	return peers
 }
@@ -195,6 +199,9 @@ func (v *voiceManager) leaveLocked(roomID, userID int64) (conn *realtime.Conn, m
 	if part.timer != nil {
 		part.timer.Stop()
 	}
+	if room.online != nil && room.online.Host == userID {
+		room.online = nil
+	}
 	delete(room.parts, userID)
 	media = room.media
 	conn = part.conn
@@ -210,6 +217,9 @@ func (v *voiceManager) pause(userID int64, conn *realtime.Conn, wait time.Durati
 		part, exists := room.parts[userID]
 		if !exists || part.conn == nil || part.conn != conn || part.timer != nil {
 			continue
+		}
+		if room.online != nil && room.online.Host == userID {
+			room.online = nil
 		}
 		part.conn = nil
 		part.music = false
@@ -330,6 +340,9 @@ func (v *voiceManager) changePermissions(roomID, userID, perms int64) (string, b
 	}
 	part.perms = perms
 	if perms&2 == 0 {
+		if room.online != nil && room.online.Host == userID {
+			room.online = nil
+		}
 		part.muted = true
 		part.music = false
 	}
@@ -442,6 +455,7 @@ func (a *server) broadcastVoice(roomID int64) {
 		return
 	}
 	a.hub.SendMany(ids, event)
+	a.voice.sendOnline(roomID)
 	audience, hosts := a.voice.musicAudience(roomID)
 	for _, c := range audience {
 		c.Send(map[string]any{"type": "room:music", "roomId": roomID, "hosts": hosts})
@@ -690,12 +704,16 @@ func (a *server) roomPreviewGet(conn *realtime.Conn, user *store.User, message m
 
 // voicePause — обрыв связи: держим место в комнате, пока идёт окно ожидания
 func (a *server) voicePause(conn *realtime.Conn, user *store.User) {
+	room := a.voice.roomOf(user.ID)
 	a.voice.pause(user.ID, conn, a.cfg.ReconnectWait, func(roomID int64, media string) {
 		if media == "sfu" {
 			slogWarn("remove expired LiveKit connection", a.livekit.RemoveParticipant(roomID, user.ID))
 		}
 		a.broadcastVoice(roomID)
 	})
+	if room > 0 {
+		a.voice.sendOnline(room)
+	}
 }
 
 // ---------- ICE ----------

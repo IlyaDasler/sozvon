@@ -50,9 +50,12 @@ body:has(#main.hidden) #titlebar :is(#rail,#studio-tools,.titlebar-brand,.nav-bt
 #main .members-panel{overflow:visible}
 #main .sidebar-head {height:var(--head-h);padding:0 20px;flex:none;border:none;background:none;min-width:0}
 #main .sidebar-head.with-cover {height:clamp(104px,17vh,150px);align-items:end;padding:0 18px 22px;background:linear-gradient(transparent,#10111cbb 66%,transparent),var(--cover-photo) center/cover;mask-image:linear-gradient(#000 84%,transparent);border-radius:26px 26px 0 0}
-#hub-menu-btn{display:flex;flex-wrap:wrap;justify-content:start;height:auto;min-width:0;gap:5px;text-shadow:0 1px 7px #14102188}
-#hub-menu-name{font-size:clamp(20px,2vw,29px);font-weight:760;letter-spacing:-.8px;flex:0 1 auto;max-width:calc(100% - 34px)}
-#hub-menu-btn small{flex:1 0 100%;text-align:left;color:#fffc}
+#hub-menu-btn{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:4px;min-width:0;height:auto;padding:3px 0;margin:0;background:transparent;text-shadow:0 1px 7px #14102188}
+#hub-menu-name{font-size:clamp(20px,2vw,29px);font-weight:760;letter-spacing:-.8px;min-width:0}
+#hub-menu-btn small{grid-column:1/-1;text-align:left;color:#fffc}
+#hub-menu-btn>svg{grid-column:3;grid-row:1;width:28px;height:28px;padding:5px;border-radius:50%;color:#fffd}
+#hub-menu-btn:is(:hover,:focus-visible)>svg{background:#ffffff26;color:white}
+#hub-menu-btn:focus-visible{outline:2px solid var(--text);outline-offset:3px}
 #head-home{font-size:19px;font-weight:750}
 #local-find{margin:8px 12px;width:calc(100% - 24px);flex:none}
 .sidebar-scroll .contact{border-radius:20px;min-height:42px}
@@ -247,7 +250,7 @@ body:has(#settings:not(.hidden)) #main{visibility:hidden}
 #thread-panel .msg{width:100%}
 #main:has(#thread-panel:not(.hidden)) #members-panel{display:none}
 #main:has(#thread-panel:not(.hidden)) .content{container-type:normal}
-#room-view:has(>#thread-panel:not(.hidden,.thread-full))>:is(.messages,.typing-bar,.composer,.reply-bar,.pinned-bar,#call-panel){margin-right:calc(min(var(--discussion-width,342px),50%) + 12px)}
+#room-view:has(>#thread-panel:not(.hidden,.thread-full))>:is(.messages,.typing-bar,.composer,.reply-bar,.pinned-bar,#call-panel,#owl-listen,#owl-live,#owl-player,#owl-resume){margin-right:calc(min(var(--discussion-width,342px),50%) + 12px)}
 #thread-panel:not(.thread-full){max-width:50%}
 #main .room-row{position:relative;padding-inline:12px}
 #main .room-tools{position:absolute;right:5px;order:5;opacity:0;pointer-events:none;background:var(--bg-3);border-radius:12px;padding:3px;z-index:1}
@@ -285,7 +288,7 @@ body:has(#settings:not(.hidden)) #main{visibility:hidden}
 body #main #friend-tabs.glass-tabs button.active,body #settings #settings-form .glass-tabs>button.active{background:transparent;box-shadow:none;border-color:transparent;color:#fff4e5}
 #settings-form #admin-tabs.glass-tabs{isolation:isolate}
 @media(max-width:1040px){
- #room-view:has(>#thread-panel:not(.hidden))>:is(.messages,.typing-bar,.composer,.reply-bar,.pinned-bar,#call-panel){margin-right:0}
+ #room-view:has(>#thread-panel:not(.hidden))>:is(.messages,.typing-bar,.composer,.reply-bar,.pinned-bar,#call-panel,#owl-listen,#owl-live,#owl-player,#owl-resume){margin-right:0}
  #room-view #thread-panel:not(.thread-full){width:100%!important;max-width:none;inset:var(--head-h) 0 0;position:absolute}
  #thread-panel .thread-resize{display:none}
 }

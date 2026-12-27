@@ -32,7 +32,10 @@ window.ChannelOwl = (() => {
             const update = {...role,[key]:check.checked};
             if (!update.replies) update.cloud = update.adminOnly = false;
             if (!update.adminOnly) update.guestRole = 0;
-            if (!update.music && !update.playlists) update.djRole = 0;
+            if (!update.music && !update.playlists) {
+              update.djRole = 0;
+              update.djEveryone = false;
+            }
             block.inert = true;
             if (!await save({...update,enabled:true})) check.checked = role[key];
             block.inert = false;
@@ -43,24 +46,32 @@ window.ChannelOwl = (() => {
         return card;
       }
       function delegate(card,key,title) {
-        const select = el('select',{disabled:!owner,ariaLabel:title},new Option('Только администрация','0'));
-        for (const r of hub.roles || []) select.append(new Option('Также роль «'+r.name+'»',String(r.id)));
-        select.value = String(role[key] || 0);
+        const everyone = key === 'djRole' ? role.djEveryone : !role.adminOnly;
+        const select = el('select',{disabled:!owner,ariaLabel:title,name:key},
+          new Option('Только администрация','0'), new Option('Для всех','all'));
+        for (const r of hub.roles || []) select.append(new Option(r.name,String(r.id)));
+        select.value = everyone ? 'all' : String(role[key] || 0);
         if (!select.value) select.value = '0';
+        const previous = select.value;
         select.onchange = async () => {
           block.inert = true;
-          if (!await save({...role,enabled:true,[key]:Number(select.value)})) select.value = String(role[key] || 0);
+          const all = select.value === 'all';
+          const update = {...role,enabled:true,[key]:all ? 0 : Number(select.value)};
+          if (key === 'djRole') update.djEveryone = all;
+          else update.adminOnly = !all;
+          if (!await save(update)) select.value = previous;
           block.inert = false;
         };
-        card.append(el('div',{className:'owl-delegate'},el('span',{textContent:title}),select));
+        card.append(el('div',{className:'owl-delegate'},el('span',{textContent:title}),select),
+          note('Если выбрана роль, доступ есть у неё и у администрации канала.'));
       }
       const questions = group('Вопросы в комнатах','Упомяни @Совон. Перед отправкой клиент покажет, куда попадёт вопрос. Ответ увидят участники комнаты.',[
         ['replies','Отвечать на @Совон'],
-        ...(role.replies ? [['adminOnly','Ограничить вопросы по роли'],['cloud','Разрешить внешний ИИ для свободного диалога']] : [])
+        ...(role.replies ? [['cloud','Разрешить внешний ИИ для свободного диалога']] : [])
       ]);
-      if (role.replies && role.adminOnly) delegate(questions,'guestRole','Кто может спрашивать');
-      const audio = group('Голосовые комнаты','Ведущему нужно право говорить. Файлы звучат до выхода или отключения микрофона. Ссылки открываются только у ведущего.',[
-        ['music','Проигрывать файлы ведущего'],['playlists','Разрешить личный онлайн-плеер ведущего']
+      if (role.replies) delegate(questions,'guestRole','Кто может спрашивать');
+      const audio = group('Голосовые комнаты','Ведущему нужно право говорить. Файлы звучат до выхода или отключения микрофона. В онлайн-эфире YouTube синхронизируется у участников голосовой.',[
+        ['music','Проигрывать файлы ведущего'],['playlists','Разрешить онлайн-эфир YouTube']
       ]);
       if (role.music || role.playlists) delegate(audio,'djRole','Кто может вести эфир');
       const filter = group('Модерация','Клиент сворачивает подозрительные сообщения после расшифровки. Их можно раскрыть. Удалять чужие сообщения могут только модераторы с нужными правами.',[
@@ -87,7 +98,7 @@ window.ChannelOwl = (() => {
   function allowed(voice, key = 'music') {
     const room = roomById(voice?.roomId);
     const hub = room && hubById(room.hubId);
-    return !!(voice?.joined && !voice.reconnecting && hub?.sovon?.[key] && can(room, PERMS.speak) && leader(hub,hub.sovon.djRole));
+    return !!(voice?.joined && !voice.reconnecting && hub?.sovon?.[key] && can(room, PERMS.speak) && (hub.sovon.djEveryone || leader(hub,hub.sovon.djRole)));
   }
   function dismiss() {
     if (state.room) state.room.owlInvited = false;
@@ -135,7 +146,7 @@ window.ChannelOwl = (() => {
     panel.classList.toggle('playing',!!player);
     $('owl-deck').classList.toggle('hidden',!player);
     $('owl-intro').classList.toggle('hidden',!!player);
-    $('owl-intro').textContent = !invited ? 'Музыка для этой голосовой' : active ? 'Эфир слышит только голосовая' : 'Онлайн-плеер · только для тебя';
+    $('owl-intro').textContent = !invited ? 'Музыка для этой голосовой' : active ? 'Эфир слышит только голосовая' : 'Онлайн-эфир · в голосовой';
     next.disabled = !player?.queue.length;
     pick.textContent = player ? '＋ В очередь' : '＋ Свои треки';
     const tracks = player ? [...player.past,player.file,...player.queue] : [];
@@ -223,6 +234,7 @@ window.ChannelOwl = (() => {
       if (!result.allowed || voice !== state.room || !voice.owlInvited || !allowed(voice) || local.muted || local.closed || player !== previous) return;
       if (!library && !window.ChannelLibrary.canUpload(hubById(hub))) return;
       if (player) { player.localFiles ||= !library; player.queue.push(...queue); refresh(); return; }
+      if ($('owl-listen').querySelector('iframe')) window.OwlPlaylist.close();
       ctx = new AudioContext();
       if (state.settings.speakerId && ctx.setSinkId) await ctx.setSinkId(state.settings.speakerId);
       await ctx.resume();

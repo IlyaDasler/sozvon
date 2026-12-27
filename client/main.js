@@ -33,6 +33,9 @@ const startupErrorEntry = path.join(__dirname, 'renderer', 'startup-error.html')
 const pipEntry = path.join(__dirname, 'renderer', 'pip.html');
 const isTrustedMainIpc = (event) => isTrustedIpcEvent(event, getLiveWebContents(win), rendererEntry);
 const mainIpc = trustedIpcMain(ipcMain, isTrustedMainIpc);
+const musicPage = require('./music-window').createMusicPage({ BrowserWindow, session });
+mainIpc.handle('music-page:open', (_event, url) => musicPage.open(url, win));
+mainIpc.on('music-page:close', musicPage.close);
 // Бета живёт в отдельном профиле и не мешает установленной версии: их можно держать открытыми
 // одновременно, настройки и сессии не пересекаются
 const IS_BETA = /beta/i.test(app.getVersion());
@@ -195,6 +198,7 @@ function createWindow({ show = true } = {}) {
   });
   win.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
     if (isMainFrame && !isSameDocument) {
+      musicPage.close();
       interactive = false;
       clearScreenCapture();
     }
@@ -217,6 +221,7 @@ function createWindow({ show = true } = {}) {
   mainIpc.on('window:auth-mode', (_event, locked) => {
     if (!win) return;
     if (locked) {
+      musicPage.close();
       if (!authLocked) {
         preferredState = { ...win.getNormalBounds(), maximized: win.isMaximized() };
         authLocked = true;
@@ -257,6 +262,7 @@ function createWindow({ show = true } = {}) {
   win.on('unmaximize', sendWindowState);
   safeWebContentsOnce(win.webContents, 'did-finish-load', sendWindowState);
   win.on('focus', () => win.flashFrame(false));
+  win.webContents.on('render-process-gone', musicPage.close);
   // Крестик прячет окно в трей: звонки, голос и уведомления продолжают работать
   win.on('close', (event) => {
     if (quitting) return;
@@ -1217,6 +1223,7 @@ mainIpc.on('edit', (event, command) => {
 // Настоящий выход из приложения и завершение работы Windows
 app.on('before-quit', () => {
   quitting = true;
+  musicPage.close();
   closePip();
 });
 app.on('session-end', () => {

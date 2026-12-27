@@ -1646,12 +1646,17 @@ let reactionPop = null;
 
 function closeReactionPicker() {
   if (reactionPop) {
+    reactionPop.release();
     reactionPop.remove();
     reactionPop = null;
   }
 }
 
-function openReactions(m, chat, anchor) {
+function openReactions(m, chat, anchor, keyboard = false) {
+  if (reactionPop?.anchor === anchor) {
+    if (keyboard) reactionPop.querySelector('button')?.focus();
+    return;
+  }
   closeReactionPicker();
   const pop = document.createElement('div');
   pop.className = 'reaction-pop';
@@ -1674,11 +1679,44 @@ function openReactions(m, chat, anchor) {
   document.body.append(pop);
   const r = anchor.getBoundingClientRect();
   pop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - pop.offsetWidth - 8))}px`;
-  pop.style.top = `${Math.max(8, Math.min(r.bottom + 6, innerHeight - pop.offsetHeight - 8))}px`;
+  const below = innerHeight-r.bottom-14;
+  const above = r.top-14;
+  const up = below < pop.offsetHeight && above > below;
+  pop.style.maxHeight = Math.min(pop.offsetHeight,Math.max(48,up?above:below))+'px';
+  pop.style.top = (up ? r.top-pop.offsetHeight-6 : r.bottom+6)+'px';
   reactionPop = pop;
+  pop.anchor = anchor;
+  anchor.setAttribute('aria-expanded','true');
+  const controller = new AbortController();
+  const options = {signal:controller.signal};
+  let timer;
+  const stay = () => clearTimeout(timer);
+  const leave = e => {
+    if (e.pointerType === 'touch') return;
+    stay();
+    timer = setTimeout(() => {
+      if (pop === reactionPop && !pop.matches(':hover') && !anchor.matches(':hover')) closeReactionPicker();
+    },150);
+  };
+  for (const element of [anchor,pop]) {
+    element.addEventListener('pointerenter',stay,options);
+    element.addEventListener('pointerleave',leave,options);
+  }
+  const scroller = anchor.closest('.messages, .thread-list');
+  scroller?.addEventListener('scroll',closeReactionPicker,options);
+  window.addEventListener('resize',closeReactionPicker,options);
+  window.addEventListener('blur',closeReactionPicker,options);
+  pop.release = () => {
+    controller.abort();
+    stay();
+    anchor.setAttribute('aria-expanded','false');
+  };
+  if (keyboard) pop.querySelector('button')?.focus();
 }
 
-document.addEventListener('click', () => closeReactionPicker());
+document.addEventListener('click', e => {
+  if (!reactionPop?.contains(e.target)) closeReactionPicker();
+});
 
 /** Пересылка: расшифрованный текст шифруем заново ключом целевой переписки — сервер не участвует */
 const forwardOrigin = (user) => ({
@@ -2222,8 +2260,14 @@ function messageRow(m, prev, list, actions, shown, fresh) {
       });
     tool('Реакция', '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 14a4 4 0 0 0 8 0"/><path d="M9 9h.01M15 9h.01"/></svg>', (e) => {
       e.stopPropagation();
-      openReactions(row.message, actions.chat, e.currentTarget);
-    });
+      openReactions(row.message, actions.chat, e.currentTarget, e.detail===0);
+    }, ' msg-react');
+    const trigger=tools.lastElementChild;
+    trigger.setAttribute('aria-label','Реакция');
+    trigger.setAttribute('aria-expanded','false');
+    trigger.onpointerenter = e => {
+      if (e.pointerType === 'mouse' && !e.buttons) openReactions(row.message,actions.chat,trigger);
+    };
     if (m.fromId === state.me.id)
       tool('Изменить', '<svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>', (e) => {
         e.stopPropagation();
@@ -2906,6 +2950,7 @@ function finishCall(message) {
 function applyAudioState() {
   const { muted: micOff, deafened } = audioFlags();
   activeSession()?.setMuted(micOff, deafened);
+  window.OwlOnline?.deafen(deafened);
   for (const id of ['mic-btn', 'call-mute']) {
     $(id).innerHTML = micOff ? ICONS.micOff : ICONS.mic;
     $(id).classList.toggle('off', micOff);
@@ -3640,6 +3685,7 @@ async function openSettings(tab, options) {
   $('settings-error').textContent = '';
   $('set-speaker').closest('.field').classList.toggle('hidden', !HTMLMediaElement.prototype.setSinkId);
   $('settings').classList.remove('hidden');
+  window.OwlPlaylist?.refresh(state.room);
   window.syncSettingsNav?.();
   window.sozvonGlassTabs?.refresh('set-nav');
   await syncSettingsMedia();
@@ -3650,6 +3696,7 @@ function closeSettings() {
   $('link-new-password').value = '';
   window.studio?.resetCover();
   $('settings').classList.add('hidden');
+  window.OwlPlaylist?.refresh(state.room);
   window.endSettingsNav?.();
   hideVisiblePasswords($('settings'));
   $('set-cur-pass').value = '';
