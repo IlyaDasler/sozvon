@@ -299,7 +299,16 @@ runTest(async () => {
   const sameFrame = frame+".contentDocument===window.qaFrame";
   await run("$('room-message-input').value='Проверка плеера';$('room-message-form').requestSubmit();true");
   await wait(`state.roomHistory.get(${room.id})?.some(m=>m.id>0)`);
+  // Hidden Electron windows do not necessarily submit compositor frames between
+  // input events. Make hit testing independent of whether screenshots are enabled.
+  const paint = async () => {
+    if (win.isVisible()) return;
+    win.webContents.invalidate();
+    await win.webContents.capturePage(undefined,{stayHidden:true});
+    await sleep(120);
+  };
   const hover = async selector => {
+    await paint();
     const pos = await run(`(() => {
       const r=document.querySelector('${selector}').getBoundingClientRect();
       return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};
@@ -307,8 +316,10 @@ runTest(async () => {
     win.webContents.sendInputEvent({type:'mouseMove',...pos});
     await sleep(250);
   };
-  await sleep(300);
+  await wait("!!document.querySelector('#room-messages .msg:last-child .msg-react')");
+  await sleep(350);
   await hover('#room-messages .msg:last-child');
+  await wait("document.querySelector('#room-messages .msg:last-child').matches(':hover')");
   await hover('#room-messages .msg:last-child .msg-react');
   await wait("!!document.querySelector('.reaction-pop button')");
   await hover('.reaction-pop button:first-of-type');
@@ -335,6 +346,7 @@ runTest(async () => {
   assert.ok(await run("$('owl-listen').offsetWidth") > width);
   // Drag over the iframe, then resize and check the same browsing context survives.
   const dragHandle = async (selector,dx,dy) => {
+    await paint();
     const {x,y}=await run(`(() => {
       const r=document.querySelector('${selector}').getBoundingClientRect();
       return {x:Math.round(r.left+18),y:Math.round(r.top+r.height/2)};
