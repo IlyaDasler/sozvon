@@ -6,7 +6,7 @@ window.OwlOnline = (() => {
   let active, target, pending, timeout, muted=false, ignored=false;
   const resumeBar=$('owl-resume');
   const inviteBar=$('owl-offer');
-  let invitation, incoming, expiry;
+  let incoming, expiry;
   function refreshInvite(voice) {
     inviteBar.classList.toggle('hidden',!incoming || incoming.hidden || voice!==incoming.voice || !voice.joined || state.selectedRoomId!==voice.roomId);
     resumeBar.classList.toggle('hidden',!target || !ignored || state.selectedRoomId!==voice?.roomId);
@@ -17,6 +17,7 @@ window.OwlOnline = (() => {
     if (!p) return;
     shared=null;
     clearInterval(p.timer);
+    p.surface?.remove();
     window.desktop.closeMusicPage(p.id);
     p.button.textContent=p.label;
     p.button.disabled=false;
@@ -30,18 +31,20 @@ window.OwlOnline = (() => {
     if (voice!==state.room || !voice?.joined || voice.reconnecting ||
         (!viewer && (!voice.owlInvited || !window.ChannelOwl.allowed(voice,'playlists'))) ||
         (viewer && incoming?.resource!=='sync:'+item.resource)) return;
-    if (!window.desktop?.musicPageClock || !item?.resource) return toast('Обнови настольное приложение для совместного плеера.');
+    if (!window.desktop?.musicPageClock || !(item?.resource || item?.publicCopy)) return toast('Обнови настольное приложение для совместного плеера.');
     endShared();
-    cancelInvite();
     if (!viewer) window.ChannelOwl.stop();
+    window.OwlPlaylist.closePersonal();
     window.OwlPlaylist.closeEmbed();
     window.PersonalPlayer.close();
     const id=crypto.randomUUID();
-    const p=shared={id,voice,viewer,button,hint,label:button.textContent,text:hint.textContent,resource:'sync:'+item.resource};
+    const p=shared={id,voice,viewer,button,hint,label:button.textContent,text:hint.textContent,resource:'sync:'+(item.resource || item.publicCopy)};
     button.textContent='Открываю…';
     button.disabled=true;
-    let ok=false;
-    try {ok=await window.desktop.openMusicPage(item.url,{id,viewer,resource:item.resource});} catch {}
+    const opened=window.desktop.openMusicPage(item.url,{id,viewer,resource:item.resource || item.publicCopy}).catch(()=>false);
+    p.surface=window.OwlSurface.mount(button.parentElement,id,{url:item.url,viewer,
+      toggle:()=>window.desktop.musicPageClock(id,{action:'toggle',muted}).catch(()=>{})});
+    const ok=await opened;
     if (shared!==p) return;
     if (!ok) {
       endShared();
@@ -69,8 +72,9 @@ window.OwlOnline = (() => {
       p.busy=false;
       if (p!==shared) return;
       if (!sample) return endShared();
+      p.surface.update(sample);
       if (sample.waiting) {
-        hint.textContent=now-p.start<8000?'Выбери трек или видео и нажми ▶ в окне сервиса.':'Плеер не найден. Запусти запись на странице. Если она защищена или не поддерживается, общий режим недоступен.';
+        hint.textContent=sample.auth?'Заверши вход на странице сервиса.':now-p.start<8000?'Выбери трек или видео и нажми ▶ в плеере.':'Плеер не найден. Запусти запись на странице. Если она защищена или не поддерживается, общий режим недоступен.';
         if (p.sent && !viewer) {
           socket?.send({type:'room:online',roomId:voice.roomId,stop:true});
           p.sent=p.ack=p.last=0;
@@ -78,10 +82,10 @@ window.OwlOnline = (() => {
         return;
       }
       if (viewer) {
-        hint.textContent=sample.blocked?'Нажми ▶ в окне сервиса, чтобы разрешить звук.':incoming.playing?'Общий плеер · Управляет ведущий':'Общий плеер · Пауза у ведущего';
+        hint.textContent=sample.blocked?'Нажми ▶ в плеере, чтобы разрешить звук.':incoming.playing?'Общий плеер · Управляет ведущий':'Общий плеер · Пауза у ведущего';
         return;
       }
-      hint.textContent=!p.ack?'Подключаю комнату…':sample.playing?'Идёт эфир · Пауза и перемотка у тебя':'Общая пауза · Нажми ▶ в окне сервиса';
+      hint.textContent=!p.ack?'Подключаю комнату…':sample.playing?'Идёт эфир · Пауза и перемотка у тебя':'Общая пауза · Нажми ▶ в плеере';
       if (p.last && now-p.last<4000 && p.playing===sample.playing &&
           Math.abs(sample.position-p.position-(sample.playing?now-p.last:0))<1200) return;
       if (!p.sent) p.sent=now;
@@ -103,7 +107,7 @@ window.OwlOnline = (() => {
     if (!incoming || incoming.host!==next.host || incoming.resource!==next.resource) {
       clearIncoming();
       incoming={voice,host:next.host,resource:next.resource};
-      const hint=el('span',{textContent:item.website?'Открыть '+item.url+' в отдельном окне? Сайт увидит подключение.':item.site+' · Общая пауза. Откроется окно сервиса. Для подборки выбери ту же запись.'});
+      const hint=el('span',{textContent:item.website?'Открыть '+item.url+' в плеере? Сайт увидит подключение.':item.site+' · Общая пауза. Для подборки выбери ту же запись.'});
       const join=smallButton('Подключиться','owl-sync-join',()=>together(voice,item,join,hint,true));
       inviteBar.replaceChildren(hint,join,smallButton('Скрыть','',()=>{
         if (shared?.viewer) endShared();
@@ -123,47 +127,10 @@ window.OwlOnline = (() => {
     inviteBar.replaceChildren();
     inviteBar.classList.add('hidden');
   }
-  function cancelInvite(notify=true) {
-    const p=invitation;
-    if (!p) return;
-    invitation=null;
-    clearInterval(p.timer);
-    p.button.textContent=p.label;
-    p.button.setAttribute('aria-pressed','false');
-    if (notify && p.voice===state.room && p.voice.joined && !p.voice.reconnecting)
-      socket?.send({type:'room:online',roomId:p.voice.roomId,stop:true});
-  }
-  function invite(voice,resource,button) {
-    if (invitation) return cancelInvite();
-    endShared();
-    if (active || !window.MusicLinks.fromResource(resource) || voice!==state.room ||
-        !voice.owlInvited || !window.ChannelOwl.allowed(voice,'playlists')) return;
-    const p=invitation={voice,resource,button,label:button.textContent,lastAck:performance.now()};
-    button.textContent='Отправляю…';
-    function announce() {
-      if (p!==invitation) return;
-      if (voice!==state.room || !voice.owlInvited || !window.ChannelOwl.allowed(voice,'playlists')) return cancelInvite();
-      if (performance.now()-p.lastAck>15000) {
-        cancelInvite();
-        return toast('Комната не подтвердила приглашение. Попробуй ещё раз.');
-      }
-      socket?.send({type:'room:online',roomId:voice.roomId,hub:roomById(voice.roomId)?.hubId,
-        resource,video:'',position:0,playing:false});
-    }
-    p.timer=setInterval(announce,5000);
-    announce();
-  }
   function receiveInvite(voice,next) {
     const item=window.MusicLinks.fromResource(next.resource);
     if (!item || next.video || next.position!==0 || next.playing!==false) return;
-    if (next.host===state.me.id) {
-      if (invitation?.resource===item.resource) {
-        invitation.lastAck=performance.now();
-        invitation.button.textContent='Убрать приглашение';
-        invitation.button.setAttribute('aria-pressed','true');
-      }
-      return;
-    }
+    if (next.host===state.me.id) return;
     if (!incoming || incoming.host!==next.host || incoming.resource!==next.resource) {
       clearIncoming();
       incoming={voice,host:next.host,resource:next.resource};
@@ -340,7 +307,6 @@ window.OwlOnline = (() => {
   }
   function reset() {
     endShared(false);
-    cancelInvite(false);
     clearIncoming();
     clearTimeout(timeout);
     target=pending=null;
@@ -352,7 +318,6 @@ window.OwlOnline = (() => {
     if (voice!==state.room || voice.reconnecting) return;
     if (!voice.joined) { pending={voice,msg}; return; }
     if (msg.type==='room:online:denied') {
-      cancelInvite(false);
       if (shared && !shared.viewer) endShared(false);
       if (active && !active.viewer) window.OwlPlaylist.close();
       toast('Эфир занят или нет права вести его в этой комнате.');
@@ -370,7 +335,6 @@ window.OwlOnline = (() => {
       if (active?.viewer) window.OwlPlaylist.close();
       if (next?.resource?.startsWith('sync:')) receiveShared(voice,next);
       else if (next?.resource && !film) receiveInvite(voice,next);
-      else if (!next && invitation?.button.getAttribute('aria-pressed')==='true') cancelInvite(false);
       return;
     }
     if ((!film && !videoId.test(next.video)) || !Number.isSafeInteger(next.position) ||
@@ -406,5 +370,5 @@ window.OwlOnline = (() => {
     if (active?.film) active.frame.muted=value;
     else if (active) command(active,value?'mute':'unMute');
   }
-  return {together,endShared,attach,receive,reset,resume,deafen,invite,cancelInvite,refreshInvite,restoreOffer};
+  return {sharing:()=>!!shared,together,endShared,attach,receive,reset,resume,deafen,refreshInvite,restoreOffer};
 })();

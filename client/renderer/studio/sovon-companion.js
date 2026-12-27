@@ -9,6 +9,9 @@ window.SovonCompanion = (() => {
       <path fill="none" stroke="#fff1df" stroke-width="3" stroke-linecap="round" d="M8 13Q8 9 12 9"/>
     </svg>
     <span class="owl-spark">✦</span><span class="owl-tune">♫</span>
+    <span class="owl-dream">Z<span>z</span></span>
+    <span class="owl-wonder">?</span><span class="owl-wow">!</span>
+    <span class="owl-confetti"><i></i><i></i><i></i><i></i><i></i><i></i></span>
     <span class="owl-keys"><i></i><i></i><i></i><i></i><i></i></span>`;
   for (const stage of box.querySelectorAll('.sovon-companion')) stage.innerHTML = SOVON_SVG + accents;
 
@@ -32,10 +35,15 @@ window.SovonCompanion = (() => {
     const line = text.toLowerCase();
     // Give support precedence over greetings, laughter or a polite sign-off.
     if (/груст|мне плохо|одинок|тоскливо|устал|мне тяжело|боюсь|страшно|расстро|не смешно|не получи|не (?:очень )?рад|(?:^|\s)горе(?:\s|$)|😢|😭|😔|💔/u.test(line)) return 'comfort';
+    if (/спокойной ночи|сладких снов|иду спать|засыпаю|😴/u.test(line)) return 'sleep';
+    if (/поздрав|с праздником|днем рождения|днём рождения|новым годом|🎉|🎂/u.test(line)) return 'party';
+    if (/ничего себе|вот это да|ого[!\s]|^ого$|вау|😲|😮/u.test(line)) return 'wow';
+    if (/подмигни|😉|шучу/u.test(line)) return 'wink';
     if (/спасибо|благодар|большое спс|^спс|thank|❤|🥰|🙏/u.test(line)) return 'thanks';
     if (/(?:^|\s)(?:ха[ -]?ха|ахах|ура(?:[!\s]|$)|получилось|смешно)|😂|🤣|😄|🥳/u.test(line)) return 'joy';
     if (/^(привет|здравств|хай|доброе утро|добрый (день|вечер)|hello|hi\b)|👋/u.test(line)) return 'hello';
     if (/музык|плейлист|песн|🎵|🎧/u.test(line)) return 'music';
+    if (/[?？]$|🤔/u.test(line)) return 'curious';
     return 'nod';
   }
   function begin(text, media) {
@@ -51,8 +59,16 @@ window.SovonCompanion = (() => {
   }
   input.addEventListener('input', () => {
     if (!active || pending) return;
-    if (input.value.trim()) pose('listen', 1800);
-    else pose('idle');
+    const draft=input.value.trim();
+    if (!draft) return pose('idle');
+    const mood=choose(draft.slice(-180),false);
+    pose(mood==='nod' ? 'listen' : mood, 1800);
   });
+  input.addEventListener('focus',()=>{
+    if (active && !pending && box.dataset.pose==='idle') pose('listen',1200);
+  });
+  box.querySelector('#sovon-scroll')?.addEventListener('scroll',()=>{
+    if (active && !pending && ['idle','read'].includes(box.dataset.pose)) pose('read',1000);
+  },{passive:true});
   return { toggle, begin, finish };
 })();

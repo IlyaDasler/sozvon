@@ -1,6 +1,6 @@
 // One allowlist for the renderer and the isolated service window. Never follow redirects here.
 (() => {
-  const bases = {ya:'https://music.yandex.ru', zv:'https://zvuk.com', vk:'https://vk.com', sp:'https://open.spotify.com'};
+  const bases = {ya:'https://music.yandex.ru', zv:'https://zvuk.com', vk:'https://vk.ru', sp:'https://open.spotify.com'};
   const names = {ya:'Яндекс Музыка', zv:'Звук', vk:'VK Музыка', sp:'Spotify'};
   const labels = {artist:'Исполнитель', track:'Трек', playlist:'Плейлист', playlists:'Плейлист',
     release:'Альбом', album:'Альбом', podcast:'Подкаст', episode:'Эпизод', show:'Подкаст',

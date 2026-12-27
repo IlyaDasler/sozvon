@@ -101,8 +101,11 @@ runTest(async () => {
   win.setContentSize(1660,990);
   await wait("document.querySelector('.companion-side').offsetWidth > 100");
   assert.ok(await run("document.querySelector('.companion-side').getBoundingClientRect().right < $('sovon-feed').getBoundingClientRect().left"));
-  await run("$('sovon-input').value='Привет!';$('sovon-input').dispatchEvent(new Event('input'));true");
+  await run("$('sovon-input').value='Пишу';$('sovon-input').dispatchEvent(new Event('input'));true");
   await wait("$('sovon-dialog').dataset.pose==='listen'");
+  for (const [draft,pose] of [['Почему?','curious'],['Подмигни','wink'],['Ого!','wow'],['С Новым годом','party'],['Спокойной ночи','sleep']]) {
+    assert.equal(await run(`$('sovon-input').value=${JSON.stringify(draft)};$('sovon-input').dispatchEvent(new Event('input'));$('sovon-dialog').dataset.pose`),pose);
+  }
   await run("SovonCompanion.begin('Привет!',false);true");
   await wait("$('sovon-dialog').dataset.pose==='think'");
   await wait("$('sovon-dialog').dataset.pose==='typing'");
@@ -125,6 +128,27 @@ runTest(async () => {
   await wait("!$('sovon-input').disabled");
   assert.equal(await run("$('sovon-dialog').dataset.pose"),'music');
   await screenshot(win,'sovon-link');
+  const {ipcMain}=require('electron');
+  let personalID,rect;
+  ipcMain.handle('music-page:open',(_event,url,config)=>{
+    assert.equal(url,'https://vk.ru/music/playlist/-500_12_personal');
+    assert.equal(config.personal,true);
+    personalID=config.id;
+    return true;
+  });
+  ipcMain.on('music-page:bounds',(_event,id,bounds)=>{ if(id===personalID)rect=bounds; });
+  ipcMain.handle('music-page:clock',()=>({playing:true,position:13000}));
+  await run("$('sovon-music').click();document.querySelector('.personal-link').click();true");
+  await wait("document.querySelector('.ask-text-input')");
+  await run("document.querySelector('.ask-text-input').value='https://vk.ru/music/playlist/-500_12_personal';document.querySelector('.ask-text-card [data-ok]').click();true");
+  await wait("document.querySelector('#personal-online .owl-toggle')?.disabled===false");
+  for (let i=0;!rect && i<40;i++) await sleep(100);
+  await screenshot(win,'personal-inline-99');
+  assert.ok(rect?.width>100 && rect.height>70,'native view positioned inside personal chat');
+  await run("window.OwlPlaylist.closePersonal();true");
+  assert.ok(!await run("$('sovon-feed').textContent.includes('_personal')"));
+  ipcMain.removeHandler('music-page:open');
+  ipcMain.removeHandler('music-page:clock');
   await run(`window.testAudio=()=>{
     const bytes=new ArrayBuffer(240044), view=new DataView(bytes);
     for(const [offset,str] of [[0,'RIFF'],[8,'WAVEfmt '],[36,'data']]) for(let i=0;i<str.length;i++)view.setUint8(offset+i,str.charCodeAt(i));
@@ -209,7 +233,7 @@ runTest(async () => {
   for (const [question,expected] of [
     ['А как это сделать?', 'Пиши обычными словами'],
     ['Расскажи как мне добавить музыку к себе на канал, чтобы ты ее воспроизводил','Позвать Совона'],
-    ['Сколько у меня лимит?', 'из 60'],
+    ['Сколько у меня лимит?', 'нет суточного лимита'],
     ['Как ты мне можешь помочь, что ты умеешь?', 'Могу обсудить'],
     ['Какая модель со мной говорит и какой лимит на токены?','Я Совон']
   ]) {
@@ -496,11 +520,12 @@ runTest(async () => {
   await waitFor(second,"!$('owl-listen').children.length",'Завершение онлайн-эфира',5000);
   await js(second,"document.createElement=window.qaCreate;true");
   // Only synthetic transport data. Never load a provider, song or private URL.
-  const {ipcMain}=require('electron');
   let sample={playing:true,position:13000}, observed;
   const bindings=new Map();
   ipcMain.handle('music-page:open',(ev,url,config)=>{
-    assert(!url.includes('testPrivateKey'));
+    if (config.viewer) assert(!url.includes('testPrivateKey'));
+    if (!config.viewer && config.resource==='vk:music/playlist/-500_12')
+      assert.equal(url,'https://vk.ru/music/playlist/-500_12_testPrivateKey');
     bindings.set(ev.sender.id,config);
     return true;
   });
@@ -517,6 +542,7 @@ runTest(async () => {
     ['https://vk.ru/music/playlist/-500_12_testPrivateKey','VK Музыка','vk:music/playlist/-500_12'],
     ['https://zvuk.com/playlist/12345','Звук','zv:playlist/12345'],
     ['https://zvuk.com/artist/1975841/tracks?utm_source=private','Треки','zv:artist/1975841/tracks'],
+    ['https://vkvideo.ru/live-219125124_456240269','VK Видео','vkv:live-219125124_456240269'],
   ].entries()) {
     if (i===0) {
       await run(`$('room-message-input').value='@Совон включи ${link}';$('room-message-form').requestSubmit();true`);
@@ -527,19 +553,17 @@ runTest(async () => {
     await wait("document.querySelector('.ask-text-input')");
     await run(`document.querySelector('.ask-text-input').value='${link}';document.querySelector('.ask-text-card [data-ok]').click();true`);
     }
-    await wait(`$('owl-listen').textContent.includes('${label}') && $('owl-listen').querySelector('.owl-share')`);
-    if (i===2) assert.ok(await run("document.querySelector('.owl-share').textContent==='Предложить без ключа'"));
-    await run("document.querySelector('.owl-share').click();true");
-    await waitFor(second,`$('owl-offer').offsetWidth && $('owl-offer').textContent.includes('${label}') && window.qaOnline.some(m=>m.playback?.resource==='${resource}')`,'Музыкальное приглашение '+i,5000);
-    assert.ok(await js(second,"!document.querySelector('#owl-listen iframe') && !/utm_source|testPrivateKey/.test(JSON.stringify(window.qaOnline))"));
-    assert.ok(await js(third,"!$('owl-offer').children.length"));
-    await wait("document.querySelector('.owl-share')?.getAttribute('aria-pressed')==='true'");
-    if (i===2 || i===3 || i===0) {
+    await wait(`$('owl-listen').textContent.includes('${label}') && $('owl-listen').querySelector('.owl-sync')`);
+    assert.ok(await run("!document.querySelector('.owl-share')"));
+    {
       observed=null;
       sample={playing:true,position:13000};
       await run("document.querySelector('#owl-listen .owl-sync').click();true");
       await waitFor(second,"!!document.querySelector('.owl-sync-join')",'Общий плеер',5000);
       assert.equal(bindings.size,1);
+      assert.ok(await run("document.querySelector('#owl-listen .owl-screen').offsetHeight>80"));
+      assert.ok(await js(second,`window.qaOnline.some(m=>m.playback?.resource==='sync:${resource}') && !/utm_source|testPrivateKey/.test(JSON.stringify(window.qaOnline))`));
+      assert.ok(await js(third,"!$('owl-offer').children.length"));
       await js(second,"document.querySelector('.owl-sync-join').click();true");
       await waitFor(second,"$('owl-offer').textContent.includes('Управляет ведущий')",'Управление ведущего',5000);
       assert.ok(observed.playing && observed.position>=13000);
@@ -554,38 +578,9 @@ runTest(async () => {
       await run("document.querySelector('#owl-listen .owl-sync').click();true");
       await waitFor(second,"!$('owl-offer').children.length",'Завершение общего плеера',5000);
     }
-    if (i===4) {
-      await screenshot(win,'owl-host-95');
-      await screenshot(second,'owl-listener-95');
-      await js(second,"$('owl-offer').querySelector('button').click();true");
-      assert.ok(await js(second,"!$('owl-offer').offsetWidth"));
-    }
   }
   await run("window.OwlPlaylist.close();true");
-  await waitFor(second,"!$('owl-offer').children.length",'Отзыв приглашения',5000);
-  // No network access: intercept only the test frames, never a service's player.
-  const fakeVK=`window.qaCreate=document.createElement;
-    document.createElement=function(tag,...args){
-      const n=window.qaCreate.call(this,tag,...args);
-      if(tag==='iframe') Object.defineProperty(n,'src',{set(url){window.qaVKUrl=url;n.srcdoc='<body>VK fixture</body>';}});
-      return n;
-    }; true`;
-  await run(fakeVK);
-  await js(second,fakeVK);
-  await run("$('owl-link').click();true");
-  await wait("document.querySelector('.ask-text-input')");
-  await run("document.querySelector('.ask-text-input').value='https://vkvideo.ru/live-219125124_456240269';document.querySelector('.ask-text-card [data-ok]').click();true");
-  await wait("document.querySelector('#owl-listen .owl-share')");
-  await run("document.querySelector('#owl-listen .owl-open').click();document.querySelector('#owl-listen .owl-share').click();true");
-  await waitFor(second,"document.querySelector('.owl-watch-vk')?.offsetWidth && !window.qaVKUrl",'Приглашение VK Видео',6000);
-  assert.ok(await js(third,"!$('owl-offer').children.length"));
-  await js(second,"document.querySelector('.owl-watch-vk').click();true");
-  const vkFrame="window.qaVKUrl==='https://vkvideo.ru/video_ext.php?oid=-219125124&id=456240269&hd=2' && document.querySelector('#owl-listen iframe')?.allowFullscreen";
-  assert.ok(await js(second,vkFrame));
-  assert.ok(await run(vkFrame));
-  await run("window.OwlPlaylist.close();document.createElement=window.qaCreate;true");
-  await waitFor(second,"!$('owl-listen').children.length && !$('owl-offer').children.length",'Отзыв VK Видео',6000);
-  await js(second,"document.createElement=window.qaCreate;true");
+  await waitFor(second,"!$('owl-offer').children.length",'Закрытие общего плеера',5000);
   await run("window.qaAsk=askText;askText=async(t,v,opts)=>{const u='https://invalid.invalid/episodes/1/';const s=await opts.validate(u);return s?null:u;};true");
   await run("$('owl-link').onclick().then(()=>{askText=window.qaAsk;return true;})");
   await wait("document.querySelector('#owl-listen .owl-window') && !document.querySelector('#owl-listen iframe')");
@@ -658,6 +653,12 @@ runTest(async () => {
     const [bar,voice,profile]=[$('update-bar'),$('voice-panel'),document.querySelector('.me-panel')].map(el=>el.getBoundingClientRect());
     return bar.bottom<=voice.top+.5 && voice.bottom<=profile.top+.5 && profile.bottom<=innerHeight+.5;
   })()`),'update offer must not cover the active call or profile');
+  assert.ok(await run(`['deafen-btn','voice-leave'].every(id=>{
+    const button=$(id), svg=button.querySelector('svg');
+    const icon=svg.getBoundingClientRect(), parent=button.parentElement.getBoundingClientRect();
+    const box=svg.getBBox();
+    return icon.width>=16 && icon.right+4<=parent.right && box.x>=1 && box.x+box.width<=23;
+  })`),'voice buttons must stay inside the panel and SVG viewport');
   await screenshot(win,'sovon-update-voice');
   await run("onUpdateStatus({state:'latest'});true");
   await wait("!!state.room?.session.local.music && !$('owl-next').disabled");

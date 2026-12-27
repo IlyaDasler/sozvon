@@ -14,7 +14,7 @@ guardConsoleMethods(console);
 guardUncaughtConsoleEpipe(process);
 
 const { execFile, spawn } = require('node:child_process');
-const { app, BrowserWindow, Menu, Tray, desktopCapturer, dialog, globalShortcut, ipcMain, nativeTheme, powerMonitor, protocol, screen, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, WebContentsView, Menu, Tray, desktopCapturer, dialog, globalShortcut, ipcMain, nativeTheme, powerMonitor, protocol, screen, session, shell, systemPreferences } = require('electron');
 const { applyRuntimeSecurityPolicy } = require('./runtime-security-policy');
 applyRuntimeSecurityPolicy(process.env, app.isPackaged);
 const path = require('node:path');
@@ -33,7 +33,8 @@ const startupErrorEntry = path.join(__dirname, 'renderer', 'startup-error.html')
 const pipEntry = path.join(__dirname, 'renderer', 'pip.html');
 const isTrustedMainIpc = (event) => isTrustedIpcEvent(event, getLiveWebContents(win), rendererEntry);
 const mainIpc = trustedIpcMain(ipcMain, isTrustedMainIpc);
-const musicPage = require('./music-window').createMusicPage({ BrowserWindow, session });
+const musicPage = require('./music-window').createMusicPage({ WebContentsView, session });
+mainIpc.on('music-page:bounds', (_event,id,rect) => musicPage.place(id,rect));
 mainIpc.handle('music-page:open', (_event, url, sync) => musicPage.open(url, win, sync));
 mainIpc.on('music-page:close', (_event, id) => musicPage.close(id));
 mainIpc.handle('music-page:clock', (_event,id,state) => musicPage.clock(id,state));
@@ -204,7 +205,7 @@ function createWindow({ show = true } = {}) {
   });
   win.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
     if (isMainFrame && !isSameDocument) {
-      musicPage.close();
+      musicPage.reset();
       interactive = false;
       clearScreenCapture();
     }
@@ -227,7 +228,7 @@ function createWindow({ show = true } = {}) {
   mainIpc.on('window:auth-mode', (_event, locked) => {
     if (!win) return;
     if (locked) {
-      musicPage.close();
+      musicPage.reset();
       if (!authLocked) {
         preferredState = { ...win.getNormalBounds(), maximized: win.isMaximized() };
         authLocked = true;
@@ -268,7 +269,7 @@ function createWindow({ show = true } = {}) {
   win.on('unmaximize', sendWindowState);
   safeWebContentsOnce(win.webContents, 'did-finish-load', sendWindowState);
   win.on('focus', () => win.flashFrame(false));
-  win.webContents.on('render-process-gone', musicPage.close);
+  win.webContents.on('render-process-gone', musicPage.reset);
   // Крестик прячет окно в трей: звонки, голос и уведомления продолжают работать
   win.on('close', (event) => {
     if (quitting) return;

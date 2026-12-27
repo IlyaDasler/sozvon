@@ -11,7 +11,7 @@ test('Shared website links require plain public paths and reconstruct without cr
   assert.equal(page.resource,'web:'+url);
   assert.deepEqual(links.fromResource(page.resource),page);
   for (const bad of [url+'?token=a',url+'#private','https://server.internal/video','https://127.0.0.1/x',
-    'https://vk.com/music/playlist/-15_4_private','https://example.org/login','https://media.example.org/../x',
+    'https://vk.ru/music/playlist/-15_4_private','https://example.org/login','https://media.example.org/../x',
     'https://user@media.example.org/x','https://yandex.ru/account','file:///c:/']) assert.equal(links.fromResource('web:'+bad),undefined);
 });
 
@@ -41,37 +41,46 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
     async clearStorageData(){cleared=true;}
   });
   const session={fromPartition(id){assert.match(id,/^music-/);return isolated;}};
-  class BrowserWindow extends EventEmitter {
+  class WebContentsView {
     constructor(options) {
-      super();
       win=this;
       this.prefs=options.webPreferences;
       this.webContents=Object.assign(new EventEmitter(),{
         getURL:()=>this.url,
-        setWindowOpenHandler:cb=>{this.popups=cb;}
+        loadURL:async url=>{ this.url=url; },
+        setWindowOpenHandler:cb=>{this.popups=cb;},
+        isDestroyed:()=>!!this.gone,close:()=>{this.gone=true;},
       });
     }
-    setMenu(){}
-    show(){ this.visible=true; }
-    isDestroyed(){ return !!this.gone; }
-    destroy(){ this.gone=true; this.emit('closed'); }
-    async loadURL(url){this.url=url;}
+    setVisible(v){this.visible=v;}
+    setBounds(rect){this.rect=rect;}
   }
-  const player=createMusicPage({BrowserWindow,session});
-  const parent={isDestroyed:()=>false};
+  const player=createMusicPage({WebContentsView,session});
+  const parent=Object.assign(new EventEmitter(),{isDestroyed:()=>false,getContentSize:()=>[1200,860],
+    webContents:{getZoomFactor:()=>1},contentView:{addChildView(){},removeChildView(){}}});
+  const config={id:require('node:crypto').randomUUID(),personal:true};
   assert.equal(await player.open('https://example.org',parent),false);
   assert.equal(win,undefined);
-  assert.ok(await player.open('https://zvuk.com/track/12',parent));
+  assert.ok(await player.open('https://zvuk.com/track/12',parent,config));
+  assert.equal(win.visible,false);
+  player.place(config.id,{x:10,y:15,width:930,height:400});
+  assert.equal(win.visible,false);
+  player.place(config.id,{x:10,y:190,width:930,height:400});
   assert.ok(win.visible && win.prefs.sandbox && win.prefs.contextIsolation && win.prefs.webSecurity);
   assert.equal(win.prefs.session,isolated);
   assert.ok(!win.prefs.nodeIntegration && !win.prefs.preload);
-  assert.equal(win.popups().action,'deny');
+  assert.equal(win.popups({url:'https://example.org/'}).action,'deny');
   assert.equal(check(),false);
   request(null,'media',ok=>assert.equal(ok,false));
   filter({resourceType:'mainFrame',url:'https://example.org/'},r=>assert.ok(r.cancel));
   player.close();
-  assert.ok(win.isDestroyed() && cleared);
-  assert.ok(await player.open('https://vk.com/music/playlist/-15_4_private',parent));
+  assert.ok(win.gone && !cleared);
+  player.reset();
+  assert.ok(cleared);
+  assert.ok(await player.open('https://vk.ru/music/playlist/-15_4_private',parent,{id:config.id,viewer:false,resource:'vk:music/playlist/-15_4'}));
+  assert.equal(win.url,'https://vk.ru/music/playlist/-15_4_private');
+  assert.equal(await player.open(win.url,parent,{id:config.id,viewer:true,resource:'vk:music/playlist/-15_4'}),false);
+  assert.equal(win.popups({url:'https://id.vk.ru/login'}).action,'allow');
   for (const [url,cancel] of [['https://vk.ru/music',false],['https://vk.ru.attacker.example',true],['https://a@vk.ru/',true],['http://vk.com',true]]) {
     filter({resourceType:'mainFrame',url},r=>assert.equal(r.cancel,cancel));
   }
@@ -92,9 +101,9 @@ test('Public music links round trip without keys or tracking data', () => {
     assert.equal(links.fromResource(resource).url,item.url);
     assert.ok(!item.url.includes('?'));
   }
-  const keyed=links.parse('https://vk.com/music/playlist/-15_4_personal');
+  const keyed=links.parse('https://vk.ru/music/playlist/-15_4_personal');
   assert.ok(!keyed.resource);
-  assert.equal(links.fromResource(keyed.publicCopy).url,'https://vk.com/music/playlist/-15_4');
+  assert.equal(links.fromResource(keyed.publicCopy).url,'https://vk.ru/music/playlist/-15_4');
   for(const [url,key] of [
     ['vkvideo.ru/live-219125124_456240269','live-219125124_456240269'],
     ['vk.com/video-1_2','video-1_2'],['vk.ru/clip12_5','clip12_5'],

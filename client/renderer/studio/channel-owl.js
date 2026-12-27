@@ -235,7 +235,7 @@ window.ChannelOwl = (() => {
       if (!library && !window.ChannelLibrary.canUpload(hubById(hub))) return;
       if (player) { player.localFiles ||= !library; player.queue.push(...queue); refresh(); return; }
       if ($('owl-listen').children.length) window.OwlPlaylist.close();
-      window.OwlOnline.cancelInvite();
+      window.OwlOnline.endShared();
       ctx = new AudioContext();
       if (state.settings.speakerId && ctx.setSinkId) await ctx.setSinkId(state.settings.speakerId);
       await ctx.resume();

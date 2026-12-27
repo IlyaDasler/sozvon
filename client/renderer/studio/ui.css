@@ -70,6 +70,11 @@ body:has(#main.hidden) #titlebar :is(#rail,#studio-tools,.titlebar-brand,.nav-bt
 .windowed-people>:is(.contact,.friend-row){height:var(--person-height);margin-block:0;box-sizing:border-box}
 :is(.sidebar-scroll,.rs-nav,.friend-tabs,.admin-tabs) :is(.contact,button).active,#settings .rs-nav button.active,#hub-filters .selected {background:linear-gradient(115deg,#ffdcb84f,#ffd9b829);box-shadow:inset 0 0 0 1px #ffe0be61;color:#fff4e5}
 #main .me-panel{background:#1615225c;margin:var(--dock-inset);border:1px solid var(--line-strong);border-radius:22px;padding:8px;min-height:56px}
+#main :is(.me-panel,.voice-panel) .icon-btn{place-items:center;flex:none;padding:0}
+#main :is(.me-panel,.voice-panel) .icon-btn>svg{display:block;width:18px;height:18px;overflow:visible}
+#main .voice-panel{margin-inline:var(--dock-inset);padding-inline:10px 8px}
+#main .voice-panel .icon-btn{width:30px}
+@media(max-width:900px){#main .voice-panel{gap:0;padding-inline:6px}#main .voice-panel .icon-btn{width:26px}}
 #me-username{color:var(--ok)}
 #rail,#quick-hubs,#studio-tools{display:flex;flex-direction:row;align-items:center;gap:8px;-webkit-app-region:no-drag}
 #studio-tools{margin:0;flex:none}

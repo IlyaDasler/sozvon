@@ -9,6 +9,7 @@ window.PersonalPlayer = (() => {
   panel.append(copy('deck'),el('div',{className:'owl-actions'},
     el('span',{className:'muted small',textContent:'Слышишь только ты'}),
     copy('volume'),copy('files'),copy('pick'),copy('tracks')),copy('queue'));
+  part('pick').before(smallButton('Онлайн по ссылке','personal-link',()=>window.OwlPlaylist.personalLink()));
   part('volume').title='Громкость';
   part('volume').setAttribute('aria-label','Громкость');
   part('pick').classList.remove('hidden');
@@ -78,7 +79,7 @@ window.PersonalPlayer = (() => {
     toggle.setAttribute('aria-expanded','false');
   }
   function open() {
-    window.OwlPlaylist.closeEmbed();
+    window.OwlPlaylist.closePersonal();
     panel.classList.remove('hidden');
     toggle.setAttribute('aria-expanded','true');
     refresh();
