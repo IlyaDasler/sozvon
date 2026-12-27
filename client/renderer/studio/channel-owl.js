@@ -153,7 +153,7 @@ window.ChannelOwl = (() => {
     panel.classList.toggle('playing',!!player);
     $('owl-deck').classList.toggle('hidden',!player);
     $('owl-intro').classList.toggle('hidden',!!player);
-    $('owl-intro').textContent = !invited ? 'Музыка для этой голосовой' : active ? 'Свои треки слышат все в голосовой' : 'Онлайн-эфир · в голосовой';
+    $('owl-intro').textContent = !invited ? 'Музыка для этой голосовой' : 'Музыка и видео — для всех в этой голосовой';
     next.disabled = !player?.queue.length;
     pick.textContent = player ? '＋ В очередь' : '＋ Свои треки';
     const tracks = player ? [...player.past,player.file,...player.queue] : [];

@@ -98,6 +98,10 @@ window.OwlOnline = (() => {
       try {sample=await window.desktop.musicPageClock(id,cmd);} catch {}
       p.busy=false;
       if (p!==shared) return;
+      if (viewer && incoming?.resource!==p.resource) return endShared();
+      // A room event may arrive while the provider processes the previous
+      // command. Never paint a fresh track or pause over a stale response.
+      if (viewer && (cmd.track!==incoming.track || cmd.playing!==incoming.playing)) return;
       if (!sample) return endShared();
       p.surface.update(viewer ? {...sample,roomPlaying:incoming.playing} : sample);
       if (viewer && catalogue && sample.waiting && !sample.auth && !sample.challenge) {
@@ -136,9 +140,13 @@ window.OwlOnline = (() => {
       hint.textContent=!p.ack?'Подключаю комнату…':sample.playing?'Идёт эфир · Пауза общая':'Общая пауза · Нажми ▶ в плеере';
       const track=catalogue && window.MusicLinks.validTrack(p.resource.slice(5),sample.track)?sample.track:'';
       if (catalogue && !track) {
-        hint.textContent='Сервис не указал трек. Выбери запись в списке, чтобы подключить слушателей.';
-        if (!p.sent) return;
-        sample={playing:false,position:0};
+        hint.textContent='Жду выбранный трек от сервиса…';
+        if (!p.sent || !p.track) return;
+        if (!p.playing && now-p.last<3500) return;
+        p.last=now;p.playing=false;
+        socket?.send({type:'room:online',roomId:voice.roomId,hub:roomById(voice.roomId)?.hubId,
+          resource:p.resource,video:'',track:p.track,position:p.position,playing:false});
+        return;
       }
       if (p.last && p.track===track && now-p.last<4000 && p.playing===sample.playing &&
           Math.abs(sample.position-p.position-(sample.playing?now-p.last:0))<1200) return;
@@ -164,6 +172,9 @@ window.OwlOnline = (() => {
       incoming={voice,host:next.host,resource:next.resource};
       const hint=el('span',{textContent:item.playerUrl?(item.site==='RUTUBE'?'RUTUBE':'Mover')+' · Совместный просмотр':item.website?'Открыть '+item.url+' в плеере? Сайт увидит подключение.':item.site+(item.vkVideo?' · Общая пауза':' · Треки переключает ведущий')});
       const join=smallButton(item.playerUrl?'Смотреть вместе':'Подключиться','owl-sync-join',()=>together(voice,item,join,hint,true));
+      // Only canonical provider links may connect automatically. Never auto-load
+      // an arbitrary site supplied by another participant.
+      if (item.service || item.vkVideo || item.playerUrl) incoming.autoJoin={join,hint};
       inviteBar.replaceChildren(hint,join,smallButton('Скрыть','',()=>{
         if (shared?.viewer) endShared();
         incoming.hidden=true;refreshInvite(voice);
@@ -171,6 +182,11 @@ window.OwlOnline = (() => {
     }
     Object.assign(incoming,{track:next.track || '',playing:next.playing,position:next.position,at:performance.now()});
     refreshInvite(voice);
+    if (incoming.autoJoin && !incoming.hidden && !shared && window.desktop?.musicPageClock) {
+      const {join,hint}=incoming.autoJoin;
+      incoming.autoJoin=null;
+      together(voice,item,join,hint,true);
+    }
     clearTimeout(expiry);
     expiry=setTimeout(clearIncoming,18500);
   }

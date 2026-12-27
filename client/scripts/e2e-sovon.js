@@ -619,6 +619,10 @@ runTest(async () => {
     if(!binding || binding.id!==id)return null;
     if(binding.viewer) {observed=cmd;return cmd;}
     if (cmd?.action==='transport') sample.playing=cmd.playing;
+    if (cmd?.action==='pick') {
+      sample={...sample,track:cmd.track,playing:true,position:0};
+      return {changed:true};
+    }
     if (!sample.track) return sample;
     const queue=['Северный ветер','Тёплый вечер','После дождя'].map((title,i)=>({
       id:(sample.track.includes('_')?'-21_':'')+(72+i),title,artist:'Студия Созвона',album:'Вокруг озера'}));
@@ -656,7 +660,8 @@ runTest(async () => {
         await run("$('dialog-ok').click();true");
       }
       await waitFor(second,"!!document.querySelector('.owl-sync-join')",'Общий плеер',5000);
-      assert.equal(bindings.size,1);
+      await waitFor(second,"document.querySelector('.owl-sync-join')?.textContent==='Отключиться'",'Автоматическое подключение участника',5000);
+      assert.equal(bindings.size,2);
       if (track) {
         assert.ok(await run("document.querySelector('#owl-listen .owl-deck').offsetHeight>80 && !document.querySelector('#owl-listen .owl-screen').offsetHeight"));
         assert.ok(await run("document.querySelectorAll('#owl-listen .owl-tracks button').length===3"));
@@ -676,7 +681,13 @@ runTest(async () => {
       } else assert.ok(await run("document.querySelector('#owl-listen .owl-screen').offsetHeight>80"));
       assert.ok(await js(second,`window.qaOnline.some(m=>m.playback?.resource==='sync:${resource}') && !/utm_source|testPrivateKey|Северный ветер/.test(JSON.stringify(window.qaOnline))`));
       assert.ok(await js(third,"!$('owl-offer').children.length"));
-      await js(second,"document.querySelector('.owl-sync-join').click();true");
+      if (!i) {
+        await js(second,"document.querySelector('.owl-sync-join').click();true");
+        await waitFor(second,"!document.querySelector('#owl-offer .owl-deck')",'Отключение от музыки',3000);
+        await sleep(600);
+        assert.equal(bindings.size,1);
+        await js(second,"document.querySelector('.owl-sync-join').click();true");
+      }
       await waitFor(second,"$('owl-offer').textContent.includes('Пауза для всех')",'Управление ведущего',5000);
       assert.ok(observed.playing && observed.position>=13000);
       if (!i || resource.startsWith('vkv:')) {
@@ -699,8 +710,21 @@ runTest(async () => {
         assert.equal(observed.track,track);
         assert.ok(await run("!!document.querySelector('#owl-listen .owl-next')"));
         assert.ok(await js(second,"!document.querySelector('#owl-offer :is(.owl-next,.owl-previous,.owl-toggle)')"));
+        if (i===2) {
+          assert.ok(await run("$('owl-intro').textContent.includes('Музыка и видео')"));
+          await run("document.querySelector('#owl-listen .owl-next').click();true");
+          await wait("document.querySelector('#owl-listen .owl-record b').textContent==='Тёплый вечер'");
+          await waitFor(second,"window.qaOnline.some(m=>m.playback?.track==='-21_73')",'Трек из очереди на втором устройстве',4000);
+          for(let retry=0;observed.track!=='-21_73' && retry<25;retry++)await sleep(100);
+          assert.equal(observed.track,'-21_73','Следующая запись у слушателя');
+          await run("document.querySelector('#owl-listen .owl-previous').click();true");
+          await wait("document.querySelector('#owl-listen .owl-record b').textContent==='Северный ветер'");
+          await wait("!document.querySelector('#owl-listen .owl-feedback').textContent");
+          for(let retry=0;observed.track!==track && retry<25;retry++)await sleep(100);
+          assert.equal(observed.track,track,'Возврат к предыдущей записи у слушателя');
+        }
         // A new track must be sent even when both clocks have the same position.
-        track=resource.startsWith('vk:')?'-21_73':'73';
+        track=resource.startsWith('vk:')?'-21_74':'73';
         sample={...sample,track};
         await waitFor(second,`window.qaOnline.some(m=>m.playback?.resource==='sync:${resource}' && m.playback.track==='${track}')`,'Смена записи',3200);
         for(let retry=0;observed.track!==track && retry<20;retry++)await sleep(100);
@@ -713,7 +737,9 @@ runTest(async () => {
           sample={waiting:true};
           await waitFor(second,"$('owl-offer').textContent.includes('Общая пауза · Можно продолжить')",'Загрузка без выхода',4500);
           assert.equal(bindings.size,2);
-          assert.equal(observed.track,track);
+          for(let retry=0;observed.playing && retry<25;retry++)await sleep(100);
+          assert.equal(observed.playing,false);
+          assert.equal(observed.track,track,'Слушатель сохранил трек при загрузке');
         }
       }
       sample={playing:false,position:24000,track};
@@ -723,7 +749,8 @@ runTest(async () => {
       if (i===2) await screenshot(win,'owl-shared-97');
       sample={playing:true,position:24000,track};
       await waitFor(second,"$('owl-offer').textContent.includes('Пауза для всех')",'Возобновление эфира',5000);
-      assert.ok(observed.playing && observed.position>=24000);
+      for (let retry=0;(!observed.playing || observed.position<24000) && retry<20;retry++) await sleep(100);
+      assert.ok(observed.playing && observed.position>=24000,'Возобновление у слушателя '+resource.split(':')[0]);
       assert.ok(await js(second,"!JSON.stringify(window.qaOnline).includes('testPrivateKey')"));
       await run("document.querySelector('#owl-listen .owl-sync').click();true");
       await waitFor(second,"!$('owl-offer').children.length",'Завершение общего плеера',5000);

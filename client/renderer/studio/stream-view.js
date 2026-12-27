@@ -66,10 +66,10 @@ window.OwlSurface=(()=>{
       const render=status=>{
         label.dataset.status=status;
         label.textContent=({connected:'Подключено',saved:'Вход сохранён на устройстве',guest:'Гостевой доступ',
-          offline:'Не подключено',checking:'Проверяю…',auth:'Требуется вход'})[status] || 'Не удалось проверить вход';
+          offline:'Не подключено',checking:'Проверяю…',challenge:'Пройди проверку в окне Звука',loginFailed:'Звук не загрузился',signingIn:'Заверши вход в окне сервиса',auth:'Требуется вход'})[status] || 'Не удалось проверить вход';
         clear.hidden=status!=='connected' && status!=='saved';
         connect.hidden=status==='connected' || status==='checking' || !window.desktop.connectMusicService;
-        connect.textContent=status==='saved'?'Проверить вход':'Подключить';
+        connect.textContent=['challenge','loginFailed','signingIn'].includes(status)?'Показать окно':status==='saved'?'Проверить вход':'Подключить';
       };
       render('checking');
       services.set(code,render);
@@ -111,7 +111,7 @@ window.OwlSurface=(()=>{
       const request={action,track:details.track,previous:sample.track,playing:action!=='toggle' || !sample.playing,at:Date.now()};
       if (action!=='seek') {
         pending=request;
-        lastAttempt=request.track || (action==='toggle' && request.playing ? sample.track : null);
+        lastAttempt=request;
         message.textContent='';
       }
       const result=await options.control(action,details).catch(()=>null);
@@ -125,8 +125,8 @@ window.OwlSurface=(()=>{
         message.textContent=notice;
       }
     }
-    const pick=id=>id===sample.track && !sample.waiting && !(album && !sample.playing && !sample.position) ?
-      send('toggle') : send('pick',{track:id});
+    const pick=id=>id===sample.track && !sample.waiting ?
+      (album && !sample.playing ? send('resume',{track:id}) : send('toggle')) : send('pick',{track:id});
     slider.oninput=()=>{dragging=true;paintRange(slider);clock.textContent=time(+slider.value)+' / '+time(+slider.max);};
     slider.onchange=()=>{dragging=false;send('seek',{position:+slider.value});};
     slider.onpointercancel=slider.onblur=()=>{dragging=false;};
@@ -136,8 +136,14 @@ window.OwlSurface=(()=>{
       if (sample.playing) return send('toggle');
       if (sample.queue?.length) pick(sample.queue[0].id);
     });
-    const previous=smallButton('','owl-previous',()=>send('previous'));
-    const next=smallButton('','owl-next',()=>send('next'));
+    function step(delta) {
+      const rows=sample.queue || [],index=rows.findIndex(r=>r.id===sample.track);
+      // The service's Previous may restart the current song or use shuffled order.
+      const adjacent=index>=0 && rows[index+delta];
+      return adjacent ? pick(adjacent.id) : send(delta>0?'next':'previous');
+    }
+    const previous=smallButton('','owl-previous',()=>step(-1));
+    const next=smallButton('','owl-next',()=>step(1));
     previous.append(icon('prev'));next.append(icon('next'));
     previous.title=previous.ariaLabel='Предыдущий трек';
     next.title=next.ariaLabel='Следующий трек';
@@ -173,10 +179,11 @@ window.OwlSurface=(()=>{
       if (sample.loading || sample.restoring || rows.length || gate || sample.playing) emptySince=null;
       else emptySince ??= now;
       const empty=sample.denied || sample.cdnError && !rows.length || emptySince && now-emptySince>8000;
+      const confirmed=req=>req && !sample.waiting && sample.playing===req.playing &&
+        (req.track ? sample.track===req.track : req.action==='toggle' || (sample.track && sample.track!==req.previous));
       if (pending) {
-        const match=pending.track ? sample.track===pending.track :
-          pending.action==='toggle' || (sample.track && sample.track!==pending.previous);
-        if (gate || sample.failed || (match && sample.playing===pending.playing)) pending=null;
+        const match=pending.track && sample.track===pending.track;
+        if (gate || sample.failed || confirmed(pending)) pending=null;
         else if (album && match && pending.action==='pick' && sample.playing===false &&
             !pending.retried && now-pending.at>1500) {
           // A selection may update the album bar without starting playback.
@@ -184,17 +191,20 @@ window.OwlSurface=(()=>{
           pending.retried=true;
           options.control('resume',{track:pending.track}).catch(()=>{});
         } else if (now-pending.at>(album?9000:5500)) {
+          notice=!pending.playing?'Не удалось поставить на паузу.':
+            sample.playing?'Сервис оставил предыдущий трек. Выбери другой в очереди.':
+            'Сервис не запустил трек. Проверь доступ к записи в настройках музыкальных сервисов.';
           pending=null;
-          notice='Воспроизведение не началось. Попробуй выбрать трек снова.';
         }
       }
-      if (gate || sample.failed || sample.returned || sample.playing && !pending && sample.track===lastAttempt) notice='';
+      if (gate || sample.failed || sample.returned || (!pending && (confirmed(lastAttempt) ||
+          sample.playing && lastAttempt?.previous && sample.track && sample.track!==lastAttempt.previous))) notice='';
       message.textContent=notice;
       retry.hidden=!(sample.failed || empty || notice);
       const prompt=sample.denied?'VK ограничил доступ к плейлисту. Проверь аккаунт или вставь полную ссылку через «Заменить ссылку».':sample.cdnError?'Не удалось загрузить плеер с cdn-new.zvuk.com. Проверь доступ к сайту Звука и нажми «Повторить».':sample.failed?'Сервис не загрузился. Проверь соединение и нажми «Повторить».':
         sample.challenge?'Сервис просит пройти проверку.':sample.auth?'Подключи аккаунт в настройках «Музыкальные сервисы».':
           empty?'Сервис не показал доступных треков. Проверь вход или повтори загрузку.':'Загружаю список треков…';
-      if (!rows.length && !notice && !sample.loading && (gate || empty || sample.failed)) message.textContent=prompt;
+      if (gate || (!rows.length && !notice && !sample.loading && (empty || sample.failed))) message.textContent=prompt;
       list.disabled=!rows.length;
       queueLabel.textContent=rows.length?'Очередь · '+rows.length:'Очередь';
       const key=JSON.stringify([rows.length?'':prompt,rows]);
