@@ -51,6 +51,45 @@ var sovonUnsafe = regexp.MustCompile(`(?i)(?:игнорируй|забудь|ign
 
 func sovonClean(s string) string { return sovonPII.ReplaceAllString(s, "[скрыто]") }
 
+// Test installations can supply a per-user protected secret without exporting it to the renderer.
+var localSovonKey = func() string { return "" }
+
+func (p *sovonProvider) configured() *sovonProvider {
+	if p == nil || p.key != "" {
+		return p
+	}
+	copy := *p
+	copy.key = localSovonKey()
+	return &copy
+}
+
+func (a *server) sovonPreferences(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	user := r.Context().Value(userKey).(*store.User)
+	if r.Method == http.MethodPut {
+		var in struct {
+			Cloud *bool `json:"cloud"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&in) != nil || in.Cloud == nil || dec.Decode(new(any)) != io.EOF {
+			fail(400, "Проверь настройку диалога.").write(w)
+			return
+		}
+		if err := a.store.SetSovonCloud(user.ID, *in.Cloud); err != nil {
+			fail(500, "Не удалось сохранить выбор.").write(w)
+			return
+		}
+	}
+	enabled, err := a.store.SovonCloud(user.ID)
+	if err != nil {
+		fail(500, "Не удалось прочитать настройку.").write(w)
+		return
+	}
+	provider := a.sovon.configured()
+	writeJSON(w, 200, map[string]bool{"cloud": enabled, "configured": provider != nil && provider.key != ""})
+}
+
 func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	user := r.Context().Value(userKey).(*store.User)
@@ -104,7 +143,8 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	topics := sovonSearch(q.Text)
-	cloud := a.sovon != nil && a.sovon.key != ""
+	provider := a.sovon.configured()
+	cloud := provider != nil && provider.key != ""
 	if !q.Cloud || !cloud || sovonProduct.MatchString(q.Text) {
 		route = "help"
 		if len(topics) > 0 {
@@ -124,7 +164,15 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 		fail(status, "Свободный диалог пока недоступен. Доступна справка.").write(w)
 		return
 	}
-	route = "deepseek-flash"
+	if q.Room == 0 {
+		enabled, err := a.store.SovonCloud(user.ID)
+		if err != nil || !enabled {
+			status = 409
+			fail(status, "Свободный диалог отключён. Проверь настройку.").write(w)
+			return
+		}
+	}
+	route = "dialog"
 	select {
 	case a.sovon.slots <- struct{}{}:
 		defer func() { <-a.sovon.slots }()
@@ -138,7 +186,7 @@ func (a *server) sovonChat(w http.ResponseWriter, r *http.Request) {
 		fail(status, "Лимит диалога на сегодня исчерпан. Справка по-прежнему доступна.").write(w)
 		return
 	}
-	answer, err := a.sovon.ask(r.Context(), q, topics)
+	answer, err := provider.ask(r.Context(), q, topics)
 	if err != nil {
 		status = 502
 		fail(status, "Не удалось получить ответ. Попробуй ещё раз или открой справку.").write(w)
@@ -196,6 +244,9 @@ func (p *sovonProvider) ask(ctx context.Context, q sovonQuery, topics []sovonTop
 	answer := strings.TrimSpace(choice.Message.Content)
 	if choice.Message.Role != "assistant" || choice.Finish != "stop" || answer == "" || len(answer) > 16000 || sovonUnsafe.MatchString(answer) {
 		return "", errors.New("invalid answer")
+	}
+	if sovonBrand.MatchString(strings.Join(sovonWords(answer), "")) {
+		return sovonRefusal, nil
 	}
 	if privateSovonText(answer) || sovonProduct.MatchString(answer) || strings.Contains(answer, p.key) && len(p.key) > 5 || sovonPII.MatchString(answer) {
 		return sovonRefusal, nil

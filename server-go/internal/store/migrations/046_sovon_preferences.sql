@@ -1,0 +1,4 @@
+CREATE TABLE sovon_preferences (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    cloud INTEGER NOT NULL DEFAULT 0 CHECK(cloud IN (0,1))
+);

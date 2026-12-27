@@ -23,6 +23,25 @@ runTest(async () => {
   if (await js(win, visible('update-modal'))) throw new Error('Окно обновления выскочило само');
   if (!(await js(win, `document.getElementById('sidebar-update-check').classList.contains('has-dot')`))) throw new Error('Нет точки на кнопке обновлений');
   if (await js(win, visible('toast'))) throw Error('Уведомление об откате появилось повторно');
+  await js(win, "Promise.all(document.querySelector('.sidebar').getAnimations({subtree:true}).filter(a=>a.effect.getTiming().iterations===1).map(a=>a.finished.catch(()=>{}))).then(()=>true)");
+  for (const voice of [false,true]) {
+    const ok=await js(win, `(() => {
+      $('voice-panel').classList.toggle('hidden',!${voice});
+      $('voice-details').classList.toggle('hidden',!${voice});
+      onUpdateStatus({state:'available',version:'4.0.0-test.123'});
+      const bar=$('update-bar'), profile=document.querySelector('.me-panel');
+      const r=bar.getBoundingClientRect();
+      const bottom=${voice}?$('voice-panel'):profile;
+      return r.height>0 && r.bottom<=bottom.getBoundingClientRect().top+0.5 &&
+        bar.scrollWidth<=bar.clientWidth+1 && $('update-text').scrollWidth<=$('update-text').clientWidth+1 &&
+        profile.getBoundingClientRect().bottom<=innerHeight+1 || JSON.stringify([r.top,r.bottom,bottom.getBoundingClientRect().top,bar.scrollWidth,bar.clientWidth,$('update-text').scrollWidth,$('update-text').clientWidth,profile.getBoundingClientRect().bottom,innerHeight,bar.parentElement.className]);
+    })()`);
+    if(ok!==true) {await screenshot(win,'update-error-test');throw Error('Плашка перекрыла голосовую или профиль '+ok);}
+  }
+  await js(win,"$('voice-panel').classList.add('hidden');$('voice-details').classList.add('hidden');true");
+  await js(win, "new Promise(resolve=>setTimeout(()=>resolve(true),1000))");
+  await screenshot(win,'update-test-bar');
+  await js(win,"onUpdateStatus({state:'available',version:'9.9.9',notes:'<ul><li>Каналы</li></ul>'});true");
   await screenshot(win, 'update-bar');
   console.log('✔ при запуске — только плашка и точка, окно не выскакивает');
 

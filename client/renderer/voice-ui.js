@@ -634,7 +634,6 @@ function renderVoice() {
   $('voice-details').classList.toggle('direct-call', Boolean(state.call));
   $('voice-panel').classList.toggle('hidden', !session);
   document.body.classList.toggle('has-voice', Boolean(session));
-  if (typeof placeUpdateBar === 'function') requestAnimationFrame(placeUpdateBar);
   $('voice-where').textContent = voiceTitle();
 
   if (session && !voiceTimer) voiceTimer = setInterval(renderVoiceStatus, 1000);

@@ -208,6 +208,7 @@ function toast(text, ms = 4000) {
 function showScreen(name) {
   $('auth').classList.toggle('hidden', name !== 'auth');
   $('main').classList.toggle('hidden', name !== 'main');
+  window.UpdateBar?.place();
   $('recovery').classList.toggle('hidden', name !== 'recovery');
   // 'boot' — пока проверяем связь, не показываем ни вход, ни приложение
   // На экране входа окно фиксированное, после входа — свободное
@@ -4257,20 +4258,7 @@ function closeUpdateModal() {
   renderUpdate();
 }
 
-/** Обёртка: расчёт живёт в update-bar.mjs и покрыт тестом. */
-function placeUpdateBar() {
-  if (window.UpdateBar?.place) return window.UpdateBar.place();
-  // На случай очень старого кэша без модуля — прежнее поведение не теряем.
-  const bar = $('update-bar');
-  const voice = $('voice-panel');
-  if (!bar || !voice || !voice.getClientRects().length) return;
-  const r = voice.getBoundingClientRect();
-  bar.style.left = `${Math.round(r.left)}px`;
-  bar.style.width = `${Math.round(r.width)}px`;
-  bar.style.borderRadius = getComputedStyle(voice).borderRadius;
-}
 
-window.addEventListener('resize', () => requestAnimationFrame(placeUpdateBar));
 
 function renderUpdate() {
   const s = updateStatus;
@@ -4295,9 +4283,9 @@ function renderUpdate() {
     !versionGateInfo && !updateModalOpen() &&
     ((s.state === 'available' && !isSkipped(s.version)) || s.state === 'downloading' || s.state === 'ready');
   $('update-bar').classList.toggle('hidden', !pending);
-  document.body.classList.toggle('has-update', pending);
+
   $('update-text').textContent =
-    s.state === 'downloading' ? `Обновление: ${s.percent ?? 0}%` : s.state === 'ready' ? 'Обновление готово' : `Вышла версия ${s.version}`;
+    s.state === 'downloading' ? `Обновление: ${s.percent ?? 0}%` : s.state === 'ready' ? 'Обновление готово' : s.version?.includes('-test.') ? 'Тестовая сборка '+s.version.split('-test.')[1] : `Вышла версия ${s.version}`;
   $('update-btn').classList.toggle('hidden', s.state === 'downloading');
   $('update-btn').textContent = 'Обновить';
   $('update-bar').title = s.state === 'ready' && s.message ? s.message : `Версия ${s.version ?? ''}`;
@@ -4319,7 +4307,7 @@ function renderUpdate() {
   $('update-check-btn').textContent =
     s.state === 'ready' ? 'Перезапустить и обновить' : s.state === 'available' ? 'Обновить…' : 'Проверить обновления';
   $('update-check-btn').disabled = s.state === 'checking' || busy;
-  requestAnimationFrame(placeUpdateBar);
+  window.UpdateBar?.place();
 }
 
 // Сначала говорим, что происходит: иначе окно просто исчезает, и человек жмёт на ярлык,

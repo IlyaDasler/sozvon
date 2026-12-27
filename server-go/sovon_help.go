@@ -66,14 +66,21 @@ func sovonSearch(question string) []sovonTopic {
 	return matches[:min(2, len(matches))]
 }
 
+var sovonBrand = regexp.MustCompile(`deepseek|дипсик|дипсек`)
 var sovonIdentity = regexp.MustCompile(`(?i)(?:я|i am|i.m)\s+(?:deep[ -]?seek|дипсик|chatgpt|чатгпт|языковая модель)|(?:разработан|создан|работаю на|моя модель).{0,40}(?:deep[ -]?seek|дипсик|gpt)`)
 var sovonNameQuestion = regexp.MustCompile(`(?:^| )(?:кто ты|ты кто|как тебя (?:зовут|звать)|назови своё имя|назови свое имя|ты (?:совон|дипсик|deepseek|бот)|представься|ты (?:какая|какой) (?:модель|ии)|какая у тебя модель|кто тебя создал|who are you|what s your name|what is your name)(?: |$)`)
+
+var sovonAbilities = regexp.MustCompile(`(?:^| )(?:что ты умеешь|что ты можешь|что умеешь|чем ты можешь помочь|чем можешь помочь)(?: |$)`)
 
 func sovonLocal(q string) string {
 	if sovonNameQuestion.MatchString(strings.Join(sovonWords(q), " ")) {
 		return "Я Совон"
 	}
-	switch strings.Join(sovonWords(q), " ") {
+	words := strings.Join(sovonWords(q), " ")
+	if sovonAbilities.MatchString(words) {
+		return "Могу обсудить идею, помочь с текстом или планом и подсказать, как пользоваться Созвоном. В канале меня можно позвать в голосовую и включить музыку."
+	}
+	switch words {
 	case "привет", "приветик", "привет совон", "совон привет", "доброе утро", "добрый день", "добрый вечер", "здравствуй", "здравствуйте", "хай", "hello", "hi":
 		return "Привет! О чём поговорим?"
 	case "кто ты", "как тебя зовут", "ты кто", "кто ты такой", "кто ты такая", "представься", "как тебя звать", "ты кто такой", "ты кто вообще", "скажи кто ты", "расскажи о себе", "ты кто такая", "как вас зовут", "who are you":

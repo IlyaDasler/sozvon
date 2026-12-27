@@ -1,25 +1,33 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-test('плашка совпадает с панелью «В голосе»', async () => {
-  const { updateBarBox } = await import('../renderer/update-bar.mjs');
-  assert.deepEqual(updateBarBox({ left: 81, width: 183 }, { left: 80, width: 199 }), {
-    left: 81,
-    width: 183,
-    radius: '15px'
+test('плашка занимает строку перед голосовой и переезжает в форму входа без копий', async () => {
+  const { placeUpdateBar } = await import('../renderer/update-bar.mjs');
+  const bar = {};
+  let loggedIn = true;
+  let moves = 0;
+  const anchor = () => ({
+    before(node) {
+      assert.equal(node, bar);
+      bar.nextElementSibling = this;
+      moves++;
+    }
   });
-});
-
-test('без голосовой панели плашка выравнивается по сайдбару', async () => {
-  const { updateBarBox } = await import('../renderer/update-bar.mjs');
-  assert.deepEqual(updateBarBox(null, { left: 72, width: 200 }, '14px'), {
-    left: 80,
-    width: 184,
-    radius: '14px'
-  });
-});
-
-test('скрытая панель не даёт геометрию', async () => {
-  const { updateBarBox } = await import('../renderer/update-bar.mjs');
-  assert.equal(updateBarBox({ left: 0, width: 0 }, null), null);
+  const nodes = {
+    'update-bar': bar,
+    'voice-details': anchor(),
+    'auth-version-row': anchor(),
+    auth: { classList: { contains: () => loggedIn } }
+  };
+  const doc = { getElementById: (id) => nodes[id] };
+  placeUpdateBar(doc);
+  placeUpdateBar(doc);
+  assert.equal(bar.nextElementSibling, nodes['voice-details']);
+  assert.equal(moves, 1);
+  loggedIn = false;
+  placeUpdateBar(doc);
+  assert.equal(bar.nextElementSibling, nodes['auth-version-row']);
+  loggedIn = true;
+  placeUpdateBar(doc);
+  assert.equal(bar.nextElementSibling, nodes['voice-details']);
 });

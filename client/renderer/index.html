@@ -315,7 +315,7 @@
               <label><input id="sovon-cloud" type="checkbox"> Свободный диалог</label>
             </div>
             <p class="muted small" id="sovon-info">История синхронизируется на твоих устройствах.</p>
-            <div id="sovon-consent" class="hidden"><p>Для свободного диалога сервер Созвона передаст в DeepSeek текст и до 6 предыдущих реплик этого диалога. Данные аккаунта, другие чаты и плейлисты не передаются. Для ответа сервис получает текст открытым. История сохраняется в зашифрованном виде. Не отправляй пароли и коды.</p><button class="btn primary" type="button" id="sovon-accept">Включить</button> <button class="btn" type="button" id="sovon-cancel">Отмена</button></div>
+            <div id="sovon-consent" class="hidden"><p>Для ответа Совон передаст внешнему ИИ-сервису твой вопрос и до 6 предыдущих реплик свободного диалога в открытом виде. Другие чаты и плейлисты не передаются. Не отправляй пароли и коды. Выбор сохранится для твоего профиля на всех устройствах.</p><button class="btn primary" type="button" id="sovon-accept">Включить</button> <button class="btn" type="button" id="sovon-cancel">Отмена</button></div>
             <p role="status" id="sovon-status"></p>
             <div class="sovon-entry"><textarea id="sovon-input" rows="2" maxlength="2000" aria-label="Сообщение Совону" placeholder="Написать Совону…" aria-describedby="sovon-info"></textarea>
               <button class="btn primary" id="sovon-send" type="submit">Отправить</button>
@@ -984,9 +984,9 @@
   <!-- Вышла новая версия: плашка видна и на экране входа, и над профилем в боковой панели -->
   <div id="update-bar" class="update-bar hidden">
     <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v8.5M8.5 12.5 12 16l3.5-3.5"/></svg>
-    <span id="update-text" class="ellipsis"></span>
-    <button class="btn primary" id="update-btn" title="Что нового и обновить">Обновить</button>
-    <button class="icon-btn" id="update-later-bar" title="Не сейчас — напомнить о следующей версии"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    <span id="update-text" role="status"></span>
+    <button type="button" class="btn primary" id="update-btn" title="Что нового и обновить">Обновить</button>
+    <button type="button" class="icon-btn" id="update-later-bar" aria-label="Отложить обновление" title="Не сейчас — напомнить о следующей версии"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
   </div>
 
   <!-- Новая комната -->

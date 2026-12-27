@@ -477,6 +477,8 @@ func (a *server) routes() http.Handler {
 			r.Post("/sessions/revoke-others", a.revokeOtherSessions)
 
 			r.Post("/sovon", a.sovonChat)
+			r.Get("/sovon/preferences", a.sovonPreferences)
+			r.Put("/sovon/preferences", a.sovonPreferences)
 			r.Get("/sovon/history", a.sovonHistory)
 			r.Post("/sovon/history", a.sovonHistory)
 			r.Delete("/sovon/history", a.sovonHistory)

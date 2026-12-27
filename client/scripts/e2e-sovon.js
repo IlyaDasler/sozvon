@@ -149,7 +149,21 @@ runTest(async () => {
   await wait("!$('sovon-input').disabled");
   assert.equal(await run("$('sovon-feed').children.length"),0);
   assert.equal(await run("$('sovon-cloud').click();$('sovon-cloud').checked"),false);
-  assert.equal(await run("$('sovon-accept').click();$('sovon-cloud').checked"),true);
+  await sleep(200);
+  await screenshot(win,'sovon-consent');
+  await run("$('sovon-accept').click();true");
+  await wait("$('sovon-cloud').checked && !$('sovon-input').disabled");
+  assert.equal((await api('GET','/sovon/preferences',null,guest.token)).cloud,false);
+  const reopened=await openClient('owl-pref',account);
+  await js(reopened,"showFriendsTab('all');$('sovon-friend').click();true");
+  await waitFor(reopened,"$('sovon-cloud').checked && !$('sovon-input').disabled","Режим на втором устройстве",15000);
+  await js(reopened,"$('sovon-input').value='Хорошо, а что ты умеешь?';$('sovon-form').requestSubmit();true");
+  await waitFor(reopened,"$('sovon-feed').textContent.includes('Могу обсудить') && !$('sovon-input').disabled","Возможности Совона",10000);
+  await js(reopened,"$('sovon-cloud').click();true");
+  await waitFor(reopened,"!$('sovon-cloud').checked && !$('sovon-input').disabled","Отключение на втором устройстве",10000);
+  reopened.destroy();
+  await run("window.SovonChat.sync();true");
+  await wait("!$('sovon-cloud').checked");
   await run("window.SovonChat.reset();true");
   assert.equal(await run("!$('sovon-cloud').checked && !$('sovon-input').value"),true);
   await run(`openHub(${hub.id});openHubSettings(${hub.id},'sovon');true`);
@@ -222,6 +236,14 @@ runTest(async () => {
   await run("$('owl-tracks').click();$('owl-seek').value=12;$('owl-seek').dispatchEvent(new Event('input'));true");
   await wait("$('owl-time').textContent.includes('0:12')");
   await screenshot(win,'sovon-player');
+  await run("onUpdateStatus({state:'available',version:'4.0.0-test.123'});true");
+  await wait("$('update-bar').offsetHeight && $('voice-panel').offsetHeight");
+  assert.ok(await run(`(() => {
+    const [bar,voice,profile]=[$('update-bar'),$('voice-panel'),document.querySelector('.me-panel')].map(el=>el.getBoundingClientRect());
+    return bar.bottom<=voice.top+.5 && voice.bottom<=profile.top+.5 && profile.bottom<=innerHeight+.5;
+  })()`),'update offer must not cover the active call or profile');
+  await screenshot(win,'sovon-update-voice');
+  await run("onUpdateStatus({state:'latest'});true");
   await wait("!!state.room?.session.local.music && !$('owl-next').disabled");
   await run("$('owl-pause').click();$('owl-volume').value=17;$('owl-volume').dispatchEvent(new Event('input'));$('owl-seek').value=1;$('owl-seek').dispatchEvent(new Event('input'));true");
   await wait("state.room.session.local.music.audio.paused && state.room.session.local.music.audio.currentTime>=0.95");

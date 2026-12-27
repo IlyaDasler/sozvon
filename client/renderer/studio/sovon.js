@@ -50,13 +50,26 @@ window.SovonChat = (() => {
     if (session.syncing) { session.again = true; return; }
     session.syncing = true;
     clearTimeout(retryTimer);
-    session.history.sync().then(() => {
+    const revision=session.preferenceRevision;
+    const preferences=session.saving ? null : Api.get('/sovon/preferences').catch(()=>null);
+    Promise.all([session.history.sync(),preferences]).then(([,prefs]) => {
       if (chat !== session) return;
       if (session.pending) {
         session.pending = false;
         status.textContent = '';
       }
-      $('sovon-info').textContent = cloud.checked ? 'Текст диалога обрабатывается внешним сервисом. Не присылай секреты.' : 'История синхронизируется на твоих устройствах.';
+      if (revision===session.preferenceRevision && !session.saving && !session.request) {
+        if (prefs) {
+          session.configured=prefs.configured;
+          cloud.checked=prefs.cloud===true;
+          if(cloud.checked) $('sovon-consent').classList.add('hidden');
+        } else {
+          cloud.checked=false;
+          session.configured=false;
+        }
+        describeMode();
+        if (!prefs) $('sovon-info').textContent='Настройка диалога недоступна. Работает только справка.';
+      }
       if (!session.ready) {
         session.ready = true;
         busy(false);
@@ -88,7 +101,8 @@ window.SovonChat = (() => {
       return;
     }
     if (!chat || chat.key !== scope()) {
-      const current = chat = { key: scope(), lines: [], last:0, first:0 };
+      consent(false);
+      const current = chat = { key: scope(), lines: [], last:0, first:0, preferenceRevision:0 };
       current.history = window.SovonHistory(current.key, () => chat === current && !!state.me && current.key === scope(), (entries, more, generation) => {
         const last = entries.at(-1)?.seq || 0, first = entries[0]?.seq || 0;
         if (current.last === last && current.first === first && current.generation === generation) return;
@@ -155,7 +169,10 @@ window.SovonChat = (() => {
       input.value = '';
       status.textContent = '';
     } catch (error) {
-      if (chat === session) status.textContent = error.status ? error.message : 'Нет связи. Сообщение сохранено в поле ввода.';
+      if (chat === session) {
+        if (error.status===409 && cloud.checked) consent(false);
+        status.textContent = error.status ? error.message : 'Нет связи. Сообщение сохранено в поле ввода.';
+      }
     } finally {
       clearTimeout(timeout);
       session.request = null;
@@ -190,25 +207,56 @@ window.SovonChat = (() => {
     catch { if (chat===session) status.textContent = 'Не удалось загрузить предыдущие сообщения. Попробуй ещё раз.'; }
     finally { earlier.disabled = false; }
   };
+  function describeMode() {
+    $('sovon-info').textContent = !cloud.checked ? 'История синхронизируется на твоих устройствах.' :
+      chat?.configured ? 'Текст обрабатывает внешний ИИ-сервис. Не отправляй секреты.' :
+      'Выбор сохранён. Пока сервер не подключён к ИИ, доступны справка и команды Совона.';
+  }
+  async function saveMode(value) {
+    const session=chat;
+    if (!session || session.saving || session.request || session.key!==scope()) return;
+    session.saving=true;
+    session.preferenceRevision++;
+    busy(true);
+    $('sovon-consent').classList.add('hidden');
+    if (!value) consent(false);
+    try {
+      const prefs=await Api.put('/sovon/preferences',{cloud:value});
+      if (chat!==session) return;
+      session.configured=prefs.configured;
+      consent(prefs.cloud===true);
+    } catch {
+      if(chat===session) {
+        consent(false);
+        status.textContent='Не удалось сохранить выбор для всех устройств. Проверь подключение и повтори.';
+      }
+    } finally {
+      session.saving=false;
+      if (chat===session) busy(false);
+    }
+  }
   function consent(value) {
     cloud.checked = value;
     $('sovon-consent').classList.add('hidden');
-    $('sovon-info').textContent = value ? 'Только этот диалог обрабатывается внешним сервисом. Не присылай секретные данные.' : 'История синхронизируется на твоих устройствах.';
+    describeMode();
     status.textContent = '';
   }
   cloud.onchange = () => {
-    if (!cloud.checked) return consent(false);
+    if (!cloud.checked) return saveMode(false);
     cloud.checked = false;
     $('sovon-consent').classList.remove('hidden');
     $('sovon-accept').focus();
   };
-  $('sovon-accept').onclick = () => consent(true);
+  $('sovon-accept').onclick = () => saveMode(true);
   $('sovon-cancel').onclick = () => consent(false);
   for (const button of $('sovon-prompts').children) button.onclick = () => {
     if (input.value.trim()) { input.focus(); return; }
     input.value = button.textContent;
     void send();
   };
+  window.addEventListener('focus', () => {
+    if (state.sovonOpen && chat && !chat.request && !chat.saving) sync();
+  });
   $('sovon-form').onsubmit = e => { e.preventDefault(); void send(); };
   input.onkeydown = e => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); void send(); }

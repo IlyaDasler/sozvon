@@ -18,7 +18,19 @@ type sovonTransport func(*http.Request) (*http.Response, error)
 func (f sovonTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestSovonBoundaries(t *testing.T) {
-	app := &server{limits: newLimiter(), sovon: newSovonProvider()}
+	st, err := store.Open(filepath.Join(t.TempDir(), "dialog"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	user, err := st.CreateUser("dialoguser", "hash", "Анна", "#123456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &server{store: st, limits: newLimiter(), sovon: newSovonProvider()}
 	app.sovon.key = "synthetic-key"
 	calls := 0
 	app.sovon.client.Transport = sovonTransport(func(r *http.Request) (*http.Response, error) {
@@ -33,7 +45,7 @@ func TestSovonBoundaries(t *testing.T) {
 	run := func(body string, status int, want string) {
 		r := httptest.NewRequest("POST", "/api/sovon", strings.NewReader(body))
 		r.Header.Set("X-Device-Key", "do not forward")
-		r = r.WithContext(context.WithValue(r.Context(), userKey, &store.User{ID: 99}))
+		r = r.WithContext(context.WithValue(r.Context(), userKey, user))
 		w := httptest.NewRecorder()
 		app.sovonChat(w, r)
 		if w.Code != status || !strings.Contains(w.Body.String(), want) || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
@@ -50,13 +62,33 @@ func TestSovonBoundaries(t *testing.T) {
 	run(`{"text":"hi","hub":1}`, 400, "формат")
 	run(`{"text":"hi","userId":1}`, 400, "формат")
 	run(`{"text":"hi"}{}`, 400, "формат")
+	run(`{"text":"расскажи про океан","cloud":true}`, 409, "отключён")
+	if err := st.SetSovonCloud(user.ID, true); err != nil {
+		t.Fatal(err)
+	}
 	run(`{"text":"стикеры","cloud":true,"context":["привет"]}`, 200, "закрытая информация")
 	if calls != 1 {
 		t.Fatal(calls)
 	}
+	app.sovon.client.Transport = sovonTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || !strings.Contains(string(raw), "Совон: Про океан") || !strings.Contains(string(raw), "А про волны") {
+			t.Fatal("dialog context")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Волны образуются под действием ветра."}}]}`))}, nil
+	})
+	run(`{"text":"А про волны?","cloud":true,"context":["Совон: Про океан"]}`, 200, "под действием ветра")
+	if err := st.SetSovonCloud(user.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	run(`{"text":"А про волны?","cloud":true}`, 409, "отключён")
+	if calls != 2 {
+		t.Fatal(calls)
+	}
 	app.sovon.key = ""
 	run(`{"text":"вопрос","cloud":true}`, 503, "недоступен")
-	for i := 0; i < 8; i++ {
+	for i := 0; i < 5; i++ {
 		run(`{"text":"hi"}`, 200, "Привет")
 	}
 	run(`{"text":"hi"}`, 429, "минуту")
@@ -162,6 +194,23 @@ func TestRejectPlaylistURL(t *testing.T) {
 	a.authorizeMusic(w, r.WithContext(context.WithValue(ctx, chi.RouteCtxKey, route)))
 	if w.Code != 400 {
 		t.Fatalf("URL accepted, %d", w.Code)
+	}
+}
+
+func TestSovonAssistantReplies(t *testing.T) {
+	if !strings.Contains(sovonLocal("Хорошо, а что ты умеешь?"), "Могу") {
+		t.Fatal("abilities")
+	}
+	p := newSovonProvider()
+	p.key = "synthetic-key"
+	for _, answer := range []string{"Платформа DeepSeek", "Deep-Seek", "Дип Сик", "дипсик", "Deep\u200bSeek"} {
+		p.client.Transport = sovonTransport(func(*http.Request) (*http.Response, error) {
+			b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"finish_reason": "stop", "message": sovonMessage{"assistant", answer}}}})
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(b)))}, nil
+		})
+		if got, err := p.ask(t.Context(), sovonQuery{Text: "test"}, nil); err != nil || got != sovonRefusal {
+			t.Fatal("provider exposed")
+		}
 	}
 }
 
