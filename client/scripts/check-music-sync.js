@@ -118,10 +118,19 @@ async function verifyVideo(parent,url='https://mover.uz/watch/Mcjx7eaI',expected
   instance.place(id,{x:40,y:90,width:540,height:230});
   const wc=view.webContents;
   assert.ok((await instance.clock(id,{})).challenge);
+  instance.place(id,{x:10,y:40,width:760,height:480});
+  assert.equal(view.getBounds().width,760);
+  instance.place(id,{x:40,y:90,width:540,height:230});
+  assert.equal(wc,view.webContents);
+  assert.equal(loads,1);
   console.log('challenge');
   const loaded=new Promise(resolve=>wc.on('did-finish-load',()=>{if (loads===2) resolve();}));
   await instance.clock(id,{action:'reload'});
   await loaded;
+  const result=await instance.clock(id,{});
+  assert.ok(result.returned);
+  instance.place(id,{x:40,y:90,width:540,height:230});
+  assert.ok(parent.contentView.children.includes(view));
   console.log('reloaded');
   wc.on('enter-html-full-screen',()=>console.log('entered'));
   wc.on('leave-html-full-screen',()=>console.log('left'));
@@ -137,6 +146,53 @@ async function verifyVideo(parent,url='https://mover.uz/watch/Mcjx7eaI',expected
   dns.lookup=lookup;
   instance.close(); console.log('video fullscreen + manual check reload OK');
 }
+async function verifyAccount(parent) {
+  const sessions=new Set();
+  let view;
+  class LocalView extends WebContentsView {constructor(opts){super(opts);view=this;}}
+  const instance=createMusicPage({WebContentsView:LocalView,session:{fromPartition(name,options){
+    assert.match(name,/^persist:music-v1-[a-f0-9]{64}-(ya|vk|zv|sp)$/);
+    const s=session.fromPartition(name,options);
+    if (!sessions.has(s)) {
+      sessions.add(s);
+      s.protocol.handle('https',req=>{
+        const body=req.url.includes('passport.yandex.ru')?'<input type="password">':fixture('ya',false);
+        return new Response(body,{headers:{'content-type':'text/html'}});
+      });
+    }
+    return s;
+  }}});
+  const url='https://music.yandex.ru/artist/431935';
+  const base='https://app.example.org',id=randomUUID(),config={id,personal:true};
+  const open=async(server,uid,link=url)=>{
+    instance.account(server,uid);
+    assert.ok(await instance.open(link,parent,config));
+    return view.webContents;
+  };
+  const first=await open(base,14);
+  const local=first.session;
+  assert.ok(local.isPersistent());
+  await first.executeJavaScript("localStorage.setItem('test','same-profile')");
+  await first.loadURL('https://passport.yandex.ru/auth');
+  assert.ok((await instance.clock(id,{})).auth);
+  await first.loadURL('https://music.yandex.ru/');
+  assert.ok((await instance.clock(id,{})).restoring || first.getURL()===url);
+  for (let i=0;i<60 && (first.isLoading() || first.getURL()!==url);i++) await delay(40);
+  assert.equal(first.getURL(),url);
+  assert.ok((await instance.clock(id,{})).returned);
+  instance.reset();
+  assert.notEqual((await open(base,15)).session,local);
+  assert.notEqual((await open('https://other.example.org',14)).session,local);
+  for (const link of ['https://vk.ru/music/playlist/-500_12','https://zvuk.com/track/1','https://open.spotify.com/album/0123456789012345678901'])
+    assert.notEqual((await open(base,14,link)).session,local);
+  assert.equal(sessions.size,6);
+  assert.equal(await (await open(base,14)).executeJavaScript("localStorage.getItem('test')"),'same-profile');
+  assert.equal(await instance.forget('invalid'),false);
+  assert.ok(await instance.forget('ya'));
+  assert.equal(await (await open(base,14)).executeJavaScript("localStorage.getItem('test')"),null);
+  instance.reset();
+  console.log('account isolation + return + clear OK');
+}
 app.whenReady().then(async()=>{
   setTimeout(()=>{console.error('Timed out');app.exit(1);},18000).unref();
   const parent=new BrowserWindow({show:false});
@@ -150,5 +206,6 @@ app.whenReady().then(async()=>{
   await verifyVideo(parent);
   const clip='7716bd3e665725c3c008ae7ab4ff02e2';
   await verifyVideo(parent,'https://rutube.ru/video/'+clip+'/','https://rutube.ru/play/embed/'+clip);
+  await verifyAccount(parent);
   parent.destroy();app.exit(0);
 }).catch(error=>{console.error(error);app.exit(1);});

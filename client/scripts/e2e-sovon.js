@@ -115,6 +115,19 @@ runTest(async () => {
   await wait("$('sovon-dialog').dataset.pose==='hello'");
   await sleep(350);
   await screenshot(win,'sovon-chat-98');
+  await run("window.qaQuotaGet=Api.get;window.qaLeft=20;Api.get=function(u,...args){return u==='/sovon/limits'?Promise.resolve({limit:20,remaining:window.qaLeft,resetSeconds:window.qaLeft===20?0:38,free:window.qaFree||'unknown'}):window.qaQuotaGet.call(this,u,...args)};true");
+  for (const [left,energy] of [[20,'awake'],[12,'relaxed'],[7,'tired'],[2,'dozing'],[0,'asleep']]) {
+    await run(`window.qaLeft=${left};window.dispatchEvent(new Event('online'));true`);
+    await wait(`$('sovon-dialog').dataset.energy==='${energy}' && $('sovon-percent').textContent==='${left*5}%'`);
+    await sleep(720);
+    assert.ok(await run("$('sovon-meter').getBoundingClientRect().right<$('sovon-input').getBoundingClientRect().left && document.querySelector('.perch-track').getBoundingClientRect().top>document.querySelector('.companion-side').getBoundingClientRect().bottom-20"));
+    if (!left) assert.equal(await run("document.querySelector('.companion-side .owl-zzz').textContent"),'ZZZZZ');
+    await screenshot(win,'sovon-104-'+energy);
+  }
+  await run("window.qaFree='empty';window.qaLeft=20;window.dispatchEvent(new Event('online'));true");
+  await wait("$('sovon-reset').textContent.includes('Время пополнения неизвестно')");
+  assert.ok(await run("$('sovon-dialog').dataset.energy==='asleep' && $('sovon-percent').textContent==='0%' && $('sovon-quota-used').textContent.includes('20 из 20')"));
+  await run("Api.get=window.qaQuotaGet;window.dispatchEvent(new Event('online'));true");
   for (const [line,pose] of [['Спасибо!','thanks'],['Мне грустно','comfort'],['Спасибо, но не получилось','comfort'],['Ахаха','joy'],['Слушаем музыку','music']]) {
     assert.equal(await run(`SovonCompanion.begin(${JSON.stringify(line)},false);SovonCompanion.finish(true);$('sovon-dialog').dataset.pose`),pose);
   }
@@ -131,7 +144,7 @@ runTest(async () => {
   assert.equal(await run("$('sovon-dialog').dataset.pose"),'music');
   await screenshot(win,'sovon-link');
   const {ipcMain}=require('electron');
-  let personalID,rect;
+  let personalID,rect,returned=false,challenge=false;
   ipcMain.handle('music-page:open',(_event,url,config)=>{
     assert.equal(url,'https://vk.ru/music/playlist/-500_12_personal');
     assert.equal(config.personal,true);
@@ -139,7 +152,7 @@ runTest(async () => {
     return true;
   });
   ipcMain.on('music-page:bounds',(_event,id,bounds)=>{ if(id===personalID)rect=bounds; });
-  ipcMain.handle('music-page:clock',()=>({playing:true,position:13000,duration:185000,track:'-500_1',queue:[{id:'-500_1',title:'Личная запись'}]}));
+  ipcMain.handle('music-page:clock',()=>challenge?{waiting:true,challenge:true}:({returned,playing:true,position:13000,duration:185000,track:'-500_1',queue:[{id:'-500_1',title:'Личная запись'}]}));
   await run("$('sovon-music').click();document.querySelector('.personal-link').click();true");
   await wait("document.querySelector('.ask-text-input')");
   await run("document.querySelector('.ask-text-input').value='https://vk.ru/music/playlist/-500_12_personal';document.querySelector('.ask-text-card [data-ok]').click();true");
@@ -149,7 +162,14 @@ runTest(async () => {
   await run("document.querySelector('#personal-online .owl-access').click();true");
   for (let i=0;!rect && i<40;i++) await sleep(100);
   assert.ok(rect?.width>100 && rect.height>70,'native view positioned inside personal chat');
-  await run("document.querySelector('#personal-online .owl-return').click();true");
+  challenge=true;
+  await wait("document.querySelector('#personal-online .owl-verify').offsetWidth>0");
+  await run("document.querySelector('#personal-online .owl-verify').click();true");
+  await wait("document.querySelector('.owl-check[open] .owl-screen').offsetWidth>400");
+  for (let i=0;!(rect?.height>320) && i<30;i++) await sleep(100);
+  assert.ok(rect?.height>320,'native view expands into verification dialog');
+  challenge=false;
+  returned=true;
   await wait("document.querySelector('#personal-online .owl-deck').offsetHeight>80");
   await run("window.OwlPlaylist.closePersonal();true");
   assert.ok(!await run("$('sovon-feed').textContent.includes('_personal')"));
@@ -835,5 +855,21 @@ runTest(async () => {
   assert.ok(await js(third,"$('sovon-feed').lastChild.textContent.includes('Идея — Добавить закладки') && $('sovon-feed').lastChild.textContent.includes('Польза — Так проще')"));
   await sleep(350);
   await screenshot(third,'sovon-idea-102');
+  await js(third,"$('sovon-quota').click();true");
+  await waitFor(third,"$('sovon-percent').textContent.includes('%') && $('sovon-reset').textContent.includes('Сброс')",'Остаток Совона',5000);
+  assert.ok(await js(third,`(async()=>{
+    const {remaining,limit}=await Api.get('/sovon/limits');
+    return $('sovon-percent').textContent===Math.round(100*remaining/limit)+'%' &&
+      $('sovon-quota-used').textContent.includes(remaining+' из '+limit) &&
+      !$('sovon-quota-info').classList.contains('hidden');
+  })()`));
+  await screenshot(third,'sovon-quota-104');
+  await js(third,"$('sovon-quota').dispatchEvent(new PointerEvent('pointerenter'));true");
+  assert.ok(await js(third,"$('sovon-reset').matches(':popover-open') && $('sovon-reset').getBoundingClientRect().bottom<$('sovon-meter').getBoundingClientRect().top"));
+  await screenshot(third,'sovon-tip-104');
+  const firstTime=await js(third,"$('sovon-reset').textContent");
+  await waitFor(third,`$('sovon-reset').textContent!==${JSON.stringify(firstTime)}`,'Отсчёт',3500);
+  await js(third,"$('sovon-quota').dispatchEvent(new PointerEvent('pointerleave'));true");
+  assert.ok(await js(third,"!$('sovon-reset').matches(':popover-open')"));
   console.log('Совон · справка, защищённая история, навигация, ошибка, сброс — OK');
 });

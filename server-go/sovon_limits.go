@@ -7,13 +7,30 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"sozvon/server/internal/store"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 // No automatic fallback to a paid balance. A single check covers one request only.
-func (p *sovonProvider) freeAccess(ctx context.Context) string {
+func (p *sovonProvider) freeAccess(ctx context.Context) (reason string) {
+	if p != nil && p.access != nil {
+		defer func() {
+			p.access.Lock()
+			defer p.access.Unlock()
+			p.access.checked = time.Now()
+			switch reason {
+			case "":
+				p.access.status = "available"
+			case sovonGrantEnded:
+				p.access.status = "empty"
+			default:
+				p.access.status = "unknown"
+			}
+		}()
+	}
 	if p != nil && p.local {
 		return ""
 	}
@@ -70,16 +87,55 @@ const sovonGrantEnded = "У меня осталось 0 бесплатных о�
 
 var sovonResetQuestion = regexp.MustCompile(`^(?:(?:а|и|скажи|пожалуйста|совон|подскажи) )*(?:(?:когда|через сколько|сколько времени|сколько осталось|сколько ждать|сколько еще ждать) (?:до |у тебя |у меня |мне |твой |мой |будет |осталось |времени )*(?:сброс|обнов|восстанов|обнул|возобнов)[а-яё]*(?: (?:мо[иейх]+|тво[иейх]+|запрос[а-яё]*|лимит[а-яё]*|на|для|сообщени[а-яё]*|ответ[а-яё]*|свободн[а-яё]*|диалог[а-яё]*))*|(?:когда|через сколько) (?:у тебя |у меня |мой |твой )?лимит (?:обновится|обнулится|сбросится)|(?:сколько|какие|какой) (?:у тебя |у меня |мне |тебе |ещё |еще |осталось |доступно |мои |твои )*(?:лимит[а-яё]*|запросов|ответов|сообщений)(?: осталось| доступно| и когда сброс| и когда сбросится)?|(?:какой )?(?:твой|твой личный|мой) лимит|(?:запас|остаток|остатки|сколько осталось до сброса) (?:лимита|лимитов|запросов|сообщений|ответов)|лимиты|мой остаток|когда следующий сброс)$`)
 
+// Display only. Never reuse this observation to authorize a request.
+type sovonAccess struct {
+	sync.Mutex
+	checked time.Time
+	status  string
+}
+
+func (a *server) minuteLeft(id int64) (remaining, seconds int) {
+	a.limits.mu.Lock()
+	defer a.limits.mu.Unlock()
+	entry := a.limits.entries["sovon:"+itoa(id)]
+	if entry != nil {
+		if left := time.Until(entry.reset); left > 0 {
+			return max(0, sovonPerMinute-entry.count), int((left + time.Second - 1) / time.Second)
+		}
+	}
+	return sovonPerMinute, 0
+}
+
+func (a *server) sovonLimits(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	user := r.Context().Value(userKey).(*store.User)
+	left, seconds := a.minuteLeft(user.ID)
+	status := "basic"
+	if p := a.sovon.configured(); p != nil {
+		if p.local {
+			status = "local"
+		} else if p.key != "" {
+			status = "unknown"
+			if p.access != nil {
+				p.access.Lock()
+				// Exhaustion has no scheduled refill. Only the next balance check can lift it.
+				if p.access.status == "empty" || time.Since(p.access.checked) < 5*time.Minute {
+					status = p.access.status
+				}
+				p.access.Unlock()
+			}
+		}
+	}
+	writeJSON(w, 200, map[string]any{"limit": sovonPerMinute, "remaining": left, "resetSeconds": seconds, "free": status})
+}
+
 func (a *server) sovonQuota(id int64, room bool) string {
 	msg := fmt.Sprintf("У меня нет суточного лимита на сообщения. Защита от спама допускает %d запросов в минуту.", sovonPerMinute)
 	if room {
 		return msg
 	}
-	a.limits.mu.Lock()
-	defer a.limits.mu.Unlock()
-	entry := a.limits.entries["sovon:"+itoa(id)]
-	if entry != nil && time.Now().Before(entry.reset) {
-		msg += fmt.Sprintf(" На эту минуту осталось %d из %d. Сброс через %d сек. Он обновляет только минутный лимит.", max(0, sovonPerMinute-entry.count), sovonPerMinute, max(1, int(time.Until(entry.reset).Seconds())+1))
+	if left, seconds := a.minuteLeft(id); seconds > 0 {
+		msg += fmt.Sprintf(" На эту минуту осталось %d из %d. Сброс через %d сек. Он обновляет только минутный лимит.", left, sovonPerMinute, seconds)
 	}
 	return msg
 }

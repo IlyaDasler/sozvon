@@ -8,12 +8,45 @@ function musicPageUrl(raw) {
 }
 
 // The site renders inside an unprivileged native view. Its cookies never enter
-// the chat renderer. Known providers reuse one in-memory session until sign-out.
+// the chat renderer. Only known providers may persist data for a signed-in profile.
+const services=new Map([['Яндекс Музыка','ya'],['VK Музыка','vk'],['Звук','zv'],['Spotify','sp']]);
 function createMusicPage({ WebContentsView, session }) {
   const sessions=new Map();
-  let player;
+  let player,owner;
+  const clearing=new Set();
+  const partition=code=>'persist:music-v1-'+owner+'-'+code;
+  function account(base,uid) {
+    if (Number.isSafeInteger(uid) && uid>0) uid=String(uid);
+    let origin;
+    try { origin=require('./renderer/server-url').normalizeServerUrl(base); } catch {}
+    const next=origin && typeof uid==='string' && uid.length>0 && uid.length<=128
+      ? require('node:crypto').createHash('sha256').update(JSON.stringify([origin,uid])).digest('hex') : undefined;
+    if (owner!==next) reset();
+    owner=next;
+  }
+  async function forget(code) {
+    if (!owner || ![...services.values()].includes(code)) return false;
+    const name=partition(code);
+    if (clearing.has(name)) return false;
+    clearing.add(name);
+    try {
+      if (player?.bucket.name===name) close();
+      const storage=session.fromPartition(name,{cache:false});
+      await storage.closeAllConnections();
+      await storage.clearData();
+      await storage.clearAuthCache();
+      await storage.cookies.flushStore();
+      return true;
+    } catch {return false;}
+    finally {clearing.delete(name);}
+  }
   function release(bucket) {
-    bucket.session.clearStorageData().catch(()=>{});
+    if (!bucket.name) bucket.session.clearStorageData().catch(()=>{});
+    else {
+      bucket.session.flushStorageData();
+      bucket.session.cookies.flushStore().catch(()=>{});
+      bucket.session.removeListener('will-download',bucket.preventDownload);
+    }
     bucket.session.closeAllConnections?.().catch(()=>{});
   }
   function close(id) {
@@ -32,6 +65,7 @@ function createMusicPage({ WebContentsView, session }) {
     close();
     for (const bucket of sessions.values()) release(bucket);
     sessions.clear();
+    owner=undefined;
   }
   function place(id,rect) {
     const p=player;
@@ -54,10 +88,20 @@ function createMusicPage({ WebContentsView, session }) {
     }
     p.view.setVisible(false);
   }
+  function returnToItem(p) {
+    if (player!==p || p.wc.isDestroyed() || p.restoring) return;
+    p.signingIn=false;
+    p.restoring=true;
+    p.restoreReady=true;
+    p.wc.loadURL(p.url).catch(()=>{p.failed=true;}).finally(()=>{p.restoring=false;});
+  }
   function bucketFor(info,url) {
     const origin=new URL(url).origin;
-    const group=info.website ? '' : info.vkVideo ? 'vkv' : info.service;
-    const key=group+':'+origin;
+    const group=info.website ? '' : info.vkVideo ? 'vkv' : info.resource?.startsWith('sp:')?'Spotify':info.service;
+    const service=services.get(group);
+    const name=owner && service ? partition(service) : null;
+    if (name && clearing.has(name)) return null;
+    const key=name || group+':'+origin;
     if (group && sessions.has(key)) return sessions.get(key);
     const origins=new Set([origin]);
     const auth=new Set();
@@ -67,12 +111,14 @@ function createMusicPage({ WebContentsView, session }) {
       auth.add('https://login.vk.com');auth.add('https://login.vk.ru');
     } else if (origin.startsWith('https://music.yandex.')) {
       for (const h of ['passport.yandex.ru','passport.yandex.com','id.yandex.ru','sso.passport.yandex.ru']) auth.add('https://'+h);
-      origins.add('https://music.yandex.ru');
+      for (const zone of ['ru','by','kz','com','uz']) origins.add('https://music.yandex.'+zone);
+    } else if (origin==='https://open.spotify.com') {
+      auth.add('https://accounts.spotify.com');
     } else if (origin==='https://zvuk.com') {
       auth.add('https://id.sber.ru');auth.add('https://online.sberbank.ru');
     }
-    const isolated=session.fromPartition('music-'+require('node:crypto').randomUUID(),{cache:false});
-    const bucket={session:isolated,origins,auth};
+    const isolated=session.fromPartition(name || 'music-'+require('node:crypto').randomUUID(),{cache:false});
+    const bucket={session:isolated,origins,auth,name,preventDownload:event=>event.preventDefault()};
     // Chromium still requires a user gesture. Never grant automatic-fullscreen,
     // popup/login permissions or access to the user's camera, mic or desktop.
     function fullscreen(contents,permission,requester,details) {
@@ -85,7 +131,7 @@ function createMusicPage({ WebContentsView, session }) {
     }
     isolated.setPermissionCheckHandler((wc,perm,requester,details)=>fullscreen(wc,perm,requester,details));
     isolated.setPermissionRequestHandler((wc,perm,callback,details)=>callback(fullscreen(wc,perm,details?.requestingUrl,details)));
-    isolated.on('will-download',event=>event.preventDefault());
+    isolated.on('will-download',bucket.preventDownload);
     isolated.webRequest.onBeforeRequest((request,done)=>{
       let target;
       try {target=new URL(request.url);} catch {return done({cancel:true});}
@@ -95,7 +141,8 @@ function createMusicPage({ WebContentsView, session }) {
       const main=request.resourceType==='mainFrame';
       if (info.website) {
         const {previewableUrl,hostIsPublic}=require('./link-preview');
-        if ((main && target.origin!==origin) || !previewableUrl(target.href)) return done({cancel:true});
+        // Link previews have a small URL budget. Browser checks can carry longer query strings.
+        if (target.href.length>32768 || (main && target.origin!==origin) || !previewableUrl(target.origin+'/')) return done({cancel:true});
         hostIsPublic(target).then(ok=>done({cancel:!ok}),()=>done({cancel:true}));
         return;
       }
@@ -112,10 +159,12 @@ function createMusicPage({ WebContentsView, session }) {
     if (sync && (typeof config.viewer!=='boolean' || !config.resource ||
         config.resource!==(info.resource || (!config.viewer && info.publicCopy)) ||
         !/^(?:ya|zv|vk|vkv|web):/.test(config.resource))) return false;
-    const url=info.vkVideo ? info.embed : info.website && info.url===raw ? (info.playerUrl || info.url) : musicPageUrl(raw);
+    const spotify=info.resource?.startsWith('sp:') && raw===info.url;
+    const url=spotify || info.vkVideo ? info.embed : info.website && info.url===raw ? (info.playerUrl || info.url) : musicPageUrl(raw);
     if (!url) return false;
     close();
     const bucket=bucketFor(info,url);
+    if (!bucket) return false;
     const webPreferences={session:bucket.session,nodeIntegration:false,sandbox:true,contextIsolation:true,
       webSecurity:true,webviewTag:false,devTools:false,backgroundThrottling:false};
     const view=new WebContentsView({webPreferences});
@@ -125,7 +174,7 @@ function createMusicPage({ WebContentsView, session }) {
     // Keep a desktop layout for public catalogue rows even when the sign-in surface is closed.
     if (catalogueResource) view.setBounds({x:0,y:0,width:1100,height:700});
     if (catalogueResource && config.viewer) wc.setAudioMuted(true);
-    const p=player={id,catalogueResource,parent,view,wc,bucket,viewer:!!config.viewer,ephemeral:!!info.website,dispose:()=>close(id)};
+    const p=player={id,url,catalogueResource,parent,view,wc,bucket,viewer:!!config.viewer,ephemeral:!!info.website,dispose:()=>{if(player===p)close(id);}};
     parent.once('closed',p.dispose);
     view.setVisible(false);
     view.setBorderRadius?.(12);
@@ -156,16 +205,25 @@ function createMusicPage({ WebContentsView, session }) {
     wc.on('did-start-navigation',(_event,details)=>{
       if (p.viewer && p.catalogueResource && details?.isMainFrame!==false) wc.setAudioMuted(true);
     });
+    wc.on('did-navigate',()=>{
+      if (p!==player || (!bucket.name && !catalogueResource)) return;
+      const current=new URL(wc.getURL());
+      if (bucket.auth.has(current.origin)) p.signingIn=true;
+    });
+    wc.on('did-fail-load',(_e,code,_desc,_url,main)=>{
+      if (main && code!==-3) p.failed=true;
+    });
+    wc.on('dom-ready',()=>{p.failed=false;});
     wc.on('will-navigate',(event,target)=>{
       let origin;
       try {origin=new URL(typeof target==='string'?target:event.url).origin;} catch {}
       if (!bucket.origins.has(origin) && !bucket.auth.has(origin)) event.preventDefault();
     });
     wc.setWindowOpenHandler(({url:next})=>{
-      // Only a provider's sign-in window may leave the embedded surface.
+      // A provider can request a sign-in popup from the visible surface.
       try {
         const dest=new URL(next);
-        if (p===player && !dest.username && !dest.password && bucket.auth.has(dest.origin) && !p.popup)
+        if (p===player && view.getVisible() && !dest.username && !dest.password && bucket.auth.has(dest.origin) && !p.popup)
           return {action:'allow',overrideBrowserWindowOptions:{parent,autoHideMenuBar:true,width:540,height:720,webPreferences}};
       } catch {}
       return {action:'deny'};
@@ -174,7 +232,15 @@ function createMusicPage({ WebContentsView, session }) {
       if (p!==player || p.popup) return popup.destroy();
       p.popup=popup;
       popup.webContents.setWindowOpenHandler(()=>({action:'deny'}));
-      popup.once('closed',()=>{p.popup=null;});
+      popup.webContents.on('did-finish-load',()=>{
+        if (p!==player || popup.isDestroyed()) return;
+        const dest=new URL(popup.webContents.getURL());
+        if (bucket.origins.has(dest.origin) && dest.pathname===new URL(p.url).pathname) popup.close();
+      });
+      popup.once('closed',()=>{
+        p.popup=null;
+        if (p===player) returnToItem(p);
+      });
     });
     wc.once('render-process-gone',p.dispose);
     wc.once('destroyed',p.dispose);
@@ -197,11 +263,20 @@ function createMusicPage({ WebContentsView, session }) {
       const follow=resource && p.viewer;
       const muted=command?.muted===true;
       if (!follow || muted || p.audible!==command?.track) wc.setAudioMuted(!!follow || muted);
-      if (p.ephemeral && command?.action==='reload') {
+      if (command?.action==='return') {
+        returnToItem(p);
+        return {waiting:true};
+      }
+      if (command?.action==='reload' && (p.ephemeral || resource || p.waiting)) {
+        p.failed=false;
         wc.reload();
         return {waiting:true};
       }
-      if (!bucket.origins.has(new URL(wc.getURL()).origin)) {
+      if (p.failed) return {waiting:true,failed:true};
+      if (p.restoring) return {waiting:true,restoring:true};
+      const current=new URL(wc.getURL());
+      if (p.popup || !bucket.origins.has(current.origin)) {
+        if (bucket.auth.has(current.origin)) p.signingIn=true;
         if (follow) wc.setAudioMuted(true);
         return {waiting:true,auth:true};
       }
@@ -223,6 +298,20 @@ function createMusicPage({ WebContentsView, session }) {
       const value=await wc.executeJavaScriptInIsolatedWorld(997,[{code}]);
       if (player!==p) return null;
       if (target?.move) return {changed:value?.changed===true};
+      p.waiting=!!value?.waiting;
+      if (value?.challenge) p.challenge=true;
+      if (value?.auth) p.signingIn=true;
+      if (p.signingIn && !value?.auth && !value?.challenge && current.pathname!==new URL(p.url).pathname &&
+          !wc.isLoadingMainFrame() && !/^\/(?:auth|login|oauth|passport|signin|challenge)(?:\/|$)/i.test(current.pathname)) {
+        returnToItem(p);
+        return {waiting:true,restoring:true};
+      }
+      const ready=!value?.challenge && !value?.auth && !wc.isLoadingMainFrame() &&
+        (value?.queue?.length || typeof value?.playing==='boolean' || (p.challenge && !resource && value?.hasPlayer));
+      const returned=!!(ready && (p.challenge || p.signingIn || p.restoreReady));
+      if (returned) {
+        p.challenge=p.signingIn=p.restoreReady=false;
+      }
       if (follow) {
         p.audible=value?.track && value.track===target.track && !value.waiting ? target.track : '';
         wc.setAudioMuted(muted || !p.audible || !target.playing);
@@ -230,11 +319,11 @@ function createMusicPage({ WebContentsView, session }) {
       // Only local display metadata crosses IPC. The room transport sends numeric IDs.
       const label=s=>typeof s==='string' && !/https?:|@|[\\/?=]|[\w-]{28,}|[\u202a-\u202e\u2066-\u2069]/i.test(s)
         ? s.replace(/\s+/g,' ').trim().slice(0,96) : '';
-      const details=resource ? {
+      const details=resource ? {returned,auth:!!value?.auth,
         queue:Array.isArray(value?.queue)?value.queue.slice(0,200).filter(r=>musicLinks.validTrack(resource,r?.id))
           .map(r=>({id:r.id,title:label(r.title),artist:label(r.artist)})):[],
         duration:Number.isSafeInteger(value?.duration) && value.duration>0 && value.duration<=86400000?value.duration:0
-      } : {};
+      } : {returned};
       if (value?.waiting) return {...details,waiting:true,challenge:!!value.challenge,selecting:!!value.selecting,unmatched:!!value.unmatched};
       if (!value || typeof value.playing!=='boolean' || !Number.isSafeInteger(value.position) ||
           value.position<0 || value.position>86400000) return {waiting:true};
@@ -245,7 +334,7 @@ function createMusicPage({ WebContentsView, session }) {
       return player===p?{waiting:true}:null;
     }
   }
-  return {open,close,reset,clock,place};
+  return {open,close,reset,clock,place,account,forget};
 }
 
 // Evaluated only in a dedicated isolated world, without a bridge or user activation.
@@ -255,10 +344,13 @@ function pageClock(target,service,identify,level) {
     if (frame.contentDocument && frame.clientWidth>=200 && frame.clientHeight>=100) documents.push(frame.contentDocument);
   }
   const candidates=documents.flatMap(doc=>Array.from(doc.querySelectorAll('audio,video'))).filter(m=>m.readyState>=1 && !m.error && !m.mediaKeys);
-  if (!candidates.length && (document.querySelector('iframe[src*="captcha"],[class*="captcha"],[id*="captcha"]') ||
+  const visible=selector=>Array.from(document.querySelectorAll(selector)).some(n=>n.getClientRects().length && getComputedStyle(n).visibility!=='hidden');
+  if (!candidates.length && (visible('iframe[src*="captcha"],[class*="captcha"],[id*="captcha"]') ||
       /я не робот|подтвердите,? что вы человек|verify you are human/i.test(document.body?.innerText?.slice(0,1200)))) {
     return {waiting:true,challenge:true};
   }
+  if (service && visible('input[type="password"],[data-testid="login-form"],form[action*="/login"]'))
+    return {waiting:true,auth:true};
   const available=service && candidates.some(m=>m.tagName==='AUDIO') ? candidates.filter(m=>m.tagName==='AUDIO') : candidates;
   const media=available.find(m=>!m.paused && !m.ended) || available.find(m=>!m.ended);
   let track,queue;
@@ -271,7 +363,7 @@ function pageClock(target,service,identify,level) {
     queue=result.queue;
     if (media && typeof level==='number' && media.volume!==level) media.volume=level;
   }
-  if (!media) return {waiting:true,queue};
+  if (!media) return {waiting:true,queue,hasPlayer:!!document.querySelector('video,audio,iframe[allowfullscreen]')};
   let blocked=false;
   if (service && target?.track && Number.isFinite(media.duration) && target.position>=media.duration*1000) {
     if (!media.paused) media.pause();

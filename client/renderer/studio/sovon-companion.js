@@ -9,6 +9,7 @@ window.SovonCompanion = (() => {
       <path fill="none" stroke="#fff1df" stroke-width="3" stroke-linecap="round" d="M8 13Q8 9 12 9"/>
     </svg>
     <span class="owl-spark">✦</span><span class="owl-tune">♫</span>
+    <span class="owl-zzz"><i>Z</i><i>Z</i><i>Z</i><i>Z</i><i>Z</i></span>
     <span class="owl-dream">Z<span>z</span></span>
     <span class="owl-wonder">?</span><span class="owl-wow">!</span>
     <span class="owl-confetti"><i></i><i></i><i></i><i></i><i></i><i></i></span>

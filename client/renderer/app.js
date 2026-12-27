@@ -213,7 +213,7 @@ function showScreen(name) {
   // 'boot' — пока проверяем связь, не показываем ни вход, ни приложение
   // На экране входа окно фиксированное, после входа — свободное
   // Keep the saved dimensions during boot. Only a real login/recovery screen needs a compact window.
-  if (name !== 'boot') window.desktop?.window?.authMode?.(name !== 'main');
+  if (name !== 'boot') window.desktop?.window?.authMode?.(name !== 'main',Api.base,state.me?.id);
   document.documentElement.classList.toggle('auth-screen', name === 'auth' || name === 'boot' || name === 'recovery');
   renderNetOverlay();
 }
@@ -3614,6 +3614,7 @@ const SETTINGS_TABS = {
   profile: 'Профиль',
   look: 'Оформление',
   sound: 'Звук и видео',
+  services: 'Музыкальные сервисы',
   notify: 'Уведомления',
   account: 'Аккаунт',
   privacy: 'Данные и приватность',

@@ -315,6 +315,31 @@
           <form id="sovon-form">
             <div class="sovon-tools">
               <label><input id="sovon-cloud" type="checkbox"> Свободный диалог</label>
+              <button id="sovon-quota" type="button" aria-expanded="false" aria-controls="sovon-quota-info" aria-describedby="sovon-reset">
+                <span id="sovon-meter">
+                  <svg viewBox="0 0 220 54" aria-hidden="true" focusable="false">
+                    <defs>
+                      <linearGradient id="perch-bark" x2="0" y2="1">
+                        <stop stop-color="#f8c79c"/><stop offset=".18" stop-color="#b7795e"/><stop offset=".66" stop-color="#754439"/><stop offset="1" stop-color="#4f302f"/>
+                      </linearGradient>
+                    </defs>
+                    <path fill="url(#perch-bark)" stroke="#512e32" stroke-width="1.5" d="M7 39Q19 36 29 27L17 14L21 12L37 24Q73 21 112 22T182 20L201 6L204 10L192 22L211 21L213 28L190 31L203 42L197 43L181 34Q140 41 96 39L64 38L46 46L42 43L50 37Q29 36 12 46Z"/>
+                    <path stroke="#f8c6a1" stroke-width="2" fill="none" stroke-linecap="round" d="M14 39L30 31M45 27L65 25M155 26L181 24M185 24L200 11"/>
+                    <g fill="#78d8ac"><path d="M25 19Q8 23 3 6Q22 4 25 19M194 15Q197 1 217 3Q212 19 194 15"/><path fill="#42a581" d="M31 22Q19 11 34 1Q42 14 31 22M190 36Q207 30 217 46Q201 52 190 36M39 36Q24 35 20 52Q37 52 39 36"/></g>
+                    <path d="M10 10L24 18M196 14L210 7M194 38L210 44M24 48L36 38" stroke="#bcf7cb" stroke-linecap="round" fill="none"/>
+                  </svg>
+                  <span class="perch-track"><span id="sovon-fill"></span><b id="sovon-percent">—</b></span>
+                </span>
+                <span class="perch-caption">Запросы за минуту</span>
+              </button>
+              <div id="sovon-reset" role="tooltip" popover="manual">Проверяю лимит…</div>
+            </div>
+            <p class="hidden" id="sovon-free-empty">Бесплатные ответы свободного диалога закончились. Срок пополнения неизвестен. Базовый режим работает.</p>
+            <div class="hidden" id="sovon-quota-info">
+              <strong>Бесплатное общение</strong>
+              <div id="sovon-quota-used"></div>
+              <div id="sovon-quota-access"></div>
+              <div class="muted small">Личные вопросы и обращения в комнатах учитываются вместе. Суточного лимита сообщений нет. Сброс за минуту не пополняет запас бесплатных ответов.</div>
             </div>
             <p class="muted small" id="sovon-info">История синхронизируется на твоих устройствах.</p>
             <div id="sovon-consent" class="hidden"><p>Для ответа Совон передаст внешнему ИИ-сервису твой вопрос и до 6 предыдущих реплик свободного диалога в открытом виде. Другие чаты и плейлисты не передаются. Не отправляй пароли и коды. Выбор сохранится для твоего профиля на всех устройствах.</p><button class="btn primary" type="button" id="sovon-accept">Включить</button> <button class="btn" type="button" id="sovon-cancel">Отмена</button></div>
@@ -529,6 +554,7 @@
         <button type="button" data-tab="profile">Профиль</button>
         <button type="button" data-tab="look">Оформление</button>
         <button type="button" data-tab="sound">Звук и видео</button>
+        <button type="button" data-tab="services" id="music-services-tab" class="hidden">Музыкальные сервисы</button>
         <button type="button" data-tab="notify">Уведомления</button>
         <button type="button" data-tab="account">Аккаунт</button>
         <button type="button" data-tab="privacy">Данные и приватность</button>
@@ -700,6 +726,14 @@
             </div>
           </div>
 
+          <div class="set-pane hidden" data-pane="services">
+            <div class="set-block">
+              <h4>Вход на этом устройстве</h4>
+              <p class="muted small">Публичные записи открываются без входа. Если сервис попросит войти, выбери «Вход и проверка» в плеере. Созвон запомнит сессию для твоего аккаунта, пока это разрешает сервис.</p>
+              <div id="music-services-list"></div>
+              <p class="muted small">Чтобы сменить аккаунт сервиса, удали его данные и открой плейлист снова. На других устройствах вход сохранится.</p>
+            </div>
+          </div>
           <div class="set-pane" data-pane="notify">
             <div class="set-block">
               <h4>Уведомления</h4>

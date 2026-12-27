@@ -176,3 +176,34 @@ func TestSovonServerOnly(t *testing.T) {
 		t.Fatalf("%v %q %d", err, ans, calls)
 	}
 }
+
+func TestSovonLimitsSnapshot(t *testing.T) {
+	t.Setenv("SOVON_BACKEND", "grants")
+	a := server{limits: newLimiter(), sovon: newSovonProvider()}
+	a.sovon.key = "synthetic-key"
+	a.sovon.access.status = "empty"
+	a.sovon.access.checked = time.Now().Add(-10 * time.Minute)
+	read := func(id int64, expected int, active bool) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/api/sovon/limits", nil)
+		a.sovonLimits(w, r.WithContext(context.WithValue(r.Context(), userKey, &store.User{ID: id})))
+		var got struct {
+			Limit, Remaining, ResetSeconds int
+			Free                           string
+		}
+		if json.Unmarshal(w.Body.Bytes(), &got) != nil || w.Header().Get("Cache-Control") != "private, no-store" ||
+			got.Limit != 20 || got.Remaining != expected || got.Free != "empty" || (got.ResetSeconds > 0) != active || got.ResetSeconds > 60 ||
+			strings.Contains(w.Body.String(), "synthetic-key") {
+			t.Fatal(w.Body.String())
+		}
+	}
+	read(1, 20, false)
+	for i := 1; i <= 20; i++ {
+		a.userLimit(1, "sovon", 20, time.Minute)
+		read(1, 20-i, true)
+		read(2, 20, false)
+	}
+	a.limits.entries["sovon:1"].reset = time.Now().Add(-time.Second)
+	read(1, 20, false)
+}

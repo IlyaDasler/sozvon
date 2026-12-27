@@ -62,6 +62,7 @@ contextBridge.exposeInMainWorld('desktop', {
   onIdle: (callback) => ipcRenderer.on('idle', (_event, idle) => callback(idle)),
   oauth: (authUrl) => ipcRenderer.invoke('oauth', authUrl),
   // Открыть ссылку Telegram во внешнем приложении (https://t.me/ или tg://)
+  forgetMusicService: code => ipcRenderer.invoke('music-page:forget', code),
   openMusicPage: (url,sync) => ipcRenderer.invoke('music-page:open', url,sync),
   positionMusicPage: (id,rect) => ipcRenderer.send('music-page:bounds',id,rect),
   closeMusicPage: id => ipcRenderer.send('music-page:close',id),
@@ -120,7 +121,7 @@ contextBridge.exposeInMainWorld('desktop', {
     toggleMaximize: () => ipcRenderer.send('window:toggle-maximize'),
     close: () => ipcRenderer.send('window:close'),
     started: () => ipcRenderer.send('window:started'),
-    authMode: (on) => ipcRenderer.send('window:auth-mode', Boolean(on)),
+    authMode: (on,server,uid) => ipcRenderer.send('window:auth-mode', Boolean(on),server,uid),
     onState: (callback) => ipcRenderer.on('window:state', (_event, state) => callback(state)),
   },
   edit: (command) => ipcRenderer.send('edit', command),

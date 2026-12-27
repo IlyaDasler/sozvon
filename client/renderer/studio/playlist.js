@@ -232,8 +232,9 @@ window.OwlPlaylist = (() => {
       box.append(start);
     }
     const privatePage=!voice && !item.music && !item.film && !item.embed && window.MusicLinks.publicPage(item.url);
+    const spotify=item.resource?.startsWith('sp:') && !!window.desktop?.openMusicPage;
     const vkMusic=item.service==='VK Музыка';
-    if ((item.service || privatePage || (!voice && item.vkVideo)) && !together && window.desktop?.openMusicPage) {
+    if ((item.service || spotify || privatePage || (!voice && item.vkVideo)) && !together && window.desktop?.openMusicPage) {
       const play=smallButton('Открыть в плеере','owl-open',async()=>{
         if (!voice && !personalView) return personalLink(item);
         if (play.disabled) return;
@@ -279,7 +280,7 @@ window.OwlPlaylist = (() => {
           if (closeEmbed!==stop) return;
           if (!sample) return stop();
           surface.update(sample);
-          hint.textContent=item.service && sample.waiting ? (sample.auth || sample.challenge?'Открой «Вход и проверка».':'Выбери трек в очереди.') : sample.challenge?'Пройди проверку сайта в плеере. Если она зависла, нажми «Повторить».':sample.auth?'Заверши вход у сервиса.':sample.waiting?'Выбери запись на странице. Если сервис запросит вход, войди у него.':'Личный плеер · Слышишь только ты';
+          hint.textContent=sample.failed?'Страница не загрузилась. Нажми «Повторить».':sample.restoring?'Возвращаю запись…':item.service && sample.waiting ? (sample.auth || sample.challenge?'Открой «Вход и проверка».':'Выбери трек в очереди.') : sample.challenge?'Пройди проверку здесь или выбери «Окно проверки».':sample.auth?'Заверши вход у сервиса.':sample.waiting?'Выбери запись на странице. Если сервис запросит вход, войди у него.':'Личный плеер · Слышишь только ты';
         }
         timer=setInterval(tick,600);
         tick();
@@ -291,7 +292,7 @@ window.OwlPlaylist = (() => {
         'YouTube может ограничить воспроизведение микса. Для режима «Трек» открой YouTube Music.' :
         'Для прослушивания без видео выбери «Трек» в YouTube Music, если доступно по подписке.'}));
     }
-    if ((item.embed || item.film) && !item.service && (!item.vkVideo || viewer)) {
+    if (!spotify && (item.embed || item.film) && !item.service && (!item.vkVideo || viewer)) {
       const play = smallButton(item.vkVideo ? 'Смотреть здесь' : share ? 'В эфир' : item.music ? 'Плеер YouTube' : 'Открыть плеер','owl-open',() => {
         if (!voice && (window.OwlOnline.sharing() || inVoice && closeEmbed)) return toast('Сначала останови плеер голосовой.');
         if (voice) window.OwlOnline.endShared();

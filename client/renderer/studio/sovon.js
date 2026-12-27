@@ -8,6 +8,113 @@ window.SovonChat = (() => {
   const earlier = $('sovon-earlier');
   const scroller = $('sovon-scroll');
   let chat, confirmTimer, retryTimer;
+  const counter=$('sovon-quota'), quotaInfo=$('sovon-quota-info');
+  let snapshot,quotaTimer,quotaVersion=0;
+  const tip=$('sovon-reset');
+  function placeTip() {
+    if (!tip.matches(':popover-open')) return;
+    const rect=$('sovon-meter').getBoundingClientRect();
+    const x=(rect.left+rect.right-tip.offsetWidth)/2;
+    tip.style.left=Math.max(8,Math.min(innerWidth-tip.offsetWidth-8,x))+'px';
+    tip.style.top=(rect.top>tip.offsetHeight+16?rect.top-tip.offsetHeight-10:rect.bottom+10)+'px';
+  }
+  function hideTip(){if (tip.matches(':popover-open')) tip.hidePopover();}
+  function revealTip() {
+    if (!state.sovonOpen || !counter.offsetWidth) return;
+    if(snapshot) showQuota();
+    if (!tip.matches(':popover-open')) tip.showPopover();
+    placeTip();
+  }
+  counter.addEventListener('pointerenter',revealTip);
+  counter.addEventListener('pointerleave',hideTip);
+  counter.addEventListener('focus',()=>{if(counter.matches(':focus-visible')) revealTip();});
+  counter.addEventListener('blur',hideTip);
+  counter.addEventListener('keydown',e=>{if(e.key==='Escape') hideTip();});
+  window.addEventListener('resize',placeTip);
+  $('sovon-form').addEventListener('scroll',hideTip);
+  function meter(percent,reset,empty=false) {
+    counter.querySelector('.perch-caption').textContent=empty?'Бесплатные ответы':'Запросы за минуту';
+    counter.classList.toggle('empty',percent===0);
+    box.dataset.energy=percent==null?'unknown':percent===0?'asleep':percent<=20?'dozing':percent<=45?'tired':percent<=70?'relaxed':'awake';
+    $('sovon-percent').textContent=percent==null?'—':percent+'%';
+    $('sovon-fill').style.width=(percent || 0)+'%';
+    tip.textContent=reset;
+    placeTip();
+    counter.setAttribute('aria-label',empty?'Осталось 0% бесплатных ответов. '+reset:percent==null?'Лимиты · '+reset:'Осталось '+percent+'% запросов за минуту · '+reset+'. Подробнее');
+  }
+  function showQuota() {
+    if (!snapshot) return;
+    const {remaining,limit,reset,free}=snapshot;
+    const seconds=Math.max(0,Math.ceil((reset-Date.now())/1000));
+    const time=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+    const empty=free==='empty';
+    if (empty) meter(0,'Бесплатные ответы закончились. Время пополнения неизвестно.',true);
+    else meter(Math.round(100*remaining/limit),seconds?'Сброс через '+time+' · запросы за минуту':'Лимит полный. Отсчёт начнётся с первого запроса.');
+    $('sovon-free-empty').classList.toggle('hidden',!empty || !cloud.checked || !quotaInfo.classList.contains('hidden'));
+    $('sovon-quota-used').textContent='На эту минуту осталось '+remaining+' из '+limit+' запросов. '+
+      (seconds?'До сброса '+time+'.':'Отсчёт начнётся с первого запроса.');
+    $('sovon-quota-access').textContent=({
+      basic:'Сейчас доступен базовый режим. Дата включения свободного диалога неизвестна.',
+      empty:'Осталось 0 бесплатных ответов в свободном диалоге. Срок пополнения неизвестен. Базовый режим работает.',
+      available:'При последней проверке свободный диалог был доступен. Точный остаток ответов неизвестен.',
+      local:'Свободный диалог работает на сервере Созвона.',
+      unknown:'Запас ответов свободного диалога проверяется при обращении. Точный остаток неизвестен.'
+    })[free] || 'Нет данных о свободном диалоге.';
+  }
+  async function refreshQuota() {
+    if (!state.sovonOpen || !chat || !state.me || chat.key!==scope()) return;
+    const version=++quotaVersion;
+    const data=await Api.get('/sovon/limits').catch(()=>null);
+    if (version!==quotaVersion || !state.sovonOpen || !state.me || chat?.key!==scope()) return;
+    if (!Number.isInteger(data?.limit) || data.limit<1 || !Number.isInteger(data.remaining) ||
+        data.remaining<0 || data.remaining>data.limit || !Number.isInteger(data.resetSeconds) ||
+        data.resetSeconds<0 || data.resetSeconds>60) {
+      snapshot=null;
+      meter(null,'Нет данных. Нажми, чтобы обновить.');
+      $('sovon-free-empty').classList.add('hidden');
+      $('sovon-quota-used').textContent='Не удалось обновить счётчик. Проверь подключение.';
+      $('sovon-quota-access').textContent='';
+      return;
+    }
+    snapshot={...data,reset:data.resetSeconds ? Date.now()+data.resetSeconds*1000 : 0,updated:Date.now()};
+    showQuota();
+  }
+  function stopQuota() {
+    clearInterval(quotaTimer);
+    quotaVersion++;
+    snapshot=null;
+    hideTip();
+    meter(null,'Проверяю лимит…');
+    $('sovon-free-empty').classList.add('hidden');
+    counter.classList.remove('empty');
+    counter.setAttribute('aria-expanded','false');
+    quotaInfo.classList.add('hidden');
+    $('sovon-quota-used').textContent=$('sovon-quota-access').textContent='';
+  }
+  counter.onclick=()=>{
+    hideTip();
+    const expanded=quotaInfo.classList.toggle('hidden')===false;
+    counter.setAttribute('aria-expanded',String(expanded));
+    showQuota();
+    if (expanded || !snapshot) refreshQuota();
+  };
+  function startQuota() {
+    refreshQuota();
+    quotaTimer=setInterval(()=>{
+      if (!snapshot) return;
+      if ((snapshot.reset && Date.now()>=snapshot.reset) || (!document.hidden && Date.now()-snapshot.updated>=15000)) {
+        if (snapshot.reset && Date.now()>=snapshot.reset) {
+          snapshot=null;
+          if (!counter.classList.contains('empty')) meter(null,'Обновляю лимит…');
+        } else snapshot.updated=Date.now();
+        refreshQuota();
+        return;
+      }
+      showQuota();
+    },1000);
+  }
+  window.addEventListener('online',refreshQuota);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden) refreshQuota();});
   function paint() {
     if (!state.sovonOpen) { feed.replaceChildren(); return; }
     $('sovon-intro').classList.toggle('hidden', !!chat?.lines.length);
@@ -68,6 +175,7 @@ window.SovonChat = (() => {
           session.configured=false;
         }
         describeMode();
+        showQuota();
         if (!prefs) $('sovon-info').textContent='Настройка диалога недоступна. Работает только справка.';
       }
       if (!session.ready) {
@@ -87,6 +195,7 @@ window.SovonChat = (() => {
     if (chat) chat.confirm = null;
   }
   function toggle(value) {
+    stopQuota();
     state.sovonOpen = value;
     box.classList.toggle('hidden', !value);
     window.SovonCompanion?.toggle(value, !!chat?.request);
@@ -118,6 +227,7 @@ window.SovonChat = (() => {
       $('sovon-info').textContent = 'Синхронизирую историю…';
       busy(true);
     }
+    startQuota();
     sync();
     requestAnimationFrame(() => { if (state.sovonOpen) { paint(); input.focus(); } });
   }
@@ -217,6 +327,7 @@ window.SovonChat = (() => {
       clearTimeout(timeout);
       session.request = null;
       if (chat === session) {
+        if (!playlist) refreshQuota();
         window.SovonCompanion?.finish(delivered);
         busy(false);
         if (state.sovonOpen && !settingsOpen() && !document.querySelector('dialog[open]')) input.focus();
@@ -281,6 +392,7 @@ window.SovonChat = (() => {
     cloud.checked = value;
     $('sovon-consent').classList.add('hidden');
     describeMode();
+    showQuota();
     status.textContent = '';
   }
   cloud.onchange = () => {

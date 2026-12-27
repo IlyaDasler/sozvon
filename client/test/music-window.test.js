@@ -110,6 +110,9 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
   assert.ok(await player.open('https://vk.ru/music/playlist/-15_4_private',parent,{id:config.id,viewer:false,resource:'vk:music/playlist/-15_4'}));
   assert.equal(win.url,'https://vk.ru/music/playlist/-15_4_private');
   assert.equal(await player.open(win.url,parent,{id:config.id,viewer:true,resource:'vk:music/playlist/-15_4'}),false);
+  win.getVisible=()=>win.visible;
+  assert.equal(win.popups({url:'https://id.vk.ru/login'}).action,'deny');
+  player.place(config.id,{x:10,y:190,width:930,height:400});
   assert.equal(win.popups({url:'https://id.vk.ru/login'}).action,'allow');
   for (const [url,cancel] of [['https://vk.ru/music',false],['https://vk.ru.attacker.example',true],['https://a@vk.ru/',true],['http://vk.com',true]]) {
     filter({resourceType:'mainFrame',url},r=>assert.equal(r.cancel,cancel));

@@ -34,6 +34,7 @@ const pipEntry = path.join(__dirname, 'renderer', 'pip.html');
 const isTrustedMainIpc = (event) => isTrustedIpcEvent(event, getLiveWebContents(win), rendererEntry);
 const mainIpc = trustedIpcMain(ipcMain, isTrustedMainIpc);
 const musicPage = require('./music-window').createMusicPage({ WebContentsView, session });
+mainIpc.handle('music-page:forget', (_event, code) => musicPage.forget(code));
 mainIpc.on('music-page:bounds', (_event,id,rect) => musicPage.place(id,rect));
 mainIpc.handle('music-page:open', (_event, url, sync) => musicPage.open(url, win, sync));
 mainIpc.on('music-page:close', (_event, id) => musicPage.close(id));
@@ -225,7 +226,7 @@ function createWindow({ show = true } = {}) {
   mainIpc.on('window:close', () => win.close());
   // До входа окно фиксированное: размер «как при запуске», без растягивания и во весь экран.
   // После входа — обычное окно: тянется за край, разворачивается, работает полный экран
-  mainIpc.on('window:auth-mode', (_event, locked) => {
+  mainIpc.on('window:auth-mode', (_event, locked, server, uid) => {
     if (!win) return;
     if (locked) {
       musicPage.reset();
@@ -244,6 +245,7 @@ function createWindow({ show = true } = {}) {
       win.center();
       win.setResizable(false);
     } else {
+      musicPage.account(server, uid);
       const wasLocked = authLocked;
       authLocked = false;
       win.setResizable(true);
