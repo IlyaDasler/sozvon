@@ -81,9 +81,15 @@ body:has(#main.hidden) #titlebar :is(#rail,#studio-tools,.titlebar-brand,.nav-bt
 #studio-tools>button{margin:0;padding:0;inline-size:32px;block-size:32px}
 #studio-tools>button:not(.avatar) svg{width:18px;height:18px}
 #studio-tools button,#directory button,#all-hubs,.expand-profile{display:grid;place-items:center;cursor:pointer;border:none;background:transparent;color:inherit;min-width:32px;min-height:32px;border-radius:99px}
-#studio-tools button:not(.avatar):hover,#directory button:hover,#all-hubs:hover,.expand-profile:hover{background:#ffffff1f}
-#studio-tools .avatar {width:34px;height:34px;background-size:cover;background-position:center}
-#studio-tools .avatar:is(:hover,:focus-visible){outline:2px solid #ffffff80;outline-offset:2px}
+/* background-color: сокращённое background сбрасывало background-size:cover у аватарки */
+#studio-tools button:not(.avatar):hover,#directory button:hover,#all-hubs:hover,.expand-profile:hover{background-color:#ffffff1f}
+#studio-tools .avatar {
+  width:34px;height:34px;background-size:cover;background-position:center;
+  transition:transform var(--fast) var(--ease),filter var(--fast) var(--ease);
+}
+/* Как у каналов: при наведении чуть увеличивается, при нажатии сжимается */
+#studio-tools .avatar:is(:hover,:focus-visible) {transform:scale(1.08);filter:brightness(1.12);outline:2px solid #ffffff80;outline-offset:2px}
+#studio-tools .avatar:active {transform:scale(.94)}
 #rail{position:absolute;left:50%;transform:translateX(-50%);width:max-content;height:56px;padding:0 10px;border-radius:99px;box-shadow:var(--glass-edge),0 12px 30px #17112533;background:#22182573;backdrop-filter:blur(16px);max-width:100%;gap:6px}
 #rail .rail-item{width:40px;height:var(--rail-tile);align-items:center}
 #rail .rail-tile{width:var(--rail-tile);height:var(--rail-tile);border-radius:50%;color:white;font-size:13px;font-weight:700}
