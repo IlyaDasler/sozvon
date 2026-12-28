@@ -226,6 +226,7 @@ async function verifyAccount(parent) {
   const sessions=new Set();
   const profile='<nav><button aria-label="Профиль"><img alt="Аватар пользователя"></button><a href="/notifications">Уведомления</a></nav>';
   let zvukPage='',zvukLoads=0;
+  const savedPages=new Map();
   let view;
   class LocalView extends WebContentsView {constructor(opts){super(opts);view=this;}}
   let login;
@@ -236,6 +237,7 @@ async function verifyAccount(parent) {
     if (!sessions.has(s)) {
       sessions.add(s);
       s.protocol.handle('https',req=>{
+        if(savedPages.has(req.url))return new Response(savedPages.get(req.url),{headers:{'content-type':'text/html;charset=utf-8'}});
         if(req.url==='https://zvuk.com/' && zvukPage){
           zvukLoads++;
           return new Response(zvukPage,{headers:{'content-type':'text/html;charset=utf-8'}});
@@ -345,6 +347,40 @@ async function verifyAccount(parent) {
   assert.equal(await (await open(base,14)).executeJavaScript("localStorage.getItem('test')"),null);
   instance.reset();
   console.log('account isolation + return + clear OK');
+  instance.account(base,16);
+  assert.equal((await instance.status()).sp,'offline');
+  const providers=[
+    ['ya','https://music.yandex.ru/','Session_id','<button aria-label="Меню пользователя">●</button>'],
+    ['vk','https://vk.ru/music','remixsid','<a class="TopNavBtn__profileLink">●</a>'],
+    ['sp','https://open.spotify.com/','sp_dc','<button data-testid="user-widget-link">●</button>']
+  ];
+  for(const [code,url,name,html] of providers){
+    savedPages.set(url,html);
+    const s=[...sessions].reverse().find(s=>s.storagePath.endsWith('-'+code));
+    assert.ok(s);
+    await s.cookies.set({url,name,value:'fixture',secure:true});
+  }
+  const waitForStatus=async()=>{
+    for(let i=0;i<120;i++){
+      const state=await instance.status();
+      if(!Object.values(state).includes('checking'))return state;
+      await delay(50);
+    }
+    throw Error('Timed out waiting for music profiles');
+  };
+  assert.deepEqual(await waitForStatus(),{ya:'connected',vk:'connected',sp:'connected',zv:'offline'});
+  instance.reset();
+  instance.account(base,16);
+  for(const [,url,,html] of providers)savedPages.set(url,html+'<button>Войти</button>');
+  assert.deepEqual(await waitForStatus(),{ya:'guest',vk:'guest',sp:'guest',zv:'offline'});
+  instance.reset();
+  instance.account(base,16);
+  for(const [,url,,html] of providers)savedPages.set(url,html+'<div data-testid="captcha">Проверка</div>');
+  assert.deepEqual(await waitForStatus(),{ya:'verifyService',vk:'verifyService',sp:'verifyService',zv:'offline'});
+  for(const [code] of providers)assert.ok(await instance.forget(code));
+  assert.deepEqual(await waitForStatus(),{ya:'offline',vk:'offline',sp:'offline',zv:'offline'});
+  instance.reset();
+  console.log('Restored Yandex, VK and Spotify profiles, guest, challenge and logout OK');
 }
 app.whenReady().then(async()=>{
   setTimeout(()=>{console.error('Timed out');app.exit(1);},135000).unref();

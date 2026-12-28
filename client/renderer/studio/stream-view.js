@@ -66,10 +66,10 @@ window.OwlSurface=(()=>{
       const render=status=>{
         label.dataset.status=status;
         label.textContent=({connected:'Подключено',saved:'Вход сохранён на устройстве',guest:'Гостевой доступ',
-          offline:'Не подключено',checking:'Проверяю…',challenge:'Пройди проверку в окне Звука',verifyZvuk:'Звук просит пройти проверку',loginFailed:'Не удалось открыть вход в Звук',zvukHome:'Нажми «Войти» в окне Звука',zvukId:'Заверши вход по номеру телефона в окне Звука',signingIn:'Заверши вход в окне сервиса',auth:'Требуется вход'})[status] || 'Не удалось проверить вход';
+          offline:'Не подключено',checking:'Проверяю…',challenge:'Пройди проверку в окне Звука',verifyZvuk:'Звук просит пройти проверку',verifyService:'Сервис просит подтвердить вход',loginFailed:'Не удалось открыть вход в Звук',zvukHome:'Нажми «Войти» в окне Звука',zvukId:'Заверши вход по номеру телефона в окне Звука',signingIn:'Заверши вход в окне сервиса',auth:'Требуется вход'})[status] || 'Не удалось проверить вход';
         clear.hidden=status!=='connected' && status!=='saved';
         connect.hidden=status==='connected' || status==='checking' || !window.desktop.connectMusicService;
-        connect.textContent=status==='loginFailed'?'Повторить вход':['challenge','zvukHome','zvukId','signingIn'].includes(status)?'Показать окно':['saved','unknown','verifyZvuk'].includes(status)?'Проверить вход':'Подключить';
+        connect.textContent=status==='loginFailed'?'Повторить вход':['challenge','zvukHome','zvukId','signingIn'].includes(status)?'Показать окно':['saved','unknown','verifyZvuk','verifyService'].includes(status)?'Проверить вход':'Подключить';
       };
       render('checking');
       services.set(code,render);

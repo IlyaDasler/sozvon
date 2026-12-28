@@ -190,6 +190,15 @@ runTest(async () => {
   await run("document.querySelector('.owl-connection[data-status=guest]').closest('.owl-service-row').querySelector('.owl-connect').click();true");
   await wait("document.querySelectorAll('.owl-connection[data-status=connected]').length===2");
   assert.ok(connected);
+  ipcMain.removeHandler('music-page:status');
+  ipcMain.handle('music-page:status',()=>({ya:'connected',vk:'connected',zv:'connected',sp:'connected'}));
+  await run("closeSettings();openSettings('services');true");
+  await wait("document.querySelectorAll('.owl-connection[data-status=connected]').length===4");
+  assert.ok(await run(`[...document.querySelectorAll('.owl-service-row')].every(row=>
+    row.querySelector('.owl-connection').textContent==='Подключено' &&
+    row.querySelector('.owl-connect').hidden && !row.querySelector('.owl-forget').hidden &&
+    row.querySelector('.owl-forget').textContent==='Выйти')`),'Same confirmed login badge for all services');
+  await screenshot(win,'services-confirmed');
   ipcMain.removeHandler('music-page:connect');
   await run("closeSettings();true");
   ipcMain.removeHandler('music-page:status');
