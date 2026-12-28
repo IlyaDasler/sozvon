@@ -802,9 +802,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         duration:Number.isSafeInteger(value?.duration) && value.duration>0 && value.duration<=86400000?value.duration:0
       } : {returned};
       if (details.queue?.length && !p.viewer && !p.remembered && owner && p.profile===owner &&
-          !details.denied && !details.auth && !value?.challenge && collection(p.originalLink)) {
+          !details.denied && !details.auth && !value?.challenge) {
         p.remembered=true;
-        void remember(p.originalLink);
+        if(collection(p.originalLink))void remember(p.originalLink);
       }
       if (value?.waiting) return {...details,waiting:true,challenge:!!value.challenge,selecting:!!value.selecting,unmatched:!!value.unmatched};
       if (!value || typeof value.playing!=='boolean' || !Number.isSafeInteger(value.position) ||
@@ -930,6 +930,21 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
     track=result.track;
     queue=result.queue;
     listed=result.listed;
+    if (service==='ya' && location.pathname.startsWith('/album/') && !following && media) {
+      // The service restores its previous player independently of the album.
+      // Play must start the opened queue when that previous song isn't in it.
+      if (track && media.paused && queue?.length && !queue.some(row=>row.id===track)) {
+        return {connection,queue,waiting:true};
+      }
+      // Metadata can switch before the element has loaded the new source.
+      // Do not publish the old position as the new track's starting point.
+      const last=globalThis.albumSample, now=performance.now();
+      if (last && last.track!==track && media===last.media && now-last.at<2000 &&
+          media.currentTime>1 && media.currentTime>=last.time-0.2 && media.duration===last.duration) {
+        return {connection,queue,waiting:true,selecting:true};
+      }
+      if (track) globalThis.albumSample={track,media,at:now,time:media.currentTime,duration:media.duration};
+    }
     if (target?.expected && track!==target.expected) target=null;
     if (target?.resumeId) {
       if (target.resumeId===track && media?.paused) media.play().catch(()=>{});

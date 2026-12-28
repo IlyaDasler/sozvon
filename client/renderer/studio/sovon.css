@@ -373,7 +373,7 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .owl-deck .owl-retry { justify-self:start; min-height:32px; padding:4px 12px; font-size:12px }
 .owl-feedback { color:var(--accent); font-size:12px }
 .owl-feedback:empty,.owl-tracks[hidden] {display:none}
-.owl-tracks { position:relative; overflow:auto; max-height:min(22vh,180px); padding-top:6px; border-top:1px solid var(--line); overscroll-behavior:contain; scrollbar-width:thin }
+.owl-tracks { position:relative; overflow:auto; max-height:min(26vh,208px); padding-top:6px; border-top:1px solid var(--line); overscroll-behavior:contain; scrollbar-width:thin }
 .owl-tracks>[role=listitem]>* { display:grid; grid-template-columns:26px minmax(0,1.2fr) minmax(0,1fr); gap:8px; align-items:center; color:inherit; width:100%; padding:10px; border:0; background:none; border-radius:9px; font:inherit; font-size:13px; text-align:left }
 .owl-tracks button:hover,.owl-deck .btn:enabled:hover { cursor:pointer; box-shadow:inset 0 0 0 1px var(--accent) }
 .owl-tracks>[role=listitem]>[aria-current] { background:color-mix(in srgb,var(--accent) 14%,transparent); color:var(--accent) }

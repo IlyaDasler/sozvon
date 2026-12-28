@@ -275,7 +275,7 @@ window.OwlSurface=(()=>{
         }
       }
       status.textContent=active?.title || (active?'Трек '+(index+1):sample.playing?'Идёт воспроизведение':sample.failed?'Ошибка загрузки':gate?'Нужна проверка':viewer?'Жду ведущего':rows.length?'Выбери трек':empty?'Нет доступных треков':'Загружаю очередь…');
-      const shown=active || (!sample.track && !sample.playing && !viewer ? rows[0] : null);
+      const shown=active || (!sample.playing && !viewer ? rows[0] : null);
       if (!active && shown && !viewer && !sample.track) status.textContent=shown.title || 'Трек 1';
       subtitle.textContent=shown?.artist || (rows.length?'В очереди · '+rows.length:'Онлайн-плеер');
       albumName.textContent=shown?.album || '';
@@ -301,7 +301,7 @@ window.OwlSurface=(()=>{
         slider.max=duration || 1;
         slider.value=duration ? sample.position || 0 : 0;
         paintRange(slider);
-        clock.textContent=time(sample.position || 0)+' / '+(duration ? time(duration) : '—:—');
+        clock.textContent=time(sample.position || 0)+' / '+(duration ? time(Math.round(duration/1000)*1000) : '—:—');
         slider.title=viewer?'Перематывает ведущий':sample.track && slider.disabled && !pending?'Сервис пока не разрешает перемотку':'Перемотать';
       }
     }};
