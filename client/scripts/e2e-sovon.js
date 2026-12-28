@@ -261,9 +261,11 @@ runTest(async () => {
   ipcMain.on('music-page:bounds',(_event,id,bounds)=>{ if(id===personalID)rect=bounds; });
   ipcMain.handle('music-page:clock',(_event,_id,cmd)=>{if(cmd.action==='reload')failed=false;
     return auth?{waiting:true,auth:true}:failed?{waiting:true,failed:true}:challenge?{waiting:true,challenge:true}:({returned,playing:true,position:13000,duration:185000,track:'-500_1',queue:[{id:'-500_1',title:'Личная запись'}]});});
+  ipcMain.handle('music-page:last',()=> 'https://vk.ru/music/playlist/-500_12_personal');
   await run("$('sovon-music').click();document.querySelector('.personal-link').click();true");
   await wait("document.querySelector('.ask-text-input')");
-  await run("document.querySelector('.ask-text-input').value='https://vk.ru/music/playlist/-500_12_personal';document.querySelector('.ask-text-card [data-ok]').click();true");
+  assert.ok(await run("!document.querySelector('.ask-text-input').value && !document.querySelector('.ask-text-card').innerText.includes('_personal')"));
+  await run("document.querySelector('.ask-text-recent').click();true");
   await wait("document.querySelector('#personal-online .owl-toggle')?.disabled===false");
   assert.ok(!rect && await run("document.querySelector('#personal-online .owl-deck').textContent.includes('Личная запись')"));
   await screenshot(win,'personal-inline-99');

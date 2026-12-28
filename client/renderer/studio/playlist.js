@@ -168,16 +168,25 @@ window.OwlPlaylist = (() => {
     personal.classList.add('hidden');
     personal.replaceChildren();
   }
+  async function lastCollection() {
+    try {
+      const value=await window.desktop?.lastMusicPlaylist?.();
+      const item=value && parse(value);
+      if (item?.service && item.url===value) return {value,label:'Последняя подборка · '+item.service};
+    } catch { /* Older desktop versions only support pasting the link. */ }
+  }
   async function personalLink(initial) {
     if (!state.sovonOpen) return;
     let item=initial;
     if (!item) {
-      const raw=await askText('Онлайн-плеер','',{
+      const user=state.me?.id,base=Api.base,recent=await lastCollection();
+      if (!state.sovonOpen || user!==state.me?.id || base!==Api.base) return;
+      const raw=await askText('Онлайн-плеер','',{recent,
         label:'Ссылка на музыку или видео',maxlength:2048,
         hint:'Откроется только у тебя. Ссылка не отправляется в чат.',
         validate:value=>window.MusicLinks.publicPage(value) ? '' : linkError(value)
       });
-      if (!raw || !state.sovonOpen) return;
+      if (!raw || !state.sovonOpen || user!==state.me?.id || base!==Api.base) return;
       item=parse(raw.trim());
     }
     if (!item) return;
@@ -485,11 +494,13 @@ window.OwlPlaylist = (() => {
       resolved=source?.film?source:{...item,website:true};
       return '';
     }
+    const user=state.me?.id,base=Api.base,recent=typeof prefill==='string'?null:await lastCollection();
+    if (state.room!==v || current!==previous || user!==state.me?.id || base!==Api.base) return;
     const value=await askText(previous?'Заменить ссылку':'Онлайн-эфир',typeof prefill==='string'?prefill:previous?.url||'',{
       hint:'Вставь ссылку и выбери «Общий плеер» или «В эфир». На сайтах общая пауза доступна для совместимых записей. У каждого должен быть доступ к ним.',
-      validate, describe:value=>canCheck(parse(value))?'При сохранении проверим, есть ли на странице открытое видео. Сайт увидит запрос с твоего устройства.':explain(parse(value)),
+      recent,validate, describe:value=>canCheck(parse(value))?'При сохранении проверим, есть ли на странице открытое видео. Сайт увидит запрос с твоего устройства.':explain(parse(value)),
       maxlength:2048,label:'Видео, трек, альбом, исполнитель или плейлист'});
-    if (!value || state.room!==v || !v.owlInvited || current!==previous || !window.ChannelOwl.allowed(v,'playlists')) return;
+    if (!value || user!==state.me?.id || base!==Api.base || state.room!==v || !v.owlInvited || current!==previous || !window.ChannelOwl.allowed(v,'playlists')) return;
     const item=resolved || parse(value.trim());
     if (!item || (!item.embed && !item.service && !item.film && !item.website)) return;
     if (item.url===previous?.url) return true;

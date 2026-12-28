@@ -62,6 +62,7 @@ contextBridge.exposeInMainWorld('desktop', {
   onIdle: (callback) => ipcRenderer.on('idle', (_event, idle) => callback(idle)),
   oauth: (authUrl) => ipcRenderer.invoke('oauth', authUrl),
   // Открыть ссылку Telegram во внешнем приложении (https://t.me/ или tg://)
+  lastMusicPlaylist: () => ipcRenderer.invoke('music-page:last'),
   musicServiceStatus: () => ipcRenderer.invoke('music-page:status'),
   connectMusicService: code => ipcRenderer.invoke('music-page:connect', code),
   forgetMusicService: code => ipcRenderer.invoke('music-page:forget', code),

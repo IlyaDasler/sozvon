@@ -30,7 +30,7 @@ $('dialog').onclick = (e) => { if (e.target === $('dialog')) closeDialog(false);
 
 // Вопрос с полем ввода: Promise<string|null> — текст или отмена.
 // Ввод однострочный и в том же оформлении, что остальные окна приложения
-function askText(title, value = '', { hint = '', maxlength = 120, type = 'text', autocomplete = 'off', label = 'Название', validate, describe } = {}) {
+function askText(title, value = '', { hint = '', maxlength = 120, type = 'text', autocomplete = 'off', label = 'Название', validate, describe, recent } = {}) {
   return new Promise((resolve) => {
     const wrap = document.createElement('dialog');
     wrap.className = 'modal';
@@ -87,6 +87,14 @@ function askText(title, value = '', { hint = '', maxlength = 120, type = 'text',
       wrap.remove();
       resolve(result === null || type === 'password' ? result : result.trim());
     };
+    if (recent?.value && recent.value!==value) {
+      const shortcut=document.createElement('button');
+      shortcut.type='button';
+      shortcut.className='btn ask-text-recent';
+      shortcut.textContent=recent.label;
+      shortcut.onclick=()=>finish(recent.value);
+      note.after(shortcut);
+    }
     wrap.querySelector('[data-ok]').onclick = () => finish(input.value);
     wrap.querySelector('[data-cancel]').onclick = () => finish(null);
     wrap.onclick = (e) => e.target === wrap && finish(null);

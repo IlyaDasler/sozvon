@@ -256,10 +256,18 @@ async function verifyAccount(parent) {
     await view.webContents.executeJavaScript('true');
     return view.webContents;
   };
+  instance.account(base,14);
+  assert.equal(await instance.lastPlaylist(),null);
   const first=await open(base,14);
+  assert.equal(await instance.lastPlaylist(),null,'a page without a queue is not saved');
   assert.equal((await instance.status()).ya,'offline');
   await first.executeJavaScript(`document.body.insertAdjacentHTML('beforeend','<header>Войти с Яндексом</header><div role="dialog">Настройки</div>');true`);
   assert.equal((await instance.clock(id,{})).queue.length,3,'unrelated dialog does not block the catalogue');
+  assert.equal(await instance.lastPlaylist(),artist);
+  const saved=()=>fs.readdirSync(app.getPath('userData')).find(f=>/^music-last-.*\.bin$/.test(f));
+  for(let i=0;i<60 && !saved();i++) await delay(50);
+  assert.ok(saved());
+  assert.ok(!fs.readFileSync(path.join(app.getPath('userData'),saved())).includes(artist));
   await first.executeJavaScript(`document.querySelector('[role=dialog]').innerText='Войдите в аккаунт';true`);
   assert.ok((await instance.clock(id,{})).auth);
   await first.executeJavaScript(`document.querySelector('[role=dialog]').remove();document.querySelector('header').remove();true`);
@@ -333,6 +341,7 @@ async function verifyAccount(parent) {
   assert.equal((await instance.clock(id,{})).linked,false);
   assert.equal((await instance.status()).zv,'guest');
   instance.account(base,15);
+  assert.equal(await instance.lastPlaylist(),null);
   assert.notEqual((await instance.status()).zv,'connected');
   instance.account(base,14);
   zvukPage='<nav><button>Войти</button></nav>'+profile;
@@ -348,7 +357,10 @@ async function verifyAccount(parent) {
   console.log('Zvuk ID profile, restart, guest and logout OK');
   assert.equal(await (await open(base,14)).executeJavaScript("localStorage.getItem('test')"),'same-profile');
   assert.equal(await instance.forget('invalid'),false);
+  assert.equal(await instance.lastPlaylist(),artist,'the collection survived restart and single tracks');
   assert.ok(await instance.forget('ya'));
+  assert.equal(await instance.lastPlaylist(),null);
+  assert.equal(saved(),undefined);
   assert.equal((await instance.status()).ya,'offline');
   assert.equal(await (await open(base,14)).executeJavaScript("localStorage.getItem('test')"),null);
   instance.reset();
@@ -611,6 +623,12 @@ app.whenReady().then(async()=>{
     assert.ok(await preloaded.run('a.paused'),'no stale media playback');
   }
   assert.deepEqual(await preloaded.run('starts'),['1','1','5','5','3','3']);
+  await preloaded.run(`document.querySelector('[data-active] button').ariaLabel='Пауза';
+    document.body.insertAdjacentHTML('beforeend','<footer><input type="range" aria-label="Управление таймкодом" max="198" value="12"></footer>');true`);
+  const playingAlbum=await preloaded.clock({});
+  assert.equal(playingAlbum.playing,true);
+  assert.equal(playingAlbum.position,12000);
+  assert.equal(playingAlbum.duration,198000);
   preloaded.close();
   console.log('service bar + VK rows OK');
   await verifyVideo(parent);

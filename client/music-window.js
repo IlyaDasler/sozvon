@@ -25,6 +25,37 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     if (owner!==next) reset();
     owner=next;
   }
+  // A playlist address may include a private VK suffix. Never store it in
+  // renderer preferences or send it to the room on restore.
+  let recent;
+  const recentPath=profile=>require('node:path').join(require('electron').app.getPath('userData'),'music-last-'+profile+'.bin');
+  function collection(url) {
+    if (!musicPageUrl(url)) return false;
+    return /^\/(?:music\/)?(?:playlists?|album|artist|release|compilation|users\/[^/]+\/playlists)\//.test(new URL(url).pathname)
+      && !/\/track\/\d+$/.test(new URL(url).pathname);
+  }
+  async function remember(url) {
+    const record=recent={profile:owner,url};
+    try {
+      const storage=require('./safe-storage');
+      if(!await storage.isSecureEncryptionAvailable())return;
+      const data=await storage.encryptString(JSON.stringify(record));
+      if(recent===record && owner===record.profile) require('./atomic-file').atomicReplaceFile(recentPath(owner),data);
+    } catch { /* Keep this selection in memory only when secure storage is unavailable. */ }
+  }
+  async function lastPlaylist() {
+    const profile=owner;
+    if(!profile)return null;
+    if(recent)return recent.url;
+    try {
+      const data=require('node:fs').readFileSync(recentPath(profile));
+      const record=JSON.parse((await require('./safe-storage').decryptString(data)).result);
+      if(owner!==profile)return null;
+      if(recent)return recent.url;
+      if(record.profile===profile && collection(record.url))return record.url;
+    } catch { /* First use, invalid file or unavailable device encryption. */ }
+    return null;
+  }
   // Only test for a saved sign-in in our own account-scoped partition.
   // Guest cookies, cache entries and a loaded playlist are not evidence of login.
   async function savedLogin(storage,code) {
@@ -285,7 +316,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
   }
   async function forget(code) {
     if (!owner || ![...services.values()].includes(code)) return false;
-    const name=partition(code);
+    const profile=owner,name=partition(code);
     if (clearing.has(name)) return false;
     clearing.add(name);
     try {
@@ -293,6 +324,11 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       sessions.get(name)?.stopProbe?.();
       sessions.get(name)?.login?.destroy();
       const storage=session.fromPartition(name,{cache:code==='zv'});
+      const last=await lastPlaylist();
+      if(profile===owner && last && services.get(musicLinks.parse(last)?.service)===code){
+        recent={profile,url:null};
+        require('node:fs').rmSync(recentPath(profile),{force:true});
+      }
       await storage.closeAllConnections();
       await storage.clearData();
       if(code==='zv')zvukHint(storage,false);
@@ -332,6 +368,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     close();
     for (const bucket of sessions.values()) release(bucket);
     sessions.clear();
+    recent=undefined;
     owner=undefined;
   }
   function place(id,rect) {
@@ -480,7 +517,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       wc.on('media-paused',()=>{p.nativePlaying=false;});
     }
     if (catalogueResource) wc.setAudioMuted(true);
-    const p=player={id,url,catalogueResource,parent,view,wc,bucket,config,viewer:!!config.viewer,ephemeral:temporary || !!info.website,dispose:()=>{if(player===p)close(id);}};
+    const p=player={id,url,catalogueResource,originalLink:raw,profile:owner,parent,view,wc,bucket,config,viewer:!!config.viewer,ephemeral:temporary || !!info.website,dispose:()=>{if(player===p)close(id);}};
     parent.once('closed',p.dispose);
     view.setVisible(false);
     view.setBorderRadius?.(12);
@@ -762,6 +799,11 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         ...(value?.seekable===false?{seekable:false}:{}),
         duration:Number.isSafeInteger(value?.duration) && value.duration>0 && value.duration<=86400000?value.duration:0
       } : {returned};
+      if (details.queue?.length && !p.viewer && !p.remembered && owner && p.profile===owner &&
+          !details.denied && !details.auth && !value?.challenge && collection(p.originalLink)) {
+        p.remembered=true;
+        void remember(p.originalLink);
+      }
       if (value?.waiting) return {...details,waiting:true,challenge:!!value.challenge,selecting:!!value.selecting,unmatched:!!value.unmatched};
       if (!value || typeof value.playing!=='boolean' || !Number.isSafeInteger(value.position) ||
           value.position<0 || value.position>86400000) return {waiting:true};
@@ -772,7 +814,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       return player===p?{waiting:true}:null;
     }
   }
-  return {open,close,reset,clock,place,account,forget,status,connect};
+  return {open,close,reset,clock,place,account,forget,status,connect,lastPlaylist};
 }
 
 function serviceLoginState(profile) {
@@ -1167,7 +1209,11 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
       return {track:id,queue,waiting:true,selecting:true};
     }
   }
-  if (!media && id && (!wanted || id===wanted)) {
+  // A paused preload must not mask a running album transport. The provider
+  // can keep its active player outside the DOM while loading the next row.
+  const albumTransport=albumView && media?.paused && id && (nativePlaying ||
+    control(rows().get(id),pauseSelector) || player.some(n=>inside(n)===id && control(n,pauseSelector)));
+  if ((!media || albumTransport) && id && (!wanted || id===wanted)) {
     const find=selector=>player.map(b=>control(b,selector)).find(Boolean);
     const selectedRow=rows().get(id);
     const pause=find(pauseSelector) || control(selectedRow,pauseSelector);
@@ -1220,7 +1266,7 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
       if (target?.resumeId===id && resume && !pause && !playing) selectControl(resume);
       const desired=target?.expected===id?target?.desired:target?.playing;
       if (target?.toggle || (typeof desired==='boolean' && desired!==playing)) {
-        const b=playing ? pause || (service!=='ya' && button(id)) : !pause && resume;
+        const b=playing ? pause || (service!=='ya' && button(id)) || (albumView && nativePlaying && resume) : !pause && resume;
         if (b && (target.toggle || target.desired!=null || !globalThis.barPress || now-globalThis.barPress>1400)) {
           globalThis.barPress=now;
           selectControl(b);
