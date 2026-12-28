@@ -46,7 +46,8 @@
     const t = box.getBoundingClientRect();
     const left = Math.max(start, Math.min(r.left + r.width / 2 - t.width / 2, end - t.width));
     const below = r.bottom + 8;
-    const top = below + t.height > innerHeight - 8 ? Math.max(8, r.top - t.height - 8) : below;
+    const above = el.classList.contains('player-action') && r.top >= t.height + 16;
+    const top = above || below + t.height > innerHeight - 8 ? Math.max(8, r.top - t.height - 8) : below;
     box.style.left = `${left}px`;
     box.style.top = `${top}px`;
   }
@@ -67,6 +68,15 @@
     hide();
   });
 
+  document.addEventListener('focusin', e => {
+    if (!e.target.matches?.('.player-action:focus-visible')) return;
+    hide();
+    current = e.target;
+    place(current);
+  });
+  document.addEventListener('focusout', e => {
+    if (e.target === current && e.target.classList.contains('player-action')) hide();
+  });
   document.addEventListener('mousedown', hide, true);
   document.addEventListener('scroll', hide, true);
   document.addEventListener('keydown', (e) => {

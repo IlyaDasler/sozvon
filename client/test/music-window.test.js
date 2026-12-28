@@ -89,6 +89,20 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
   assert.equal(win,undefined);
   assert.ok(await player.open('https://music.yandex.ru/album/7320869',parent,config));
   assert.ok(win.rect.height>=1600);
+  win.webContents.emit('dom-ready');
+  win.webContents.executeJavaScriptInIsolatedWorld=async()=>null;
+  assert.ok((await player.clock(config.id,{})).loading);
+  assert.ok((await player.clock(config.id,{})).failed);
+  assert.ok(await player.open('https://music.yandex.ru/album/7320869',parent,config));
+  const retryUrl=win.url;
+  let retries=0;
+  win.webContents.loadURL=async url=>{assert.equal(url,retryUrl);retries++;};
+  win.webContents.emit('did-fail-load',{},-101,'',retryUrl,true);
+  assert.ok((await player.clock(config.id,{})).loading);
+  assert.equal(retries,1);
+  win.webContents.emit('did-fail-load',{},-101,'',retryUrl,true);
+  assert.ok((await player.clock(config.id,{})).failed);
+  assert.equal(retries,1);
   for(const [url,cancel] of [
     ['wss://ynison.music.yandex.ru/ws',false],['wss://ws-api.music.yandex.net/ws',false],
     ['wss://music.yandex.ru.invalid/ws',true],['wss://example.org/ws',true],

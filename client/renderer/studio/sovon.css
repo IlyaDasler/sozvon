@@ -88,7 +88,7 @@
   align-items:center; gap:8px; padding:0; margin:0; border:none; background:none;
 }
 #owl-listen:not(.owl-floating) .owl-playlist .owl-vk-actions { grid-column:1/-1; display:flex; gap:8px; align-items:center; justify-content:center; flex-wrap:wrap }
-#owl-listen:not(.owl-floating) .owl-playlist:has(:is(iframe,video)) > :is(.owl-art,.owl-help,a,.owl-meta span,.btn:not(.owl-open,.owl-float,.owl-replace,.owl-full,.owl-room-toggle)) {display:none}
+#owl-listen:not(.owl-floating) .owl-playlist:has(:is(iframe,video)) > :is(.owl-art,.owl-help,a,.owl-meta span,.btn) {display:none}
 #owl-listen:not(.owl-floating) .owl-playlist:has(:is(iframe,video)) .owl-meta span {display:none}
 #owl-listen:not(.owl-floating) .owl-playlist:has(:is(iframe,video)) .owl-meta b {font-size:14px}
 #owl-listen:not(.owl-floating) .owl-playlist :is(iframe,video) {grid-column:1/-1; height:clamp(200px, 30vh, 360px);width:100%}
@@ -132,7 +132,6 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .owl-dock-bar .btn { padding:3px 8px; min-height:28px; font-size:12px }
 .owl-float-bar { display:flex; align-items:center; gap:6px; flex:none; padding:8px 12px; cursor:move; touch-action:none; user-select:none }
 .owl-floating .owl-playlist > .btn {display:none}
-.owl-floating .owl-playlist > .btn.owl-room-toggle {display:block;position:absolute;z-index:2;right:14px;top:54px;padding:5px 10px;font-size:12px}
 .owl-float-bar button[hidden] {display:none}
 .owl-float-bar b { flex:1; font-size:13px; color:#98eedb }
 .owl-float-bar .btn { font-size:12px; padding:5px 8px; min-height:30px }
@@ -532,4 +531,65 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
   .mixes .modal-card {padding:14px}
   .mix-entry {grid-template-columns:18px minmax(0,1fr) repeat(4,28px);gap:3px}
   .mix-entry .owl-brand {display:none}
+}
+
+/* One action strip in the header, separate from the provider's playback controls. */
+.player-tools {
+  display:flex; flex:0 0 auto; align-items:center; gap:4px; margin-inline-start:auto;
+  padding:3px; border-radius:14px; background:color-mix(in srgb,var(--bg-3) 50%,transparent);
+  border:1px solid var(--line); max-width:100%;
+}
+:is(#owl-listen,#owl-offer,#personal-online,#owl-player,#personal-player,#owl-gains,#sovon-feed,.player-pop) .btn.player-action,
+#sovon-dialog .chat-head .btn.player-action {
+  flex:none; display:inline-grid; place-items:center; min-width:0; width:32px; height:32px;
+  min-height:32px; padding:0; border:0; border-radius:10px; background:transparent;
+  color:var(--text); box-shadow:none; transition:background .12s,color .12s;
+}
+.player-action svg {width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.player-action[hidden] {display:none!important}
+.owl-actions .player-tools {max-width:100%;gap:3px}
+#owl-player #owl-invite.player-action {margin-left:0}
+#owl-player #owl-invite[data-action="power"] {color:var(--accent)}
+#sovon-dialog .chat-head .btn.player-action {background:var(--bg-3)}
+#sovon-clear.player-action:hover {color:var(--danger,#ffaaa5)}
+#sovon-feed .owl-playlist .owl-meta {flex:1 1 100px}
+#sovon-feed .owl-playlist .player-tools {margin-left:auto}
+#sovon-music.btn.player-action[aria-expanded=true] {color:var(--mint,#85e7ce)}
+#personal-player .owl-actions .muted {flex:1 1 98px}
+.player-pop #personal-player .owl-actions .player-tools :is(.local-float,.personal-link,.personal-lists) {display:none}
+:is(#owl-player,#personal-player) .player-tools .player-action[aria-expanded=true] {color:var(--mint,#85e7ce)}
+:is(#owl-listen,#owl-offer,#personal-online,#owl-player,#personal-player,#owl-gains,#sovon-feed,.player-pop,#sovon-dialog) .btn.player-action:is(:hover,:focus-visible) {
+  color:var(--mint,#85e7ce); background:color-mix(in srgb,currentColor 13%,transparent)
+}
+:is(#owl-listen,#owl-offer,#personal-online,#owl-player,#personal-player,#owl-gains,#sovon-feed,.player-pop,#sovon-dialog) .btn.player-action:focus-visible {outline:2px solid var(--mint,#85e7ce);outline-offset:-1px}
+:is(#owl-listen,#owl-offer,#personal-online) .player-tools .btn.player-action[data-action="play"] {
+  background:var(--mint,#85e7ce);color:#14282a
+}
+:is(#owl-listen,#owl-offer,#personal-online,#owl-player,#personal-player,#owl-gains,#sovon-feed,.player-pop,#sovon-dialog) .btn.player-action[data-action="close"]:hover {
+  color:var(--danger,#ffaaa5);background:color-mix(in srgb,currentColor 15%,transparent)
+}
+:is(#personal-online,#owl-listen,#owl-offer) .player-tools .owl-close {order:10}
+:is(#personal-online,#owl-listen,#owl-offer) .player-action[hidden],
+#personal-online .player-tools :is(.owl-open,.owl-external),
+#owl-listen .owl-playlist:has(iframe,video) .player-tools .owl-external,
+#owl-listen.owl-floating .player-tools,
+.player-pop #personal-online .player-tools,
+.player-pop .owl-web-controls .owl-float {display:none}
+#personal-online .owl-playlist:not(:has(.owl-surface,iframe,video)) .player-tools :is(.owl-open,.owl-external) {display:inline-grid}
+#owl-listen:not(.owl-floating) .owl-playlist:has(iframe,video) {grid-template-columns:minmax(0,1fr) auto}
+#owl-listen:not(.owl-floating) .owl-playlist:has(.player-tools) .owl-meta,
+#personal-online .owl-playlist:has(.player-tools) .owl-meta,
+#owl-offer:has(.player-tools) > span {flex:1 1 80px;min-width:0}
+#owl-listen:not(.owl-floating) .owl-playlist:has(iframe,video) .owl-meta {display:grid}
+#owl-listen:not(.owl-floating) .owl-playlist:has(iframe,video) .player-tools .btn {padding:0;flex:none}
+:is(#owl-listen,#personal-online,#owl-offer,.player-pop) .owl-web-controls:not(:has(button:not([hidden]))) {display:none}
+.owl-surface:fullscreen .owl-web-controls .owl-theater {display:inline-grid}
+:is(#owl-listen:not(.owl-floating),#sovon-dialog #personal-online,#owl-offer) .owl-surface:not(.owl-music,.owl-verifying) {min-height:258px}
+#personal-online,#owl-offer {container-type:inline-size}
+@container(max-width:450px) {
+  .player-tools {gap:2px;padding:2px}
+  :is(#personal-online,#owl-listen,#owl-offer) .player-tools .btn.player-action {width:29px;height:30px;min-height:30px}
+  #owl-listen:not(.owl-floating) .owl-playlist:has(.player-tools) .owl-meta,
+  #personal-online .owl-playlist:has(.player-tools) .owl-meta {flex-basis:40px}
+  .owl-playlist:has(.player-tools) .owl-meta b {font-size:14px}
 }

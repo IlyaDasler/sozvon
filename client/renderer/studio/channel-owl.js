@@ -2,6 +2,11 @@ window.ChannelOwl = (() => {
   const panel = $('owl-player'), pick = $('owl-pick'), files = $('owl-files');
   const pause = $('owl-pause'), next = $('owl-next'), end = $('owl-stop');
   const avatar = () => el('img', { src:'studio/owl-icon.png', width:44, height:44, alt:'' });
+  const {action,sourceTools}=window.OwlSurface;
+  action($('owl-link'),'radio','Онлайн-эфир по ссылке');
+  action($('owl-lists'),'lists','Мои плейлисты');
+  action($('owl-tracks'),'list','Очередь');
+  sourceTools(panel);
   let player, picking;
   function member(hub) {
     const row = el('button', { type:'button', className:'member-item owl-member',
@@ -127,10 +132,10 @@ window.ChannelOwl = (() => {
     if (gains.dataset.hosts !== signature) {
       gains.dataset.hosts = signature;
       gains.replaceChildren(...hosts.flatMap((id,i)=>[
-        smallButton(voice.owlPaused?.has(id)?'Продолжить для всех':'Пауза для всех','owl-room-toggle',()=>{
+        action(smallButton('','owl-room-toggle',()=>{
           if (state.room!==voice || !voice.joined || voice.reconnecting) return;
           socket?.send({type:'room:transport',roomId:voice.roomId,host:id,local:true,playing:!!voice.owlPaused?.has(id)});
-        }),
+        }),voice.owlPaused?.has(id)?'play':'pause',voice.owlPaused?.has(id)?'Продолжить для всех':'Пауза для всех'),
         volumeSlider('Музыка и голос ведущего ' + (i + 1), 'volume:'+id, v => state.room?.session.setVolume(id,v))
       ]));
     }
@@ -139,8 +144,7 @@ window.ChannelOwl = (() => {
     const online = allowed(voice,'playlists');
     if (voice && !active && !online) voice.owlInvited = false;
     const invited = !!voice?.owlInvited;
-    $('owl-invite').textContent = invited ? 'Отпустить' : 'Позвать Совона';
-    $('owl-invite').title = invited ? 'Остановить музыку и закрыть плеер' : 'Открыть плеер для этой голосовой';
+    action($('owl-invite'),invited?'power':'headphones',invited?'Отпустить Совона и закрыть плеер':'Позвать Совона в голосовую');
     const selected=roomById(state.selectedRoomId);
     const hub=selected && hubById(selected.hubId);
     window.ChannelLibrary?.refresh(hub);
@@ -156,7 +160,7 @@ window.ChannelOwl = (() => {
     $('owl-intro').classList.toggle('hidden',!!player);
     $('owl-intro').textContent = !invited ? 'Музыка для этой голосовой' : 'Музыка и видео — для всех в этой голосовой';
     next.disabled = !player?.queue.length;
-    pick.textContent = player ? '＋ В очередь' : '＋ Свои треки';
+    action(pick,'add',player?'Добавить треки в очередь':'Свои треки · до 20 файлов по 25 МБ');
     const tracks = player ? [...player.past,player.file,...player.queue] : [];
     window.OwlDeck.queue('owl',tracks,player?.past.length,i=>advance(player,false,i));
     if (!player) return;

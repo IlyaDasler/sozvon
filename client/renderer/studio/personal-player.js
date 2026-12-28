@@ -13,6 +13,14 @@ window.PersonalPlayer = (() => {
   if (window.desktop?.musicLibrary) part('pick').before(smallButton('Мои плейлисты','personal-lists',()=>window.MusicLists.open()));
   const float=smallButton('Плавающее окно','local-float',()=>window.OwlPlaylist.floatLocal(true));
   part('tracks').after(float);
+  const {action,sourceTools}=window.OwlSurface;
+  action(toggle,'headphones','Мой плеер');
+  action(part('pick'),'add','Свои треки · до 20 файлов по 25 МБ');
+  action(panel.querySelector('.personal-link'),'link','Онлайн по ссылке');
+  if (panel.querySelector('.personal-lists')) action(panel.querySelector('.personal-lists'),'lists','Мои плейлисты');
+  action(part('tracks'),'list','Очередь');
+  action(float,'float','Плавающее окно');
+  sourceTools(panel);
   part('volume').title='Громкость';
   part('volume').setAttribute('aria-label','Громкость');
   part('pick').classList.remove('hidden');
@@ -80,11 +88,13 @@ window.PersonalPlayer = (() => {
     tracks=[];
     stop();
     panel.classList.add('hidden');
+    action(toggle,'headphones','Мой плеер');
     toggle.setAttribute('aria-expanded','false');
   }
   function open() {
     window.OwlPlaylist.closePersonal();
     panel.classList.remove('hidden');
+    action(toggle,'close','Закрыть личный плеер');
     toggle.setAttribute('aria-expanded','true');
     refresh();
   }

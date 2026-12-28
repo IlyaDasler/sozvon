@@ -193,7 +193,7 @@ window.SovonChat = (() => {
   }
   function disarm() {
     clearTimeout(confirmTimer);
-    clear.textContent = 'Очистить';
+    window.OwlSurface.action(clear,'trash','Очистить историю чата');
     confirmTimer = null;
     if (chat) chat.confirm = null;
   }
@@ -342,7 +342,10 @@ window.SovonChat = (() => {
     if (!confirmTimer) {
       if (!chat?.last) return;
       chat.confirm = [chat.generation,chat.last];
-      clear.textContent = 'Очистить на всех устройствах?';
+      clear.classList.remove('player-action');
+      delete clear.dataset.action;
+      delete clear.dataset.tip;
+      clear.ariaLabel=clear.textContent='Очистить на всех устройствах?';
       confirmTimer = setTimeout(disarm, 4000);
       return;
     }

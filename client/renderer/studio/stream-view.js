@@ -28,6 +28,59 @@ window.OwlSurface=(()=>{
     svg.append(path);
     return svg;
   }
+  // Preserve the actual button nodes (handlers, disabled state, fullscreen
+  // activation and focus) when moving actions into a common header.
+  Object.assign(paths,{
+    add:'M9 17V6l11-2v12M9 10l11-2M9 17a3 2.5 0 1 1-6 0 3 2.5 0 1 1 6 0M20 16a3 2.5 0 1 1-6 0 3 2.5 0 1 1 6 0M2 7h4M4 5v4',
+    radio:'M9 8a5 5 0 0 0 0 8M15 8a5 5 0 0 1 0 8M6 5a9 9 0 0 0 0 14M18 5a9 9 0 0 1 0 14M13.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0',
+    headphones:'M3 15v-3a9 9 0 0 1 18 0v3M3 15a2 2 0 0 1 2-2h2v7H5a2 2 0 0 1-2-2zM21 15a2 2 0 0 0-2-2h-2v7h2a2 2 0 0 0 2-2z',
+    trash:'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
+    power:'M12 3v9M6.5 6.5a8.5 8.5 0 1 0 11 0',
+    close:'M6 6l12 12M18 6 6 18',
+    link:'M10 13.9a4.7 4.7 0 0 0 6.7 0l3.2-3.2a4.75 4.75 0 0 0-6.7-6.7l-1.6 1.6M14 10.1a4.7 4.7 0 0 0-6.7 0l-3.2 3.2a4.75 4.75 0 0 0 6.7 6.7l1.6-1.6',
+    float:'M20.5 9V5.5a1 1 0 0 0-1-1h-16a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h5M12 12h9.5v7.5H12Z',
+    full:'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5',
+    shrink:'M9 4v5H4m16 0h-5V4m0 16v-5h5M4 15h5v5',
+    back:'M10 5 3 12l7 7M3 12h12a5 5 0 0 1 5 5v1',
+    dock:'M5 17h14', screen:'M3 4h18v13H3zM8 21h8M12 17v4M9 10l3-3 3 3M12 7v7',
+    lists:'M3 5h13M3 10h8m-8 5h5m7 3V10l6-1.5V12M15 18a3 2.5 0 1 1-6 0 3 2.5 0 1 1 6 0Z',
+    external:'M14 4h6v6M20 4 10 14M10 5H4v15h15v-6',
+    busy:'M20 12a8 8 0 1 1-8-8'
+  });
+  function action(node,name,label) {
+    if(node.dataset.action===name && node.ariaLabel===label)return node;
+    node.classList.add('player-action');
+    node.dataset.action=name;
+    node.dataset.tip=node.ariaLabel=label;
+    node.removeAttribute('title');
+    node.replaceChildren(icon(name));
+    return node;
+  }
+  function broadcasting(start,on) {
+    start.hidden=on;
+    const close=start.closest('.player-tools')?.querySelector('.owl-close');
+    if(close) action(close,'close',on?'Завершить эфир для всех и закрыть плеер':'Закрыть плеер');
+  }
+  function sourceTools(panel) {
+    const row=panel.querySelector('.owl-actions');
+    const group=el('div',{className:'player-tools',role:'group',ariaLabel:'Источники и управление плеером'});
+    for(const node of row.querySelectorAll('button'))group.append(node);
+    row.append(group);
+  }
+  function toolbar(box) {
+    const group=el('div',{className:'player-tools',role:'group',ariaLabel:'Управление плеером'});
+    const actions={ 'owl-local':'add','owl-external':'external','owl-open':'play','owl-sync':'play','owl-sync-join':'play','owl-window':'screen',
+      'owl-float':'float','owl-full':'full','owl-replace':'link','mix-open':'lists','owl-close':'close'};
+    for(const node of box.querySelectorAll(':scope > button,:scope > .owl-external,:scope > .mix-playing > .mix-open')){
+      const name=Object.keys(actions).find(key=>node.classList.contains(key));
+      if(!name)continue;
+      group.append(action(node,actions[name],node.ariaLabel || node.textContent));
+    }
+    const meta=box.querySelector(':scope > .owl-meta, :scope > span');
+    if(meta)meta.after(group);
+    else box.prepend(group);
+    return group;
+  }
   async function refreshServices(background=false) {
     clearTimeout(refreshTimer);
     const check=++revision,user=state.me?.id,base=Api.base;
@@ -174,7 +227,7 @@ window.OwlSurface=(()=>{
     previous.title=previous.ariaLabel='Предыдущий трек';
     next.title=next.ariaLabel='Следующий трек';
     previous.disabled=next.disabled=toggle.disabled=true;
-    const queueLabel=el('span',{textContent:'Очередь'});
+    const queueLabel=el('span',{ariaHidden:'true'});
     const list=smallButton('','owl-list-toggle',()=>{
       queue.hidden=!queue.hidden;
       list.setAttribute('aria-expanded',String(!queue.hidden));
@@ -245,7 +298,8 @@ window.OwlSurface=(()=>{
           empty?'Сервис не показал доступных треков. Проверь вход или повтори загрузку.':'Загружаю список треков…';
       if (gate || (!rows.length && !notice && !sample.loading && (empty || sample.failed))) message.textContent=prompt;
       list.disabled=!rows.length;
-      queueLabel.textContent=rows.length?'Очередь · '+rows.length:'Очередь';
+      queueLabel.textContent=rows.length?String(rows.length):'';
+      list.dataset.tip=list.ariaLabel=rows.length?'Очередь · '+rows.length:'Очередь';
       const key=JSON.stringify([selectable,rows.length?'':prompt,rows]);
       if (signature!==key) {
         signature=key;
@@ -315,14 +369,13 @@ window.OwlSurface=(()=>{
     const slot=el('div',{className:'owl-surface'});
     const screen=el('div',{className:'owl-screen',textContent:'Загружаю страницу…'});
     const controls=el('div',{className:'owl-web-controls'});
-    const toggle=smallButton('Пауза',options.viewer?'owl-room-toggle':'owl-toggle',options.viewer?options.roomToggle:options.toggle);
     const full=smallButton('На весь экран','owl-theater',async()=>{
       try {
         if (document.fullscreenElement) await document.exitFullscreen();
         else await slot.requestFullscreen();
       } catch {toast('Не удалось развернуть плеер.');}
     });
-    controls.append(el('b',{textContent:new URL(options.url).hostname}),toggle,full);
+    controls.append(el('b',{textContent:new URL(options.url).hostname}),full);
     const retry=smallButton('Повторить','owl-retry',async()=>{
       retry.disabled=true;
       try { await window.desktop.musicPageClock(id,{action:'reload'}); }
@@ -348,7 +401,14 @@ window.OwlSurface=(()=>{
     };
     back.hidden=verify.hidden=retry.hidden=true;
     full.before(verify,retry,back);
-    slot.onfullscreenchange=()=>{full.textContent=document.fullscreenElement===slot?'Выйти из полноэкранного режима':'На весь экран';};
+    const tools=parent.querySelector(':scope > .player-tools');
+    const attachFull=()=>tools?.insertBefore(full,tools.querySelector('.owl-replace,.owl-close'));
+    slot.onfullscreenchange=()=>{
+      const active=document.fullscreenElement===slot;
+      if (active) controls.append(full);
+      else if (!deck && tools) attachFull();
+      action(full,active?'shrink':'full',active?'Выйти из полноэкранного режима':'На весь экран');
+    };
     slot.append(controls,screen,modal);
     const deck=options.catalogue ? musicDeck(options,showService,()=>window.desktop.musicPageClock(id,{action:'reload'}),id) : null;
     let manual=false;
@@ -371,14 +431,18 @@ window.OwlSurface=(()=>{
       showService(false);
     }
     parent.append(slot);
-    let floating, wasHere;
+    let floating, wasHere, pop;
+    if (!deck && tools) {
+      action(full,'full','На весь экран');
+      attachFull();
+    }
     if (options.voice && !deck && document.body.moveBefore) {
       floating=window.OwlPlaylist.popout(slot,()=>{
         if (state.room===options.voice) openRoomChat(options.voice.roomId);
-      },options.stop,true);
-      full.before(smallButton('Плавающее окно','owl-float',()=>floating.show(true)));
+      },options.stop,true,options.viewer?'Отключиться от эфира':'Завершить эфир для всех');
+      pop=action(smallButton('','owl-float',()=>floating.show(true)),'float','Плавающее окно');
+      full.before(pop);
     }
-    toggle.disabled=true;
     let last='', frame, stamp=0;
     function layout(now) {
       if (current!==api) return;
@@ -388,6 +452,7 @@ window.OwlSurface=(()=>{
       if (floating && !modal.open && !document.fullscreenElement) {
         const here=state.selectedRoomId===options.voice.roomId && !state.sovonOpen && !settingsOpen();
         if (wasHere!==undefined && here!==wasHere) floating.show(!here);
+        pop.hidden=floating.open;
         wasHere=here;
       }
       let rect=null;
@@ -416,9 +481,6 @@ window.OwlSurface=(()=>{
         slot.classList.toggle('owl-verifying',!!(sample?.challenge || sample?.auth));
         if (screen.textContent) screen.textContent='';
         retry.hidden=!sample?.waiting || !!sample?.restoring;
-        toggle.disabled=!sample || !!sample.waiting;
-        toggle.textContent=((options.viewer?sample?.roomPlaying:sample?.playing)?'Пауза':'Продолжить')+(options.roomToggle?' для всех':'');
-        toggle.hidden=!!sample?.waiting;
       },
       remove() {
         if (current!==api) return;
@@ -427,11 +489,14 @@ window.OwlSurface=(()=>{
         cancelAnimationFrame(frame);
         window.desktop.positionMusicPage(id,null);
         floating?.dispose();
+        pop?.remove();
+        full.remove();
+        slot.onfullscreenchange=null;
         slot.remove();
       }
     };
     frame=requestAnimationFrame(layout);
     return api;
   }
-  return {mount,refreshServices,serviceBrand};
+  return {mount,refreshServices,serviceBrand,action,broadcasting,sourceTools,toolbar};
 })();

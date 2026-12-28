@@ -407,6 +407,8 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
   }
   function startLoading(p) {
     p.failed=false;
+    p.loadInterrupted=false;
+    p.readRetried=false;
     p.loadingSince=Date.now();
     p.vkEmptySince=null;
     p.emptySince=null;
@@ -578,7 +580,13 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     wc.on('did-fail-load',(_e,code,_desc,_url,main)=>{
       if (main && code!==-3) {
         p.failed=true;
-        if (catalogueResource) {p.restoring=false;p.loadingSince=0;}
+        if (catalogueResource) {
+          // Only transient failures of the initial public page. Never retry
+          // an auth redirect, a certificate error or a media request.
+          p.loadInterrupted=_url===p.url && [-7,-21,-100,-101,-118,-324,-337].includes(code);
+          p.restoring=false;
+          p.loadingSince=0;
+        }
       }
     });
     if (catalogueResource) wc.on('did-finish-load',()=>{
@@ -689,13 +697,16 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       if (resource && p.loadingSince && !p.failed) {
         const zv=resource.startsWith('zv:');
         if (Date.now()-p.loadingSince<(zv?30000:18000)) return {waiting:true,loading:true};
+        if (resource.startsWith('ya:') && wc.getURL()===p.url) p.loadInterrupted=true;
         p.failed=true;
         p.restoring=false;
       }
       // A stalled Zvuk script can leave a rendered list without a working player.
       // Retry only once, on the original page and never during login or playback.
-      if (p.failed && p.cdnError && !p.retried && !p.signingIn && !p.challenge &&
-          !p.nativePlaying && !p.playing && !p.popup && wc.getURL()===p.url) {
+      const initialFailure=p.loadInterrupted && !p.remembered && !p.lastTrack && !p.userCommand;
+      if (p.failed && (initialFailure || p.cdnError) && !p.retried && !p.signingIn && !p.challenge &&
+          !p.nativePlaying && !p.playing && !p.popup && !p.restoring &&
+          (wc.getURL()===p.url || (initialFailure && !wc.getURL()))) {
         p.retried=true;
         returnToItem(p);
         return {waiting:true,loading:true};
@@ -743,6 +754,14 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
           value=await Promise.race([probe,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),4000);})]);
           if (p.probe!==probe) return {waiting:true,loading:true};
           if (!value) {
+            // A navigation during hydration may strand the first read in the
+            // old renderer. Retry one read, never a playback command.
+            if (!target && !command?.action && !p.readRetried && !p.signingIn && !p.challenge &&
+                !p.popup && !p.playing && !p.nativePlaying && !p.userCommand && !p.lastTrack &&
+                !p.remembered && !p.cdnError && !p.failed && p===player && !wc.isDestroyed()) {
+              p.readRetried=true;
+              return {waiting:true,loading:true};
+            }
             p.failed=true;
             probe.then(late=>{if (late && player===p && !wc.isDestroyed() && wc.getURL()===current.href) p.failed=false;},()=>{});
             return {waiting:true,failed:true,cdnError:!!p.cdnError};
@@ -854,7 +873,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         p.lastTrack=track;
         p.lastPosition=value.position;
       }
-      return {...details,playing:value.playing,position:value.position,blocked:value.blocked===true,...(track?{track}:{})};
+      return {...details,playing:value.playing,position:value.position,blocked:value.blocked===true,
+        ...(!resource && p.viewer && typeof value.viewerRequest==='boolean'?{viewerRequest:value.viewerRequest}:{}),
+        ...(track?{track}:{})};
     } catch {
       if (p===player && p.viewer && p.catalogueResource && !wc.isDestroyed()) wc.setAudioMuted(true);
       return player===p?{waiting:true}:null;
@@ -922,6 +943,39 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
   if (!service) for (const frame of document.querySelectorAll('iframe')) {
     if (frame.contentDocument && frame.clientWidth>=200 && frame.clientHeight>=100) documents.push(frame.contentDocument);
   }
+  if (!service) {
+    // The main VK video lives in an open shadow root. Its recommendation
+    // thumbnails live in the light DOM and can play while the film is paused.
+    const now=performance.now();
+    const cache=globalThis.videoRoots;
+    if (!cache || now-cache.at>1800 || cache.roots.some(r=>!r.host.isConnected)) {
+      const roots=[];
+      const pending=[...documents];
+      for (const root of pending) {
+        for (const node of root.querySelectorAll('*')) {
+          if (!node.shadowRoot) continue;
+          roots.push(node.shadowRoot);
+          pending.push(node.shadowRoot);
+          if (roots.length>=64) break;
+        }
+        if (roots.length>=64) break;
+      }
+      globalThis.videoRoots={roots,at:now};
+    }
+    documents.push(...globalThis.videoRoots.roots);
+    if (typeof target?.playing==='boolean') {
+      globalThis.videoInputs ??= new WeakSet();
+      for (const root of documents) {
+        if (globalThis.videoInputs.has(root)) continue;
+        globalThis.videoInputs.add(root);
+        const gesture=event=>{
+          if (!event.isTrusted || event.type==='keydown' && !['Space','KeyK','Enter','MediaPlayPause'].includes(event.code)) return;
+          globalThis.videoInputTime=performance.now();
+        };
+        for (const type of ['pointerdown','click','keydown']) root.addEventListener(type,gesture,true);
+      }
+    }
+  }
   if (service && typeof level==='number') globalThis.localLevel=level;
   if (service && !globalThis.audioWatch) {
     globalThis.audioWatch=true;
@@ -963,7 +1017,10 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
   }
   // Animated covers on music pages are not the audio transport.
   const available=service ? candidates.filter(m=>m.tagName==='AUDIO') : candidates;
-  const media=available.find(m=>!m.paused && !m.ended) || available.find(m=>!m.ended);
+  const videos=service ? [] : available.filter(m=>m.tagName==='VIDEO' && m.clientWidth>=200 && m.clientHeight>=100);
+  const primary=videos.find(m=>m.classList.contains('player-media')) ||
+    videos.sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight || Number(a.paused)-Number(b.paused))[0];
+  const media=primary || available.find(m=>!m.paused && !m.ended) || available.find(m=>!m.ended);
   let track,queue,listed,ended;
   if (service) {
     const following=typeof target?.playing==='boolean';
@@ -1035,12 +1092,45 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
     if (!media.paused) media.pause();
     return {waiting:true};
   }
+  if (!service && typeof target?.playing==='boolean') {
+    // Let a viewer's own transport gesture reach the host before resyncing.
+    // Buffering, autoplay failure, seeks and host commands are not requests.
+    const now=performance.now(), prev=globalThis.videoFollow;
+    const playing=!media.paused && !media.ended;
+    const same=prev?.media===media && prev.source===media.currentSrc && prev.room===target.playing;
+    const gesture=globalThis.videoInputTime;
+    const request=same && prev.actual!==playing && target.playing!==playing &&
+      !media.seeking && !media.ended && now-gesture<1100 && gesture>prev.consumed;
+    const hold=request ? now+2200 : same ? prev.hold : 0;
+    const state=globalThis.videoFollow={media,source:media.currentSrc,room:target.playing,actual:playing,
+      consumed:request ? gesture : prev?.consumed || 0,hold};
+    if (hold>now && playing!==target.playing)
+      return {playing,position:Math.round(media.currentTime*1000),...(request?{viewerRequest:playing}:{})};
+    state.hold=0;
+  }
+  // VK keeps its own start overlay and controls outside the media element.
+  // Calling video.play() alone can leave a moving clock behind a static poster.
+  function nativeVideoControl(play) {
+    if (service || location.hostname!=='vkvideo.ru' || !media.classList.contains('player-media')) return false;
+    const root=media.getRootNode();
+    const label=play?'Смотреть':'Приостановить';
+    const button=[...root.querySelectorAll('button[aria-label="'+label+'"],[role="button"][aria-label="'+label+'"]')]
+      .find(node=>{
+        const rect=node.getBoundingClientRect();
+        return rect.width && rect.height && !node.disabled && getComputedStyle(node).visibility!=='hidden' &&
+          (node.contains(root.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)) ||
+            rect.width<=64 && !root.querySelector('[data-testid="unstarted-thumb"]'));
+      });
+    if (!button) return false;
+    button.click();
+    return true;
+  }
   if (typeof target?.desired==='boolean') {
     if (target.desired && media.paused) {
       if (target.restore && target.restore<duration) media.currentTime=target.restore/1000;
-      media.play().catch(()=>{});
+      if (!nativeVideoControl(true)) media.play().catch(()=>{});
     }
-    if (!target.desired && !media.paused) media.pause();
+    if (!target.desired && !media.paused && !nativeVideoControl(false)) media.pause();
   } else if (target?.seek!=null) {
     const t=target.seek/1000;
     if (service && !media.seekable.length && Number.isFinite(media.duration) && t<=media.duration) media.currentTime=t;
@@ -1051,21 +1141,23 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
     if (media.paused) media.play().catch(()=>{});
     else media.pause();
   } else if (target) {
-    if (!target.playing && !media.paused) media.pause();
+    if (!target.playing && !media.paused && !nativeVideoControl(false)) media.pause();
     const t=target.position/1000;
     if (!media.seeking && Number.isFinite(media.duration) && t<media.duration &&
-        Math.abs(media.currentTime-t)>(service?(target.playing?0.65:0.12):1.2) && media.seekable.length &&
+        Math.abs(media.currentTime-t)>(service?(target.playing?0.65:0.12):(target.playing?1.2:0.16)) && media.seekable.length &&
         t>=media.seekable.start(0) && t<=media.seekable.end(media.seekable.length-1)) media.currentTime=t;
     if (target.playing && media.paused) {
-      if (!globalThis.pendingPlay) {
+      if (!globalThis.pendingPlay && !nativeVideoControl(true)) {
         globalThis.pendingPlay=true;
         media.play().catch(()=>{}).finally(()=>{globalThis.pendingPlay=false;});
       }
       blocked=media.paused;
     }
   }
+  if (!service && globalThis.videoFollow?.media===media)
+    globalThis.videoFollow.actual=!media.paused && !media.ended;
   return {track,queue,ended,connection,duration,position:Number.isFinite(media.currentTime)?Math.round(media.currentTime*1000):0,
-    playing:!media.paused && !media.ended && media.readyState>=3,blocked,
+    playing:!media.paused && !media.ended && (!service || media.readyState>=3),blocked,
     ...(service?{seekable:media.seekable.length>0 || Number.isFinite(media.duration) && media.duration>0}:{})};
 }
 

@@ -46,7 +46,9 @@ window.OwlOnline = (() => {
     clearInterval(p.timer);
     p.surface?.remove();
     window.desktop.closeMusicPage(p.id);
-    p.button.textContent=p.label;
+    if (p.viewer) p.button.parentElement?.querySelector('.owl-close')?.removeAttribute('hidden');
+    else window.OwlSurface.broadcasting(p.button,false);
+    window.OwlSurface.action(p.button,'play',p.label);
     p.button.disabled=false;
     p.hint.textContent=p.text;
     if (!p.viewer && notify && p.sent && state.room===p.voice && p.voice.joined && !p.voice.reconnecting)
@@ -65,12 +67,12 @@ window.OwlOnline = (() => {
     window.OwlPlaylist.closeEmbed();
     window.PersonalPlayer.close();
     const id=crypto.randomUUID();
-    const p=shared={id,voice,viewer,button,hint,label:button.textContent,text:hint.textContent,resource:'sync:'+(item.resource || item.publicCopy)};
+    const p=shared={id,voice,viewer,button,hint,label:button.ariaLabel || button.textContent,text:hint.textContent,resource:'sync:'+(item.resource || item.publicCopy)};
     const catalogue=/^sync:(ya|zv|vk):/.test(p.resource);
-    button.textContent='Открываю…';
+    window.OwlSurface.action(button,'busy','Открываю…');
     button.disabled=true;
     const opened=window.desktop.openMusicPage(item.url,{id,viewer,resource:item.resource || item.publicCopy}).catch(()=>false);
-    p.surface=window.OwlSurface.mount(button.parentElement,id,{url:item.url,viewer,voice,stop:()=>endShared(),sequence:viewer?undefined:item.sequence,website:!!item.website,
+    p.surface=window.OwlSurface.mount(button.closest('.owl-playlist,#owl-offer'),id,{url:item.url,viewer,voice,stop:()=>endShared(),sequence:viewer?undefined:item.sequence,website:!!item.website,
       catalogue,roomToggle:()=>requestPlayback(voice,incoming),control:async(action,details)=>{
         if (p!==shared || !voice.joined || voice.reconnecting || voice!==state.room) return;
         if (viewer) {
@@ -83,8 +85,7 @@ window.OwlOnline = (() => {
         }
         if (!voice.owlInvited || !window.ChannelOwl.allowed(voice,'playlists')) return;
         return window.desktop.musicPageClock(id,{...details,action,muted});
-      },
-      toggle:()=>window.desktop.musicPageClock(id,{action:'toggle',muted}).catch(()=>{})});
+      }});
     const ok=await opened;
     if (shared!==p) return;
     if (!ok) {
@@ -92,7 +93,11 @@ window.OwlOnline = (() => {
       return toast('Не удалось открыть совместный плеер. Проверь доступ к странице.');
     }
     button.disabled=false;
-    button.textContent=viewer?'Отключиться':'Завершить';
+    if (viewer) {
+      button.parentElement?.querySelector('.owl-close')?.setAttribute('hidden','');
+      window.OwlSurface.action(button,'close','Отключиться от эфира');
+    }
+    else window.OwlSurface.broadcasting(button,true);
     p.start=performance.now();
     async function tick() {
       if (p!==shared) return;
@@ -118,21 +123,24 @@ window.OwlOnline = (() => {
       // command. Never paint a fresh track or pause over a stale response.
       if (viewer && (cmd.track!==incoming.track || cmd.playing!==incoming.playing)) return;
       if (!sample) return endShared();
+      if (viewer && !catalogue && typeof sample.viewerRequest==='boolean' && sample.viewerRequest!==incoming.playing)
+        requestPlayback(voice,incoming);
       p.linked=viewer && catalogue && sample.linked===true && !sample.waiting && sample.track===incoming.track;
       if (p.surface.update(viewer ? {...sample,linked:p.linked,roomPlaying:incoming.playing,before:incoming.before,after:incoming.after} : sample)) return;
       if (viewer && catalogue && sample.waiting && !sample.auth && !sample.challenge) {
         hint.textContent=sample.unmatched?'Жду выбора трека у ведущего.':sample.selecting?'Переключаю трек…':'Ищу трек ведущего. Проверь доступ к записи.';
         return;
       }
-      if (item.playerUrl && !viewer && !sample.auth && !sample.challenge && sample.waiting && !p.sent) {
+      const embedded=item.playerUrl || item.vkVideo;
+      if (embedded && !viewer && !sample.auth && !sample.challenge && sample.waiting && !p.sent) {
         // Invite viewers as soon as the public embed opens, even before Play.
         sample={playing:false,position:0};
       }
-      if (!viewer && (catalogue || item.playerUrl) && p.sent && sample.waiting && !sample.auth && !sample.challenge) {
+      if (!viewer && (catalogue || embedded) && p.sent && sample.waiting && !sample.auth && !sample.challenge) {
         // Keep listeners connected through a provider's transient media reload.
         p.gap ??= now;
-        if (item.playerUrl || now-p.gap<12000) {
-          hint.textContent=item.playerUrl?'Нажми ▶ на видео. Если оно не загрузилось, нажми «Повторить».':'Жду загрузки следующего трека…';
+        if (embedded || now-p.gap<12000) {
+          hint.textContent=embedded?'Нажми ▶ на видео. Если оно не загрузилось, нажми «Повторить».':'Жду загрузки следующего трека…';
           if (p.playing || now-p.last>3500) {
             p.last=now;p.playing=false;
             socket?.send({type:'room:online',roomId:voice.roomId,hub:roomById(voice.roomId)?.hubId,
@@ -196,10 +204,11 @@ window.OwlOnline = (() => {
       // Only canonical provider links may connect automatically. Never auto-load
       // an arbitrary site supplied by another participant.
       if (item.service || item.vkVideo || item.playerUrl) incoming.autoJoin={join,hint};
-      inviteBar.replaceChildren(hint,join,smallButton('Скрыть','',()=>{
+      inviteBar.replaceChildren(hint,join,smallButton('Скрыть','owl-close',()=>{
         if (shared?.viewer) endShared();
         incoming.hidden=true;refreshInvite(voice);
       }));
+      window.OwlSurface.toolbar(inviteBar);
     }
     Object.assign(incoming,{track:next.track || '',before:next.before,after:next.after,playing:next.playing,position:next.position,at:performance.now()});
     refreshInvite(voice);
@@ -275,10 +284,18 @@ window.OwlOnline = (() => {
     if (p===active) p.frame.contentWindow?.postMessage(JSON.stringify({...message,id:p.id,channel:'widget'}),origin);
   }
   const command=(p,func,...args)=>post(p,{event:'command',func,args});
+  function viewerPlayback(p,playing) {
+    if (p!==active || !p.viewer || !target || p.video!==target.video || target.playing===playing) return;
+    if (p.pending?.playing===playing && performance.now()<p.pending.until) return;
+    p.pending={playing,video:p.video,until:performance.now()+2200};
+    requestPlayback(p.voice,target);
+  }
   function sync(p) {
     if (!p.viewer || !target || !p.ready || p.voice!==state.room) return;
-    if (p.control) p.control.textContent=target.playing?'Пауза для всех':'Продолжить для всех';
     const now=performance.now();
+    if (p.pending && p.pending.video===target.video && p.pending.playing!==target.playing &&
+        now<p.pending.until) return;
+    p.pending=null;
     const seconds=(target.position+(target.playing ? now-target.received : 0))/1000;
     if (p.film) {
       const frame=p.frame;
@@ -301,7 +318,12 @@ window.OwlOnline = (() => {
       command(p,target.playing?'loadVideoById':'cueVideoById',p.video,seconds);
     } else {
       const current=(p.position+(p.playing?now-p.at:0))/1000;
-      if (Math.abs(current-seconds)>1.4 && p.status!==3) command(p,'seekTo',seconds,true);
+      if (Math.abs(current-seconds)>1.4 && p.status!==3) {
+        p.seeking=true;
+        clearTimeout(p.seekTimer);
+        p.seekTimer=setTimeout(()=>{p.seeking=false;},650);
+        command(p,'seekTo',seconds,true);
+      }
       if (target.playing && !p.playing && p.status!==3) command(p,'playVideo');
       if (!target.playing && p.playing) command(p,'pauseVideo');
     }
@@ -321,6 +343,7 @@ window.OwlOnline = (() => {
     if (msg.event==='onAutoplayBlocked') return toast('Нажми ▶ в плеере YouTube, чтобы слушать эфир.');
     const info=msg.info;
     const status=msg.event==='onStateChange'?info:info?.playerState;
+    const wasPlaying=p.playing, known=p.ready && p.video===target?.video;
     if (typeof status==='number') {
       if (p.playing) p.position+=performance.now()-p.at;
       p.at=performance.now();
@@ -342,17 +365,14 @@ window.OwlOnline = (() => {
       if (muted) command(p,'mute');
       sync(p);
     }
+    if (p.viewer && known && (status===1 || status===2) && p.loaded===p.video &&
+        p.frame===document.activeElement && !p.seeking && p.playing!==wasPlaying)
+      viewerPlayback(p,p.playing);
     if (!p.viewer && [0,1,2].includes(p.status)) send(p);
   }
   window.addEventListener('message',onMessage);
   function attach(frame,voice,viewer,video) {
     const p=active={id:crypto.randomUUID(),frame,voice,viewer,video,at:performance.now(),position:0,playing:false};
-    if (viewer) {
-      p.control=smallButton(target?.playing?'Пауза для всех':'Продолжить для всех','owl-room-toggle',()=>{
-        if (p===active) requestPlayback(voice,target);
-      });
-      frame.before(p.control);
-    }
     if (frame.tagName==='VIDEO') {
       p.film=true;
       frame.volume=window.OwlDeck.savedLevel()/100;
@@ -364,11 +384,13 @@ window.OwlOnline = (() => {
         }
       };
       frame.muted=muted;
-      const update=()=>{
+      const update=event=>{
         if (p!==active || frame.readyState<1 || frame.error) return;
         p.ready=true;
         if (viewer) {
           if (!frame.paused) p.blocked=false;
+          if (!frame.ended && !frame.seeking && (event?.type==='play' || event?.type==='pause'))
+            viewerPlayback(p,!frame.paused);
           sync(p);
           return;
         }
@@ -377,11 +399,10 @@ window.OwlOnline = (() => {
         p.playing=!frame.paused && !frame.ended && frame.readyState>=3;
         send(p);
       };
-      const events=['playing','pause','seeked','loadedmetadata','waiting','ended'];
+      const events=['play','playing','pause','seeked','loadedmetadata','waiting','ended'];
       for (const event of events) frame.addEventListener(event,update);
       const timer=setInterval(update,500);
       return ()=>{
-        p.control?.remove();
         frame.onvolumechange=null;
         clearInterval(timer);
         for (const event of events) frame.removeEventListener(event,update);
@@ -405,8 +426,8 @@ window.OwlOnline = (() => {
       else if (viewer && muted) command(p,'mute');
     },750);
     return ()=>{
-      p.control?.remove();
       clearInterval(tick);
+      clearTimeout(p.seekTimer);
       frame.removeEventListener('load',listen);
       if (active===p) {
         active=null;

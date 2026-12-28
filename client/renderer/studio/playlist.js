@@ -1,10 +1,11 @@
 window.OwlPlaylist = (() => {
+  const {action,broadcasting,toolbar}=window.OwlSurface;
   const panel = $('owl-listen');
   const room = panel.parentElement;
   let session, closeEmbed, inVoice = false, detached = false;
   let current, watching = false, docked = false;
   const replace = () => smallButton('Заменить ссылку','owl-replace',chooseLink);
-  function fullButton(compact=false,target=panel) {
+  function fullButton(target=panel) {
     const button=smallButton('На весь экран','owl-full',async ()=>{
       const frame=target.matches('.owl-surface') ? target : target.querySelector('iframe,video,.owl-surface');
       if (!frame) return;
@@ -13,10 +14,7 @@ window.OwlPlaylist = (() => {
         else await frame.requestFullscreen();
       } catch { toast('Не удалось развернуть видео. Попробуй ещё раз.'); }
     });
-    if (compact) button.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>';
-    button.title='На весь экран';
-    button.setAttribute('aria-label',button.title);
-    return button;
+    return action(button,'full','На весь экран');
   }
   const frameBar = el('div',{className:'owl-float-bar'},
     el('b',{textContent:'Плеер · Только у тебя'}),
@@ -27,16 +25,21 @@ window.OwlPlaylist = (() => {
       if (state.selectedRoomId !== session.roomId) openRoomChat(session.roomId);
       refresh(state.room);
     })),
-    fullButton(true),replace(), smallButton('Свернуть','owl-collapse',()=>{
+    fullButton(),replace(), smallButton('Свернуть','owl-collapse',()=>{
       detached=false;
       docked=true;
       refresh(state.room);
     }));
+  const [backButton,,linkButton,collapse]=frameBar.querySelectorAll('button');
+  action(backButton,'back','В комнату');
+  action(linkButton,'link','Заменить ссылку');
+  action(collapse,'dock','Свернуть');
   const restore = smallButton('Развернуть','owl-restore',()=>{
     docked=false;
     detached=true;
     refresh(state.room);
   });
+  action(restore,'float','Развернуть');
   const dockBar=el('div',{className:'owl-dock-bar'},el('b',{textContent:'Эфир'}),restore);
   function dock(value) {
     panel.classList.toggle('owl-docked',value);
@@ -109,7 +112,7 @@ window.OwlPlaylist = (() => {
   const roomFloat=draggable(panel,frameBar,sizeGrip);
 
   // Move the existing node, preserving the iframe document, native view and clock.
-  function popout(node,back,stop,video=false) {
+  function popout(node,back,stop,video=false,closeLabel='Закрыть плеер') {
     const home=node.parentElement;
     const anchor=document.createComment('player');
     node.before(anchor);
@@ -120,7 +123,9 @@ window.OwlPlaylist = (() => {
         if (back) back();
         else if (!state.sovonOpen) selectContact(null,{sovon:true});
         show(false);
-      }),video && fullButton(true,node),smallButton('Закрыть','pop-close',stop));
+      }),video && fullButton(node),smallButton('Закрыть','pop-close',stop));
+    action(bar.querySelector('.pop-return'),'back',back?'В комнату':'К Совону');
+    action(bar.querySelector('.pop-close'),'close',closeLabel);
     const win=el('div',{className:'player-pop'},bar,grip);
     const drag=draggable(win,bar,grip);
     function show(value) {
@@ -136,7 +141,7 @@ window.OwlPlaylist = (() => {
         win.remove();
       }
     }
-    return {show,dispose(){show(false);win.remove();anchor.remove();drag.dispose();}};
+    return {show,get open(){return win.isConnected;},dispose(){show(false);win.remove();anchor.remove();drag.dispose();}};
   }
   const youtube = (video, list) => {
     const resource = video || 'videoseries';
@@ -241,9 +246,10 @@ window.OwlPlaylist = (() => {
     window.PersonalPlayer.close();
     const row=card(item,false,false,true);
     if (document.body.moveBefore) row.append(smallButton('Плавающее окно','owl-float',()=>personalPop.show(true)));
-    if (item.film || item.music) row.append(fullButton(false,personal));
+    if (item.film || item.music) row.append(fullButton(personal));
     window.MusicLists.controls(row,item,null);
-    row.append(smallButton('Заменить ссылку','owl-replace',()=>personalLink()),smallButton('Закрыть','',closePersonal));
+    row.append(smallButton('Заменить ссылку','owl-replace',()=>personalLink()),smallButton('Закрыть плеер','owl-close',closePersonal));
+    toolbar(row);
     personal.append(row);
     personal.classList.remove('hidden');
     row.querySelector('.owl-open')?.click();
@@ -252,7 +258,7 @@ window.OwlPlaylist = (() => {
   function card(item, voice = false, viewer = false, personalView = false) {
     const together=voice && !viewer && (item.service || item.vkVideo) && (item.resource || item.publicCopy);
     const share = voice && !!(item.music || item.film);
-    const link = (url,text) => el('a',{href:url,rel:'noopener noreferrer',target:'_blank',textContent:text,title:url});
+    const link = (url,text) => el('a',{className:'btn owl-external',href:url,rel:'noopener noreferrer',target:'_blank',textContent:text,title:url});
     const box = el('div',{className:'owl-playlist'},
       window.OwlSurface.serviceBrand(item) || el('div',{className:'owl-art'},el('span',{textContent:item.vkVideo || item.website || item.film ? '▶' : '♫'})),
       el('div',{className:'owl-meta'},el('small',{textContent:together?'ГОЛОСОВАЯ КОМНАТА':share ? (viewer?'В ГОЛОСОВОЙ':'ВЫ ВЕДУЩИЙ') : item.vkVideo ? 'VK ВИДЕО' : item.website ? 'В БРАУЗЕРЕ' : 'ТОЛЬКО У ТЕБЯ'}),el('b',{textContent:item.site}),
@@ -268,7 +274,7 @@ window.OwlPlaylist = (() => {
         const hint=box.querySelector('.owl-meta span');
         hint.textContent=page.playerUrl?explain(page):'Общая пауза доступна для открытого плеера на самой странице. Для вложенных или защищённых плееров она может не работать.';
         const start=smallButton('Общий плеер','owl-sync',async()=>{
-          if (start.textContent!=='Завершить' && !await ask('Участники голосовой увидят адрес '+page.url+' и смогут открыть его у себя. Используй только общедоступные страницы, которыми можно делиться.',{title:'Открыть страницу вместе?',ok:'Открыть'})) return;
+          if (!await ask('Участники голосовой увидят адрес '+page.url+' и смогут открыть его у себя. Используй только общедоступные страницы, которыми можно делиться.',{title:'Открыть страницу вместе?',ok:'Открыть'})) return;
           if (session===state.room && item===current) window.OwlOnline.together(session,page,start,hint);
         });
         box.append(start);
@@ -305,19 +311,20 @@ window.OwlPlaylist = (() => {
         const text=hint.textContent;
         const opened=window.desktop.openMusicPage(item.url,{id,personal:true}).catch(()=>false);
         const surface=window.OwlSurface.mount(box,id,{url:item.url,sequence:item.sequence,website:!!privatePage,catalogue:!!item.service,
-          control:(action,details)=>window.desktop.musicPageClock(id,{...details,action}),
-          toggle:()=>window.desktop.musicPageClock(id,{action:'toggle'}).catch(()=>{})});
+          control:(action,details)=>window.desktop.musicPageClock(id,{...details,action})});
         let timer,busy=false;
         inVoice=voice;
         play.disabled=true;
-        play.textContent='Открываю…';
+        if (personalView) action(play,'busy','Открываю…');
+        else play.textContent='Открываю…';
         const stop=closeEmbed=()=>{
           clearInterval(timer);
           surface.remove();
           window.desktop.closeMusicPage(id);
           closeEmbed=null;
           play.disabled=false;
-          play.textContent='Открыть в плеере';
+          if (personalView) action(play,'play','Открыть в плеере');
+          else play.textContent='Открыть в плеере';
           hint.textContent=text;
         };
         const ok=await opened;
@@ -328,7 +335,8 @@ window.OwlPlaylist = (() => {
           return;
         }
         play.disabled=false;
-        play.textContent='Закрыть плеер';
+        if (personalView) action(play,'close','Закрыть плеер');
+        else play.textContent='Закрыть плеер';
         async function tick() {
           if (busy) return;
           busy=true;
@@ -370,8 +378,11 @@ window.OwlPlaylist = (() => {
             toast('Запись недоступна. Проверь доступ без входа, формат файла и поддержку загрузки по частям.');
           };
         } else frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-presentation');
-        const label = play.textContent;
-        play.textContent = viewer ? (item.film?'Отключиться':'Не слушать') : share ? 'Завершить' : 'Закрыть плеер';
+        const label = play.ariaLabel || play.textContent;
+        if (voice && !viewer) broadcasting(play,true);
+        else if (viewer) action(play,'close','Отключиться от эфира');
+        else if (personalView) action(play,'close','Закрыть плеер');
+        else play.textContent='Закрыть плеер';
         play.setAttribute('aria-expanded','true');
         if (item.music || item.vkVideo) {
           frame.className='owl-youtube';
@@ -396,7 +407,7 @@ window.OwlPlaylist = (() => {
             detached = true;
             refresh(state.room);
           });
-          play.after(floatButton);
+          play.after(action(floatButton,'float','Плавающее окно'));
           if (item.music || item.film || item.vkVideo) {
             full=fullButton();
             floatButton.after(full);
@@ -413,7 +424,9 @@ window.OwlPlaylist = (() => {
             frame.load();
           }
           frame.remove();
-          play.textContent = label;
+          if (voice && !viewer) broadcasting(play,false);
+          if (voice || personalView) action(play,'play',label);
+          else play.textContent = label;
           play.setAttribute('aria-expanded','false');
           closeEmbed = null;
         };
@@ -423,7 +436,10 @@ window.OwlPlaylist = (() => {
       box.append(play);
     }
     if (!item.music && !vkMusic && !together) box.append(link(item.url,'На сайте ↗'));
-    if (!voice && !personalView) box.append(smallButton('Свои треки','owl-local',()=>window.PersonalPlayer.open()));
+    if (!voice && !personalView) {
+      box.append(smallButton('Свои треки','owl-local',()=>window.PersonalPlayer.open()));
+      toolbar(box);
+    }
     return box;
   }
   function close() {
@@ -451,7 +467,8 @@ window.OwlPlaylist = (() => {
     if (floating && room.moveBefore) {
       dock(docked);
       if (!docked) roomFloat.fit();
-      frameBar.querySelector('.owl-collapse').textContent=here?'Закрепить':'Свернуть';
+      const label=here?'Закрепить':'Свернуть';
+      if (collapse.ariaLabel!==label) action(collapse,'dock',label);
     }
     panel.classList.toggle('hidden', !here && !(floating && room.moveBefore));
   }
@@ -466,13 +483,14 @@ window.OwlPlaylist = (() => {
     docked=detached=false;
     const row=card(item,true,viewer);
     if (!viewer) window.MusicLists.controls(row,item,v);
-    if (!viewer) row.append(replace(),smallButton('Закрыть','',close));
+    if (!viewer) row.append(replace(),smallButton('Закрыть плеер','owl-close',close));
+    toolbar(row);
     if (!viewer && item.service && window.ChannelOwl.allowed(v)) {
       row.append(el('div',{className:'owl-source-options'},
         el('span',{textContent:'Для общих треков без входа в сервис открой плейлисты канала.'}),
-        smallButton('Плейлисты канала','owl-library-link',()=>{
+        action(smallButton('Плейлисты канала','owl-library-link',()=>{
           if (v===state.room && state.selectedRoomId===v.roomId && window.ChannelOwl.allowed(v)) $('owl-library').click();
-        })));
+        }),'lists','Плейлисты канала')));
     }
     $('owl-link').classList.add('hidden');
     panel.replaceChildren(row);
@@ -535,7 +553,7 @@ window.OwlPlaylist = (() => {
     const user=state.me?.id,base=Api.base,recent=typeof prefill==='string'?null:await lastCollection();
     if (state.room!==v || current!==previous || user!==state.me?.id || base!==Api.base) return;
     const value=await askText(previous?'Заменить ссылку':'Онлайн-эфир',typeof prefill==='string'?prefill:previous?.url||'',{
-      hint:'Вставь ссылку и выбери «Общий плеер» или «В эфир». На сайтах общая пауза доступна для совместимых записей. У каждого должен быть доступ к ним.',
+      hint:'Вставь ссылку и нажми ▶ в плеере. На сайтах общая пауза доступна для совместимых записей. У каждого должен быть доступ к ним.',
       recent,validate, describe:value=>canCheck(parse(value))?'При сохранении проверим, есть ли на странице открытое видео. Сайт увидит запрос с твоего устройства.':explain(parse(value)),
       maxlength:2048,label:'Видео, трек, альбом, исполнитель или плейлист'});
     if (!value || user!==state.me?.id || base!==Api.base || state.room!==v || !v.owlInvited || current!==previous || !window.ChannelOwl.allowed(v,'playlists')) return;
