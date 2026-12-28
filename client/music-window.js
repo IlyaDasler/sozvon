@@ -472,7 +472,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         if (target.protocol==='blob:' && origins.has(target.origin)) return done({cancel:false});
         if (target.protocol==='data:' && ['image','font','media'].includes(request.resourceType)) return done({cancel:false});
         if (target.protocol==='wss:' && !target.port && !target.username && !target.password &&
-            origins.has('https://'+target.hostname)) return done({cancel:false});
+            (origins.has('https://'+target.hostname) ||
+              (service==='ya' && request.resourceType==='webSocket' &&
+               /^(?:[a-z0-9-]+\.)+music\.yandex\.(?:ru|net|com)$/.test(target.hostname)))) return done({cancel:false});
       }
       if (target.protocol!=='https:' || target.port || target.username || target.password) return done({cancel:true});
       const main=request.resourceType==='mainFrame';
@@ -1040,7 +1042,7 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
   const player=Array.from(document.querySelectorAll(bar));
   // The album's transport has a named region separate from its virtual list.
   // Its Play button and progress input can be siblings of the metadata.
-  const region=service==='ya' && document.querySelector('[aria-labelledby~="player-region"],[role="region"][aria-label="Плеер"]');
+  const region=service!=='ya' ? null : document.querySelector('[aria-labelledby~="player-region"],[role="region"][aria-label="Плеер"]');
   if (region) player.unshift(region);
   const move=dir=>player.map(b=>control(b,dir==='next'
     ? 'button[aria-label*="Следующ" i],button[title*="Следующ" i],button[aria-label*="next" i],.top_audio_player_next,[data-testid="next"]'
