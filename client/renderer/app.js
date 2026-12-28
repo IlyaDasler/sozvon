@@ -2372,7 +2372,13 @@ function renderMessageList(box, list, loaded, emptyText, actions) {
 
   if (!list.length) {
     // Пустая переписка — Совон; пока грузим — просто «Загрузка…»
-    if (!loaded) {
+    if (!loaded && h && historyFailed(h)) {
+      const notice = Object.assign(document.createElement('div'), { className: 'hint', textContent: 'Не удалось загрузить историю. ' });
+      const retry = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: 'Повторить' });
+      retry.onclick = () => { if (h.open()) void loadHistory(h); };
+      notice.append(retry);
+      box.replaceChildren(notice);
+    } else if (!loaded) {
       box.replaceChildren(Object.assign(document.createElement('div'), { className: 'hint', textContent: 'Загрузка…' }));
     } else if (box.firstElementChild?.dataset.emptyChat !== conv) {
       const empty = mascot('Здесь пока тихо', emptyText);

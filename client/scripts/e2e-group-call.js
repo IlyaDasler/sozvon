@@ -1,9 +1,17 @@
 // Сквозной тест группового звонка: Аня звонит Боре, потом зовёт Вову. Код шифрования у всех одинаковый,
 // значок звонка в столбце, звук идёт между всеми, выход одного звонок не рвёт.
-// Запуск (сервер должен работать): npx electron scripts/e2e-group-call.js [адрес сервера]
+// Запуск (сервер должен работать): node scripts/run-e2e.js e2e-group-call
 const { befriend, register, js, waitFor, sleep, openClient, received, screenshot, tilePlaying, runTest } = require('./e2e-lib');
 
 const codeOf = (win) => js(win, `activeSession()?.code ? activeSession().code.emoji.join('') + ' ' + activeSession().code.digits : null`);
+const controls = `['call-mute','call-deafen','call-ns','call-cam','call-screen','call-add','hangup-btn'].every(id => {
+  const btn = document.querySelector('#chat > #call-panel .call-controls #' + id);
+  if (!btn?.onclick || !btn.querySelector('svg')?.getBoundingClientRect().width) return false;
+  const r = btn.getBoundingClientRect();
+  return r.width >= 32 && r.height >= 32 && btn.contains(document.elementFromPoint(r.x+r.width/2, r.y+r.height/2));
+})`;
+const compact = `${controls} && document.getElementById('call-panel').offsetHeight <= 76 &&
+  !document.getElementById('stage').offsetHeight && document.getElementById('messages').offsetHeight > 0`;
 
 runTest(async () => {
   const a = await register('ga', 'Аня');
@@ -28,11 +36,30 @@ runTest(async () => {
     throw new Error('Код не показан в строке разговора');
   console.log(`✔ звонок на двоих: значок в столбце, код шифрования одинаковый — ${pairCode}`);
 
+  await waitFor(winA, compact, 'компактная панель личного звонка');
+  await screenshot(winA, 'direct-audio');
+  await js(winA, "document.getElementById('call-ns').click(); true");
+  await waitFor(winA, "document.querySelector('#popup-menu .popup-range input')?.offsetWidth > 0", 'выбор шумоподавления');
+  await js(winA, "document.querySelector('#popup-menu .popup-range-close').click(); true");
+  for (const [id, flag] of [['call-mute','muted'], ['call-deafen','deafened']]) {
+    for (const off of [true, false]) {
+      await js(winA, `document.getElementById('${id}').click(); true`);
+      await waitFor(winA, `state.${flag} === ${off} && document.getElementById('${id}').classList.contains('off') === ${off}`, id);
+    }
+  }
+  await js(winA, "document.getElementById('call-cam').click(); true");
+  await waitFor(winA, `${controls} && document.getElementById('call-cam').classList.contains('on') &&
+    document.querySelector('#stage .has-video')?.offsetHeight > 0`, 'кнопки во время видеозвонка');
+  await screenshot(winA, 'direct-video');
+  await js(winA, "document.getElementById('call-cam').click(); true");
+  await waitFor(winA, compact, 'возврат к аудиозвонку');
+
   // Аня зовёт Вову через «Добавить в звонок»
   await js(winA, `document.getElementById('call-add').click(); true`);
   await waitFor(winA, `!document.getElementById('call-add-modal').classList.contains('hidden')`, 'окно «Добавить в звонок»');
   await screenshot(winA, 'group-add');
   await js(winA, `[...document.querySelectorAll('#call-add-list .member-row')].find((r) => r.textContent.includes('Вова')).querySelector('button').click(); true`);
+  await js(winA, "document.getElementById('call-add-close').click(); true");
   await waitFor(winC, `!document.getElementById('incoming').classList.contains('hidden') && document.getElementById('incoming-sub').textContent.includes('Боря')`, 'приглашение у Вовы со списком');
   await screenshot(winC, 'group-incoming');
   await js(winC, 'acceptIncoming()');
@@ -58,8 +85,7 @@ runTest(async () => {
   console.log('✔ звук идёт между всеми троими');
 
   // Тестовая дорожка проходит через WebRTC без захвата рабочего стола.
-  await waitFor(winA, `!document.getElementById('call-panel').offsetHeight &&
-    document.getElementById('call-add').offsetHeight && document.getElementById('call-code').offsetHeight`, 'чат во время разговора');
+  await waitFor(winA, `${compact} && document.getElementById('call-code').offsetHeight`, 'чат во время разговора');
   await js(winB, `(() => {
     const canvas = document.createElement('canvas');
     canvas.width = 640;
@@ -83,11 +109,11 @@ runTest(async () => {
   await js(winA, `${offer}.querySelector('.tile-unwatch').click(); true`);
   await waitFor(winB, `!${sends(a.user)}`, 'передача остановлена');
   await js(winB, `clearInterval(window.drawFrames); document.querySelector('#stage .tile-stop').click(); true`);
-  await waitFor(winA, `!${offer} && !document.getElementById('call-panel').offsetHeight`, 'после эфира остаётся чат');
+  await waitFor(winA, `!${offer} && ${compact}`, 'после эфира остаётся чат с панелью звонка');
   console.log('✔ видео только по запросу, остановка просмотра и возврат к чату');
 
   // Боря уходит — у Ани и Вовы звонок продолжается; Аня уходит — у Вовы звонок закончен
-  await js(winB, 'hangup()');
+  await js(winB, "document.getElementById('hangup-btn').click(); true");
   for (const w of [winA, winC]) await waitFor(w, `activeSession()?.peers.size === 1 && state.call !== null`, 'звонок без Бори');
   await js(winA, 'hangup()');
   await waitFor(winC, `state.call === null && document.getElementById('rail-call-item').classList.contains('hidden')`, 'звонок закончился у Вовы');

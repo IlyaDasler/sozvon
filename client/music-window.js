@@ -102,6 +102,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
   }
   let warmGeneration=0;
   async function clearCache() {
+    forgetSite();
     if (!owner) return false;
     warmGeneration++;
     const profile=owner;
@@ -121,7 +122,11 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     reset();
     return Promise.all([...pendingClears.values()]);
   }
-  let player,owner,standby;
+  let player,owner,standby,verifiedSite;
+  function forgetSite() {
+    if (verifiedSite && verifiedSite!==player?.bucket) release(verifiedSite);
+    verifiedSite=null;
+  }
   let lists;
   function library(change) {
     lists ??= require('./music-lists').createLibrary(()=>owner,
@@ -315,7 +320,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     const login=bucket.login=new BrowserWindow({parent,width:900,height:720,autoHideMenuBar:true,title:service,webPreferences});
     const wc=login.webContents;
     bucket.loginStatus='checking';
-    let popup,busy=false,cover,deadline;
+    let popup,busy=false,cover,deadline,attempt=0,documentId=0;
     const zv=code==='zv';
     // Keep an empty navigation behind a local, script-free loading card. The
     // real provider (including its manual check) always runs in the same session.
@@ -333,6 +338,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     };
     const showLoading=(failed,reason='')=>{
       if (!zv || bucket.login!==login) return;
+      documentId++;
       clearTimeout(deadline);
       bucket.loginStatus=failed?'loginFailed':'checking';
       if (!cover) {
@@ -354,12 +360,13 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       if (!failed) deadline=setTimeout(()=>showLoading(true,'Звук не ответил за 30 секунд. Повтори загрузку.'),30000);
     };
     const load=()=>{
+      const currentAttempt=++attempt;
       if (zv) {
         showLoading(false);
       }
       warmMusic(bucket,code);
       wc.loadURL(home).catch(err=>{
-        if (err.code!=='ERR_ABORTED' && bucket.login===login) {
+        if (currentAttempt===attempt && err.code!=='ERR_ABORTED' && bucket.login===login) {
           if (!zv) login.destroy();
           else if (bucket.loginStatus!=='loginFailed') showLoading(true);
         }
@@ -367,10 +374,24 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     };
     if (zv) {
       bucket.retryLogin=load;
-      wc.on('did-navigate',(_e,url)=>{
-        if (bucket.login===login && bucket.auth.has(new URL(url).origin)) bucket.loginStatus='checking';
+      // Reveal a committed main document independently of profile detection.
+      // A challenge may have its own markup (and even a 403 response).
+      const revealDocument=(url,status)=>{
+        if (bucket.login!==login || !URL.canParse(url)) return;
+        const target=new URL(url);
+        if (target.protocol!=='https:' || target.username || target.password ||
+            !(bucket.origins.has(target.origin) || bucket.auth.has(target.origin))) return;
+        if (status>=500) return showLoading(true);
+        documentId++;
+        reveal();
+        bucket.loginStatus=target.origin==='https://id.zvuk.com'?'zvukId':'signingIn';
+      };
+      wc.on('did-navigate',(_e,url,status)=>revealDocument(url,status));
+      wc.on('dom-ready',()=>{
+        if (bucket.login!==login) return;
+        if (cover && bucket.loginStatus==='checking') revealDocument(wc.getURL());
+        check();
       });
-      wc.on('dom-ready',()=>{if (bucket.login===login) check();});
       login.on('resize',resize);
       wc.on('did-fail-load',(_e,n,_description,_url,main)=>{
         if (!main || n===-3) return;
@@ -381,7 +402,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       wc.on('render-process-gone',()=>showLoading(true));
     }
     const check=async()=>{
-      if (busy || bucket.login!==login || popup) return;
+      if (busy || bucket.login!==login || popup || cover) return;
       busy=true;
       try {
         const here=wc.getURL();
@@ -395,13 +416,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         }
         if (!bucket.origins.has(origin)) return;
         if (zv) {
+          const currentDocument=documentId;
           const state=await wc.executeJavaScriptInIsolatedWorld(997,[{code:'('+zvukLoginState.toString()+')(('+profileVisible.toString()+'))'}]);
-          if (bucket.login!==login || wc.getURL()!==here || popup) return;
-          if (!state) {
-            if (!cover) showLoading(false);
-            return;
-          }
-          reveal();
+          if (bucket.login!==login || wc.getURL()!==here || popup || documentId!==currentDocument || !state) return;
           bucket.loginStatus=state;
           if (state!=='connected') return;
         }
@@ -522,11 +539,12 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     if (p.popup && !p.popup.isDestroyed()) p.popup.destroy();
     if (!p.parent.isDestroyed()) p.parent.contentView.removeChildView(p.view);
     if (!p.wc.isDestroyed()) p.wc.close({waitForBeforeUnload:false});
-    if (p.ephemeral) release(p.bucket);
+    if (p.ephemeral && p.bucket!==verifiedSite) release(p.bucket);
   }
   function reset() {
     warmGeneration++;
     close();
+    forgetSite();
     for (const bucket of sessions.values()) release(bucket);
     sessions.clear();
     for (const storage of caches.keys()) void clearStorageCache(storage);
@@ -590,6 +608,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
   }
   function bucketFor(info,url,temporary=false) {
     const origin=new URL(url).origin;
+    // Keep only the last manually verified website, in memory. Never share
+    // a partition across origins, user accounts or temporary service views.
+    if (info.website && !temporary && owner && verifiedSite?.origins.has(origin)) return verifiedSite;
     const group=info.website ? '' : info.vkVideo ? 'vkv' : info.resource?.startsWith('sp:')?'Spotify':info.service;
     const service=services.get(group);
     const name=!temporary && owner && service ? partition(service) : null;
@@ -877,7 +898,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       wc.on('dom-ready',wake);
     }
     if (catalogueResource) wc.setAudioMuted(true);
-    const p=player={id,url,catalogueResource,originalLink:raw,profile:owner,parent,view,wc,bucket,config,viewer:!!config.viewer,ephemeral:temporary || !!info.website,dispose:()=>{if(player===p)close(id);}};
+    const p=player={id,url,catalogueResource,originalLink:raw,profile:owner,parent,view,wc,bucket,config,viewer:!!config.viewer,ephemeral:temporary || !!info.website,website:!!info.website && !temporary,dispose:()=>{if(player===p)close(id);}};
     p.roomAudio=!!(sync && !p.viewer && catalogueResource && config.roomAudio===true);
     parent.once('closed',p.dispose);
     if (catalogueResource && !p.viewer) {
@@ -1013,6 +1034,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       const follow=resource && p.viewer;
       if (command?.action==='prepare') return {prepared:prepare(p,command.url)};
       if (resource && !follow && command?.action && command.action!=='level') {
+        if (resource.startsWith('ya:')) p.cancelRead?.();
         p.interruption=null;
         p.userCommand=true;
       }
@@ -1112,7 +1134,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         p.streamTimeout=false;
         warmMusic(bucket,'zv');
       }
-      const code='('+pageClock.toString()+')('+JSON.stringify(target)+','+
+      const albumPick=resource?.startsWith('ya:') && target?.move==='pick';
+      if (albumPick) target.expiresAt=Date.now()+4000;
+      const clockCode=()=>'('+pageClock.toString()+')('+JSON.stringify(target)+','+
         (resource ? JSON.stringify(resource.slice(0,2))+',('+catalogue.toString()+')' : 'null,null')+','+JSON.stringify(p.volume??null)+','+(resource?'('+profileVisible.toString()+'),'+Boolean(p.nativePlaying):'null')+')';
       let value;
       if (resource) {
@@ -1122,10 +1146,20 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
           !p.playing && !p.nativePlaying && !p.userCommand && !p.lastTrack && !p.remembered && !p.cdnError && !p.failed;
         if ((opening || p.restoreReady) && !p.firstReadAt) p.firstReadAt=Date.now();
         p.cancelRead?.();
-        const probe=p.view.readCatalogue ? p.view.readCatalogue(code,gesture) :
-          wc.executeJavaScriptInIsolatedWorld(997,[{code}],gesture);
+        const read=()=>{
+          // A delayed preload-port message may reach the document after a
+          // newer direct IPC command when the page finishes loading.
+          if (target && !follow && resource.startsWith('ya:')) {
+            p.transportSerial=(p.transportSerial || 0)+1;
+            target.transportSerial=p.transportSerial;
+          }
+          const code=clockCode();
+          return p.view.readCatalogue ? p.view.readCatalogue(code,gesture) :
+            wc.executeJavaScriptInIsolatedWorld(997,[{code}],gesture);
+        };
+        const probe=read();
         p.probe=probe;
-        let timer;
+        let timer,delay;
         // A command invalidates the outstanding read even when the previous
         // document never settles its JS promise. Never replay a command.
         const cancelled=new Promise(resolve=>{
@@ -1136,8 +1170,20 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
           };
         });
         try {
-          value=await Promise.race([probe,cancelled,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),4000);})]);
+          const timeout=new Promise(resolve=>{timer=setTimeout(()=>resolve(null),4000);});
+          value=await Promise.race([probe,cancelled,timeout]);
           if (p.probe!==probe) return {superseded:true};
+          // A Yandex row can be listed before its control is enabled. Only
+          // a confirmed pre-click miss is safe to retry, never a lost reply.
+          if (albumPick) for (const ms of [40,80,140,220,320]) {
+            if (!value?.awaitingControl || value.changed!==false || value.auth || value.challenge) break;
+            const ready=await Promise.race([new Promise(resolve=>{delay=setTimeout(()=>resolve(true),ms);}),cancelled,timeout]);
+            if (p.probe!==probe || player!==p || wc.isDestroyed()) return {superseded:true};
+            if (!ready || Date.now()>=target.expiresAt || p.loadingSince || p.failed || p.popup ||
+                p.signingIn || p.challenge || p.restoring || wc.getURL()!==current.href) break;
+            value=await Promise.race([read(),cancelled,timeout]);
+            if (p.probe!==probe) return {superseded:true};
+          }
           if (!value) {
             // Hydration can strand a read in an old renderer. Bound the
             // loading state by the catalogue deadline, never repeat commands.
@@ -1158,9 +1204,10 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
           throw error;
         } finally {
           clearTimeout(timer);
+          clearTimeout(delay);
           if (p.probe===probe) p.probe=p.cancelRead=null;
         }
-      } else value=await wc.executeJavaScriptInIsolatedWorld(997,[{code}]);
+      } else value=await wc.executeJavaScriptInIsolatedWorld(997,[{code:clockCode()}]);
       if (player!==p) return null;
       if (resource && !p.roomAudio && !follow && !muted && p.volume!==0 && value && !value.auth && !value.challenge) wc.setAudioMuted(false);
       if (resource && typeof value?.playing==='boolean') {
@@ -1240,6 +1287,11 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         (value?.queue?.length || typeof value?.playing==='boolean' || (p.challenge && !resource && value?.hasPlayer));
       const returned=!!(ready && (p.challenge || p.signingIn || p.restoreReady));
       if (returned) {
+        if (p.challenge && p.website && owner && p.profile===owner &&
+            p.bucket.origins.size===1 && p.bucket.origins.has(current.origin) && !p.bucket.name) {
+          forgetSite();
+          verifiedSite=p.bucket;
+        }
         p.challenge=p.signingIn=p.restoreReady=false;
       }
       if (follow) {
@@ -1433,6 +1485,11 @@ function applyLevel(level) {
 
 // Only explicit music transport clicks receive activation. Polls and followers never do.
 function pageClock(target,service,identify,level,profile,nativePlaying) {
+  if (service==='ya' && target?.transportSerial) {
+    if (target.transportSerial<=globalThis.lastTransportSerial ||
+        (target.expiresAt && Date.now()>=target.expiresAt)) return {changed:false};
+    globalThis.lastTransportSerial=target.transportSerial;
+  }
   const documents=[document];
   if (!service) for (const frame of document.querySelectorAll('iframe')) {
     if (frame.contentDocument && frame.clientWidth>=200 && frame.clientHeight>=100) documents.push(frame.contentDocument);
@@ -1944,6 +2001,7 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
   }
   if (action) {
     let b=action==='pick'?button(wanted,target.index):move(action);
+    if (!b && action==='pick' && service==='ya') return {changed:false,awaitingControl:true};
     if (!b && id && action!=='pick') {
       const list=Array.from(rows().keys()),index=list.indexOf(id);
       if (index!==-1) b=button(list[index+(action==='next'?1:-1)]);

@@ -4,6 +4,11 @@
 const HISTORY_PAGE = 50;
 const historyLoading = new WeakSet(); // переписки, чьи старые сообщения сейчас грузятся
 const historyLoadGate = createHistoryLoadGate();
+const historyFailures = new WeakMap();
+
+function historyFailed(h) {
+  return historyFailures.get(h.map)?.has(h.key) || false;
+}
 
 // Где лежит история переписки и как её показать
 const dmHistory = (peerId) => ({
@@ -64,6 +69,7 @@ async function loadHistory(h) {
   const requestId = historyLoadGate.begin(h.conv);
   const session = state.historyEnd;
   const isCurrent = () => session === state.historyEnd && historyLoadGate.isCurrent(h.conv, requestId);
+  if (historyFailures.get(h.map)?.delete(h.key) && h.open()) h.render();
   try {
     const knownBeforeFetch = [...(h.map.get(h.key) || [])];
     const page = await fetchPage(h, '', isCurrent);
@@ -109,7 +115,12 @@ async function loadHistory(h) {
     if (readingWindows.has(list)) await decryptPageAfterIdentityReady(visibleHistory(list), h.conv);
     if (isCurrent() && h.open()) h.render();
   } catch (err) {
-    if (isCurrent()) toast(err.message);
+    if (!isCurrent()) return;
+    if (!h.map.has(h.key)) {
+      if (!historyFailures.has(h.map)) historyFailures.set(h.map, new Set());
+      historyFailures.get(h.map).add(h.key);
+      if (h.open()) h.render();
+    } else if (h.open()) toast(err.message);
   }
 }
 
@@ -286,7 +297,7 @@ function catchUpHistory() {
     [state.roomHistory, state.selectedRoomId, roomHistory],
   ]) {
     for (const key of [...map.keys()]) if (key !== open) map.delete(key);
-    if (map.has(open)) loadHistory(of(open));
+    if (open && (map.has(open) || historyFailures.get(map)?.has(open))) loadHistory(of(open));
   }
 }
 
@@ -310,6 +321,7 @@ function discardRoomHistory(id) {
   const conv = roomConvOf(id);
   historyLoadGate.begin(conv);
   state.roomHistory.delete(id);
+  historyFailures.get(state.roomHistory)?.delete(id);
   state.historyEnd.delete(conv);
   unreadFetch?.add(conv);
   unreadLatest.delete(conv);
@@ -351,6 +363,7 @@ async function refreshUnread() {
   unreadLatest = latest;
   // Открытый чат человек и так видит
   if (document.hasFocus()) readOpenChat();
+  if (typeof syncDirectNotifs === 'function') syncDirectNotifs(unreadLatest);
   renderContacts();
   renderRooms();
   renderRail();
@@ -373,6 +386,7 @@ function receiveRead(conv, lastId) {
     return;
   }
   forgetUnread(conv);
+  if (conv.startsWith('dm:') && typeof readNotifsOf === 'function') readNotifsOf({contact: Number(conv.slice(3))});
   renderContacts();
   renderRooms();
 }

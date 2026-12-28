@@ -131,16 +131,16 @@ const notifKey = () => state.me && Api.base ? `notifications:${encodeURIComponen
 function loadNotifs() {
   const key = notifKey();
   const items = key && store.get(key, []);
-  return Array.isArray(items) ? items.filter(n => n && typeof n === 'object').slice(0, NOTIF_LIMIT) : [];
+  return Array.isArray(items) ? items.filter(n => n && typeof n === 'object').slice(0, NOTIF_LIMIT * 2) : [];
 }
 function saveNotifs(list) {
   const key = notifKey();
-  if (key) store.set(key, list.slice(0, NOTIF_LIMIT));
+  // Отдельные лимиты, чтобы поток ЛС не вытеснил события канала и модерации.
+  let dm = 0, events = 0;
+  if (key) store.set(key, list.filter(n => (n.kind === 'message' ? ++dm : ++events) <= NOTIF_LIMIT));
 }
 
-// Личные сообщения не дублируем в колокольчике: их показывает бейдж
-// у иконки приложения в рейле.
-const bellNotifs = () => loadNotifs().filter((n) => n.kind !== 'message');
+const bellNotifs = () => loadNotifs();
 
 function renderNotifBadge() {
   const unread = bellNotifs().filter((n) => !n.read).length;
@@ -165,7 +165,7 @@ function renderNotifPanel() {
     body.className = 'notif-body';
     const title = document.createElement('b');
     title.className = 'ellipsis';
-    title.textContent = n.title;
+    title.textContent = n.kind === 'message' ? state.contacts.get(n.open?.contact)?.displayName || n.title : n.title;
     const text = document.createElement('span');
     text.className = 'muted small notif-text';
     text.textContent = n.body;
@@ -287,6 +287,9 @@ $('notif-btn').onclick = (e) => {
   else closeNotifPanel();
 };
 $('notif-clear').onclick = () => {
+  const key = notifKey();
+  if (key) store.set(key + ':clearedDM', Math.max(store.get(key + ':clearedDM', 0),
+    ...loadNotifs().filter(n => n.kind === 'message').map(n => n.open?.message || 0)));
   void markModerationNotifsRead(loadNotifs().filter((item) => item.serverNoticeId != null).map((item) => item.serverNoticeId));
   saveNotifs([]);
   renderNotifPanel();
@@ -319,17 +322,27 @@ function scheduleNotifPanel() {
 function notify(title, body, { kind = 'message', open = null, hub = null, serverNoticeId = null, silent = false } = {}) {
   const owner = notifKey();
   if (!owner) return;
-  const list = kind === 'message' ? null : loadNotifs();
-  if (serverNoticeId != null && list?.some((item) => item.serverNoticeId === Number(serverNoticeId))) return;
+  const list = loadNotifs();
+  if (serverNoticeId != null && list.some((item) => item.serverNoticeId === Number(serverNoticeId))) return;
+  if (kind === 'message') {
+    if (!open?.contact || !open.message || open.message <= store.get(owner + ':clearedDM', 0)) return;
+    const index = list.findIndex(n => n.kind === kind && n.open?.contact === open.contact);
+    if (index >= 0) {
+      if (list[index].open.message >= open.message) return;
+      list.splice(index, 1);
+    }
+  }
   const item = { id: serverNoticeId == null ? `${Date.now()}-${Math.random().toString(36).slice(2, 6)}` : `moderation-${serverNoticeId}`, kind, title, body, open, at: Date.now(), read: false };
   if (serverNoticeId != null) item.serverNoticeId = Number(serverNoticeId);
-  // Личные сообщения уже есть в чате. Не записываем их текст в историю колокольчика.
-  if (list) {
-    list.unshift(item);
-    saveNotifs(list);
-    renderNotifBadge();
-    scheduleNotifPanel();
+  // Сохраняем переход к сообщению, но не расшифрованный текст переписки.
+  if (kind === 'message') {
+    item.title = 'Личные сообщения';
+    item.body = 'Новое личное сообщение';
   }
+  list.unshift(item);
+  saveNotifs(list);
+  renderNotifBadge();
+  scheduleNotifPanel();
 
   if (silent) return;
   const s = notifySettings();
@@ -348,13 +361,25 @@ function notify(title, body, { kind = 'message', open = null, hub = null, server
     const n = new Notification(title, { body: s.preview || (kind !== 'message' && kind !== 'room') ? body : 'Новое сообщение', silent: true });
     n.onclick = () => {
       if (!current()) return;
-      if (list) markNotifsRead((entry) => entry.id === item.id);
+      markNotifsRead((entry) => entry.id === item.id);
       if (serverNoticeId != null) void markModerationNotifsRead([serverNoticeId]);
       void openNotifTarget(open, { kind, title, body, open });
     };
   };
   if (Notification.permission === 'granted') show();
   else if (Notification.permission === 'default') Notification.requestPermission().then((p) => p === 'granted' && show());
+}
+
+// Восстанавливаем пропущенные ЛС без звука, текстов и запросов к переписке.
+function syncDirectNotifs(latest) {
+  const messages = [];
+  for (const [conv, message] of latest) {
+    if (conv.startsWith('dm:')) messages.push({ contact: Number(conv.slice(3)), message });
+  }
+  markNotifsRead(n => n.kind === 'message' && !latest.has('dm:' + n.open?.contact));
+  for (const open of messages.sort((a,b) => a.message - b.message).slice(-NOTIF_LIMIT)) {
+    notify(state.contacts.get(open.contact)?.displayName || 'Личные сообщения', '', {kind:'message', open, silent:true});
+  }
 }
 
 function receiveModerationNotification(raw, { silent = false } = {}) {

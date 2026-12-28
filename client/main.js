@@ -17,6 +17,7 @@ const { execFile, spawn } = require('node:child_process');
 const { app, BrowserWindow, WebContentsView, Menu, Tray, desktopCapturer, dialog, globalShortcut, ipcMain, nativeTheme, powerMonitor, protocol, screen, session, shell, systemPreferences } = require('electron');
 const { applyRuntimeSecurityPolicy } = require('./runtime-security-policy');
 applyRuntimeSecurityPolicy(process.env, app.isPackaged);
+require('./windows-app-id').applyWindowsAppId(app);
 const path = require('node:path');
 const fs = require('node:fs');
 const { openExternalSafely } = require('./external-open');

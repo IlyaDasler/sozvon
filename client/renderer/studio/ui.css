@@ -264,10 +264,14 @@ body:has(#settings:not(.hidden)) #main{visibility:hidden}
 .thread-people .avatar{width:23px;height:23px;box-shadow:0 0 0 2px var(--bg);font-size:11px}
 .thread-people .avatar+.avatar{margin-left:-13px}
 .thread-people .status{display:none}
-.thread-list .msg{margin-inline:0;padding:5px 8px;gap:9px}
-.thread-list .msg .avatar{width:27px;height:27px}
+.thread-list .msg{margin:0;padding:2px 8px;gap:0 9px}
+.thread-list .msg:not(.cont){margin-top:9px}
+.thread-list .msg>.avatar{width:27px;height:27px}
+.thread-list .msg.cont>.avatar{height:0;overflow:hidden}
+.thread-list .msg-thread-row:empty{display:none}
 .thread-list .msg-head b{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.thread-list .msg-tools{max-width:95%;flex-wrap:wrap}
+.thread-list .msg-tools{max-width:95%;flex-wrap:wrap;top:-30px;right:6px;z-index:1}
+.thread-list .msg:first-child .msg-tools{top:0}
 .thread-list .msg-text{line-height:1.45}
 .thread-list{overflow-x:hidden}
 #thread-panel .msg{width:100%}

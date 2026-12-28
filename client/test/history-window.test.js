@@ -26,6 +26,21 @@ function fixture() {
   return {ctx,h,calls,errors,rows};
 }
 
+test('failed initial history is retryable without caching an empty conversation', async () => {
+  const {ctx,h} = fixture();
+  h.map.clear();
+  const renders = [];
+  h.render = () => renders.push(ctx.historyFailed(h));
+  ctx.Api.get = async () => { throw Error('HTTP 500'); };
+  await ctx.loadHistory(h);
+  assert.ok(ctx.historyFailed(h));
+  assert.equal(h.map.has(1), false);
+  ctx.Api.get = async () => [{id: 42}];
+  await ctx.loadHistory(h);
+  assert.deepEqual(renders, [true, false, false]);
+  assert.equal(h.map.get(1)[0].id, 42);
+});
+
 test('jump across 100,000 messages in two requests, page either way and keep live messages separate', async () => {
   const {ctx,h,calls,rows} = fixture();
   const live = h.map.get(1);

@@ -50,18 +50,18 @@ runTest(async () => {
   console.log('✔ «Неактивен» включается сам и выключается, когда человек вернулся');
   await screenshot(winB, 'status-friends');
 
-  // Личное сообщение показывает непрочитанное на строке контакта, не дублируя его в колокольчике.
+  // Одна запись в центре и бейдж на контакте, без копии текста переписки.
   await js(winA, `selectContact(null); saveNotifs([]); renderNotifBadge(); true`);
   await js(winB, `Api.post('/messages/${a.user.id}', { text: 'Привет, ты тут?' }).then(() => true)`);
   const dmUnread = `document.querySelector('#contact-list .contact[data-contact="${b.user.id}"] .badge')?.textContent === '1'`;
   await waitFor(winA, dmUnread, 'счётчик непрочитанных у контакта');
-  await waitFor(winA, `document.getElementById('notif-badge').classList.contains('hidden')`, 'личное сообщение не дублируется в колокольчике');
+  await waitFor(winA, `!$('notif-badge').classList.contains('hidden') && $('notif-badge').textContent === '1'`, 'личное сообщение в колокольчике');
   await js(winA, `document.getElementById('notif-btn').click(); true`);
-  await waitFor(winA, `!([...document.querySelectorAll('.notif-item')].some((n) => n.textContent.includes('Привет, ты тут?')))`, 'личное сообщение отсутствует в центре уведомлений');
+  await waitFor(winA, `$('notif-list').children.length === 1 && $('notif-list').textContent.includes('Новое личное сообщение') && !JSON.stringify(loadNotifs()).includes('Привет, ты тут?')`, 'переход без сохранения текста');
   await screenshot(winA, 'notif-panel');
-  await js(winA, `document.getElementById('notif-btn').click(); selectContact(${b.user.id}); true`);
+  await js(winA, `$('notif-list').firstElementChild.click(); true`);
   await waitFor(winA, `state.selectedId === ${b.user.id} && !document.querySelector('#contact-list .contact[data-contact="${b.user.id}"] .badge')`, 'открытие чата сбрасывает его счётчик');
-  console.log('✔ личное сообщение учитывается у контакта и не дублируется в колокольчике');
+  console.log('✔ уведомление о личном сообщении открывает чат');
 
   // Прочитал в самом чате — колокольчик тоже не считает его непрочитанным
   await js(winA, 'selectContact(null)');

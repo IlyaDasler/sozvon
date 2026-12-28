@@ -2,7 +2,7 @@
 
 Голосовые комнаты, видеозвонки и чаты для друзей. Смотрите видео вместе, собирайте плейлисты из ссылок и обсуждайте всё в одном окне.
 
-[Скачать для Windows и macOS](https://github.com/IlyaDasler/sozvon/releases/latest) · [Открыть в браузере](https://135-106-226-12.sslip.io/) · [Что нового в 4.0](docs/release-4.0.0.md) · [Конфиденциальность](docs/privacy.md)
+[Скачать для Windows и macOS](https://github.com/IlyaDasler/sozvon/releases/latest) · [Открыть в браузере](https://135-106-226-12.sslip.io/) · [Что нового в 4.0](docs/release-4.0.0.md) · [Исправления в 4.0.1](docs/release-4.0.1.md) · [Конфиденциальность](docs/privacy.md)
 
 ![Общий чат канала «Тропа» в Созвоне 4.0. Сверху каналы, слева комнаты, справа Совон и участники](docs/screenshot.png)
 

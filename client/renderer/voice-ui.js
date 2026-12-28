@@ -632,6 +632,15 @@ function renderVoice() {
     if (panel.parentElement !== host || panel.nextElementSibling !== before) host.insertBefore(panel, before);
   }
   panel.classList.toggle('hidden', !host);
+  // В личном чате приглашение рядом с кнопками звонка, при переходе из чата — над профилем.
+  const add = $('call-add');
+  const inChat = host === $('chat');
+  const actions = inChat ? panel.querySelector('.call-controls') : $('voice-details');
+  if (add.parentElement !== actions) {
+    add.classList.toggle('icon-btn', !inChat);
+    add.classList.toggle('round-btn', inChat);
+    actions.insertBefore(add, inChat ? $('hangup-btn') : null);
+  }
   if (host) renderStage();
   if (!session) {
     closeFullView();

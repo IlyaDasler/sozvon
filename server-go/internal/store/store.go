@@ -138,7 +138,25 @@ func (s *Store) Migrate() error {
 			return fmt.Errorf("commit %s: %w", name, err)
 		}
 	}
-	return nil
+	// Legacy Node servers created messages without mention_all. 006 uses
+	// CREATE TABLE IF NOT EXISTS, so its ledger entry alone cannot prove
+	// the column exists. Check the actual schema, including upgraded stores.
+	var hasMentionAll bool
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='mention_all')`).Scan(&hasMentionAll); err != nil {
+		return fmt.Errorf("inspect legacy DM schema: %w", err)
+	}
+	if !hasMentionAll {
+		if _, err := s.db.Exec(`ALTER TABLE messages ADD COLUMN mention_all INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("upgrade legacy DM schema: %w", err)
+		}
+	}
+	// Fail startup before accepting messages if any other projection column
+	// is missing. Preparing the query does not read user data.
+	rows, err := s.db.Query(`SELECT ` + dmColumns + `, send_id FROM messages LIMIT 0`)
+	if err != nil {
+		return fmt.Errorf("validate DM schema: %w", err)
+	}
+	return rows.Close()
 }
 
 // Applied — для проверки идемпотентности в тестах и при старте.

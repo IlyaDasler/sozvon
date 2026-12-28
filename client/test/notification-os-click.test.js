@@ -122,7 +122,30 @@ test('notifications from the previous server or session never open under the nex
 test('private messages do not overwrite or expose text in the local bell history', () => {
   const { context, localStore } = fixture();
   context.notify('Report', 'Decision', { kind: 'moderation', serverNoticeId: 42 });
-  for (let i = 0; i < 100; i++) context.notify('Sender', 'Private body', { silent: true });
-  assert.equal(vm.runInNewContext('loadNotifs()[0].serverNoticeId', context), 42);
+  for (let i = 1; i <= 100; i++) context.notify('Sender', 'Private body', { open:{contact:i,message:i}, silent: true });
+  assert.equal(context.loadNotifs().length, 51);
+  assert.equal(context.loadNotifs().at(-1).serverNoticeId, 42);
   assert.ok(!JSON.stringify([...localStore]).includes('Private body'));
+  assert.ok(!JSON.stringify([...localStore]).includes('Sender'));
+});
+
+test('one DM link per contact, deduplicated and restored silently after reconnect', () => {
+  const { context, notifications, element } = fixture();
+  const send = message => context.notify('Friend', 'Hi', {open:{contact:5,message}});
+  send(10);
+  send(11);
+  send(11);
+  send(10);
+  assert.equal(notifications.length, 2);
+  assert.equal(context.loadNotifs().length, 1);
+  assert.equal(context.loadNotifs()[0].open.message, 11);
+  context.syncDirectNotifs(new Map([['dm:5',11],['dm:8',15],['room:8',17]]));
+  assert.equal(element('notif-badge').textContent, 2);
+  assert.equal(notifications.length, 2);
+  context.readNotifsOf({contact:5});
+  assert.equal(element('notif-badge').textContent, 1);
+  context.syncDirectNotifs(new Map());
+  assert.equal(element('notif-badge').classes.has('hidden'), true);
+  context.Api.base = 'https://other.test';
+  assert.equal(context.loadNotifs().length, 0);
 });

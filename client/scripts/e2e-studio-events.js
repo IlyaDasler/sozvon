@@ -11,7 +11,7 @@ runTest(async () => {
       notify('Канал ' + i, 'Событие ' + i, {kind:'room', silent:true, open:{room:1, message:i}});
       if (i % 200 === 0) await new Promise(resolve => setTimeout(resolve, 0));
     }
-    notify('Личное сообщение', 'Привет', {kind:'message', silent:true});
+    notify('Личное сообщение', 'Привет', {kind:'message', open:{contact:999999,message:10001}, silent:true});
     await new Promise(resolve => requestAnimationFrame(() => resolve()));
     const list = $('notif-list');
     const titles = Array.from(list.querySelectorAll('b'), b => b.textContent);
@@ -23,6 +23,6 @@ runTest(async () => {
     $('notif-clear').click();
     return {titles, fits, read, cleared: !list.childElementCount && !loadNotifs().length};
   })()`);
-  assert.deepEqual(result.titles, Array.from({length: 50}, (_, i) => 'Канал ' + (10000 - i)));
+  assert.deepEqual(result.titles, ['Личные сообщения', ...Array.from({length: 50}, (_, i) => 'Канал ' + (10000 - i))]);
   assert.ok(result.fits && result.read && result.cleared, JSON.stringify(result));
 });

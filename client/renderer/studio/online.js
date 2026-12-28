@@ -194,7 +194,10 @@ window.OwlOnline = (() => {
     if (voice!==state.room || !voice?.joined || voice.reconnecting ||
         (!viewer && (!voice.owlInvited || !window.ChannelOwl.allowed(voice,'playlists'))) ||
         (viewer && incoming?.resource!=='sync:'+item.resource)) return;
-    if (!window.desktop?.musicPageClock || !(item?.resource || item?.publicCopy)) return toast('Обнови настольное приложение для совместного плеера.');
+    // A validated room track arrives over WebRTC. Only the publisher and
+    // legacy page-based playback need a native service window.
+    const relay=viewer && incoming.roomAudio===true;
+    if ((!relay && !window.desktop?.musicPageClock) || !(item.resource || item.publicCopy)) return toast('Обнови настольное приложение для совместного плеера.');
     endShared();
     if (!viewer) window.ChannelOwl.stop();
     window.OwlPlaylist.closePersonal();
@@ -207,7 +210,7 @@ window.OwlOnline = (() => {
     window.OwlSurface.action(button,'busy','Открываю…');
     button.disabled=true;
     p.site=item.site;
-    p.relay=catalogue && viewer && incoming.roomAudio;
+    p.relay=relay;
     p.broadcast=catalogue && !viewer && !!window.desktop.roomMusicSource;
     const ok=p.relay || await window.desktop.openMusicPage(item.url,{id,viewer,roomAudio:p.broadcast,resource:item.resource || item.publicCopy}).catch(()=>false);
     if (shared!==p) return;
@@ -352,7 +355,7 @@ window.OwlOnline = (() => {
       hint.textContent=sample.buffering?'Загружаю музыку…':!p.ack?'Подключаю комнату…':sample.playing?'Идёт эфир':'На паузе';
       const track=catalogue && window.MusicLinks.validTrack(p.resource.slice(5),sample.track)?sample.track:'';
       if (catalogue && !track) {
-        hint.textContent='Жду выбранный трек от сервиса…';
+        hint.textContent=p.surface.startFailed?'Трек не запущен':'Жду выбранный трек от сервиса…';
         if (!p.sent || !p.track) return;
         if (!p.playing && now-p.last<3500) return;
         p.last=now;p.playing=false;
@@ -426,7 +429,7 @@ window.OwlOnline = (() => {
     incoming.duration=next.duration || incoming.duration || 0;
     if (shared?.relay) renderListener(shared);
     refreshInvite(voice);
-    if (incoming.autoJoin && !incoming.hidden && !shared && window.desktop?.musicPageClock) {
+    if (incoming.autoJoin && !incoming.hidden && !shared && (roomAudio || window.desktop?.musicPageClock)) {
       const {join,hint}=incoming.autoJoin;
       incoming.autoJoin=null;
       together(voice,item,join,hint,true);

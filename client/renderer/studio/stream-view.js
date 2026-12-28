@@ -268,8 +268,12 @@ window.OwlSurface=(()=>{
         if (result.challenge) showService(true);
       } else if (!result || result.changed===false || result.failed) {
         pending=null;
-        notice='Не удалось управлять записью. Попробуй выбрать трек снова.';
+        notice=yandex && action==='pick' && result?.changed===false
+          ? 'Кнопка воспроизведения трека пока недоступна. Нажми «Повторить».'
+          : 'Не удалось управлять записью. Попробуй выбрать трек снова.';
         message.textContent=notice;
+        retry.hidden=false;
+        options.refreshClock?.();
       } else if (!viewer) options.refreshClock?.();
     }
     const activeRow=rows=>rows.find(r=>r.id===sample.track && r.current) || rows.find(r=>r.id===sample.track);
@@ -338,6 +342,7 @@ window.OwlSurface=(()=>{
       queue,message,retry);
     const prepare=url=>window.desktop.musicPageClock(id,{action:'prepare',url}).catch(()=>{});
     return {root,get volume(){return +volume.value/100;},
+    get startFailed(){return !!notice && !pending && !sample.playing;},
     get nearEnd(){return (pending?.playing && !viewer && Date.now()-pending.at<2000) || follow?.nearEnd();},
     cancelStart(){
       // A room pause at the very end is still a manual action. Discard the
@@ -693,6 +698,7 @@ window.OwlSurface=(()=>{
     const api=current={
       get volume(){return deck?.volume;},
       get nearEnd(){return deck?.nearEnd;},
+      get startFailed(){return deck?.startFailed;},
       get handoff(){return options.sequence?.handoff===true;},
       cancelStart(){deck?.cancelStart();},
       selectTrack(id,index){deck?.selectTrack(id,index);},

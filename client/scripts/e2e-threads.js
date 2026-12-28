@@ -1,5 +1,43 @@
 // Треды в канале: счётчик ответов, панель, ответ из панели
-const { api, register, js, sleep, openClient, showE2EWindow, runTest, befriend, waitFor } = require('./e2e-lib');
+const { api, register, js, sleep, openClient, showE2EWindow, runTest, befriend, waitFor, screenshot } = require('./e2e-lib');
+
+async function checkThreadSpacing(win) {
+  for (const text of ['Да', 'Сейчас', 'Готово', 'Проверяй']) {
+    await js(win, `$('thread-input').value = '${text}'; $('thread-input').dispatchEvent(new Event('input', { bubbles:true })); $('thread-form').requestSubmit(); true`);
+    await waitFor(win, `document.querySelector('#thread-list > .msg:last-child .msg-text')?.textContent.trim() === '${text}'`, 'короткий ответ');
+  }
+  await sleep(350);
+  for (const mode of ['narrow', 'full']) {
+    const measure = `(() => {
+      const rows = [...document.querySelectorAll('#thread-list > .msg.cont')].slice(-3);
+      return rows.map(row => {
+        const bounds = row.getBoundingClientRect();
+        const text = row.querySelector('.msg-text').getBoundingClientRect();
+        const tools = row.querySelector('.msg-tools');
+        return { top: bounds.top, height: bounds.height, text: text.height,
+          time: !!row.closest('#thread-list').querySelector('.msg-head time')?.offsetWidth,
+          actions: tools?.children.length, opacity: getComputedStyle(tools).opacity };
+      });
+    })()`;
+    const before = await js(win, measure);
+    const at = await js(win, `(() => {
+      const box = document.querySelector('#thread-list > .msg.cont:last-child').getBoundingClientRect();
+      return {x:Math.round(box.left + 50), y:Math.round(box.top + box.height / 2)};
+    })()`);
+    win.webContents.sendInputEvent({type:'mouseMove', ...at});
+    await win.webContents.capturePage(undefined, { stayHidden: true });
+    await sleep(280);
+    await screenshot(win, 'thread-' + mode);
+    const after = await js(win, measure);
+    if (before.length !== 3 || after.some((r,i) => r.height > r.text + 6 || !r.time || !r.actions ||
+        Math.abs(r.height - before[i].height) > 1 || (i && r.top - after[i-1].top > after[i-1].height + 1))) {
+      throw new Error(mode + ' отступы обсуждения ' + JSON.stringify({before,after}));
+    }
+    console.log(mode, 'высота реплики', after[2].height, 'действий', after[2].actions, 'видимость', after[2].opacity);
+    await js(win, "$('thread-expand').click();true");
+    await sleep(280);
+  }
+}
 
 runTest(async () => {
   const a = await register('th' + Math.random().toString(36).slice(2, 5), 'Аня');
@@ -139,6 +177,7 @@ runTest(async () => {
   if (!panel.visible) throw new Error('Панель треда не открылась');
   if (panel.rows < 2) throw new Error(`В треде ожидали корень и ответ, а строк ${panel.rows}`);
   if (!panel.rootMarked) throw new Error('Корневое сообщение не отмечено в треде');
+  await checkThreadSpacing(win);
 
   // Lose the first reply's acknowledgement after the server has committed it.
   const threadPath = `/rooms/${room.id}/messages/${root}/thread`;

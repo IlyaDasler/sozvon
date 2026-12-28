@@ -64,7 +64,14 @@ func (s *Store) InsertDM(fromID, toID int64, text, attachments, preview, enc str
 }
 
 func (s *Store) InsertDMOnce(fromID, toID int64, text, attachments, preview, enc string, replyTo *int64, sendID string) (*DMMessage, bool, error) {
-	result, err := s.db.Exec(`
+	// Only persist a send once its acknowledgement can be read. Use the same
+	// transaction for both reads because the store has a single connection.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec(`
 		INSERT INTO messages (from_id, to_id, text, created_at, attachments, preview, enc, reply_to, send_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''))
 		ON CONFLICT(from_id, to_id, send_id) WHERE send_id IS NOT NULL DO NOTHING`,
@@ -76,16 +83,24 @@ func (s *Store) InsertDMOnce(fromID, toID int64, text, attachments, preview, enc
 	if err != nil {
 		return nil, false, err
 	}
+	var row *sql.Row
 	if changed == 0 {
-		message, err := scanDM(s.db.QueryRow(`SELECT `+dmColumns+` FROM messages WHERE from_id=? AND to_id=? AND send_id=?`, fromID, toID, sendID))
-		return message, false, err
+		row = tx.QueryRow(`SELECT `+dmColumns+` FROM messages WHERE from_id=? AND to_id=? AND send_id=?`, fromID, toID, sendID)
+	} else {
+		id, err := result.LastInsertId()
+		if err != nil {
+			return nil, false, err
+		}
+		row = tx.QueryRow(`SELECT `+dmColumns+` FROM messages WHERE id = ?`, id)
 	}
-	id, err := result.LastInsertId()
+	message, err := scanDM(row)
 	if err != nil {
 		return nil, false, err
 	}
-	message, err := s.DMByID(id)
-	return message, true, err
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	return message, changed != 0, nil
 }
 
 func (s *Store) DMByID(id int64) (*DMMessage, error) {

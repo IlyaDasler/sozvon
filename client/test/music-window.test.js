@@ -491,6 +491,55 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
   player.close();
 });
 
+test('A completed manual site check is scoped to the origin and current account', async () => {
+  let wc;
+  const cleared=new Set();
+  const session={fromPartition(id){
+    if (id.startsWith('persist:')) return {async clearCache(){}};
+    assert.match(id,/^music-/);
+    return Object.assign(new EventEmitter(),{
+      id,webRequest:{onBeforeRequest(){},onBeforeSendHeaders(){},onResponseStarted(){},onErrorOccurred(){}},
+      setPermissionCheckHandler(){},setPermissionRequestHandler(){},async clearStorageData(){cleared.add(id);}
+    });
+  }};
+  class View {
+    constructor({webPreferences:p}) {
+      this.webContents=wc=Object.assign(new EventEmitter(),{
+        partition:p.session.id,getURL:()=>this.url,loadURL:async url=>{this.url=url;},
+        isDestroyed:()=>false,isLoadingMainFrame:()=>false,setAudioMuted(){},setWindowOpenHandler(){},close(){}
+      });
+    }
+    setVisible(){}
+    setBounds(){}
+  }
+  const api=createMusicPage({session,WebContentsView:View});
+  const parent=Object.assign(new EventEmitter(),{isDestroyed:()=>false,contentView:{addChildView(){},removeChildView(){}}});
+  const id=require('node:crypto').randomUUID();
+  const open=async url=>{
+    assert.ok(await api.open(url,parent,{id,viewer:false,resource:'web:'+url}));
+    return wc.partition;
+  };
+  const url='https://media.example.org/one';
+  api.account('https://example.org',1);
+  const first=await open(url);
+  wc.executeJavaScriptInIsolatedWorld=async()=>({challenge:true,waiting:true});
+  assert.ok((await api.clock(id,{})).challenge);
+  assert.notEqual(await open(url),first);
+  const verified=wc.partition;
+  wc.executeJavaScriptInIsolatedWorld=async()=>({challenge:true,waiting:true});
+  await api.clock(id,{});
+  wc.executeJavaScriptInIsolatedWorld=async()=>({playing:false,position:0});
+  assert.ok((await api.clock(id,{})).returned);
+  api.close();
+  assert.equal(cleared.has(verified),false);
+  assert.notEqual(await open('https://video.example.org/two'),verified);
+  assert.equal(await open(url+'-two'),verified);
+  api.account('https://example.org',2);
+  assert.ok(cleared.has(verified));
+  assert.notEqual(await open(url),verified);
+  await api.shutdown();
+});
+
 test('Public music links round trip without keys or tracking data', () => {
   const links=require('../renderer/music-links');
   for (const [url,resource] of [

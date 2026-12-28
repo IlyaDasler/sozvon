@@ -341,11 +341,10 @@ runTest(async () => {
     await js(winA, `selectContact(null); saveNotifs([]); renderNotifBadge(); true`);
     await js(winB, `selectContact(${a.user.id}).then(() => true)`);
     await js(winB, say('message-input', 'отдельное личное'));
-    await waitFor(winA, "loadNotifs().some(n => n.kind === 'message') || state.unread.size > 0", 'бейдж личного сообщения', 5000);
-    expect(await js(winA, hidden('notif-badge')), 'личное сообщение задвоилось в колокольчике');
+    await waitFor(winA, "bellNotifs().some(n => n.kind === 'message') && state.unread.size > 0 && $('notif-badge').textContent === '1'", 'бейдж личного сообщения', 5000);
     await js(winB, `Promise.resolve(selectRoom(${room.id})).then(() => true)`);
     await js(winB, say('room-message-input', '@' + a.user.username + ' в колокольчик'));
-    await waitFor(winA, `document.getElementById('notif-badge').textContent === '1'`, 'счётчик');
+    await waitFor(winA, `document.getElementById('notif-badge').textContent === '2'`, 'личное сообщение и упоминание');
     await js(winA, click('#notif-btn'));
     await waitFor(winA, `Boolean(document.querySelector('.notif-item'))`, 'панель');
     await js(winA, click('.notif-item'));
