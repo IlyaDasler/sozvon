@@ -226,6 +226,31 @@ runTest(async () => {
         host.querySelector('.owl-retry').hidden && !message.textContent;
     }finally{Date.now=clock;api.remove();host.remove()}
   })()`),'Retry a paused album selection without reloading or blaming login');
+  assert.ok(await run(`(async()=>{
+    const host=document.createElement('div');
+    document.body.append(host);
+    const queue=[{id:'-1_1',title:'One'},{id:'-1_2',title:'Two'}];
+    const api=window.OwlSurface.mount(host,crypto.randomUUID(),{url:'https://vk.ru/music/playlist/1_2',catalogue:true,control:async()=>({changed:true})});
+    const clock=Date.now;
+    try{
+      const data={track:'-1_1',position:8000,playing:true,queue,linked:true,duration:199000};
+      const feedback=host.querySelector('.owl-feedback');
+      api.update({...data,track:undefined,playing:false,position:0});
+      host.querySelector('.owl-deck .owl-toggle').click();
+      await Promise.resolve();
+      Date.now=()=>clock()+8000;
+      api.update({...data,track:'-9_9'});
+      if(feedback.textContent)return false;
+      api.update(data);
+      host.querySelector('.owl-next').click();
+      await Promise.resolve();
+      Date.now=()=>clock()+16000;
+      api.update({...data,position:16000});
+      if(!feedback.textContent.includes('не переключился'))return false;
+      api.update({...data,track:'-1_2',position:500});
+      return !feedback.textContent && host.querySelector('.owl-deck .owl-retry').hidden;
+    }finally{Date.now=clock;api.remove();host.remove()}
+  })()`),'VK late IDs, genuine switch failure and recovery');
   let personalID,rect,returned=false,challenge=false,failed=false,auth=false;
   ipcMain.handle('music-page:open',(_event,url,config)=>{
     assert.equal(url,'https://vk.ru/music/playlist/-500_12_personal');

@@ -257,9 +257,15 @@ async function verifyAccount(parent) {
     return view.webContents;
   };
   const first=await open(base,14);
+  assert.equal((await instance.status()).ya,'offline');
+  await first.executeJavaScript(`document.body.insertAdjacentHTML('beforeend','<header>Войти с Яндексом</header><div role="dialog">Настройки</div>');true`);
+  assert.equal((await instance.clock(id,{})).queue.length,3,'unrelated dialog does not block the catalogue');
+  await first.executeJavaScript(`document.querySelector('[role=dialog]').innerText='Войдите в аккаунт';true`);
+  assert.ok((await instance.clock(id,{})).auth);
+  await first.executeJavaScript(`document.querySelector('[role=dialog]').remove();document.querySelector('header').remove();true`);
+  await instance.clock(id,{});
   const local=first.session;
   assert.ok(local.isPersistent());
-  assert.equal((await instance.status()).ya,'offline');
   await first.executeJavaScript("document.body.insertAdjacentHTML('beforeend','<header><button aria-label=Войти>Войти</button></header>')");
   assert.equal((await instance.clock(id,{})).queue.length,3);
   assert.equal((await instance.status()).ya,'guest');
@@ -494,6 +500,9 @@ app.whenReady().then(async()=>{
   await personal.run(`document.body.innerHTML='<div data-audio-id="91_10"><div data-testid="MusicTrackRow"><a data-testid="MusicTrackRow_Title" href="/audio-10_9">Label</a><div role="button" data-testid="audiorow-tappable">Start</div></div></div>'`);
   assert.deepEqual((await personal.clock({})).queue.map(row=>row.id),['-10_9']);
   assert.ok((await personal.clock({action:'pick',track:'-10_9'})).changed);
+  await personal.run(`document.body.insertAdjacentHTML('beforeend','<footer><a href="/audio-10_42">Old</a><button aria-label="Пауза">Pause</button></footer>');
+    document.querySelector('[data-testid="MusicTrackRow"]').setAttribute('data-playing','true');true`);
+  assert.equal((await personal.clock({})).track,'-10_9','VK active row beats stale header');
   personal.close();
   const vkTime=await create(parent,'vk:music/playlist/-10_6',false,true);
   await vkTime.run(`document.querySelector('audio').remove();

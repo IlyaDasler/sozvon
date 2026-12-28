@@ -87,10 +87,10 @@ window.OwlSurface=(()=>{
       retry.disabled=true;
       try {
         const previous=lastAttempt;
-        if(album && !viewer && !sample.failed && !sample.auth && !sample.challenge && previous?.playing &&
+        if(!viewer && !sample.failed && !sample.auth && !sample.challenge && previous?.playing &&
             previous.track && sample.queue?.some(r=>r.id===previous.track)){
           const index=sample.queue[previous.index]?.id===previous.track?previous.index:sample.queue.findIndex(r=>r.id===previous.track);
-          if(!sample.playing || sample.track!==previous.track)await send(sample.track===previous.track?'resume':'pick',{track:previous.track,index});
+          if(!sample.playing || sample.track!==previous.track)await send(sample.track===previous.track?(album?'resume':'toggle'):'pick',{track:previous.track,index});
         }else await reload();
       } catch {toast('Не удалось повторить загрузку.');}
       finally {retry.disabled=false;}
@@ -124,7 +124,7 @@ window.OwlSurface=(()=>{
     async function send(action,details={}) {
       if ((viewer && (!sample.linked || action!=='pick')) || (pending && action!=='pick')) return;
       notice='';
-      const request={action,track:details.track,index:details.index,previous:sample.track,playing:action!=='toggle' || !sample.playing,at:Date.now()};
+      const request={action,track:details.track,index:details.index,previous:sample.track,wasPlaying:sample.playing===true,position:sample.position,playing:action!=='toggle' || !sample.playing,at:Date.now()};
       if (action!=='seek') {
         pending=request;
         lastAttempt=request;
@@ -210,6 +210,11 @@ window.OwlSurface=(()=>{
       const empty=sample.denied || sample.cdnError && !rows.length || emptySince && now-emptySince>8000;
       const confirmed=req=>req && !sample.waiting && sample.playing===req.playing &&
         (req.track ? sample.track===req.track : req.action==='toggle' || (sample.track && sample.track!==req.previous));
+      // Only a known, still-playing previous row proves a failed switch.
+      // Initial playback, delayed IDs and a restarted clock aren't that case.
+      const unchanged=req=>req?.wasPlaying && req.track && req.previous && req.track!==req.previous &&
+        sample.track===req.previous && !sample.waiting && sample.playing===true &&
+        (!Number.isFinite(req.position) || sample.position>=req.position-500);
       if (pending) {
         const match=pending.track && sample.track===pending.track;
         if (gate || sample.failed || confirmed(pending)) pending=null;
@@ -221,14 +226,14 @@ window.OwlSurface=(()=>{
           options.control('resume',{track:pending.track}).catch(()=>{});
         } else if (now-pending.at>(album?9000:5500)) {
           notice=!pending.playing?'Не удалось поставить на паузу.':
-            sample.playing?'Сервис оставил предыдущий трек. Выбери другой в очереди.':
+            sample.playing?(unchanged(pending)?'Трек не переключился. Нажми «Повторить».':''):
             album?'Яндекс Музыка не начала воспроизведение. Нажми «Повторить», чтобы запустить выбранный трек снова.':
             'Воспроизведение не началось. Попробуй ещё раз.';
           pending=null;
         }
       }
       if (gate || sample.failed || sample.returned || (!pending && (confirmed(lastAttempt) ||
-          sample.playing && lastAttempt?.previous && sample.track && sample.track!==lastAttempt.previous))) notice='';
+          sample.playing && lastAttempt?.playing && !unchanged(lastAttempt)))) notice='';
       message.textContent=notice;
       retry.hidden=!(sample.failed || empty || notice);
       const prompt=sample.denied?'VK ограничил доступ к плейлисту. Проверь аккаунт или вставь полную ссылку через «Заменить ссылку».':sample.cdnError?'Не удалось загрузить плеер с cdn-new.zvuk.com. Проверь доступ к сайту Звука и нажми «Повторить».':sample.failed?'Сервис не загрузился. Проверь соединение и нажми «Повторить».':

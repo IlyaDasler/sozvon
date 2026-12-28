@@ -859,7 +859,12 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
     if (service==='vk' && visible('[data-testid="MusicPlaylistPage_Fallback_AccessDenied"]'))
       return {waiting:true,denied:true};
     const login=service==='ya' && /войдите в аккаунт|войти в аккаунт|войти с яндекс/i.test(document.body?.innerText?.slice(0,800));
-    if ((login && visible('[role="dialog"],[aria-modal="true"]')) || visible('input[type="password"],[data-testid="login-form"],[role="dialog"] form[action*="/login"],[role="dialog"] a[href*="passport.yandex."]'))
+    // A login link elsewhere on the page does not turn a cookie banner,
+    // a queue or an unrelated modal into an authentication challenge.
+    const loginDialog=service==='ya' && Array.from(document.querySelectorAll('[role="dialog"],[aria-modal="true"]')).some(n=>
+      n.getClientRects().length && getComputedStyle(n).visibility!=='hidden' &&
+      /войдите в аккаунт|войти в аккаунт|войти с яндекс/i.test(n.innerText));
+    if (loginDialog || visible('input[type="password"],[data-testid="login-form"],[role="dialog"] form[action*="/login"],[role="dialog"] a[href*="passport.yandex."]'))
       return {waiting:true,auth:true,connection:'auth'};
     if (login || visible('[data-testid="left_menu_login_button"],[data-testid="login-button"],[data-test-id="LOGIN_BUTTON"],header a[href*="passport.yandex."],button[aria-label="Войти"]'))
       connection='guest';
@@ -1033,6 +1038,14 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
     }
     return entries;
   };
+  // VK's header may still refer to the last recording or to a different
+  // copy. A unique active row maps to the canonical ID from the same queue.
+  if (vk) {
+    rows();
+    const activeKeys=new Set(ordered.filter(([,node])=>node.matches(current) || node.querySelector(current) ||
+      control(node,pauseSelector)).map(([key])=>key));
+    if(activeKeys.size===1)id=activeKeys.values().next().value;
+  }
   // Match a media-session title only locally, and only if a unique row matches.
   if (!id) {
     const meta=navigator.mediaSession?.metadata;
