@@ -290,14 +290,17 @@ async function run(mailFile, serverUrl, telegram) {
     `localStorage.clear(); document.getElementById('server-url').value = '${serverUrl}';
      document.getElementById('server-url').dispatchEvent(new Event('change')); true`
   );
-  await waitFor(win, `document.querySelectorAll('.oauth-btn').length === 1`, 'кнопка Яндекса');
+  const providerButtons = '#oauth-buttons .oauth-btn';
+  await waitFor(win, `document.querySelector('${providerButtons}')?.textContent.includes('Яндекс')`, 'кнопка Яндекса');
+  if (await win.webContents.executeJavaScript(`document.querySelectorAll('${providerButtons}').length !== 1`))
+    throw new Error('В списке OAuth ожидался только Яндекс');
   if (await win.webContents.executeJavaScript(`[...document.querySelectorAll('.oauth-btn')].some((b) => /Google|VK/.test(b.textContent))`))
     throw new Error('Кнопки Google или VK всё ещё на экране');
   await shot(win, 'oauth-login');
-  console.log('✔ на экране входа только Яндекс, Google и VK убраны');
+  console.log('✔ провайдер OAuth — Яндекс, Google и VK убраны');
 
   // Вход через Яндекс без профиля: приложение просит только код приглашения, повторно входить не нужно
-  await click(win, '.oauth-btn', 'Яндекс');
+  await click(win, providerButtons, 'Яндекс');
   await waitFor(
     win,
     `Boolean(state.pendingSignup) && document.getElementById('auth-subtitle').textContent.includes('подтверждён') &&
@@ -375,7 +378,7 @@ async function run(mailFile, serverUrl, telegram) {
   const beforeOAuth = await win.webContents.executeJavaScript('e2ee.identity.publicKey');
   // Выходим и входим заново через Яндекс — должен открыться тот же профиль
   await win.webContents.executeJavaScript(`document.getElementById('logout-btn').click(); true`);
-  await click(win, '.oauth-btn', 'Яндекс');
+  await click(win, providerButtons, 'Яндекс');
   await waitFor(win, `state.me?.username === 'ivan.petrov'`, 'вход через Яндекс');
   await waitFor(win, 'e2eeReady() && state.me?.publicKey', 'ключ после повторного входа через Яндекс');
   const afterOAuth = await win.webContents.executeJavaScript('initialE2eeSetup.then(ok => ok && e2ee.identity.publicKey)');
