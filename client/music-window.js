@@ -933,8 +933,13 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
     if (service==='ya' && location.pathname.startsWith('/album/') && !following && media) {
       // The service restores its previous player independently of the album.
       // Play must start the opened queue when that previous song isn't in it.
-      if (track && media.paused && queue?.length && !queue.some(row=>row.id===track)) {
-        return {connection,queue,waiting:true};
+      if (media.paused && queue?.length) {
+        if (track && !queue.some(row=>row.id===track)) return {connection,queue,waiting:true};
+        // A short priming element can appear before the real song is loaded.
+        // Show the album's duration and prevent seeking into the primer.
+        if (media.duration<0.5 && (listed || !track)) {
+          return {connection,queue,track,position:0,duration:listed || 0,playing:false,seekable:false};
+        }
       }
       // Metadata can switch before the element has loaded the new source.
       // Do not publish the old position as the new track's starting point.

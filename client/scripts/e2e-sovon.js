@@ -221,7 +221,15 @@ runTest(async () => {
       if(!message.textContent.includes('Повторить') || message.textContent.includes('доступ'))return false;
       host.querySelector('.owl-deck .owl-retry').click();
       await Promise.resolve();
-      api.update({...data,playing:true,position:1200});
+      api.update({...data,playing:true,position:1200,duration:196800});
+      const seek=host.querySelector('.owl-progress input'),timer=host.querySelector('.owl-time');
+      if(timer.textContent!=='0:01 / 3:17')return false;
+      seek.value='52000';
+      seek.dispatchEvent(new Event('input'));
+      if(timer.textContent!=='0:52 / 3:17')return false;
+      seek.dispatchEvent(new Event('blur'));
+      api.update({...data,position:0,duration:100});
+      if(timer.textContent!=='0:00 / 3:17')return false;
       return calls.length===2 && calls.every(([action,id])=>action==='resume' && id==='5') &&
         host.querySelector('.owl-retry').hidden && !message.textContent;
     }finally{Date.now=clock;api.remove();host.remove()}

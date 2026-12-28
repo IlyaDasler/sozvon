@@ -98,6 +98,7 @@ window.OwlSurface=(()=>{
     retry.hidden=true;
     const message=el('span',{className:'owl-feedback',role:'status'});
     const time=ms=>Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0');
+    const lengthText=ms=>ms>=500 ? time(Math.round(ms/1000)*1000) : '—:—';
     const status=el('b',{textContent:'Загружаю очередь…'});
     const subtitle=el('span');
     const albumName=el('span',{className:'owl-album'});
@@ -144,7 +145,7 @@ window.OwlSurface=(()=>{
     const activeRow=rows=>rows.find(r=>r.id===sample.track && r.current) || rows.find(r=>r.id===sample.track);
     const pick=(id,index)=>viewer && id===sample.track ? options.roomToggle() : id===sample.track && !sample.waiting && (index==null || sample.queue[index]===activeRow(sample.queue)) ?
       (album && !sample.playing ? send('resume',{track:id}) : send('toggle')) : send('pick',{track:id,index});
-    slider.oninput=()=>{dragging=true;paintRange(slider);clock.textContent=time(+slider.value)+' / '+time(+slider.max);};
+    slider.oninput=()=>{dragging=true;paintRange(slider);clock.textContent=time(+slider.value)+' / '+lengthText(+slider.max);};
     slider.onchange=()=>{dragging=false;send('seek',{position:+slider.value});};
     slider.onpointercancel=slider.onblur=()=>{dragging=false;};
     const toggle=smallButton('',viewer?'owl-room-toggle':'owl-toggle',()=>{
@@ -297,11 +298,11 @@ window.OwlSurface=(()=>{
       queue.inert=!!pending && pending.action!=='pick';
       slider.disabled=!!pending || !!viewer || sample.seekable===false || !sample.duration || !sample.track;
       if (!dragging) {
-        const duration=sample.duration || shown?.duration || 0;
+        const duration=sample.duration>=500 ? sample.duration : shown?.duration || 0;
         slider.max=duration || 1;
         slider.value=duration ? sample.position || 0 : 0;
         paintRange(slider);
-        clock.textContent=time(sample.position || 0)+' / '+(duration ? time(Math.round(duration/1000)*1000) : '—:—');
+        clock.textContent=time(sample.position || 0)+' / '+lengthText(duration);
         slider.title=viewer?'Перематывает ведущий':sample.track && slider.disabled && !pending?'Сервис пока не разрешает перемотку':'Перемотать';
       }
     }};
