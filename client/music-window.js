@@ -1038,6 +1038,10 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
         b.matches('button[class*="Cover_playButton"],button[aria-label^="Воспроизведение"],.audio_row__play_btn,[data-testid="MusicTrackRow_PlaybackControls"]'))));
   }
   const player=Array.from(document.querySelectorAll(bar));
+  // The album's transport has a named region separate from its virtual list.
+  // Its Play button and progress input can be siblings of the metadata.
+  const region=service==='ya' && document.querySelector('[aria-labelledby~="player-region"],[role="region"][aria-label="Плеер"]');
+  if (region) player.unshift(region);
   const move=dir=>player.map(b=>control(b,dir==='next'
     ? 'button[aria-label*="Следующ" i],button[title*="Следующ" i],button[aria-label*="next" i],.top_audio_player_next,[data-testid="next"]'
     : 'button[aria-label*="Предыдущ" i],button[title*="Предыдущ" i],button[aria-label*="prev" i],.top_audio_player_prev,[data-testid="previous"]')).find(Boolean);
@@ -1127,7 +1131,7 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
   function selectControl(b) {
     // Bring virtualized album rows into view and issue a single activation.
     if (service==='ya' || vk) b.scrollIntoView({block:'nearest'});
-    if (vk) b.click();
+    if (vk || region?.contains(b)) b.click();
     else if(service==='ya' && location.pathname.startsWith('/album/')){
       const rect=b.getBoundingClientRect();
       press(b,{clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2,button:0,detail:1,isPrimary:true});
@@ -1216,8 +1220,9 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
   if ((!media || albumTransport) && id && (!wanted || id===wanted)) {
     const find=selector=>player.map(b=>control(b,selector)).find(Boolean);
     const selectedRow=rows().get(id);
-    const pause=find(pauseSelector) || control(selectedRow,pauseSelector);
-    const resume=find(play) || button(id);
+    const transport=region && inside(region)===id ? region : null;
+    const pause=control(transport,pauseSelector) || find(pauseSelector) || control(selectedRow,pauseSelector);
+    const resume=control(transport,play) || find(play) || button(id);
     const state=globalThis.sovonBar;
     if (pause || nativePlaying || resume || state?.id===id) {
       const now=performance.now();
@@ -1240,7 +1245,8 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
       const moving=albumView && range && state?.id===id && Number.isFinite(value) &&
         value*scale>state.time && value*scale-state.time<=now-state.at+400 && target?.seek==null;
       const advancedAt=moving?now:state?.id===id?state.advancedAt:undefined;
-      const playing=!!(pause && (range || nativePlaying || vk && elapsedLabel) ||
+      const stalled=albumView && region && pause && !nativePlaying && !moving && !value;
+      const playing=!!(!stalled && pause && (range || nativePlaying || vk && elapsedLabel) ||
         nativePlaying && (service!=='ya' || !resume || (albumView && now-advancedAt<1400) || navigator.mediaSession?.playbackState==='playing'));
       const measured=range && Number.isFinite(value) ? value*scale :
         elapsedLabel && Math.abs(elapsedLabel-elapsed)>1100 ? elapsedLabel : elapsed;

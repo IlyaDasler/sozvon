@@ -231,11 +231,6 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .companion-avatar { width:42px }
 .companion-side { display:none; position:absolute; bottom:clamp(90px,11vh,170px); left:calc(25% - 200px); translate:-50% 0; width:min(216px,50cqw - 446px,25vh) }
 .companion-intro { width:112px; margin:auto }
-@media (min-height:640px) {
-  @container sovon-chat (min-width:1120px) {
-    #sovon-dialog:has(#sovon-intro.hidden):has(#personal-player.hidden) .companion-side { display:block }
-  }
-}
 .sovon-companion > :not(.owl-stage) { display:none; position:absolute }
 #sovon-dialog[data-pose=think] .owl-thought {
   display:flex; align-items:center; justify-content:center; gap:9%; width:36%; aspect-ratio:1.75;
@@ -304,7 +299,6 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 #personal-online .owl-playlist:has(.owl-surface) > :is(.owl-art,a,.owl-open,.owl-help) { display:none }
 #owl-listen .owl-playlist:has(.owl-surface) .owl-meta,#personal-online .owl-meta { flex:1 1 190px; min-width:0 }
 .owl-playlist:has(.owl-surface) .owl-meta small { display:none }
-#sovon-dialog:has(#personal-online:not(.hidden)) .companion-side { display:none }
 #sovon-dialog:has(#personal-online:not(.hidden)) .companion-avatar .sovon { animation-play-state:running }
 .sovon-companion :is(.owl-wonder,.owl-wow,.owl-dream) { right:0; top:20%; font:bold 28px/1 "Segoe UI",sans-serif; color:#ffe4ae; text-shadow:0 2px 6px #301a55 }
 .sovon-companion .owl-dream { color:#b6efe8; rotate:14deg }
@@ -434,11 +428,13 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 @container sovon-chat (max-width:560px) {#sovon-quota {margin:0} .perch-caption {display:none}}
 @media (min-height:640px) {
   @container sovon-chat (min-width:1120px) {
-    #sovon-dialog:has(#sovon-intro.hidden):has(#personal-player.hidden):has(#personal-online.hidden) #sovon-quota {
-      position:absolute;bottom:30px;left:calc(25% - 200px);translate:-50% 0;flex-direction:column;gap:1px;padding:0;width:min(224px,50cqw - 416px);height:74px
+    #sovon-dialog:has(#sovon-intro.hidden):has(#personal-player.hidden) {
+      & .companion-side {display:block;bottom:72px;width:min(192px,50cqw - 448px,25vh);z-index:1}
+      & #sovon-meter {width:100%;height:54px}
+      & #sovon-quota {
+        position:absolute;bottom:30px;left:calc(25% - 200px);translate:-50% 0;flex-direction:column;gap:1px;padding:0;width:min(224px,50cqw - 416px);height:74px
+      }
     }
-    #sovon-dialog:has(.companion-side) .companion-side {bottom:72px;width:min(192px,50cqw - 448px,25vh);z-index:1}
-    #sovon-dialog:has(#sovon-intro.hidden):has(#personal-player.hidden):has(#personal-online.hidden) #sovon-meter {width:100%;height:54px}
     #sovon-dialog .perch-track {height:21px}
     #sovon-dialog #sovon-percent {font-size:13px}
   }

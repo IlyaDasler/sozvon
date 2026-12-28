@@ -269,6 +269,20 @@ runTest(async () => {
   await wait("document.querySelector('#personal-online .owl-toggle')?.disabled===false");
   assert.ok(!rect && await run("document.querySelector('#personal-online .owl-deck').textContent.includes('Личная запись')"));
   await screenshot(win,'personal-inline-99');
+  for(const [width,height] of [[1720,1040],[1660,860],[1050,760]]) {
+    win.setContentSize(width,height);
+    await wait('innerWidth==='+width);
+    const layout=await run(`(()=>{
+      const owl=document.querySelector('.companion-side').getBoundingClientRect();
+      const perch=$('sovon-meter').getBoundingClientRect();
+      const side=$('sovon-dialog').clientWidth>=1120;
+      const aligned=Math.abs(owl.x+owl.width/2-perch.x-perch.width/2)<2 && Math.abs(owl.bottom-perch.y-perch.height/2)<12;
+      return side ? owl.width>0 && aligned && owl.top>=$('personal-online').getBoundingClientRect().bottom :
+        !owl.width && perch.width>0;
+    })()`);
+    assert.ok(layout,'Sovon and branch stay together with player open at '+width);
+    if(width===1720)await screenshot(win,'sovon-perch-player');
+  }
   failed=true;
   await wait("document.querySelector('#personal-online .owl-deck .owl-retry').offsetWidth>0");
   await run("document.querySelector('#personal-online .owl-deck .owl-retry').click();true");

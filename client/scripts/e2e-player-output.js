@@ -12,6 +12,7 @@ runTest(async()=>{
   const run=expr=>js(win,expr);
   const wait=expr=>waitFor(win,expr,'Плеер '+expr,9000);
   let current;
+  ipcMain.handle('music-page:last',()=>null);
   ipcMain.handle('music-page:open',()=>true);
   ipcMain.handle('music-page:clock',(_event,_id,cmd)=>{
     if(cmd.volume!==undefined)current=cmd.volume;

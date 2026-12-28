@@ -78,7 +78,7 @@ window.OwlSurface=(()=>{
         el('div',{},el('b',{textContent:name}),label),el('div',{className:'owl-service-actions'},connect,clear)));
     }
   }
-  function musicDeck(options,showService,reload,id,inspectAlbum) {
+  function musicDeck(options,showService,reload,id) {
     const viewer=options.viewer;
     const album=/^https:\/\/music\.yandex\.[a-z]+\/album\//.test(options.url);
     let sample={},signature='',dragging=false,pending,notice='',emptySince,lastAttempt;
@@ -96,8 +96,6 @@ window.OwlSurface=(()=>{
       finally {retry.disabled=false;}
     });
     retry.hidden=true;
-    const inspect=smallButton('Открыть плеер Яндекса','owl-inspect',inspectAlbum);
-    inspect.hidden=true;
     const message=el('span',{className:'owl-feedback',role:'status'});
     const time=ms=>Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0');
     const status=el('b',{textContent:'Загружаю очередь…'});
@@ -194,7 +192,7 @@ window.OwlSurface=(()=>{
         transport,
         el('div',{className:'owl-progress'},slider,clock),
         el('label',{className:'owl-level',title:'Громкость только у тебя'},icon('volume'),volume,percent),list),
-      queue,message,retry,inspect);
+      queue,message,retry);
     return {root,get volume(){return +volume.value/100;},
     selectTrack(id) {
       if (!viewer && !pending && !sample.waiting && id!==sample.track &&
@@ -238,7 +236,6 @@ window.OwlSurface=(()=>{
           sample.playing && lastAttempt?.playing && !unchanged(lastAttempt)))) notice='';
       message.textContent=notice;
       retry.hidden=!(sample.failed || empty || notice);
-      inspect.hidden=viewer || !album || !notice || !!sample.playing || !!gate || !!pending;
       const prompt=sample.denied?'VK ограничил доступ к плейлисту. Проверь аккаунт или вставь полную ссылку через «Заменить ссылку».':sample.cdnError?'Не удалось загрузить плеер с cdn-new.zvuk.com. Проверь доступ к сайту Звука и нажми «Повторить».':sample.failed?'Сервис не загрузился. Проверь соединение и нажми «Повторить».':
         sample.challenge?'Сервис просит пройти проверку.':sample.auth?'Подключи аккаунт в настройках «Музыкальные сервисы».':
           empty?'Сервис не показал доступных треков. Проверь вход или повтори загрузку.':'Загружаю список треков…';
@@ -341,10 +338,6 @@ window.OwlSurface=(()=>{
     modal.onclose=()=>{
       if (current!==api) return;
       slot.prepend(controls,screen);
-      if (inspecting) {
-        inspecting=false;
-        showService(false);
-      }
       back.hidden=true;
       full.hidden=false;
       last='';
@@ -353,13 +346,8 @@ window.OwlSurface=(()=>{
     full.before(verify,retry,back);
     slot.onfullscreenchange=()=>{full.textContent=document.fullscreenElement===slot?'Выйти из полноэкранного режима':'На весь экран';};
     slot.append(controls,screen,modal);
-    const deck=options.catalogue ? musicDeck(options,showService,()=>window.desktop.musicPageClock(id,{action:'reload'}),id,()=>{
-      if(current!==api || modal.open) return;
-      inspecting=true;
-      showService(true);
-      verify.click();
-    }) : null;
-    let manual=false,inspecting=false;
+    const deck=options.catalogue ? musicDeck(options,showService,()=>window.desktop.musicPageClock(id,{action:'reload'}),id) : null;
+    let manual=false;
     function showService(visible) {
       manual=visible;
       slot.classList.toggle('owl-music',!visible);
