@@ -188,10 +188,10 @@ window.OwlPlaylist = (() => {
     if (item?.vkVideo) return 'Открой общий плеер и запусти видео. Для прямого эфира позиция зависит от сервиса.';
     if (item?.playerUrl) return 'Открой плеер в комнате и запусти видео. Каждый участник может развернуть его на весь экран.';
     if (item?.website) return 'Встроенное видео не найдено. Открой страницу в плеере. Для общей паузы нужна совместимая запись.';
-    if (item?.publicCopy) return 'В комнату попадёт только публичный адрес без ключа. Закрытые подборки могут быть недоступны.';
-    if (item?.film) return 'По кнопке «В эфир» адрес файла увидят участники голосовой. Используй только публичные записи.';
+    if (item?.publicCopy) return 'Музыку услышат все в голосовой. Ключ из ссылки останется у тебя.';
+    if (item?.film) return 'При запуске адрес файла увидят участники голосовой комнаты. Используй только публичные записи.';
     if (item?.music) return 'YouTube синхронизируется в голосовой после запуска. Участники увидят текущее видео.';
-    if (item?.service && item.resource) return 'Открой общий плеер и выбери трек. Ты выбираешь треки, пауза общая. Каждому нужен доступ к записи.';
+    if (item?.service && item.resource) return 'Выбери трек для всей голосовой. Пауза общая, громкость каждый настраивает у себя.';
     if (item?.resource) return 'Для этой ссылки доступен личный плеер.';
     if (item?.service) return 'Личная ссылка. Откроется только у тебя, без отправки в комнату.';
     return '';
@@ -273,7 +273,7 @@ window.OwlPlaylist = (() => {
         box.classList.add('owl-catalogue');
         const hint=box.querySelector('.owl-meta span');
         hint.textContent=page.playerUrl?explain(page):'Общая пауза доступна для открытого плеера на самой странице. Для вложенных или защищённых плееров она может не работать.';
-        const start=smallButton('Общий плеер','owl-sync',async()=>{
+        const start=smallButton('Открыть для всех в комнате','owl-sync',async()=>{
           if (!await ask('Участники голосовой увидят адрес '+page.url+' и смогут открыть его у себя. Используй только общедоступные страницы, которыми можно делиться.',{title:'Открыть страницу вместе?',ok:'Открыть'})) return;
           if (session===state.room && item===current) window.OwlOnline.together(session,page,start,hint);
         });
@@ -289,7 +289,7 @@ window.OwlPlaylist = (() => {
     }
     if (together) {
       box.classList.add('owl-catalogue');
-      const start=smallButton('Общий плеер','owl-sync',()=>{
+      const start=smallButton('Включить для всех в комнате','owl-sync',()=>{
         if (session===state.room && item===current) window.OwlOnline.together(session,
           item,start,box.querySelector('.owl-meta span'));
       });
@@ -310,15 +310,21 @@ window.OwlPlaylist = (() => {
         const hint=box.querySelector('.owl-meta span');
         const text=hint.textContent;
         const opened=window.desktop.openMusicPage(item.url,{id,personal:true}).catch(()=>false);
+        let revision=0;
         const surface=window.OwlSurface.mount(box,id,{url:item.url,sequence:item.sequence,website:!!privatePage,catalogue:!!item.service,
-          control:(action,details)=>window.desktop.musicPageClock(id,{...details,action})});
-        let timer,busy=false;
+          refreshClock:()=>clock?.wake(),
+          control:(action,details)=>{
+            revision++;
+            return window.desktop.musicPageClock(id,{...details,action});
+          }});
+        let clock;
         inVoice=voice;
         play.disabled=true;
         if (personalView) action(play,'busy','Открываю…');
         else play.textContent='Открываю…';
         const stop=closeEmbed=()=>{
-          clearTimeout(timer);
+          clock?.stop();
+          if (personalView) window.SovonCompanion?.media(id,null);
           surface.remove();
           window.desktop.closeMusicPage(id,surface.handoff);
           closeEmbed=null;
@@ -338,26 +344,24 @@ window.OwlPlaylist = (() => {
         if (personalView) action(play,'close','Закрыть плеер');
         else play.textContent='Закрыть плеер';
         async function tick() {
-          if (busy) return;
-          busy=true;
           let sample;
+          const requested=revision;
           try {sample=await window.desktop.musicPageClock(id,{volume:surface.volume});} catch {}
-          busy=false;
-          if (closeEmbed!==stop) return;
+          if (closeEmbed!==stop || revision!==requested || sample?.superseded) return;
           if (!sample) return stop();
+          if (personalView) {
+            const playing=sample.playing && !sample.waiting && !sample.failed && !sample.buffering && !sample.restoring;
+            window.SovonCompanion?.media(id,playing?(item.service || spotify?'soundtrack':'cinema'):null);
+          }
           if (surface.update(sample)) return;
           hint.textContent=sample.failed?'Страница не загрузилась. Нажми «Повторить».':sample.restoring?'Возвращаю запись…':item.service && sample.waiting ? (sample.auth?'Войди через настройки «Музыкальные сервисы».':sample.challenge?'Пройди проверку сервиса.':sample.queue?.length?'Выбери трек в очереди.':sample.loading?'Загружаю сервис…':sample.denied?'VK ограничил доступ к плейлисту.':'Проверяю доступ к трекам.') : sample.challenge?'Пройди проверку здесь или выбери «Окно проверки».':sample.auth?'Заверши вход у сервиса.':sample.waiting?'Выбери запись на странице. Если сервис запросит вход, войди у него.':'Личный плеер · Слышишь только ты';
         }
-        async function poll() {
-          try {await tick();}
-          finally {if (closeEmbed===stop) timer=setTimeout(poll,surface.nearEnd?100:600);}
-        }
-        poll();
+        clock=window.OwlSurface.watchClock(id,tick,()=>surface.nearEnd,600,stop);
       });
       box.append(play);
     }
     if (!spotify && (item.embed || item.film) && !item.service && (!item.vkVideo || viewer)) {
-      const play = smallButton(item.vkVideo ? 'Смотреть здесь' : share ? 'В эфир' : item.music ? 'Плеер YouTube' : 'Открыть плеер','owl-open',() => {
+      const play = smallButton(item.vkVideo ? 'Смотреть здесь' : share ? 'Включить для всех в комнате' : item.music ? 'Плеер YouTube' : 'Открыть плеер','owl-open',() => {
         if (!voice && !personalView) return personalLink(item);
         if (!voice && (window.OwlOnline.sharing() || inVoice && closeEmbed)) return toast('Сначала останови плеер голосовой.');
         if (voice) {window.OwlOnline.endShared();closePersonal();}
@@ -365,6 +369,7 @@ window.OwlPlaylist = (() => {
         closeEmbed?.();
         window.PersonalPlayer.close();
         const src = new URL(item.embed || item.url);
+        if (personalView && item.music) src.searchParams.set('enablejsapi','1');
         if (share) {
           src.searchParams.set('enablejsapi','1');
           if (!viewer) window.ChannelOwl.stop();
@@ -403,6 +408,7 @@ window.OwlPlaylist = (() => {
         }
         inVoice = voice;
         box.append(frame);
+        const unwatch=personalView && (item.film || item.music) ? window.SovonCompanion?.watch(frame,item.audio?'soundtrack':'cinema') : null;
         const release = share && window.OwlOnline.attach(frame,session,viewer,item.video);
         let floatButton,full;
         if (voice && room.moveBefore) {
@@ -417,6 +423,7 @@ window.OwlPlaylist = (() => {
           }
         }
         closeEmbed = () => {
+          unwatch?.();
           if (release) release();
           floatButton?.remove();
           full?.remove();
@@ -490,7 +497,7 @@ window.OwlPlaylist = (() => {
     toolbar(row);
     if (!viewer && item.service && window.ChannelOwl.allowed(v)) {
       row.append(el('div',{className:'owl-source-options'},
-        el('span',{textContent:'Для общих треков без входа в сервис открой плейлисты канала.'}),
+        el('span',{textContent:'В голосовой комнате все могут слушать и переключать треки без входа в сервис.'}),
         action(smallButton('Плейлисты канала','owl-library-link',()=>{
           if (v===state.room && state.selectedRoomId===v.roomId && window.ChannelOwl.allowed(v)) $('owl-library').click();
         }),'lists','Плейлисты канала')));
@@ -577,5 +584,5 @@ window.OwlPlaylist = (() => {
   }
   $('owl-lists').onclick=()=>window.MusicLists.open(state.room,current,current?.sequence?.list.id);
   $('owl-link').onclick=chooseLink;
-  return {parse,popout,visitPersonal,floatLocal:value=>localPop.show(value),playListItem, fromChat, card, watch, watchOffer, endOffer, refresh, close, closePersonal,personalLink, closeEmbed:()=>closeEmbed?.()};
+  return {parse,popout,visitPersonal,floatLocal:value=>localPop.show(value),playListItem, watching:()=>watching, fromChat, card, watch, watchOffer, endOffer, refresh, close, closePersonal,personalLink, closeEmbed:()=>closeEmbed?.()};
 })();

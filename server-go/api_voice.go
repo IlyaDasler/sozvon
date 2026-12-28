@@ -592,6 +592,7 @@ func (a *server) roomJoin(conn *realtime.Conn, user *store.User, message map[str
 	}
 	conn.Send(joined)
 	a.broadcastVoice(roomID)
+	a.voice.sendQueue(roomID, user.ID, conn)
 }
 
 func (a *server) roomLeave(conn *realtime.Conn, user *store.User, message map[string]any) {
@@ -629,6 +630,7 @@ func (a *server) roomResume(conn *realtime.Conn, user *store.User, message map[s
 	case "ok":
 		conn.Send(map[string]any{"type": "room:resumed", "roomId": roomID})
 		a.broadcastVoice(roomID)
+		a.voice.sendQueue(roomID, user.ID, conn)
 	case "elsewhere":
 		conn.Send(map[string]any{"type": "room:left", "roomId": roomID, "reason": "moved"})
 	default:

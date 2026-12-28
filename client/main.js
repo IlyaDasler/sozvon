@@ -38,11 +38,14 @@ mainIpc.handle('music-page:connect', (_event, code) => musicPage.connect(code, w
 mainIpc.handle('music-page:last', () => musicPage.lastPlaylist());
 mainIpc.handle('music-page:library', (_event, change) => musicPage.library(change));
 mainIpc.handle('music-page:status', () => musicPage.status());
+mainIpc.handle('music-page:clear-cache', () => musicPage.clearCache());
 mainIpc.handle('music-page:forget', (_event, code) => musicPage.forget(code));
 mainIpc.on('music-page:bounds', (_event,id,rect) => musicPage.place(id,rect));
 mainIpc.handle('music-page:open', (_event, url, sync) => musicPage.open(url, win, sync));
 mainIpc.on('music-page:close', (_event, id, handoff) => musicPage.close(id, handoff));
 mainIpc.handle('music-page:clock', (_event,id,state) => musicPage.clock(id,state));
+mainIpc.handle('music-page:audio', (event,id) => musicPage.audioSource(id,event.sender));
+mainIpc.handle('music-page:linked', (_event,code) => musicPage.linked(code));
 // Бета живёт в отдельном профиле и не мешает установленной версии: их можно держать открытыми
 // одновременно, настройки и сессии не пересекаются
 const IS_BETA = /beta/i.test(app.getVersion());
@@ -133,6 +136,41 @@ const AUTH_SIZE = { width: 1020, height: 700 };
 const macUpdate = require('./mac-update');
 const READ_ONLY_INSTALL = process.platform === 'darwin' && macUpdate.readOnlyInstall(process.execPath);
 
+// Серия действует только в видимом главном окне. Счётчик и время задаёт
+// главный процесс, а из страницы приходят только отдельные события.
+function registerSovonGesture(canRun) {
+  let taps = 0;
+  let lastTap = 0;
+  const reset = () => {
+    taps = 0;
+    lastTap = 0;
+  };
+  const available = () => !quitting && canRun() && !win.isDestroyed() &&
+    win.isVisible() && !win.isMinimized();
+
+  win.on('hide', reset);
+  win.on('minimize', reset);
+  mainIpc.handle('sovon:tap', (_event, ...args) => {
+    if (args.length || !available() || !win.isFocused()) return 0;
+    const now = performance.now();
+    // Во время финальной анимации повторные клики не продлевают окно удара.
+    if (taps === 100 && now - lastTap <= 12000) return 0;
+    if (now - lastTap >= 4000) reset();
+    lastTap = now;
+    return ++taps;
+  });
+  mainIpc.handle('sovon:punch', (_event, ...args) => {
+    if (args.length || !available() || taps !== 100) return false;
+    const elapsed = performance.now() - lastTap;
+    if (elapsed < 2500) return false;
+    reset();
+    if (elapsed > 12000) return false;
+    quitApp();
+    return true;
+  });
+  return reset;
+}
+
 /** show: false — окно грузится за окошком загрузки и показывается, когда запуск закончен */
 function createWindow({ show = true } = {}) {
   // Окно открывается там и такого размера, каким его оставили (если тот экран ещё подключён)
@@ -200,16 +238,19 @@ function createWindow({ show = true } = {}) {
   });
   win.on('show', confirmStartup);
   win.loadFile(rendererEntry);
+  const resetSovonGesture = registerSovonGesture(() => (interactive || authLocked) && !mainRendererLoadFailed);
   win.webContents.on('did-fail-load', (_event, errorCode, _description, _url, isMainFrame) => {
     if (isMainFrame !== false && errorCode !== -3) mainRendererLoadFailed = true;
   });
   win.webContents.on('render-process-gone', () => {
+    resetSovonGesture();
     mainRendererLoadFailed = true;
     interactive = false;
     clearScreenCapture();
   });
   win.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
     if (isMainFrame && !isSameDocument) {
+      resetSovonGesture();
       musicPage.reset();
       interactive = false;
       clearScreenCapture();
@@ -232,6 +273,7 @@ function createWindow({ show = true } = {}) {
   // После входа — обычное окно: тянется за край, разворачивается, работает полный экран
   mainIpc.on('window:auth-mode', (_event, locked, server, uid) => {
     if (!win) return;
+    if (authLocked !== Boolean(locked)) resetSovonGesture();
     if (locked) {
       musicPage.reset();
       if (!authLocked) {
@@ -1176,45 +1218,22 @@ ipcMain.handle('pip:open', (event, opts = {}) => {
     pipWin.focus();
     return { ok: true };
   }
-  const bounds = opts.bounds && typeof opts.bounds === 'object' ? opts.bounds : {};
-  const main = win && !win.isDestroyed() ? win.getBounds() : { x: 100, y: 100, width: 1100, height: 720 };
-  pipWin = new BrowserWindow({
-    icon: path.join(__dirname, 'renderer', 'app-icon.png'),
-    width: Math.max(240, Math.round(bounds.width || 480)),
-    height: Math.max(150, Math.round(bounds.height || 300)),
-    x: Number.isFinite(bounds.x) ? Math.round(bounds.x) : main.x + 60,
-    y: Number.isFinite(bounds.y) ? Math.round(bounds.y) : main.y + 60,
-    minWidth: 240,
-    minHeight: 150,
-    frame: false,
-    resizable: true,
-    alwaysOnTop: true,
-    backgroundColor: '#07080c',
-    title: 'Созвон — трансляция',
-    webPreferences: {
-      preload: path.join(__dirname, 'preload-pip.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      backgroundThrottling: false,
-      autoplayPolicy: 'no-user-gesture-required',
-    },
+  pipWin = require('./pip-window').createPipWindow(win,opts.bounds);
+  const opened = pipWin;
+  opened.on('close', () => {
+    if (win && !win.isDestroyed()) safeWindowSend(win, 'pip:closed', opened.getBounds());
   });
-  pipWin.loadFile(pipEntry);
-  pipWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  pipWin.webContents.on('will-navigate', (event, url) => {
-    if (isTrustedLocalNavigation(url, pipEntry)) return;
-    event.preventDefault();
+  opened.on('closed', () => {
+    if (pipWin === opened) pipWin = null;
   });
-  safeWebContentsOnce(getLiveWebContents(pipWin), 'did-finish-load', () => pipTitle(opts.title));
-  // Место и размер окна запоминаем: в следующий раз откроется там же
-  pipWin.on('close', () => {
-    if (win && !win.isDestroyed()) safeWindowSend(win, 'pip:closed', pipWin.getBounds());
+  return opened.loadFile(pipEntry).then(() => {
+    if (opened.isDestroyed()) return { ok:false };
+    safeWindowSend(opened,'pip:title',String(opts.title || ''));
+    return { ok:true };
+  }, () => {
+    if (!opened.isDestroyed()) opened.close();
+    return { ok:false };
   });
-  pipWin.on('closed', () => {
-    pipWin = null;
-  });
-  return { ok: true };
 });
 
 ipcMain.on('pip:frame', (event, dataUrl) => {
@@ -1235,10 +1254,22 @@ mainIpc.on('edit', (event, command) => {
 });
 
 // Настоящий выход из приложения и завершение работы Windows
-app.on('before-quit', () => {
+let cacheShutdown,cacheDone=false;
+app.on('before-quit', event => {
   quitting = true;
-  musicPage.close();
   closePip();
+  if (cacheDone) return;
+  event.preventDefault();
+  if (cacheShutdown) return;
+  // Keep the session alive until Chromium finishes clearing its HTTP cache.
+  // Do not block shutdown indefinitely if a renderer has crashed.
+  let deadline;
+  cacheShutdown=Promise.race([musicPage.shutdown(),
+    new Promise(resolve=>{deadline=setTimeout(resolve,4000);})]).finally(()=>{
+      clearTimeout(deadline);
+      cacheDone=true;
+      app.quit();
+    });
 });
 app.on('session-end', () => {
   quitting = true;

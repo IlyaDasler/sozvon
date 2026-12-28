@@ -550,6 +550,8 @@ func (a *server) routes() http.Handler {
 			r.Post("/hubs/{id}/music", a.musicLibrary)
 			r.Delete("/hubs/{id}/music/{list}", a.musicLibrary)
 			r.Post("/hubs/{id}/music/{list}", a.musicLibrary)
+			r.Put("/hubs/{id}/music/{list}/links", a.musicLibrary)
+			r.Put("/hubs/{id}/music/import", a.musicLibrary)
 			r.Get("/hubs/{id}/music/{list}/{track}", a.musicLibrary)
 			r.Delete("/hubs/{id}/music/{list}/{track}", a.musicLibrary)
 			r.Post("/hubs/{id}/packs", a.hubPack)

@@ -68,7 +68,7 @@ func (a *server) musicLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var bit int64
-	if r.Method == "POST" {
+	if r.Method == "POST" || (r.Method == "PUT" && l == 0) {
 		bit = store.CreatePlaylists
 		if l > 0 {
 			bit = store.UploadTracks
@@ -85,6 +85,35 @@ func (a *server) musicLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 	var err error
 	switch {
+	case r.Method == "PUT":
+		var in struct {
+			Name     string               `json:"name"`
+			Revision *int64               `json:"revision"`
+			Links    []store.PlaylistLink `json:"links"`
+		}
+		if decodeLimit(r, &in, 128<<10) != nil || in.Links == nil || (l > 0 && in.Revision == nil) ||
+			(l == 0 && (!musicName(in.Name) || len(in.Links) == 0)) {
+			fail(400, "Проверь список ссылок.").write(w)
+			return
+		}
+		for i, link := range in.Links {
+			music := strings.HasPrefix(link.Resource, "ya:") || strings.HasPrefix(link.Resource, "vk:") || strings.HasPrefix(link.Resource, "zv:")
+			if !music || !publicResource.MatchString(link.Resource) ||
+				(link.Label != "" && !musicName(link.Label)) {
+				fail(400, "Нужна публичная музыкальная ссылка и название без ссылок до 80 символов.").write(w)
+				return
+			}
+			in.Links[i].Label = strings.TrimSpace(link.Label)
+		}
+		if l == 0 {
+			err = a.store.CreatePlaylistWithLinks(h, u.ID, strings.TrimSpace(in.Name), in.Links)
+		} else {
+			err = a.store.SavePlaylistLinks(h, u.ID, l, *in.Revision, in.Links)
+			if err != nil {
+				fail(409, "Список изменился или нет прав на редактирование. Обнови плейлисты.").write(w)
+				return
+			}
+		}
 	case r.Method == "GET" && t > 0:
 		session := r.Context().Value(sessionKey).(*store.Session)
 		room, _ := parseInt64(r.URL.Query().Get("room"))

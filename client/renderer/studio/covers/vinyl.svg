@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160">
+  <defs>
+    <linearGradient id="disc" x2=".84" y2="1">
+      <stop stop-color="#343446"/>
+      <stop offset=".48" stop-color="#11101c"/>
+      <stop offset="1" stop-color="#292539"/>
+    </linearGradient>
+    <linearGradient id="label" x2=".25" y2="1">
+      <stop stop-color="#ffe2c4"/>
+      <stop offset="1" stop-color="#ff988e"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1=".55" x2=".82" y2="0">
+      <stop stop-color="#c1b4ef" stop-opacity="0"/>
+      <stop offset=".5" stop-color="#dcd4ff" stop-opacity=".36"/>
+      <stop offset="1" stop-color="#c1b4ef" stop-opacity="0"/>
+    </linearGradient>
+    <path id="reflection" d="M80 80 13 51A73 73 0 0 1 57 11Z" fill="url(#shine)"/>
+  </defs>
+  <circle cx="80" cy="80" r="78" fill="url(#disc)" stroke="#a99fc9" stroke-opacity=".5" stroke-width="2"/>
+  <g fill="none" stroke="#bab1dc" stroke-opacity=".2">
+    <circle cx="80" cy="80" r="73"/>
+    <circle cx="80" cy="80" r="66"/>
+    <circle cx="80" cy="80" r="61"/>
+    <circle cx="80" cy="80" r="53"/>
+    <circle cx="80" cy="80" r="48"/>
+    <circle cx="80" cy="80" r="43"/>
+    <circle cx="80" cy="80" r="35"/>
+  </g>
+  <use href="#reflection"/>
+  <use href="#reflection" transform="rotate(180 80 80)"/>
+  <circle cx="80" cy="80" r="29" fill="url(#label)" stroke="#110e1c" stroke-width="3"/>
+  <path d="M61 94C73 83 88 102 105 85A26 26 0 0 1 61 94Z" fill="#943b58" opacity=".8"/>
+  <path d="M65 67Q80 52 95 67" stroke="#853c52" stroke-width="3" stroke-linecap="round" fill="none"/>
+  <circle cx="80" cy="80" r="5" fill="#171421" stroke="#ffedd9" stroke-width="2"/>
+</svg>

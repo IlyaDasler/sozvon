@@ -4,6 +4,19 @@
 // IPC or account data is exposed to the page. Never touch authentication pages.
 if (process.isMainFrame && location.protocol==='https:' &&
     /^(?:(?:www\.|m\.)?vk\.(?:ru|com)|music\.yandex\.(?:ru|com|by|kz|uz)|zvuk\.com)$/.test(location.hostname)) {
+  // Only the main process can transfer this port. Keep it in the preload
+  // closure, never forward it to window or install a page message handler.
+  const {ipcRenderer,webFrame}=require('electron');
+  ipcRenderer.once('catalogue:clock',event=>{
+    const [port]=event.ports;
+    if (!port) return;
+    port.onmessage=async({data:{id,code,gesture}})=>{
+      let value=null;
+      try {value=await webFrame.executeJavaScriptInIsolatedWorld(997,[{code}],gesture===true);}
+      catch { /* Navigation can destroy the isolated world during a read. */ }
+      port.postMessage({id,value});
+    };
+  });
   // A page may start a detached element before the first transport poll.
   // Keep only a weak reference, scoped to this document and discarded on navigation.
   let earlyAudio;

@@ -1,11 +1,69 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
+	"image"
+	"image/jpeg"
+	"strings"
 	"testing"
 	"time"
 
 	"sozvon/server/internal/realtime"
 )
+
+func TestRoomCardScope(t *testing.T) {
+	makeCover := func(w int) string {
+		var b bytes.Buffer
+		if err := jpeg.Encode(&b, image.NewRGBA(image.Rect(0, 0, w, 64)), nil); err != nil {
+			t.Fatal(err)
+		}
+		return base64.StdEncoding.EncodeToString(b.Bytes())
+	}
+	cover := makeCover(128)
+	fields := map[string]any{"title": "Thunder", "artist": "Imagine Dragons", "album": "Evolve", "url": "https://private/"}
+	p := onlinePlayback{Host: 1, Resource: "sync:zv:artist/888840", Track: "14", Audio: true, updated: time.Now()}
+	for _, bad := range []string{"https://example.org/a", "/9j/bad", makeCover(161), strings.Repeat("x", 16385)} {
+		p.readCard(map[string]any{"cover": bad})
+		if p.Cover != "" {
+			t.Fatal("invalid image accepted")
+		}
+	}
+	for _, bad := range []string{"https://example.org/a", "token=secret", "a@b", "<img>", "a\n", "\u202e", strings.Repeat("ю", 97)} {
+		if displayLabel(bad) != "" {
+			t.Fatal("unsafe label")
+		}
+	}
+	packet := map[string]any{"cover": cover, "card": fields}
+	var other onlinePlayback
+	other.readCard(packet)
+	if other.Card != nil || other.Cover != "" {
+		t.Fatal("non music")
+	}
+	p.readCard(packet)
+	if p.Card == nil || *p.Card != (trackCard{"Thunder", "Imagine Dragons", "Evolve"}) || p.Cover != cover {
+		t.Fatal("card dropped")
+	}
+	v := newVoiceManager()
+	h := realtime.NewConn(1, "a", nil)
+	v.join(5, 1, h, "p2p", false, false, 3)
+	if !v.setOnline(5, 1, h, &p) {
+		t.Fatal("start")
+	}
+	next := p
+	next.Card = nil
+	next.Cover = ""
+	if !v.setOnline(5, 1, h, &next) || next.Cover != cover || next.Card == nil {
+		t.Fatal("lost while paused")
+	}
+	for _, different := range []onlinePlayback{{Track: "15", Resource: p.Resource}, {Track: p.Track, Resource: "sync:ya:album/3"}} {
+		different.Audio = true
+		different.Host = 1
+		if !v.setOnline(5, 1, h, &p) || !v.setOnline(5, 1, h, &different) || different.Card != nil || different.Cover != "" {
+			t.Fatal("stale card")
+		}
+	}
+}
 
 func TestOnlineResource(t *testing.T) {
 	for _, resource := range []string{"vkv:live-219125124_456240269", "vkv:video5_2", "ya:artist/431935", "zv:artist/1975841/tracks", "vk:music/playlist/-500_12", "ya:playlists/12345678-2222-aaaa-bbbb-222222222222"} {

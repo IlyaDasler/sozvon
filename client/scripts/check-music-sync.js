@@ -13,37 +13,13 @@ for (const stream of [process.stdout,process.stderr]) stream.on('error',error=>{
   if (error.code!=='EPIPE') throw error;
 });
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-function silentWav(seconds=30,probe=false) {
-  const data=Buffer.alloc(44+8000*seconds,128);
-  if(probe){
-    // Repeatable broadband probe. Never send the signal to an output device.
-    let seed=123;
-    for(let i=44;i<data.length;i++){
-      seed=(Math.imul(seed,1664525)+1013904223)>>>0;
-      data[i]=96+(seed>>>26);
-    }
-  }
-  data.fill(0,0,44);
-  data.write('RIFF');data.writeUInt32LE(data.length-8,4);data.write('WAVEfmt ',8);
-  data.writeUInt32LE(16,16);data.writeUInt16LE(1,20);data.writeUInt16LE(1,22);
-  data.writeUInt32LE(8000,24);data.writeUInt32LE(8000,28);data.writeUInt16LE(1,32);
-  data.writeUInt16LE(8,34);data.write('data',36);data.writeUInt32LE(data.length-44,40);
-  return 'data:audio/wav;base64,'+data.toString('base64');
-}
-function fixture(service,viewer) {
-  const rows=(viewer?[3,1,2]:[1,2,3]).map(id=>{
-    const ref=service==='vk'?'class="audio_row" data-full-id="-10_'+id+'"':'data-testid="track"';
-    const link=service==='vk'?'/audio-10_'+id+'_private':(service==='ya'?'/album/56':'')+'/track/'+id+'?private=yes';
-    return '<li '+ref+'><a href="'+link+'">Song '+id+'</a><button aria-label="Play">'+id+'</button></li>';
-  });
-  return '<!doctype html><audio preload="auto" src="'+silentWav()+'"></audio><ul>'+rows.join('')+'</ul>'+
-    '<script>const a=document.querySelector("audio");for(const b of document.querySelectorAll("button"))b.onclick=()=>{document.querySelector("[data-playing]")?.removeAttribute("data-playing");b.closest("li").dataset.playing="true";a.currentTime=0;a.play()};</script>';
-}
+const {silentWav,fixture}=require('./music-probe');
 async function create(parent,resource,viewer,personal=false) {
   let view;
   class LocalView extends WebContentsView {constructor(opts){super(opts);view=this;}}
   const instance=createMusicPage({session:{fromPartition(id,options){
     const s=session.fromPartition(id,options);
+    s.preconnect=()=>{};
     s.protocol.handle('https',()=>new Response(fixture(resource.slice(0,2),viewer),{headers:{'content-type':'text/html'}}));
     return s;
   }},WebContentsView:LocalView});
@@ -53,7 +29,9 @@ async function create(parent,resource,viewer,personal=false) {
   const run=code=>view.webContents.executeJavaScript(code,true);
   for(let i=0;i<60&&!await run('a.readyState>=3');i++) await delay(50);
   assert.ok(await run('a.readyState>=3 && !window.desktop && !window.require'));
-  return {run,clock:cmd=>instance.clock(id,cmd),close:instance.reset,muted:()=>view.webContents.isAudioMuted()};
+  return {run,clock:cmd=>instance.clock(id,cmd),close:instance.reset,muted:()=>view.webContents.isAudioMuted(),
+    isolated:code=>view.webContents.executeJavaScriptInIsolatedWorld(997,[{code}]),
+    coverStarted:()=>view.webContents.emit('media-started-playing')};
 }
 async function verifySignal(parent,resource) {
   const device=await create(parent,resource,false,true);
@@ -133,6 +111,10 @@ async function verify(parent,resource) {
     await delay(150);
     assert.ok((await host.clock({})).playing,'resume selected row after background reset');
     await host.clock({action:'seek',position:10000});
+    // Compare against the explicit second seek, not the pre-minimize time.
+    await host.run("a.seeking ? new Promise(resolve=>a.addEventListener('seeked',()=>resolve(true),{once:true})) : true");
+    sample=await host.clock({});
+    assert.ok(sample.playing && sample.position>=10000);
   }
   await host.clock({action:'transport',track:number(2),playing:false});
   assert.equal((await host.clock({})).playing,true);
@@ -145,7 +127,7 @@ async function verify(parent,resource) {
   await delay(120);
   const resumed=await host.clock({});
   assert.equal(resumed.track,sample.track);
-  assert.ok(resumed.playing && resumed.position>=sample.position);
+  assert.ok(resumed.playing && resumed.position>=sample.position,resource+' resumed at '+resumed.position+' after '+sample.position);
   assert.equal((await viewer.clock(sample)).selecting,true);
   await delay(100);
   await viewer.clock(sample);
@@ -202,6 +184,7 @@ async function verifyVideo(parent,url='https://mover.uz/watch/Mcjx7eaI',expected
   class LocalView extends WebContentsView {constructor(opts){super(opts);view=this;}}
   const instance=createMusicPage({session:{fromPartition(id,options){
     const s=session.fromPartition(id,options);
+    s.preconnect=()=>{};
     s.protocol.handle('https',req=>{
       assert.equal(req.url,expected);
       loads++;
@@ -256,6 +239,7 @@ async function verifyAccount(parent) {
   const instance=createMusicPage({WebContentsView:LocalView,BrowserWindow:LocalLogin,session:{fromPartition(name,options){
     assert.match(name,/^persist:music-v1-[a-f0-9]{64}-(ya|vk|zv|sp)$/);
     const s=session.fromPartition(name,options);
+    s.preconnect=()=>{};
     if (!sessions.has(s)) {
       sessions.add(s);
       s.protocol.handle('https',req=>{
@@ -329,7 +313,9 @@ async function verifyAccount(parent) {
   assert.notEqual((await open('https://other.example.org',14)).session,local);
   for (const link of ['https://vk.ru/music/playlist/-500_12','https://zvuk.com/track/1','https://open.spotify.com/album/0123456789012345678901'])
     assert.notEqual((await open(base,14,link)).session,local);
-  assert.equal(sessions.size,6);
+  // Login probes check three isolated partitions per server/profile.
+  // Only the original profile also opened Spotify.
+  assert.equal(sessions.size,3*3+1);
   assert.ok(instance.connect('zv',parent));
   await login.webContents.executeJavaScript("document.body.innerText='Разверните картинку горизонтально';true");
   for(let i=0;i<50 && (await instance.status()).zv!=='challenge';i++) await delay(50);
@@ -358,6 +344,8 @@ async function verifyAccount(parent) {
   assert.equal(zvukLoads,1);
   const track=await open(base,14,'https://zvuk.com/track/1');
   await track.executeJavaScript("document.body.insertAdjacentHTML('beforeend',"+JSON.stringify(profile)+");true");
+  assert.equal((await instance.clock(id,{})).linked,true);
+  assert.equal(await instance.clearCache(),true);
   assert.equal((await instance.clock(id,{})).linked,true);
   await track.executeJavaScript("document.querySelector('nav').innerHTML='<button>Войти</button>';true");
   assert.equal((await instance.clock(id,{})).linked,false);
@@ -422,9 +410,168 @@ async function verifyAccount(parent) {
   instance.reset();
   console.log('Restored Yandex, VK and Spotify profiles, guest, challenge and logout OK');
 }
+async function verifyVKRows(parent) {
+  const personal=await create(parent,'vk:music/playlist/-10_6',false,true);
+  assert.equal((await personal.clock({})).queue.length,3);
+  assert.ok((await personal.clock({action:'pick',track:'-10_2'})).changed);
+  await delay(100);
+  assert.equal((await personal.clock({})).track,'-10_2');
+  await personal.clock({action:'toggle'});
+  await personal.clock({action:'seek',position:6000});
+  await personal.clock({action:'return'});
+  await delay(120);
+  const paused=await personal.clock({});
+  assert.equal(paused.track,'-10_2');
+  assert.equal(paused.playing,false);
+  assert.equal(paused.position,6000);
+  await personal.run(`document.body.innerHTML='<div data-testid="MusicPlaylistPage_Fallback_AccessDenied">Нет доступа</div>'`);
+  assert.equal((await personal.clock({})).denied,true);
+  await personal.run(`document.body.innerHTML='<li data-testid="MusicTrackRow"><a href="https://vk.com/music?z=audio-10_9">Label</a><button aria-label="Play"></button></li><li data-owner-id="-11" data-audio-id="12"><button aria-label="Play"></button></li>'`);
+  assert.deepEqual((await personal.clock({})).queue.map(row=>row.id),['-10_9','-11_12']);
+  await personal.run(`document.body.insertAdjacentHTML('beforeend','<div role="button" data-testid="audiolistitems-expandbutton">Показать все</div>');
+    document.querySelector('[role=button]').onclick=()=>document.body.dataset.count=String(Number(document.body.dataset.count||0)+1);true`);
+  await personal.clock({});
+  await personal.clock({});
+  assert.equal(await personal.run("document.body.dataset.count"),'1');
+  await personal.run(`document.body.innerHTML='<div data-audio-id="91_10"><div data-testid="MusicTrackRow"><a data-testid="MusicTrackRow_Title" href="/audio-10_9">Label</a><div role="button" data-testid="audiorow-tappable">Start</div></div></div>'`);
+  assert.deepEqual((await personal.clock({})).queue.map(row=>row.id),['-10_9']);
+  assert.ok((await personal.clock({action:'pick',track:'-10_9'})).changed);
+  await personal.run(`document.body.insertAdjacentHTML('beforeend','<footer><a href="/audio-10_42">Old</a><button aria-label="Пауза">Pause</button></footer>');
+    document.querySelector('[data-testid="MusicTrackRow"]').setAttribute('data-playing','true');true`);
+  assert.equal((await personal.clock({})).track,'-10_9','VK active row beats stale header');
+  await personal.run(`document.querySelector('[data-testid="MusicTrackRow_Title"]').removeAttribute('href');
+    document.querySelector('[data-testid="MusicTrackRow"]').removeAttribute('data-playing');
+    document.querySelector('footer a').href='/audio91_10';true`);
+  const pausedVK=await personal.clock({});
+  assert.equal(pausedVK.track,'-10_9','VK pause must retain recording instead of playlist copy');
+  assert.equal(pausedVK.queue[0].id,'-10_9');
+  await personal.run(`document.querySelector('[data-audio-id]').dataset.audioId='55_2';
+    document.querySelector('[data-testid="MusicTrackRow_Title"]').href='/audio55_2';
+    document.querySelector('footer a').href='/audio55_2';true`);
+  assert.equal((await personal.clock({})).track,'-10_9','VK replaced the row wrapper while paused');
+  await personal.run(`document.querySelector('[data-testid="MusicTrackRow_Title"]').textContent='Different recording';true`);
+  assert.equal((await personal.clock({})).track,'55_2','a real replacement gets its own ID');
+  await personal.run(`document.body.innerHTML='<li data-full-id="-10_8"><span class="audio_row__title">First</span><button aria-label="Play"></button></li><li data-full-id="-10_7"><span class="audio_row__title">Second</span><span class="audio_row__duration">3:20</span><button aria-label="Play"></button></li>';
+    const pickedRow=document.querySelectorAll('li')[1];
+    pickedRow.querySelector('button').onclick=()=>{
+      pickedRow.dataset.fullId='45_67';pickedRow.dataset.playing='true';
+      pickedRow.querySelector('.audio_row__duration').textContent='0:01';
+      document.body.insertAdjacentHTML('beforeend','<li data-full-id="-10_6"><button aria-label="Play"></button></li>');
+    };true`);
+  assert.equal((await personal.clock({})).queue[1].duration,200000);
+  assert.ok((await personal.clock({action:'pick',track:'-10_7',index:1})).changed);
+  const expanded=await personal.clock({});
+  assert.equal(expanded.track,'-10_7','keep the requested identity when VK expands and replaces the selected row');
+  assert.equal(expanded.queue[1].duration,200000);
+  personal.close();
+  const vkTime=await create(parent,'vk:music/playlist/-10_6',false,true);
+  await vkTime.run(`document.querySelector('audio').remove();
+    const row=document.querySelector('li');
+    row.insertAdjacentHTML('beforeend','<span data-testid="MusicTrackRow_Duration">3:20</span>');
+    const stamp=row.querySelector('span');true`);
+  await vkTime.clock({});
+  await vkTime.run(`row.dataset.playing='true';stamp.textContent='0:19';
+    row.querySelector('button').ariaLabel='Пауза';true`);
+  const elapsed=await vkTime.clock({});
+  assert.equal(elapsed.duration,200000);
+  assert.equal(elapsed.position,19000);
+  await vkTime.run("stamp.textContent='0:30';true");
+  const later=await vkTime.clock({});
+  assert.equal(later.duration,200000);
+  assert.equal(later.position,30000);
+  vkTime.close();
+  const vkSwitch=await create(parent,'vk:music/playlist/-10_6',false,true);
+  await vkSwitch.run(`const songs=document.querySelectorAll('li');
+    songs[0].dataset.playing='true';
+    songs[1].insertAdjacentHTML('beforeend','<span data-testid="MusicTrackRow_Duration">3:37</span>');
+    a.currentTime=12;true`);
+  assert.equal((await vkSwitch.clock({})).position,12000);
+  await vkSwitch.run("delete songs[0].dataset.playing;songs[1].dataset.playing='true';true");
+  const changedVK=await vkSwitch.clock({});
+  assert.equal(changedVK.position,0);
+  assert.equal(changedVK.duration,217000);
+  assert.ok(changedVK.selecting);
+  vkSwitch.close();
+}
+async function verifyVKComposite(parent) {
+  const vk=await create(parent,'vk:music/playlist/-10_6',false,true);
+  try {
+    await vk.run(`document.body.innerHTML='<section><div><div id="rows"></div></div><div role="button" label="Показать все">Показать все</div></section>';
+      const rows=document.getElementById('rows');
+      const expand=document.querySelector('[label]');
+      let expansions=0;
+      function populate(count) {
+        rows.innerHTML=Array.from({length:count},(_,i)=>
+          '<div data-testentitytag="audio" data-audio-id="-10_'+(i+1)+'"><a href="/title">Title '+(i+1)+'</a><a href="/artist">Artist</a><span>3:20</span><div role="button" aria-label="Начать прослушивание">Play</div></div>').join('');
+        rows.querySelectorAll('[role=button]').forEach(button=>button.onclick=()=>{
+          const wasPlaying=button.ariaLabel.startsWith('Поставить');
+          rows.querySelectorAll('[role=button]').forEach(b=>b.ariaLabel='Начать прослушивание');
+          if(!wasPlaying)button.ariaLabel='Поставить на\\u00a0паузу';
+        });
+      }
+      populate(5);
+      expand.onclick=()=>{expansions++;populate(20)};
+      true`);
+    assert.equal((await vk.clock({})).queue.length,5);
+    assert.equal((await vk.clock({})).queue.length,20);
+    assert.equal(await vk.run('expansions'),1);
+    for (const index of [16,1,19,0]) {
+      const track='-10_'+(index+1);
+      assert.ok((await vk.clock({action:'pick',track,index})).changed);
+      await vk.run(`rows.children[${index}].querySelector('span').textContent='0:14';true`);
+      const transition=await vk.clock({});
+      assert.equal(transition.queue.length,20);
+      assert.equal(transition.track,track);
+      assert.equal(transition.position,0);
+      assert.ok(transition.selecting);
+      await vk.run(`rows.children[${index}].querySelector('span').textContent='0:00';true`);
+      const selected=await vk.clock({});
+      assert.equal(selected.duration,200000);
+      assert.equal(selected.position,0);
+      assert.equal(selected.queue[index].title,'Title '+(index+1));
+      assert.equal(selected.queue[index].artist,'Artist');
+      await vk.clock({action:'toggle'});
+      const paused=await vk.clock({});
+      assert.equal(paused.track,track);
+      assert.equal(paused.playing,false);
+    }
+    console.log('VK composite row, expansion, transition clock and pause OK');
+  } finally { vk.close(); }
+}
+async function verifyYandexResumeClock(parent) {
+  const album=await create(parent,'ya:album/823',false,true);
+  try {
+    await album.run(`document.querySelector('li').dataset.playing='true';
+      a.currentTime=7.65;a.play().then(()=>true)`);
+    assert.ok((await album.clock({})).playing);
+    await album.run('a.pause();a.currentTime=8;true');
+    assert.equal((await album.clock({})).position,8000);
+    await album.run('a.currentTime=7.4;a.play().then(()=>true)');
+    const resumed=await album.clock({});
+    assert.ok(resumed.playing);
+    assert.equal(resumed.position,8000);
+    assert.ok(await album.run('a.currentTime<8'),'resume must not seek the audio');
+    await album.clock({action:'seek',position:7300});
+    assert.ok((await album.clock({})).position<8000,'manual subsecond rewind must remain possible');
+    console.log('Yandex pause rounding and explicit rewind OK');
+  } finally { album.close(); }
+}
 app.whenReady().then(async()=>{
   setTimeout(()=>{console.error('Timed out');app.exit(1);},135000).unref();
   const parent=new BrowserWindow({show:false});
+  if (!process.argv.includes('--vk-only')) await verifyYandexResumeClock(parent);
+  if (process.argv.includes('--yandex-only')) {
+    await verifySignal(parent,'ya:playlists/123');
+    await verify(parent,'ya:playlists/123');
+    parent.destroy();app.exit(0);return;
+  }
+  await verifyVKComposite(parent);
+  if (process.argv.includes('--vk-only')) {
+    await verifySignal(parent,'vk:music/playlist/-10_6');
+    await verify(parent,'vk:music/playlist/-10_6');
+    await verifyVKRows(parent);
+    parent.destroy();app.exit(0);return;
+  }
   for(const resource of ['ya:playlists/123','vk:music/playlist/-10_6','zv:artist/77/tracks']){
     await verifySignal(parent,resource);
   }
@@ -506,58 +653,38 @@ app.whenReady().then(async()=>{
     assert.deepEqual((await device.clock({})).queue.map(r=>r.id),order);
     await device.clock({action:'pick',track:repeated,index:2});
     assert.equal(await device.run("document.body.dataset.play"),'2');
+    if(resource.startsWith('zv:')){
+      await device.run(`document.querySelectorAll('li')[2].outerHTML='<li data-track-id="91"><button aria-label="Play" onclick="document.body.dataset.play=91"></button></li>';true`);
+      await device.clock({action:'pick',track:repeated,index:2});
+      assert.equal(await device.run("document.body.dataset.play"),'0');
+    }
     device.close();
     console.log(resource.slice(0,2)+' detached play, seek, level and 0..1001 rows OK');
   }
-  const personal=await create(parent,'vk:music/playlist/-10_6',false,true);
-  assert.equal((await personal.clock({})).queue.length,3);
-  assert.ok((await personal.clock({action:'pick',track:'-10_2'})).changed);
-  await delay(100);
-  assert.equal((await personal.clock({})).track,'-10_2');
-  await personal.clock({action:'toggle'});
-  await personal.clock({action:'seek',position:6000});
-  await personal.clock({action:'return'});
-  await delay(120);
-  const paused=await personal.clock({});
-  assert.equal(paused.track,'-10_2');
-  assert.equal(paused.playing,false);
-  assert.equal(paused.position,6000);
-  await personal.run(`document.body.innerHTML='<div data-testid="MusicPlaylistPage_Fallback_AccessDenied">Нет доступа</div>'`);
-  assert.equal((await personal.clock({})).denied,true);
-  await personal.run(`document.body.innerHTML='<li data-testid="MusicTrackRow"><a href="https://vk.com/music?z=audio-10_9">Label</a><button aria-label="Play"></button></li><li data-owner-id="-11" data-audio-id="12"><button aria-label="Play"></button></li>'`);
-  assert.deepEqual((await personal.clock({})).queue.map(row=>row.id),['-10_9','-11_12']);
-  await personal.run(`document.body.insertAdjacentHTML('beforeend','<div role="button" data-testid="audiolistitems-expandbutton">Показать все</div>');
-    document.querySelector('[role=button]').onclick=()=>document.body.dataset.count=String(Number(document.body.dataset.count||0)+1);true`);
-  await personal.clock({});
-  await personal.clock({});
-  assert.equal(await personal.run("document.body.dataset.count"),'1');
-  await personal.run(`document.body.innerHTML='<div data-audio-id="91_10"><div data-testid="MusicTrackRow"><a data-testid="MusicTrackRow_Title" href="/audio-10_9">Label</a><div role="button" data-testid="audiorow-tappable">Start</div></div></div>'`);
-  assert.deepEqual((await personal.clock({})).queue.map(row=>row.id),['-10_9']);
-  assert.ok((await personal.clock({action:'pick',track:'-10_9'})).changed);
-  await personal.run(`document.body.insertAdjacentHTML('beforeend','<footer><a href="/audio-10_42">Old</a><button aria-label="Пауза">Pause</button></footer>');
-    document.querySelector('[data-testid="MusicTrackRow"]').setAttribute('data-playing','true');true`);
-  assert.equal((await personal.clock({})).track,'-10_9','VK active row beats stale header');
-  personal.close();
-  const vkTime=await create(parent,'vk:music/playlist/-10_6',false,true);
-  await vkTime.run(`document.querySelector('audio').remove();
-    const row=document.querySelector('li');
-    row.insertAdjacentHTML('beforeend','<span data-testid="MusicTrackRow_Duration">3:20</span>');
-    const stamp=row.querySelector('span');true`);
-  await vkTime.clock({});
-  await vkTime.run(`row.dataset.playing='true';stamp.textContent='0:19';
-    row.querySelector('button').ariaLabel='Пауза';true`);
-  const elapsed=await vkTime.clock({});
-  assert.equal(elapsed.duration,200000);
-  assert.equal(elapsed.position,19000);
-  await vkTime.run("stamp.textContent='0:30';true");
-  const later=await vkTime.clock({});
-  assert.equal(later.duration,200000);
-  assert.equal(later.position,30000);
-  vkTime.close();
+  await verifyVKRows(parent);
   const zv=await create(parent,'zv:artist/77/tracks',false,true);
   await zv.run(`document.body.innerHTML='<div class="ContentItem_wrapper__123"><a href="/track/17">Track</a><button class="Cover_playButton__123" style="visibility:hidden">Start</button></div>'`);
   assert.deepEqual((await zv.clock({})).queue.map(row=>row.id),['17']);
   assert.ok((await zv.clock({action:'pick',track:'17'})).changed);
+  // The detached player can keep running while the service primes the next
+  // Audio. A failed play() on that preload must not replace the live clock.
+  await zv.run(`const live=new Audio(a.src),prime=new Audio(a.src);
+    document.querySelector('.ContentItem_wrapper__123').dataset.playing='true';
+    live.play().then(()=>prime.play()).then(()=>{prime.pause();prime.currentTime=0;return true})`);
+  await delay(240);
+  const liveClock=await zv.clock({});
+  assert.ok(liveClock.playing && liveClock.position>100 && liveClock.track==='17','Zvuk must retain the playing audio');
+  await zv.isolated('Object.defineProperty(activeAudio,"readyState",{configurable:true,value:2});Object.defineProperty(activeAudio,"networkState",{configurable:true,value:2});true');
+  zv.coverStarted();
+  const stalled=await zv.clock({});
+  assert.ok(stalled.buffering && !stalled.playing && stalled.track==='17' && stalled.position>=liveClock.position);
+  await zv.isolated('delete activeAudio.readyState;delete activeAudio.networkState;true');
+  assert.ok((await zv.clock({})).playing);
+  await zv.clock({action:'toggle',track:'17',playing:false});
+  assert.ok(await zv.run('live.paused && prime.paused'));
+  await zv.clock({action:'toggle',track:'17',playing:true});
+  assert.ok(await zv.run('!live.paused && prime.paused'));
+  await zv.run('live.pause();live.removeAttribute("src");live.load();prime.removeAttribute("src");prime.load();true');
   await zv.run("document.body.innerText='Разверните картинку горизонтально'");
   assert.ok((await zv.clock({})).challenge);
   zv.close();
@@ -645,12 +772,22 @@ app.whenReady().then(async()=>{
     assert.ok(await preloaded.run('a.paused'),'no stale media playback');
   }
   assert.deepEqual(await preloaded.run('starts'),['1','1','5','5','3','3']);
+  await preloaded.clock({action:'transport',track:'3',playing:true});
+  assert.equal(await preloaded.run('starts.pop()'),'3','guest Play must reach the selected row');
+  assert.ok(await preloaded.run('a.paused'),'guest Play must not start a preload');
+  preloaded.coverStarted();
+  await preloaded.clock({action:'resume',track:'3'});
+  assert.equal(await preloaded.run('starts.length'),7,'animated cover must not swallow Play');
+  assert.ok(await preloaded.run('a.paused'),'no playback of stale audio under the cover');
   await preloaded.run(`document.querySelector('[data-active] button').ariaLabel='Пауза';
     document.body.insertAdjacentHTML('beforeend','<footer><input type="range" aria-label="Управление таймкодом" max="198" value="12"></footer>');true`);
   const playingAlbum=await preloaded.clock({});
   assert.equal(playingAlbum.playing,true);
   assert.equal(playingAlbum.position,12000);
   assert.equal(playingAlbum.duration,198000);
+  await preloaded.clock({action:'resume',track:'3'});
+  assert.equal(await preloaded.run('starts.length'),7,'do not toggle a playing album');
+  assert.ok(await preloaded.run('a.paused'));
   preloaded.close();
   const switching=await create(parent,'ya:album/823',false,true);
   await switching.run(`document.body.insertAdjacentHTML('beforeend','<section aria-labelledby="player-region"><a href="/album/823/track/777">Other</a></section>');
@@ -666,6 +803,32 @@ app.whenReady().then(async()=>{
   assert.equal(nextRow.track,'2');
   assert.equal(nextRow.position,0);
   switching.close();
+  // Metadata, timecode and the media element can change in different polls.
+  // A static Play label is not a request to click again during a switch.
+  for (const resource of ['ya:album/823','ya:artist/431935','ya:playlists/123']) {
+    const device=await create(parent,resource,false);
+    await device.run(`a.remove();
+      const rows=[...document.querySelectorAll('li')];
+      document.body.insertAdjacentHTML('beforeend','<section aria-labelledby="player-region"><a href="/track/1">Current</a><button aria-label="Воспроизведение">Play</button><input type="range" aria-label="Управление таймкодом" max="197" value="0"></section>');
+      const label=document.querySelector('section a'), progress=document.querySelector('input');
+      window.presses=[];
+      document.querySelector('section button').onclick=()=>presses.push('bar');
+      for (const [index,row] of rows.entries()) row.querySelector('button').onclick=()=>{
+        label.href='/track/'+(index+1);progress.value=0;presses.push(index+1);
+      };true`);
+    for (const index of [2,0,1,0,2,1]) {
+      const track=String(index+1);
+      assert.ok((await device.clock({action:'pick',track,index})).changed);
+      assert.equal((await device.clock({})).track,track);
+      await device.run('progress.step="0.01";progress.value="0.2";true');
+      const start=await device.clock({});
+      assert.ok(start.playing && start.track===track && start.position===200,resource+' advancing service timecode');
+      await device.clock({action:'resume',track});
+    }
+    assert.deepEqual(await device.run('presses'),[3,1,2,1,3,2],resource+' no accidental second activation');
+    device.close();
+  }
+  console.log('Yandex queue switches with a moving timecode and static Play label OK');
   console.log('service bar + VK rows OK');
   await verifyVideo(parent);
   const clip='7716bd3e665725c3c008ae7ab4ff02e2';

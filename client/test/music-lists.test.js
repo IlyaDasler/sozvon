@@ -5,6 +5,26 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {randomUUID}=require('node:crypto');
 const {createLibrary}=require('../music-lists');
 
+test('only an unambiguous VK copy is resolved on the host device without changing public entries',async()=>{
+  const url='https://vk.ru/music/playlist/123_45', entries=[{url,label:'Моя'},{url:'https://zvuk.com/track/1'}];
+  const local=[{url:url+'_privateSuffix'},{url:url+'_privateSuffix'},{url:url+'6_other'}];
+  const window={MusicLinks:require('../renderer/music-links'),desktop:{musicLibrary:async()=>({lists:[{entries:local}]})}};
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../renderer/studio/music-lists.js'),'utf8'),{window});
+  const open=()=>window.MusicLists.forChannel(entries);
+  const result=await open();
+  assert.equal(result[0].url,local[0].url);
+  assert.equal(result[0].label,'Моя');
+  assert.equal(result[1].url,entries[1].url);
+  assert.equal(entries[0].url,url);
+  assert.equal(window.MusicLinks.parse(result[0].url).publicCopy,'vk:music/playlist/123_45');
+  local.push({url:url+'_other'});
+  assert.equal((await open())[0].url,url);
+  local.length=0;
+  assert.equal((await open())[0].url,url);
+  delete window.desktop;
+  assert.equal((await open())[0].url,url);
+});
+
 test('ordered links, repetitions, stale writes and encrypted per-profile persistence',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'mix-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
@@ -66,6 +86,30 @@ test('playlist handles selected track within a queue, stall, pause, end and dupl
   assert.deepEqual(visited,[1,0]);
 });
 
+test('one collection loops in place without reloading, toggling or double picking',()=>{
+  const window={};
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../renderer/studio/music-lists.js'),'utf8'),{window});
+  const url='https://vk.ru/music/playlist/123_45';
+  const sequence={list:{entries:[{url}]},index:0,go:assert.fail};
+  const follow=window.MusicLists.follow({url,sequence});
+  const queue=['99','75','42'].map(id=>({id}));
+  const played=[];
+  const tick=(track,position,extra)=>follow({queue,track,position,playing:true,duration:9000,...extra},(...args)=>played.push(args));
+  tick('99',0);
+  tick('42',8940);
+  tick('42',9000,{ended:'42',playing:false});
+  tick('42',9000,{ended:'42',playing:false});
+  assert.deepEqual(played,[['99',0]]);
+  tick('99',0);
+  tick('42',8950);
+  tick('99',80,{ended:'42'});
+  assert.equal(played.length,1);
+  tick('99',350);
+  tick('42',8920);
+  tick('42',0,{playing:false});
+  assert.equal(played.length,2);
+});
+
 test('loop primes one next catalogue, rolls over once and respects seek and pause',()=>{
   const window={};
   require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../renderer/studio/music-lists.js'),'utf8'),{window});
@@ -80,10 +124,14 @@ test('loop primes one next catalogue, rolls over once and respects seek and paus
     tick({position:41000,playing:false});
     assert.deepEqual(restarted,['92']);
     tick({position:0});
-    assert.deepEqual(prepared,[]);
+    assert.deepEqual(prepared,count===1?[]:[list.entries[0].url]);
+    tick({track:'10',position:94000});
+    assert.ok(follow.nearEnd());
+    tick({track:'10',position:0,buffering:true,playing:false});
+    assert.deepEqual(visited,[]);
     tick({position:70000});
     tick({position:94800});
-    assert.deepEqual(prepared,[list.entries[0].url]);
+    assert.deepEqual(prepared,count===1?[]:[list.entries[0].url]);
     assert.ok(follow.nearEnd());
     follow.manual();
     tick({position:0,playing:false});

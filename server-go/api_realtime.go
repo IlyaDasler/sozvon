@@ -176,6 +176,8 @@ func (a *server) websocket(w http.ResponseWriter, r *http.Request) {
 			a.roomResume(conn, user, message)
 		case "room:pick":
 			a.requestTrack(conn, user, message)
+		case "room:queue":
+			a.shareQueue(conn, user, message)
 		case "room:transport":
 			a.requestTransport(conn, user, message)
 		case "room:online":

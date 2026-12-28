@@ -50,6 +50,8 @@ if (sharedTexture) {
 contextBridge.exposeInMainWorld('desktop', {
   // Версия приложения: сервер по ней решает, поддерживается ли клиент
   version: appVersion,
+  sovonTap: () => ipcRenderer.invoke('sovon:tap'),
+  sovonPunch: () => ipcRenderer.invoke('sovon:punch'),
   importStickers: slug => ipcRenderer.invoke('stickers:import', slug),
   onStickerLink: callback => { ipcRenderer.on('stickers:link', (_, slug) => callback(slug)); },
   requestStickerLink: () => ipcRenderer.send('stickers:ready'),
@@ -65,12 +67,20 @@ contextBridge.exposeInMainWorld('desktop', {
   lastMusicPlaylist: () => ipcRenderer.invoke('music-page:last'),
   musicLibrary: change => ipcRenderer.invoke('music-page:library', change),
   musicServiceStatus: () => ipcRenderer.invoke('music-page:status'),
+  clearMusicCache: () => ipcRenderer.invoke('music-page:clear-cache'),
   connectMusicService: code => ipcRenderer.invoke('music-page:connect', code),
   forgetMusicService: code => ipcRenderer.invoke('music-page:forget', code),
   openMusicPage: (url,sync) => ipcRenderer.invoke('music-page:open', url,sync),
   positionMusicPage: (id,rect) => ipcRenderer.send('music-page:bounds',id,rect),
   closeMusicPage: (id,handoff) => ipcRenderer.send('music-page:close',id,handoff),
   musicPageClock: (id,state) => ipcRenderer.invoke('music-page:clock',id,state),
+  onMusicClockWake: (id,callback) => {
+    const wake=(_event,active)=>{if (active===id) callback();};
+    ipcRenderer.on('music-page:wake',wake);
+    return ()=>ipcRenderer.removeListener('music-page:wake',wake);
+  },
+  roomMusicSource: id => ipcRenderer.invoke('music-page:audio',id),
+  linkedMusicService: code => ipcRenderer.invoke('music-page:linked',code),
   openExternal: (url) => ipcRenderer.invoke('open-external', String(url)),
   // Открыть Telegram: установленное приложение, иначе веб-версия
   openTelegram: (url) => ipcRenderer.invoke('open-telegram', String(url)),

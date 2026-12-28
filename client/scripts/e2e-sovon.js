@@ -215,6 +215,29 @@ runTest(async () => {
   await run("closeSettings();true");
   ipcMain.removeHandler('music-page:status');
   assert.ok(await run(`(async()=>{
+    const host=document.createElement('div'),calls=[];
+    host.style.cssText='position:fixed;inset:10px;overflow:auto';
+    document.body.append(host);
+    const api=window.OwlSurface.mount(host,crypto.randomUUID(),{url:'https://vk.ru/music/playlist/10_1',catalogue:true,
+      control:async(action,d)=>{calls.push([action,d.track,d.index]);return {changed:true}}});
+    try {
+      const queue=Array.from({length:50},(_,i)=>({id:'10_'+(i+1),title:'Запись '+i}));
+      const sample={track:'10_1',playing:true,position:1300,duration:30000,queue};
+      api.update(sample);
+      host.querySelector('.owl-list-toggle').click();
+      const list=host.querySelector('.owl-tracks');
+      const key=k=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:k,bubbles:true,cancelable:true}));
+      list.querySelector('button').focus();
+      key('End');key('ArrowUp');
+      const button=document.activeElement,top=list.scrollTop;
+      if(button.dataset.track!=='10_49' || !top || calls.length)return false;
+      api.update({...sample,queue:queue.map(r=>({...r,artist:'Band'}))});
+      if(document.activeElement!==button || list.scrollTop!==top)return false;
+      button.click();
+      return calls.length===1 && calls[0].join()==='pick,10_49,48';
+    } finally {api.remove();host.remove()}
+  })()`),'Keyboard selection and scroll stay inside the player on metadata updates');
+  assert.ok(await run(`(async()=>{
     const host=document.createElement('div');
     document.body.append(host);
     const calls=[],queue=Array.from({length:5},(_,i)=>({id:String(i+1),title:'Запись '+(i+1),duration:197000}));
@@ -223,15 +246,34 @@ runTest(async () => {
     const clock=Date.now;
     try{
       const data={track:'5',position:0,playing:false,queue,linked:true,duration:197000};
+      for (const track of [undefined,'previous-album']) {
+        api.update({...data,track,position:18000,duration:205000});
+        if(host.querySelector('.owl-time').textContent!=='0:00 / 3:17' ||
+            host.querySelector('.owl-progress input').value!=='0' || calls.length)return false;
+      }
       api.update(data);
       host.querySelector('.owl-deck .owl-toggle').click();
       await Promise.resolve();
-      Date.now=()=>clock()+10000;
+      Date.now=()=>clock()+5000;
+      api.update(data);
+      api.update({waiting:true,loading:true});
+      api.update(data);
+      if(calls.length!==2 || calls[1][0]!=='reload')return false;
+      api.update({...data,returned:true,queue:queue.slice(0,3)});
+      if(calls.length!==2)return false;
+      api.update({...data,queue:[...queue].reverse()});
+      if(calls[2]?.join()!=='pick,5')return false;
+      Date.now=()=>clock()+7000;
+      api.update(data);
+      Date.now=()=>clock()+15000;
       api.update(data);
       const message=host.querySelector('.owl-feedback');
       if(!message.textContent.includes('Повторить') || message.textContent.includes('доступ'))return false;
       host.querySelector('.owl-deck .owl-retry').click();
       await Promise.resolve();
+      api.update({...data,returned:true});
+      if(calls.map(c=>c[0]).join()!=='resume,reload,pick,resume,reload,pick' ||
+          calls.some(([action,id])=>action!=='reload' && id!=='5'))return false;
       api.update({...data,playing:true,position:1200,duration:196800});
       const seek=host.querySelector('.owl-progress input'),timer=host.querySelector('.owl-time');
       if(timer.textContent!=='0:01 / 3:17')return false;
@@ -241,10 +283,122 @@ runTest(async () => {
       seek.dispatchEvent(new Event('blur'));
       api.update({...data,position:0,duration:100});
       if(timer.textContent!=='0:00 / 3:17')return false;
-      return calls.length===2 && calls.every(([action,id])=>action==='resume' && id==='5') &&
-        host.querySelector('.owl-retry').hidden && !message.textContent;
+      host.querySelector('.owl-deck .owl-toggle').click();
+      Date.now=()=>clock()+20000;
+      api.update(data);
+      if(calls.at(-1)[0]!=='reload')return false;
+      api.cancelStart();
+      api.update({...data,returned:true});
+      if(calls.length!==8 || !host.querySelector('.owl-deck .owl-retry').hidden || message.textContent)return false;
+      host.querySelector('.owl-list-toggle').click();
+      const choose=id=>host.querySelector('button[data-track="'+id+'"]').click();
+      for (const id of ['2','4','1','5','3']) {
+        choose(id);
+        choose(id);
+        await Promise.resolve();
+        if(calls.at(-1).join()!=='pick,'+id)return false;
+        api.update({...data,track:id,playing:true,position:850});
+        if(host.querySelector('[aria-current=true]')?.dataset.track!==id || message.textContent)return false;
+      }
+      choose('1');
+      choose('3');
+      await Promise.resolve();
+      api.update({...data,track:'3',playing:true,position:1200});
+      if(calls.length!==15 || calls.at(-1).join()!=='pick,3' || message.textContent)return false;
+      choose('5');
+      await Promise.resolve();
+      for (const ms of [22000,25500,32000]) {
+        Date.now=()=>clock()+ms;
+        // A parallel range request is still healthy. A previous timeout
+        // must not restart this transfer, even at position zero.
+        api.update({...data,buffering:true,receiving:true,streamTimeout:ms===25500});
+        if(calls.length!==16 || !message.textContent.includes('загружает'))return false;
+      }
+      host.querySelector('.owl-previous').click();
+      await Promise.resolve();
+      api.update({...data,track:'4',playing:true,position:1300});
+      if(calls.length!==17 || calls.at(-1).join()!=='pick,4' || message.textContent)return false;
+      choose('5');
+      await Promise.resolve();
+      api.update({...data,buffering:true});
+      Date.now=()=>clock()+35000;
+      api.update(data);
+      if(calls.length!==19 || calls.at(-1).join()!=='resume,5')return false;
+      // When all range requests stall, recover once even if the page
+      // still reports buffering. A second timeout must offer manual Retry.
+      const stalled={...data,buffering:true,streamTimeout:true,receiving:false};
+      Date.now=()=>clock()+40000;
+      api.update(stalled);
+      api.update(stalled);
+      if(calls.length!==20 || calls.at(-1)[0]!=='reload')return false;
+      api.update({...data,returned:true,queue:[...queue].reverse()});
+      if(calls.length!==21 || calls.at(-1).join()!=='pick,5')return false;
+      Date.now=()=>clock()+45000;
+      api.update(stalled);
+      if(calls.length!==21 || host.querySelector('.owl-deck .owl-retry').hidden ||
+          !message.textContent.includes('прервалось'))return false;
+      api.update({...data,playing:true,position:1300});
+      return calls.length===21 && host.querySelector('.owl-deck .owl-retry').hidden &&
+        !message.textContent && timer.textContent==='0:01 / 3:17';
     }finally{Date.now=clock;api.remove();host.remove()}
-  })()`),'Retry a paused album selection without reloading or blaming login');
+  })()`),'Recover a stalled album once, keep the exact row on retry and respect room pause');
+  assert.ok(await run(`(async()=>{
+    const host=document.createElement('div'),calls=[],clock=Date.now;
+    let reads=0;
+    document.body.append(host);
+    const api=window.OwlSurface.mount(host,crypto.randomUUID(),{
+      url:'https://zvuk.com/artist/1975841/tracks',catalogue:true,
+      refreshClock:()=>{reads++;},
+      control:async(action,details)=>{calls.push([action,details.track]);return {changed:true}}
+    });
+    try {
+      const sample={queue:[{id:'17',title:'One'},{id:'42',title:'Two'}],track:'17',position:0,playing:false,duration:190000};
+      const retry=host.querySelector('.owl-deck .owl-retry'),message=host.querySelector('.owl-feedback');
+      api.update(sample);
+      const original=host.querySelector('[data-track="42"]');
+      host.querySelector('.owl-toggle').click();
+      await Promise.resolve();
+      await Promise.resolve();
+      for (const ms of [6000,11000,21000]) {
+        Date.now=()=>clock()+ms;
+        api.update({...sample,buffering:true});
+        host.querySelector('[data-track="17"]').click();
+        if(!retry.hidden || !message.textContent.includes('загружает') || calls.length!==1)return false;
+      }
+      host.querySelector('.owl-next').click();
+      await Promise.resolve();
+      await Promise.resolve();
+      if(calls.length!==2 || calls[1].join()!=='pick,42')return false;
+      const current={...sample,track:'42',position:12000};
+      api.update({...current,playing:true});
+      if(message.textContent || !retry.hidden)return false;
+      api.update({...current,buffering:true});
+      if(!message.textContent.includes('продолжение') || !retry.hidden)return false;
+      Date.now=()=>clock()+35000;
+      api.update({...current,buffering:true});
+      if(retry.hidden)return false;
+      api.update({...current,playing:true,position:13000});
+      if(!retry.hidden || message.textContent || calls.length!==2 || reads!==2)return false;
+      const duplicate={...current,playing:true,queue:[...sample.queue,sample.queue[1]]};
+      api.update(duplicate);
+      if(original.isConnected)return false;
+      const buttons=host.querySelectorAll('[data-track="42"]');
+      api.update({...duplicate,queue:duplicate.queue.map((r,i)=>({...r,current:i===2,duration:190000}))});
+      if(!buttons[1].isConnected || !buttons[1].hasAttribute('aria-current') || buttons[0].hasAttribute('aria-current'))return false;
+      for (const i of [0,2,0]) host.querySelectorAll('[data-track]')[i].click();
+      await Promise.resolve();
+      await Promise.resolve();
+      api.update({...sample,playing:true,position:400});
+      if(calls.slice(-3).map(e=>e.join()).join('|')!=='pick,17|pick,42|pick,17' ||
+        reads!==3 || message.textContent || host.querySelector('[aria-current=true]')?.dataset.track!=='17')return false;
+      api.update({...sample,track:'42',buffering:true});
+      Date.now=()=>clock()+41000;
+      api.update({...sample,track:'42',buffering:true});
+      if(calls.at(-1)[0]!=='reload')return false;
+      api.update({...sample,returned:true});
+      return calls.at(-1).join()==='pick,42';
+    } finally {Date.now=clock;api.remove();host.remove()}
+  })()`),'Zvuk keeps buffering distinct from failure, permits switching and recovers after a stall');
   assert.ok(await run(`(async()=>{
     const host=document.createElement('div');
     document.body.append(host);
@@ -285,6 +439,17 @@ runTest(async () => {
   ipcMain.handle('music-page:library',(_event,change)=>db(change));
   await run("$('sovon-music').click();true");
   await checkActions(win,'#personal-player');
+  win.setContentSize(1720,1390);
+  await wait("innerWidth===1720 && !$('personal-player').classList.contains('hidden')");
+  await wait(`(()=>{
+    const owl=document.querySelector('.companion-side').getBoundingClientRect();
+    const perch=$('sovon-meter').getBoundingClientRect();
+    return owl.width>100 && Math.abs(owl.x+owl.width/2-perch.x-perch.width/2)<2 &&
+      Math.abs(owl.bottom-perch.y-perch.height/2)<12 && owl.top>$('personal-player').getBoundingClientRect().bottom;
+  })()`);
+  await screenshot(win,'personal-perch-open');
+  win.setContentSize(1280,850);
+  await wait('innerWidth===1280');
   await screenshot(win,'personal-actions');
   await run("document.querySelector('.personal-link').click();true");
   await wait("document.querySelector('.ask-text-input')");
@@ -299,6 +464,27 @@ runTest(async () => {
   await screenshot(win,'personal-recent');
   await run("document.querySelector('.ask-text-recent').click();true");
   await wait("document.querySelector('#personal-online .owl-toggle')?.disabled===false");
+  await wait("$('sovon-dialog').dataset.pose==='soundtrack'");
+  const companionShot=async name=>{
+    if (!process.env.E2E_COMPANION_SHOTS) return;
+    await sleep(450);
+    const rect=await run(`(()=>{
+      const r=document.querySelector('.companion-side').getBoundingClientRect();
+      return {x:Math.round(r.x-12),y:Math.round(r.y-12),width:Math.round(r.width+24),height:Math.round(r.height+24)};
+    })()`);
+    const count=name==='sovon-cinema'?72:33;
+    for (let i=0;i<count;i++) {
+      await run(`for(const a of document.querySelector('.companion-side').getAnimations({subtree:true})){
+        if(!a.animationName?.startsWith('companion-')) continue;
+        a.pause();a.currentTime=${i*50};
+      }true`);
+      win.webContents.invalidate();
+      await sleep(40);
+      const image=await win.webContents.capturePage(rect,{stayHidden:true});
+      const file=require('node:path').join(process.env.E2E_COMPANION_SHOTS,name+'-'+String(i).padStart(2,'0')+'.png');
+      require('node:fs').writeFileSync(file,image.toPNG());
+    }
+  };
   assert.ok(!rect && await run("document.querySelector('#personal-online .owl-deck').textContent.includes('Личная запись')"));
   assert.ok(await run(`!$('personal-online').textContent.includes('В голосовую') &&
     !$('personal-online').querySelector('.owl-to-voice') && !!$('personal-online').querySelector('.owl-replace')`));
@@ -310,13 +496,17 @@ runTest(async () => {
   await run("document.querySelector('#personal-online .mix-open').click();true");
   await wait("document.querySelector('.mixes .mix-content')?.inert===false");
   await run("document.querySelector('.mixes input').value='На вечер';document.querySelector('.mixes form').requestSubmit();true");
-  await wait("document.querySelector('.mixes textarea')");
+  await wait("document.querySelector('.mixes .mix-url')");
   assert.ok(await run(`(()=>{
-    const input=document.querySelector('.mixes textarea');
-    if (!document.querySelector('.mix-labels input:only-child') || document.querySelector('.mixes').textContent.includes('false')) return false;
-    input.value='https://zvuk.com/track/72 https://music.yandex.ru/album/823';
-    input.dispatchEvent(new Event('input'));
-    const fields=document.querySelectorAll('.mix-labels input');
+    const input=document.querySelector('.mixes .mix-url');
+    const label=document.querySelector('.mixes .mix-label');
+    if (!label || input.offsetWidth!==label.offsetWidth || input.offsetHeight!==label.offsetHeight ||
+      getComputedStyle(input).backgroundColor!==getComputedStyle(label).backgroundColor ||
+      document.querySelector('.mix-play').textContent!=='Воспроизвести')return false;
+    const clipboardData=new DataTransfer();
+    clipboardData.setData('text/plain','https://zvuk.com/track/72\\nhttps://music.yandex.ru/album/823');
+    input.dispatchEvent(new ClipboardEvent('paste',{clipboardData,cancelable:true}));
+    const fields=document.querySelectorAll('.mix-pair .mix-label');
     if(fields.length!==2)return false;
     fields[0].value='Первая песня';
     fields[1].value='Вечерний альбом';
@@ -326,6 +516,11 @@ runTest(async () => {
   await wait("document.querySelectorAll('.mix-entry').length===2");
   await run("document.querySelector('.mix-current').click();true");
   await wait("document.querySelectorAll('.mix-entry').length===3");
+  assert.ok(await run(`[...document.querySelectorAll('.mix-entry .player-action')].length===9 &&
+    [...document.querySelectorAll('.mix-entry .player-action')].every(b=>{
+      const a=b.getBoundingClientRect(),i=b.querySelector('svg').getBoundingClientRect();
+      return Math.abs(a.x+a.width/2-i.x-i.width/2)<1 && Math.abs(a.y+a.height/2-i.y-i.height/2)<1;
+    }) && document.querySelectorAll('.mix-entry [data-action=trash]').length===3`));
   await run(`(()=>{
     const [first,second]=document.querySelectorAll('.mix-entry');
     const grip=first.querySelector('.mix-grip');
@@ -354,9 +549,11 @@ runTest(async () => {
     })()`);
     assert.ok(layout,'Sovon and branch stay together with player open at '+width);
     if(width===1720)await screenshot(win,'sovon-perch-player');
+    if(width===1720)await companionShot('sovon-music');
   }
   failed=true;
   await wait("document.querySelector('#personal-online .owl-deck .owl-retry').offsetWidth>0");
+  await wait("$('sovon-dialog').dataset.pose!=='soundtrack'");
   await run("document.querySelector('#personal-online .owl-deck .owl-retry').click();true");
   await wait("document.querySelector('#personal-online .owl-deck').textContent.includes('Личная запись')");
   assert.ok(!await run("document.querySelector('#personal-online .owl-deck').textContent.includes('Вход и проверка') || !!document.querySelector('#personal-online .owl-access')"));
@@ -391,12 +588,26 @@ runTest(async () => {
     return true;
   })()`);
   await wait("document.querySelector('#personal-online iframe')?.contentDocument?.body?.textContent==='Личный кадр'");
+  const youtubeState=(info,origin='https://www.youtube-nocookie.com')=>run(`window.dispatchEvent(new MessageEvent('message',{
+    source:document.querySelector('#personal-online iframe').contentWindow,origin:'${origin}',
+    data:JSON.stringify({event:'onStateChange',info:${info}})}));$('sovon-dialog').dataset.pose`);
+  assert.notEqual(await youtubeState(1,'https://example.org'),'cinema');
+  assert.equal(await youtubeState(1),'cinema');
+  assert.notEqual(await youtubeState(2),'cinema');
+  assert.equal(await youtubeState(1),'cinema');
+  win.setContentSize(1720,1040);
+  await wait("innerWidth===1720 && document.querySelector('.companion-side .companion-cinema').getBoundingClientRect().width>80");
+  await companionShot('sovon-cinema');
+  win.setContentSize(1050,760);
+  await wait("innerWidth===1050");
   await run("window.privateFrame=document.querySelector('#personal-online iframe').contentDocument;selectContact(null);true");
   await wait("document.querySelector('.player-pop iframe')?.contentDocument===window.privateFrame");
   await screenshot(win,'personal-movie-pop');
   await run("document.querySelector('.player-pop .pop-return').click();true");
   await wait("state.sovonOpen && document.querySelector('#sovon-dialog #personal-online iframe')?.contentDocument===window.privateFrame");
+  await wait("$('sovon-dialog').dataset.pose==='cinema'");
   await run("window.privateFrame=null;window.OwlPlaylist.closePersonal();true");
+  assert.notEqual(await run("$('sovon-dialog').dataset.pose"),'cinema');
   await run(`window.testAudio=()=>{
     const bytes=new ArrayBuffer(240044), view=new DataView(bytes);
     for(const [offset,str] of [[0,'RIFF'],[8,'WAVEfmt '],[36,'data']]) for(let i=0;i<str.length;i++)view.setUint8(offset+i,str.charCodeAt(i));
@@ -408,8 +619,10 @@ runTest(async () => {
     return dt.files;
   };$('sovon-music').click();$('personal-files').files=window.testAudio();$('personal-files').dispatchEvent(new Event('change'));true`);
   await wait("!$('personal-seek').disabled && $('personal-now').textContent.includes('гавань')");
+  await wait("$('sovon-dialog').dataset.pose==='soundtrack'");
   await run("$('personal-tracks').click();$('personal-pause').click();$('personal-seek').value=12;$('personal-seek').dispatchEvent(new Event('input'));true");
   await wait("$('personal-time').textContent.includes('0:12')");
+  await wait("$('sovon-dialog').dataset.pose!=='soundtrack'");
   await sleep(250);
   await screenshot(win,'sovon-personal');
   await run("$('personal-queue').lastElementChild.click();true");
@@ -540,8 +753,13 @@ runTest(async () => {
   await assert.rejects(api('PUT',rights,{perms:3072},guest.token));
   await assert.rejects(api('POST',library,{name:'Подборка'},guest.token));
   await api('PUT',rights,{perms:1024},account.token);
-  const added=await api('POST',library,{name:'У озера'},guest.token);
+  await assert.rejects(api('POST',library,{name:'Старое разрешение'},guest.token));
+  const added=await api('POST',library,{name:'У озера'},account.token);
   const url=library+'/'+added.lists[0].id;
+  const pub={resource:'ya:album/823',label:'Проверка'};
+  await assert.rejects(api('PUT',library+'/import',{name:'Без прав',links:[pub]},guest.token));
+  for(const resource of ['vk:music/playlist/-500_12_private','ya:album/823?token=private','vkv:video-1_2','web:https://example.org/a'])
+    await assert.rejects(api('PUT',url+'/links',{revision:0,links:[{resource,label:''}]},account.token));
   await assert.rejects(api('POST',url,{},guest.token));
   await api('PUT',rights,{perms:2048},account.token);
   await assert.rejects(api('POST',library,{name:'Вторая'},guest.token));
@@ -852,6 +1070,10 @@ runTest(async () => {
       await waitFor(second,"!!document.querySelector('.owl-sync-join')",'Общий плеер',5000);
       await waitFor(second,"document.querySelector('.owl-sync-join')?.ariaLabel==='Отключиться от эфира'",'Автоматическое подключение участника',5000);
       assert.equal(bindings.size,2);
+      for (const [w,where] of [[win,'#owl-listen'],[second,'#owl-offer']]) {
+        await waitFor(w,`document.querySelector('${where} .room-companion.is-playing[data-pose="${track?'soundtrack':'cinema'}"]')?.offsetWidth>=32`,'Совон в голосовой',5000);
+        assert.ok(await js(w,`!document.querySelector('${where} #sovon-meter')`));
+      }
       if (!track) {
         for (const w of [win,second]) {
           const where=w===win?'#owl-listen':'#owl-offer';
@@ -909,7 +1131,7 @@ runTest(async () => {
         assert.equal(bindings.size,1);
         await js(second,"document.querySelector('.owl-sync-join').click();true");
       }
-      await waitFor(second,"$('owl-offer').textContent.includes('Пауза для всех')",'Управление ведущего',5000);
+      await waitFor(second,"$('owl-offer').textContent.includes('Идёт эфир')",'Управление ведущего',5000);
       assert.ok(observed.playing && observed.position>=13000);
       if (!i || !track) {
         for (const play of [false,true]) {
@@ -1020,7 +1242,7 @@ runTest(async () => {
         }
         if (i===2) {
           sample={waiting:true};
-          await waitFor(second,"$('owl-offer').textContent.includes('Общая пауза · Можно продолжить')",'Загрузка без выхода',4500);
+          await waitFor(second,"$('owl-offer').textContent.includes('На паузе')",'Загрузка без выхода',4500);
           assert.equal(bindings.size,2);
           for(let retry=0;observed.playing && retry<25;retry++)await sleep(100);
           assert.equal(observed.playing,false);
@@ -1029,11 +1251,11 @@ runTest(async () => {
       }
       sample={playing:false,position:24000,track};
       for(let retry=0;observed.position!==24000 && retry<25;retry++)await sleep(100);
-      await waitFor(second,"$('owl-offer').textContent.includes('Общая пауза · Можно продолжить')",'Общая пауза',5000);
+      await waitFor(second,"$('owl-offer').textContent.includes('На паузе')",'Общая пауза',5000);
       assert.ok(!observed.playing && observed.position===24000);
       if (i===2) await screenshot(win,'owl-shared-97');
       sample={playing:true,position:24000,track};
-      await waitFor(second,"$('owl-offer').textContent.includes('Пауза для всех')",'Возобновление эфира',5000);
+      await waitFor(second,"$('owl-offer').textContent.includes('Идёт эфир')",'Возобновление эфира',5000);
       for (let retry=0;(!observed.playing || observed.position<24000) && retry<20;retry++) await sleep(100);
       assert.ok(observed.playing && observed.position>=24000,'Возобновление у слушателя '+resource.split(':')[0]);
       assert.ok(await js(second,"!JSON.stringify(window.qaOnline).includes('testPrivateKey')"));
@@ -1047,6 +1269,7 @@ runTest(async () => {
   await waitFor(second,"!$('owl-offer').children.length",'Закрытие общего плеера',5000);
   await run("$('owl-lists').click();true");
   await wait("document.querySelectorAll('.mix-entry').length===3");
+  assert.equal(await run("document.querySelector('.mix-play').textContent"),'Включить для канала');
   assert.ok(await run("document.querySelector('.mix-entry').textContent.includes('Яндекс') && document.querySelector('.mix-entry .mix-title b').textContent==='Вечерний альбом'"));
   sample={track:'72',playing:false,position:0};
   await run("document.querySelector('.mix-play').click();true");
@@ -1071,6 +1294,18 @@ runTest(async () => {
   await waitFor(second,"window.qaOnline.at(-1)?.playback?.resource==='sync:ya:album/823' && window.qaOnline.at(-1)?.playback?.track==='72' && document.querySelector('#owl-offer .owl-deck.is-playing')",'Повтор с первого трека у слушателя',6500);
   await run("window.OwlPlaylist.close();true");
   await waitFor(second,"!$('owl-offer').children.length",'Остановка подборки',5000);
+  await run("showFriendsTab('all');$('sovon-friend').click();true");
+  await wait("state.sovonOpen && state.room?.joined");
+  await run("window.MusicLists.open();true");
+  await wait("document.querySelectorAll('.mix-entry').length===3");
+  assert.equal(await run("document.querySelector('.mix-play').textContent"),'Включить для канала');
+  await sleep(250);
+  await screenshot(win,'playlist-from-sovon-room');
+  sample={track:'72',playing:false,position:0};
+  await run("document.querySelector('.mix-entry .mix-title').click();true");
+  await waitFor(second,"window.qaOnline.at(-1)?.playback?.resource==='sync:ya:album/823' && !!document.querySelector('#owl-offer .owl-deck.is-playing')",'Из Совона в подключённую комнату',6500);
+  await run('window.OwlPlaylist.close();true');
+  await waitFor(second,"!$('owl-offer').children.length",'Закрытие эфира из чата Совона',5000);
   await run("window.qaAsk=askText;askText=async(t,v,opts)=>{const u='https://invalid.invalid/episodes/1/';const s=await opts.validate(u);return s?null:u;};true");
   await run("$('owl-link').onclick().then(()=>{askText=window.qaAsk;return true;})");
   await wait("document.querySelector('#owl-listen .owl-window') && !document.querySelector('#owl-listen iframe')");
@@ -1120,12 +1355,57 @@ runTest(async () => {
   await wait("$('music-library').textContent.includes('После дождя')");
   await sleep(300);
   await screenshot(win,'sovon-library');
+  await run("document.querySelector('.music-import summary').click();true");
+  await wait("!!document.querySelector('.music-import .music-copy:enabled')");
+  assert.equal(await run("document.querySelectorAll('#music-library .music-file-play').length"),1);
+  assert.equal(await run("document.querySelectorAll('#music-library button.music-file-name').length"),2);
+  await screenshot(win,'channel-import');
+  await run("document.querySelector('.music-copy').click();true");
+  await wait("document.querySelectorAll('#music-library .mix-entry').length===3");
+  const imported=await api('GET',library,null,observer.token);
+  assert.equal(imported.lists[1].name,'На вечер');
+  assert.deepEqual(imported.lists[1].links.map(l=>l.resource),['ya:album/823','zv:track/72','vk:music/playlist/-500_12']);
+  assert.equal(imported.lists[1].links[0].label,'Вечерний альбом');
+  assert.ok(!JSON.stringify(imported).includes('_personal'));
+  await run("document.querySelector('#music-library .music-import summary').click();true");
+  await wait("!!document.querySelector('.music-target')");
+  await run(`(()=>{const targetList=document.querySelector('.music-target');targetList.selectedIndex=1;targetList.dispatchEvent(new Event('change'));document.querySelector('.music-copy').click();return true;})()`);
+  await wait("document.querySelectorAll('#music-library .mix-entry').length===6");
+  await run(`(()=>{const editor=document.querySelector('#music-library section .music-link-editor');
+    editor.querySelector('.mix-url').value='https://music.yandex.ru/album/154487';
+    editor.querySelector('.mix-label').value='Ещё один альбом';editor.querySelector('.mix-add').click();return true;})()`);
+  await wait("document.querySelectorAll('#music-library .mix-entry').length===7");
+  await run("document.querySelector('#music-library section .mix-entry:last-child [data-action=trash]').click();true");
+  await wait("document.querySelectorAll('#music-library .mix-entry').length===6");
+  await screenshot(win,'channel-links');
+  await run("for(const panel of document.querySelectorAll('#music-library details')) panel.open=false;$('music-library').scrollTop=0;true");
+  await wait(`[...document.querySelectorAll('#music-library section')].every(section=>
+    !section.querySelector('.music-links').open && section.querySelector('.music-list-head .music-online-play')?.checkVisibility() &&
+    !section.querySelector('.music-link-editor').checkVisibility())`);
+  await screenshot(win,'channel-links-closed');
+  sample={track:'72',playing:false,position:0};
+  await run("document.querySelector('.music-online-play').click();true");
+  await waitFor(second,"window.qaOnline.at(-1)?.playback?.resource==='sync:ya:album/823' && document.querySelector('#owl-offer .owl-deck.is-playing')",'Импортированный плейлист у слушателя',6500);
+  await js(second,"document.querySelector('#owl-offer .owl-room-toggle').click();true");
+  await wait("document.querySelector('#owl-listen .owl-toggle').dataset.icon==='play'");
+  await waitFor(second,"document.querySelector('#owl-offer .owl-room-toggle').dataset.icon==='play'",'Общая пауза из импортированного плейлиста',4200);
+  await run("window.OwlPlaylist.close();true");
+  await waitFor(second,"!$('owl-offer').children.length",'Закрытие импортированной подборки',5000);
+  await run("$('owl-library').click();true");
+  await wait("$('music-library').querySelector('input[type=file]')");
   const publicLists=await api('GET',library,null,observer.token);
   assert.equal(publicLists.lists[0].tracks.length,2);
   assert.ok(!JSON.stringify(publicLists).includes(mix));
   await assert.rejects(api('GET',url+'/'+publicLists.lists[0].tracks[0].id+'?room='+room.id,null,observer.token));
-  await run("$('music-library').querySelector('section button').click();true");
-  await wait("!$('music-library').open && !!state.room.session.local.music");
+  await run("$('music-library').querySelectorAll('button.music-file-name')[1].click();true");
+  await wait("!$('music-library').open && state.room.session.local.music?.file?.name==='После дождя.wav'");
+  await waitFor(second,"!!$('owl-live').offsetWidth",'Запуск по названию трека у слушателя',12000);
+  await run("$('owl-stop').click();true");
+  await wait("!state.room.session.local.music");
+  await run("$('owl-library').click();true");
+  await wait("!!$('music-library').querySelector('.music-file-play')");
+  await run("$('music-library').querySelector('.music-file-play').click();true");
+  await wait("!$('music-library').open && state.room.session.local.music?.file?.name==='Тихая гавань.wav' && state.room.session.local.music.queue.length===1");
   await run("$('owl-stop').click();true");
   await run(`(() => {
     $('owl-files').click=()=>{};

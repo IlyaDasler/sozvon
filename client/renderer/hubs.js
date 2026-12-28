@@ -1717,7 +1717,7 @@ function hubMembersPane(hub) {
       const sw = el('input', { type: 'checkbox', className: 'switch', checked: Boolean(m.manager), title: 'Может управлять каналом' });
       if (hub.sovon?.music) {
         const rights=el('details',{className:'music-perms'},el('summary',{textContent:'Музыка'}));
-        for (const [bit,label] of [[PERMS.playlists,'Создавать плейлисты'],[PERMS.tracks,'Загружать треки']]) {
+        for (const [bit,label] of [[PERMS.tracks,'Добавлять треки и ссылки']]) {
           const inherited=!!(role?.perms & bit);
           const input=el('input',{type:'checkbox',className:'switch',checked:inherited || !!(m.musicPerms & bit),disabled:inherited});
           input.onchange=async()=>{

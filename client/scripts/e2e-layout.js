@@ -57,22 +57,17 @@ runTest(async () => {
     const fv = JSON.parse(await js(win, `(() => {
       const f = document.getElementById('fullview');
       f.classList.remove('hidden'); f.classList.add('show-bar');
-      const bar = f.querySelector('.fullview-bar');
-      const cs = getComputedStyle(bar);
-      const buttons = [...bar.querySelectorAll('.btn')].map((b) => b.getBoundingClientRect());
-      const labels = [...bar.querySelectorAll('.btn .label')].map((b) => getComputedStyle(b).display);
-      const out = {
-        top: parseFloat(cs.paddingTop),
-        right: Math.max(...buttons.map((b) => b.right)),
-        firstTop: Math.min(...buttons.map((b) => b.top)),
-        inner: innerWidth,
-        labels,
+      const [exit,pip,screen] = ['exit','float','screen'].map(id=>document.getElementById('fullview-'+id));
+      const hit = el=>{
+        const r=el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)) && !!el.querySelector('svg') && !el.textContent.trim();
       };
-      return JSON.stringify(out);
+      const [a,b,c]=[exit,pip,screen].map(el=>el.getBoundingClientRect());
+      return JSON.stringify({reachable:[exit,pip,screen].every(hit),
+        top:a.top>=(document.documentElement.classList.contains('is-win')?40:8) && a.top<70 && innerWidth-a.right<28,
+        bottom:b.right<c.left && b.top===c.top && innerHeight-c.bottom<28 && innerWidth-c.right<28});
     })()`));
-    if (fv.top < 40) throw new Error(`Кнопки полн(о)экранного просмотра под кнопками окна: отступ сверху ${fv.top}px`);
-    if (fv.right > fv.inner - 140) throw new Error(`Кнопки просмотра заходят под кнопки окна: правый край ${Math.round(fv.right)} при ширине ${fv.inner}`);
-    if (fv.inner <= 900 && fv.labels.some((v) => v !== 'none')) throw new Error('На узком окне подписи кнопок просмотра не скрыты');
+    if (!fv.top || !fv.bottom || !fv.reachable) throw Error('Кнопки просмотра перекрыты или расположены неверно '+JSON.stringify(fv));
     await js(win, `document.getElementById('fullview').classList.add('hidden'); true`);
   }
   win.setContentSize(1100, 720); await sleep(300);
@@ -141,16 +136,6 @@ runTest(async () => {
     if (errors.length) throw Error(width + '×' + height + ': ' + errors.join(', '));
   }
   console.log('✔ вкладки настроек, закрытие и нижние кнопки доступны при 820×540 и 1100×720');
-
-  // ---------- Панель трансляции не под кнопками окна (Windows) ----------
-  const fullview = await js(win, `(() => {
-    const bar = document.querySelector('.fullview-bar');
-    const style = getComputedStyle(bar);
-    return JSON.stringify({ padRight: parseFloat(style.paddingRight), isWin: document.documentElement.classList.contains('is-win') });
-  })()`);
-  const f = JSON.parse(fullview);
-  if (f.isWin && f.padRight < 120) throw new Error(`Панель трансляции налезет на кнопки окна: отступ ${f.padRight}px`);
-  console.log('✔ панель трансляции не пересекается с кнопками окна');
 
   await js(win, "closeSettings(); true");
 

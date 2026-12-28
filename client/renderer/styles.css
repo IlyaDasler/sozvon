@@ -816,7 +816,8 @@ video.mirror { transform: scaleX(-1); }
 
 /* ---------- Р СћРЎР‚Р В°Р Р…РЎРѓР В»РЎРЏРЎвЂ Р С‘РЎРЏ Р Р†Р С• Р Р†Р ВµРЎРѓРЎРЉ РЎРЊР С”РЎР‚Р В°Р Р… ---------- */
 
-.fullview { position: fixed; inset: 0; z-index: 30; background: #000; }
+.fullview { position: fixed; inset: 0; z-index: 30; background: #000; -webkit-app-region: no-drag; }
+body:has(.fullview:not(.hidden)) #titlebar { -webkit-app-region: no-drag; }
 .fullview video { width: 100%; height: 100%; object-fit: contain; background: #000; }
 .fullview-bar {
   position: absolute; left: 0; right: 0; top: 0;
@@ -824,17 +825,28 @@ video.mirror { transform: scaleX(-1); }
   background: linear-gradient(180deg, rgba(0,0,0,.75), rgba(0,0,0,0));
   opacity: 0; transition: opacity .2s; pointer-events: none;
 }
-.fullview.show-bar .fullview-bar { opacity: 1; pointer-events: auto; }
-.fullview.show-bar { cursor: default; }
-.fullview:not(.show-bar) { cursor: none; }
-.fullview-bar .btn { height: 32px; font-size: 13px; }
-/* Кнопки просмотра — у правого края, чтобы не ложиться на картинку трансляции */
-.fullview-bar { justify-content: flex-end; }
-.fullview-bar > .live,
-.fullview-bar > #fullview-name,
-.fullview-bar > #fullview-info { margin-right: 0; }
-.fullview-bar > #fullview-float { margin-left: auto; }
-.fullview-bar > .spacer { display: none; }
+.fullview-actions {
+  position: absolute; right: 16px; bottom: 16px; display: flex; gap: 8px;
+  opacity: 0; transition: opacity .2s; pointer-events: none;
+}
+.fullview:is(.show-bar,:has(:focus-visible),:has(.btn:hover)) :is(.fullview-bar,.fullview-actions) {
+  opacity: 1; pointer-events: auto;
+}
+.fullview:not(.show-bar) video { cursor: none; }
+#fullview-exit { margin-left: auto; }
+#fullview-info { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html:is(.is-win,.is-mac) .fullview:not(:fullscreen) .fullview-bar { padding-top: 44px; }
+.fullview .btn {
+  flex: none; display: grid; place-items: center; padding: 0; width: 40px; height: 40px;
+  color: white; background: #151522c9; border: 1px solid #ffffff36; border-radius: 14px;
+  backdrop-filter: blur(14px); -webkit-app-region: no-drag;
+}
+.fullview .btn:is(:hover,:focus-visible) { background: #413848; border-color: var(--accent); }
+.fullview .btn svg {
+  width: 20px; height: 20px; fill: none; stroke: currentColor;
+  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; pointer-events: none;
+}
+.fullview:fullscreen .expand, .fullview:not(:fullscreen) .restore { display: none; }
 
 /* Р СџР В»Р В°Р Р†Р В°РЎР‹РЎвЂ°Р ВµР Вµ Р С•Р С”Р Р…Р С• РЎвЂљРЎР‚Р В°Р Р…РЎРѓР В»РЎРЏРЎвЂ Р С‘Р С‘: РЎвЂљР В°РЎРѓР С”Р В°Р ВµРЎвЂљРЎРѓРЎРЏ Р В·Р В° Р В·Р В°Р С–Р С•Р В»Р С•Р Р†Р С•Р С”, РЎР‚Р В°Р В·Р СР ВµРЎР‚ Р С—Р ВµРЎР‚Р ВµР С”Р В»РЎР‹РЎвЂЎР В°Р ВµРЎвЂљРЎРѓРЎРЏ Р С”Р Р…Р С•Р С—Р С”Р С•Р в„– */
 .stream-float {
@@ -2312,8 +2324,6 @@ html.theme-switching, html.theme-switching * { transition: background-color var(
 /* Сайдбар выше чата: ручка выступает на 5 px за край и должна быть доступна мыши */
 .sidebar { z-index: 3; }
 .content { z-index: 2; border-top: 1px solid var(--line); }
-/* Кнопки окна Windows не перекрывают панель трансляции */
-html.is-win .fullview-bar { padding-right: 148px; }
 /* ---------- Жидкий индикатор вкладок (как в iOS 26) ---------- */
 .liquid-tabs { position: relative; }
 .liquid-tabs > button { position: relative; z-index: 1; background: transparent; }
@@ -2786,27 +2796,6 @@ input[type='range'] {
   border-bottom-right-radius: var(--panel-radius, 16px);
 }
 
-/* Просмотр трансляции: кнопки не должны уходить под системные кнопки окна.
-   На Windows резервируем и верхнюю полосу, и правый угол; на узком окне
-   оставляем только иконки, чтобы три действия не наезжали друг на друга. */
-.fullview-bar { flex-wrap: wrap; row-gap: 8px; }
-.fullview-bar .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
-.fullview-bar .btn svg {
-  width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
-  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
-}
-html.is-win .fullview-bar { padding-top: 44px; }
-html.is-mac .fullview-bar { padding-top: 44px; }
-
-@media (max-width: 900px) {
-  .fullview-bar { gap: 6px; padding-left: 10px; padding-right: 10px; }
-  .fullview-bar .btn { width: 34px; height: 32px; padding: 0; }
-  .fullview-bar .btn .label { display: none; }
-}
-html.is-win .fullview-bar { padding-right: 148px; }
-@media (max-width: 900px) {
-  html.is-win .fullview-bar { padding-right: 148px; }
-}
 
 /* Прокрутка не должна менять ширину списка: иначе контент дёргается,
    когда полоса появляется при загрузке истории или сообщений. */

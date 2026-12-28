@@ -5,6 +5,9 @@
 
 const LK_SOURCE = { mic: 'microphone', cam: 'camera', screen: 'screen_share', screenAudio: 'screen_share_audio' };
 const LK_SLOT = Object.fromEntries(Object.entries(LK_SOURCE).map(([slot, source]) => [source, slot]));
+// LiveKit grants audio publication with the room's speaker permission.
+LK_SOURCE.roomMusic = 'microphone';
+const publicationSlot = pub => pub.source === 'microphone' && pub.trackName === 'roomMusic' ? 'roomMusic' : pub.source;
 const LK_QUALITY = { excellent: 3, good: 2, poor: 1, lost: 1 };
 
 class SfuSession extends MediaSession {
@@ -47,8 +50,8 @@ class SfuSession extends MediaSession {
         const id = Number(p.identity);
         if (this.peers.get(id)?.participant === p) this.removePeer(id, this.voiceParticipants.get(id)?.screen === true);
       })
-      .on(LK.RoomEvent.TrackSubscribed, (track, pub, p) => this.setRemoteTrack(p, pub.source, track.mediaStreamTrack, track))
-      .on(LK.RoomEvent.TrackUnsubscribed, (track, pub, p) => this.setRemoteTrack(p, pub.source, null, track))
+      .on(LK.RoomEvent.TrackSubscribed, (track, pub, p) => this.setRemoteTrack(p, publicationSlot(pub), track.mediaStreamTrack, track))
+      .on(LK.RoomEvent.TrackUnsubscribed, (track, pub, p) => this.setRemoteTrack(p, publicationSlot(pub), null, track))
       .on(LK.RoomEvent.ParticipantPermissionsChanged, (_, p) => {
         if (p !== room.localParticipant || !this.connected || this.closed) return;
         for (const slot of SLOTS) if (this.outbound(slot) || this.published[slot]) this.publish(slot);
@@ -159,6 +162,7 @@ class SfuSession extends MediaSession {
         source: LK_SOURCE[slot],
         name: slot === 'screen' || slot === 'screenAudio' ? slot + ':' + this.local.presentationId : slot,
         ...(slot === 'mic' && { dtx: true, red: true }),
+        ...(slot === 'roomMusic' && { dtx: false, audioPreset: { maxBitrate: 128000 } }),
         ...(slot === 'cam' && { simulcast: true }),
         // Для экрана LiveKit берёт screenShareEncoding, а не videoEncoding.
         // VP8 без SVC/SVC-слоёв не даёт серверу незаметно выбрать 640p;
@@ -256,7 +260,7 @@ class SfuSession extends MediaSession {
   }
 
   setRemoteTrack(p, source, track, lkTrack = null) {
-    const slot = LK_SLOT[source];
+    const slot = source === 'roomMusic' ? source : LK_SLOT[source];
     if (this.closed || !slot) return;
     // Отписка может прийти уже после отключения участника.
     if (track) this.addRemote(p);

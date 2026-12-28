@@ -170,11 +170,22 @@ func (c *Conn) Send(message any) {
 	if c == nil || c.ws == nil {
 		return
 	}
-	body, err := json.Marshal(message)
-	if err != nil {
-		return
+	PrepareEvent(message).SendTo(c)
+}
+
+// PreparedEvent is immutable. A voice room can encode a validated chunk
+// once, before taking its lock, and replay it to newly joined sockets.
+type PreparedEvent struct{ body []byte }
+
+func PrepareEvent(message any) PreparedEvent {
+	body, _ := json.Marshal(message)
+	return PreparedEvent{body}
+}
+
+func (event PreparedEvent) SendTo(c *Conn) {
+	if len(event.body) > 0 {
+		c.sendJSON(event.body)
 	}
-	c.sendJSON(body)
 }
 
 // Allow bursts during reconnect, but never retain an unlimited history for a

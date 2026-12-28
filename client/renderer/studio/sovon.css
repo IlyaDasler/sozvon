@@ -54,6 +54,7 @@
 .owl-role input[type=checkbox] { width:20px; height:20px; accent-color:#87ead6 }
 .owl-member { width:100%; text-align:left; color:inherit; background:none; border:none }
 .owl-member .member-text { display:grid; gap:3px }
+:is(.owl-member,.owl-role) .studio-owl-icon { --owl:44px }
 .owl-role { grid-template-columns:minmax(0,1fr); gap:12px }
 .owl-role section { box-sizing:border-box; width:100%; display:grid; gap:12px; padding:16px; background:#15172752; border:1px solid #ffffff16; border-radius:16px }
 .owl-role section b,.owl-answer b { color:#91e7d4 }
@@ -195,6 +196,7 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .owl-playlist a { font-weight:650; padding:8px 11px; border-radius:12px; background:#7ce6cc16; text-decoration:none }
 .owl-playlist a:hover { background:#7ce6cc30 }
 #music-library { width:min(660px,94vw); max-height:84vh; border:1px solid #fff2; padding:24px; border-radius:24px; color:inherit; background:linear-gradient(145deg,#322e40,#181a27); box-shadow:0 20px 70px #08081866 }
+#music-library {overflow-x:hidden;overflow-y:auto;scrollbar-width:thin}
 #music-library::backdrop { background:#11132288 }
 #music-library header,.music-row,.music-perms label { display:flex; flex-wrap:wrap; align-items:center; gap:10px; justify-content:space-between }
 #music-library h2 { font-size:21px; margin:0 }
@@ -202,6 +204,42 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .music-body { display:grid; gap:14px }
 .music-body section { padding:14px; border:1px solid #ffffff15; border-radius:16px; background:#fff1 }
 .music-row > :is(b,span,input) { flex:1 1 120px; min-width:0; overflow-wrap:anywhere }
+.music-body .music-row {justify-content:flex-start;gap:8px;min-width:0}
+.music-row > b {flex-basis:68px}
+.music-row > .music-file-name {flex:1 1 0;min-width:0;overflow-wrap:anywhere;text-align:left}
+.music-row > button.music-file-name {font:inherit;color:inherit;padding:6px 0;background:none;border:0;cursor:pointer}
+.music-row > button.music-file-name:is(:hover,:focus-visible) {color:var(--accent);text-decoration:underline;text-underline-offset:3px}
+.music-body .music-row .music-action {padding:8px 11px}
+.music-body .music-row .music-remove {display:grid;place-items:center;padding:0;width:36px;height:36px;flex:none;border-radius:11px}
+.music-remove svg {width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.music-remove:is(:hover,[data-confirm]) {color:var(--danger,#ffaaa5);background:color-mix(in srgb,currentColor 14%,transparent)}
+.music-body,.music-import {min-width:0}
+.music-body {grid-template-columns:minmax(0,1fr)}
+.music-row .btn,.mixes .mix-line .btn {display:inline-flex;align-items:center;justify-content:center;gap:7px;line-height:1.2;min-height:36px}
+.music-action svg,.mix-play svg {width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.music-body section {min-width:0}
+.music-body .music-row > input[hidden] {display:none}
+.music-links {border-top:1px solid var(--line);margin-top:12px;padding-top:10px}
+.music-links summary {display:flex;gap:8px;align-items:center;cursor:pointer;font-weight:650;font-size:14px;min-height:32px}
+.music-links summary svg {width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round}
+.music-links summary::after {content:"";margin:0 6px 3px auto;width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+.music-links[open] summary::after {transform:rotate(225deg);margin-bottom:-3px}
+.music-link-editor {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding-top:8px;font-size:14px}
+.music-link-editor .mix-note:empty {display:none}
+.music-link-editor .mix-note {color:var(--accent)}
+.music-link-editor .mix-entry.mix-readonly {grid-template-columns:26px minmax(0,1fr)}
+.music-body .music-list-head:has(.music-online-play) > b {flex:1 1 60px;max-width:100%}
+.music-list-head .music-online-play {margin-right:auto}
+.music-list-head + .mix-note:not(:empty) {margin-top:8px;font-size:13px;color:var(--accent)}
+.music-body .music-list-head:has(.music-online-play):has(.music-file-play) > b {flex-basis:calc(100% - 340px)}
+.music-links:not([open]) > .music-link-editor {display:none}
+.music-body .music-list-head:has(.music-online-play) .muted {font-size:12px}
+.music-link-editor .mix-line {display:flex}
+.music-import {margin:0;padding:8px 14px;background:color-mix(in srgb,var(--accent) 8%,transparent);border:1px solid var(--line);border-radius:14px}
+.music-import summary {color:var(--accent)}
+.music-import .music-link-editor {padding-bottom:6px}
+.music-import :is(input,select) {background:var(--bg-3);color:var(--text);border:1px solid var(--line);border-radius:12px;width:100%;min-width:0;height:40px;padding:0 12px;font:inherit}
+.music-import .music-copy {justify-self:start}
 .music-row b,.music-perms summary { color:#91e7d4 }
 .music-row + .music-row { border-top:1px solid #fff1; margin-top:10px; padding-top:10px }
 .music-perms { padding:8px; border-radius:14px; background:#ffffff0b; font-size:13px }
@@ -272,7 +310,7 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
   html:not(.calm) #sovon-dialog:has(#sovon-intro:not(.hidden)) .companion-avatar * { animation:none }
   @media (min-height:640px) {
     @container sovon-chat (min-width:1120px) {
-      html:not(.calm) #sovon-dialog:has(#personal-player.hidden) .companion-avatar * { animation:none }
+      html:not(.calm) #sovon-dialog .companion-avatar * { animation:none }
     }
   }
 }
@@ -351,13 +389,19 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 #owl-offer .owl-deck span { flex:none }
 .owl-record,.owl-progress,.owl-level { display:flex; align-items:center; min-width:0; gap:10px }
 .owl-record { grid-area:record; gap:14px }
-.owl-record>div { min-width:0; display:grid; gap:3px }
-.owl-disc { width:76px; height:76px; border-radius:13px; object-fit:cover; background:var(--bg-3); box-shadow:0 3px 12px #0002 }
-.owl-record b,.owl-record span,.owl-tracks :is(span,b) { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.owl-record>div:not(.owl-disc) { min-width:0; display:grid; gap:3px }
+.owl-disc { --owl:76px; flex:none; width:var(--owl); height:var(--owl) }
+.owl-sovon { display:grid; place-items:center }
+.owl-record .owl-sovon > .room-companion {width:86%}
+.owl-vinyl {
+  background:url('covers/vinyl.svg') center/contain no-repeat;
+  filter:drop-shadow(0 3px 4px #09071650)
+}
+.owl-record>div:not(.owl-disc)>:is(b,span),.owl-tracks :is(span,b) { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .owl-record b { font-size:16px; line-height:1.3 }
-.owl-record span,.owl-tracks span,.owl-time,.owl-level { color:var(--muted); font-size:12px }
-.owl-record span:not(.owl-album) { color:var(--text); font-size:13px }
-.owl-record span:empty {display:none}
+.owl-record>div:not(.owl-disc)>span,.owl-tracks span,.owl-time,.owl-level { color:var(--muted); font-size:12px }
+.owl-record>div:not(.owl-disc)>span:not(.owl-album) { color:var(--text); font-size:13px }
+.owl-record>div:not(.owl-disc)>span:empty {display:none}
 .owl-deck .owl-transport { grid-area:controls; gap:6px; justify-content:center }
 .owl-deck .owl-transport .btn { display:grid; place-items:center; padding:0; width:34px; min-height:34px; height:34px; border-radius:50%; background:color-mix(in srgb,currentColor 8%,transparent); color:var(--text) }
 .owl-deck .owl-transport :is(.owl-toggle,.owl-room-toggle).btn { width:42px; height:42px; background:var(--accent); color:var(--on-accent) }
@@ -378,7 +422,7 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .owl-tracks>[role=listitem]>[aria-current] { background:color-mix(in srgb,var(--accent) 14%,transparent); color:var(--accent) }
 @container (max-width:760px) {
   .owl-playing { grid-template-columns:auto minmax(120px,1fr) 146px; grid-template-areas:"record record list" "controls progress level"; gap:12px }
-  .owl-disc {width:60px;height:60px}
+  .owl-disc {--owl:60px}
 }
 @container (max-width:520px) {
   .owl-deck { padding:10px }
@@ -427,7 +471,7 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 @container sovon-chat (max-width:560px) {#sovon-quota {margin:0} .perch-caption {display:none}}
 @media (min-height:640px) {
   @container sovon-chat (min-width:1120px) {
-    #sovon-dialog:has(#sovon-intro.hidden):has(#personal-player.hidden) {
+    #sovon-dialog:has(#sovon-intro.hidden) {
       & .companion-side {display:block;bottom:72px;width:min(192px,50cqw - 448px,25vh);z-index:1}
       & #sovon-meter {width:100%;height:54px}
       & #sovon-quota {
@@ -446,12 +490,83 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 #sovon-dialog[data-energy] .sovon-companion .sovon-wing {rotate:var(--fold,0deg)}
 #sovon-dialog[data-energy] .sovon-companion .sovon {transform-origin:50% 92%;scale:1 var(--rest,1);rotate:var(--lean,0deg)}
 #sovon-dialog:is([data-energy=tired],[data-energy=dozing],[data-energy=asleep]) .sovon {filter:saturate(.88)}
-#sovon-dialog[data-energy=asleep] .sovon-companion :is(.sovon-upper,.sovon-lower) {animation:none!important;transform:translateY(9px)}
-#sovon-dialog[data-energy=asleep] .sovon-companion :is(.sovon-wing,.owl-stage) {animation:none!important;rotate:0deg;translate:none}
+#sovon-dialog[data-energy=asleep]:not([data-pose=soundtrack],[data-pose=cinema]) .sovon-companion {
+  & :is(.sovon-upper,.sovon-lower) {animation:none!important;transform:translateY(9px)}
+  & :is(.sovon-wing,.owl-stage) {animation:none!important;rotate:0deg;translate:none}
+}
 #sovon-dialog[data-energy=asleep] .sovon-companion .sovon-wing {rotate:var(--fold)}
 #sovon-dialog[data-energy=asleep] .sovon-companion > :not(.owl-stage,.owl-zzz) {display:none}
 #sovon-dialog[data-energy=asleep] .sovon-companion .owl-zzz {display:flex;align-items:flex-end;position:absolute;top:2%;right:3%;font:bold 18px/1 "Segoe UI",sans-serif;color:#aff2e9;filter:drop-shadow(0 2px 3px #20163e);rotate:-18deg}
 #sovon-dialog .companion-avatar .owl-zzz {font-size:7px!important;top:-9%!important;right:-20%!important}
+.companion-props {position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:2}
+.companion-props,.companion-cinema,.companion-notes {display:none}
+.room-companion {flex:none;width:52px;align-self:center;pointer-events:none}
+.room-companion .sovon {transform-origin:50% 92%}
+.room-companion:not(.is-playing) :is(.sovon,.sovon-wing,.companion-snack,.companion-bite,.companion-notes path) {animation:none!important}
+.room-companion:not(.is-playing) .companion-notes {visibility:hidden}
+#owl-live .room-companion {width:44px}
+#owl-live .room-companion svg {width:100%;height:100%}
+:is(#owl-live,#owl-player .owl-actions) > img:has(+.room-companion) {display:none}
+#owl-player .owl-actions .room-companion {width:40px}
+#owl-listen:not(.owl-floating) .owl-playlist:has(>.room-companion):has(.player-tools):not(:has(iframe,video)) > .owl-meta,
+#owl-offer:has(>.room-companion):has(.player-tools) > span {flex:0 1 auto;max-width:calc(100% - 270px);min-width:0}
+#owl-offer > .owl-brand {width:34px;height:34px;flex:none}
+#owl-offer > .owl-meta {flex:0 1 auto;min-width:0;max-width:calc(100% - 162px)}
+#owl-offer > .owl-meta :is(b,span) {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#owl-offer > .owl-meta ~ .player-tools {margin-left:auto}
+#owl-listen:not(.owl-floating) .owl-playlist:has(iframe,video):has(>.room-companion) {
+  grid-template-columns:fit-content(60%) auto minmax(0,1fr)
+}
+#owl-listen:not(.owl-floating) .owl-playlist:has(iframe,video) > .owl-meta + .room-companion {width:42px}
+@container (max-width:540px) {
+  #owl-listen:not(.owl-floating) .owl-playlist:has(>.room-companion):has(.player-tools):not(:has(iframe,video)) > .owl-meta,
+  #owl-offer:has(>.room-companion):has(.player-tools) > span {flex:1 1 36px;max-width:none}
+  :is(#owl-listen,#owl-offer) .room-companion {width:38px}
+  #owl-listen:not(.owl-floating) .owl-playlist:has(iframe,video):has(>.room-companion) {grid-template-columns:minmax(0,1fr) auto auto}
+}
+:is(#sovon-dialog,.room-companion):is([data-pose=soundtrack],[data-pose=cinema]) {
+  --lid:-157px;--fold:-8deg;--lean:0deg;--rest:1;
+  & .companion-props {display:block}
+  & .sovon-companion .owl-zzz {display:none}
+}
+:is(#sovon-dialog,.room-companion)[data-pose=cinema] {
+  & .sovon-wing {visibility:hidden}
+  & .companion-cinema {display:inline}
+}
+:is(#sovon-dialog,.room-companion)[data-pose=soundtrack] .companion-notes {display:inline}
+@media (prefers-reduced-motion:no-preference) {
+  html:not(.calm) :is(#sovon-dialog,.room-companion)[data-pose=soundtrack] {
+    & .sovon-companion .owl-stage .sovon {animation:companion-groove 1.65s ease-in-out infinite}
+    & .sovon-companion .owl-stage .sovon-wing {animation:companion-tap .825s ease-in-out infinite}
+    & .companion-notes path {animation:companion-melody 1.65s ease-out infinite}
+    & .companion-notes path + path {animation-delay:-.825s}
+  }
+  html:not(.calm) :is(#sovon-dialog,.room-companion)[data-pose=cinema] {
+    & .sovon-companion .owl-stage .sovon {animation:companion-crunch 3.6s ease-in-out infinite}
+    & .companion-snack {transform-origin:302px 842px;animation:companion-scoop 3.6s ease-in-out infinite}
+    & .companion-bite {animation:companion-munch 3.6s ease-in-out infinite}
+  }
+}
+@keyframes companion-groove {
+  0%,100% {transform:rotate(-5deg)}
+  25%,75% {transform:scale(1.02,.96)}
+  50% {transform:rotate(5deg)}
+}
+@keyframes companion-melody {
+  from {opacity:0;transform:translateY(12%)}
+  25%,60% {opacity:1}
+  to {opacity:0;transform:translate(2%,-8%)}
+}
+@keyframes companion-scoop {
+  0%,66%,100% {transform:translateY(3%)}
+  15% {transform:translateX(2%) rotate(7deg)}
+  38%,45% {transform:translate(1%,-1%) rotate(-26deg)}
+}
+@keyframes companion-munch {0%,12%,45%,100% {opacity:0} 17%,39% {opacity:1}}
+@keyframes companion-crunch {
+  0%,32%,51%,61%,100% {transform:scaleY(1)}
+  43%,56% {transform:scaleY(.97) rotate(2deg)}
+}
 .owl-zzz i {font-style:normal}
 .owl-zzz i:nth-child(1){font-size:.55em}
 .owl-zzz i:nth-child(2){font-size:.7em}
@@ -506,18 +621,16 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .mixes :is(header,.mix-line,.mix-tabs),.mix-playing {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .mixes header {justify-content:space-between}
 .mixes h2 {margin:0;font-size:21px}
-.mixes input,.mixes textarea {min-width:0;background:var(--bg-3);color:inherit;border:1px solid var(--line);border-radius:12px;padding:10px 12px;font:inherit}
+.mixes input,.mix-fields .mix-pair input {min-width:0;background:var(--bg-3);color:inherit;border:1px solid var(--line);border-radius:12px;padding:10px 12px;font:inherit}
 .mixes input {flex:1 1 180px}
-.mix-fields {display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);align-items:start;gap:8px}
-.mix-labels {display:grid;gap:6px;max-height:140px;overflow:auto;min-width:0}
-.mix-labels input:only-child {min-height:62px}
-.mix-fields:has(.mix-labels input:nth-child(2)) textarea {min-height:86px}
-.mix-labels input:focus-visible {outline-offset:-2px}
+.mix-fields {display:grid;gap:8px;max-height:184px;overflow:auto;min-width:0}
+.mix-pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.mix-fields .mix-pair input {width:100%;height:40px;box-sizing:border-box}
+.mix-fields input:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
 @media (max-width:620px) {
-  .mix-fields {grid-template-columns:minmax(0,1fr)}
-  .mix-labels input:only-child {min-height:40px}
+  .mix-pair {grid-template-columns:minmax(0,1fr);gap:6px}
+  .mix-fields {gap:12px}
 }
-.mixes textarea {resize:vertical;width:100%;max-height:140px}
 .mixes :is(section,.mix-content) {display:grid;gap:12px;min-width:0}
 .mixes .mix-tabs {max-height:100px;overflow:auto}
 .mixes .mix-tabs button {display:block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -533,6 +646,9 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .mix-entry.moving {opacity:.55;cursor:grabbing}
 .mix-entry.drop-target {outline:1px solid var(--accent);outline-offset:-1px;border-radius:10px}
 .mix-entry .btn {padding:4px;min-width:0;font-size:16px;min-height:32px}
+.mix-entry .btn.player-action,.mix-playing .btn.player-action {display:grid;place-items:center;align-self:center;justify-self:center;width:32px;height:32px;min-height:32px;padding:0;line-height:1;border-radius:11px}
+.mix-entry .btn.player-action svg,.mix-playing .btn.player-action svg {display:block;flex:none;width:17px;height:17px}
+.mix-entry .btn.player-action[data-action=trash]:is(:hover,:focus-visible) {color:var(--danger,#ffaaa5);background:color-mix(in srgb,currentColor 12%,transparent)}
 .mix-entry .mix-title {display:flex;align-items:center;gap:10px;text-align:left;justify-content:flex-start;background:none;font-size:14px}
 .mix-entry .mix-title span {min-width:0}
 .mix-entry .mix-title :is(b,div) {display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
@@ -543,7 +659,7 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .mix-playing :disabled,.mix-entry :disabled {opacity:.35}
 @media (max-width:540px) {
   .mixes .modal-card {padding:14px}
-  .mix-entry {grid-template-columns:18px minmax(0,1fr) repeat(3,28px);gap:3px}
+  .mix-entry {grid-template-columns:18px minmax(0,1fr) repeat(3,32px);gap:3px}
   .mix-entry .owl-brand {display:none}
 }
 

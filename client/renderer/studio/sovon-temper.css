@@ -1,0 +1,59 @@
+.sovon,.studio-owl-icon,#rail-home,#net-overlay.boot-wait #net-icon,img[src="studio/owl-icon.png"] {
+  pointer-events:auto;user-select:none;-webkit-user-drag:none;
+}
+.sovon,.studio-owl-icon {cursor:pointer}
+.st-origin {opacity:0!important}
+.sovon-temper {
+  position:fixed;inset:0;pointer-events:none;z-index:2147483646;
+  overflow:hidden;isolation:isolate;user-select:none;
+}
+.sovon-temper * {pointer-events:none}
+.sovon-temper svg {stroke:none;fill:none;overflow:visible}
+.st-actor,.st-shade,.st-burst {position:absolute;top:0;left:0;opacity:0}
+.st-shade {inset:0;background:#100e26}
+.st-actor {width:200px;height:200px;opacity:1;will-change:transform}
+.st-actor * {position:absolute;display:block}
+.st-actor .st-aura {inset:-55%;background:radial-gradient(ellipse,#c1ff7f80,transparent 65%)}
+.st-actor .st-rig,.st-actor .st-expression,.st-actor .st-face {inset:0;width:100%;height:100%}
+.st-rig {opacity:0}
+.st-head,.st-scarf {z-index:1}
+.st-fore {z-index:2}
+.st-fist {z-index:3}
+.st-part,.st-brow {background-image:url(sovon-power.png);background-repeat:no-repeat}
+.st-part {background-size:200% 200%}
+.st-head {width:180px;height:180px;left:10px;top:-16px;background-position:0 0;transform-origin:50% 82%}
+.st-body {width:170px;height:128px;left:15px;top:72px;background-position:100% 0}
+.st-arm,.st-fore {top:0;left:0;width:100px;height:100px;transform-origin:0 0}
+.st-arm .st-part,.st-fore .st-part,.st-foot,.st-head.st-profile {
+  background-image:url(sovon-stride.png);background-repeat:no-repeat;background-size:200% 200%;
+}
+.st-arm .st-part,.st-fore .st-part {inset:-50%;width:100%;height:100%;background-position:100% 0}
+.st-fore .st-part {background-position:0 100%;filter:brightness(.97)}
+.st-fist {width:88px;height:88px;left:-44px;top:-44px;background-position:100% 100%;filter:drop-shadow(0 3px 4px #06200d55)}
+.st-foot {width:46px;height:41px;left:-23px;top:-20px;background-position:100% 100%}
+.st-leg {width:40px;height:24px;left:-20px;top:-12px;border-radius:50%;background:radial-gradient(ellipse at 30% 20%,#81ba2c,#347819 55%,#164b21)}
+.st-flare {inset:-48%;z-index:5;background:radial-gradient(closest-side,#fffde4 8%,#ecffa8ed 44%,#b5ff8455 62%,transparent);opacity:0}
+.st-ring {inset:0;border-radius:50%;border:3px solid #e7ffa0b0;box-shadow:0 0 17px #b5ff8499,inset 0 0 14px #b5ff8466;opacity:0}
+.st-hat,.st-scarf {display:none}
+.new-year .st-hat,.new-year .st-scarf {display:block;background:url(winter.svg) center/100% 100% no-repeat}
+.new-year .st-hat {width:206px;height:239px;left:-13px;top:-12px;clip-path:inset(0 0 55% 0);transform-origin:50% 22%}
+.new-year .st-scarf {width:221px;height:218px;left:-10px;top:-19px;clip-path:inset(61% 0 0 0);transform-origin:50% 72%}
+.st-brow {
+  width:36px;height:24px;top:25%;left:25%;
+  background-size:234px 234px;background-position:-24px -52px;
+  clip-path:polygon(2% 49%,7% 36%,20% 20%,14% 6%,35% 11%,55% 21%,75% 39%,89% 57%,97% 74%,98% 90%,93% 97%,85% 95%,45% 60%,17% 47%);
+  filter:hue-rotate(153deg) saturate(.72) brightness(.98);
+}
+.st-brow:last-child {left:57%;scale:-1 1}
+.st-expression {transform:rotate(7deg);transform-origin:50% 46%}
+.st-brows {inset:0;filter:drop-shadow(0 1px 1.1px #2c093960)}
+.st-poked .sovon-upper,.st-poked .sovon-lower {animation:none!important}
+.st-poked {opacity:var(--st-visibility,1)}
+.st-poked .sovon-wing {animation:none!important;rotate:var(--fold)}
+.st-poked .sovon-iris {translate:var(--look) 0}
+.st-poked .sovon-upper {transform:translateY(var(--lid)) rotate(var(--slant))}
+.st-poked .sovon-layer > g:nth-child(2) .sovon-upper {transform:translateY(var(--lid)) rotate(calc(-1 * var(--slant)))}
+.st-poked .sovon-lower {transform:translateY(var(--cheek))}
+.sovon-temper .st-burst {width:178px;height:178px}
+.st-ground {width:148px;height:18px;left:-74px;top:-9px;background:radial-gradient(ellipse,#08062191,transparent 70%)}
+.st-cloud {width:14px;height:14px;left:-7px;top:-7px;border-radius:50%;background:radial-gradient(circle at 34% 30%,#fff8df,#fff8df77 51%,transparent 72%)}

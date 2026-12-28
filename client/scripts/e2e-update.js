@@ -100,6 +100,11 @@ runTest(async () => {
   // Проверка по кнопке, версия последняя — окно «Что нового» в этой версии, без кнопок обновления
   await js(win, `document.getElementById('sidebar-update-check').click(); onUpdateStatus({ state: 'latest', current: '2.4.0', notes: 'Темы чата и свои звуки' }); true`);
   await waitFor(win, `${visible('update-modal')} && document.getElementById('update-title').textContent === 'У вас последняя версия 2.4.0' && document.getElementById('update-notes').textContent.includes('Темы чата') && getComputedStyle(document.getElementById('update-now')).display === 'none'`, 'окно «последняя версия» с описанием');
+  await js(win, `onUpdateStatus({state:'latest',current:'4.0.0',notes:${JSON.stringify(notes)}});true`);
+  await waitFor(win, `$('update-notes').textContent === ${JSON.stringify(notes)} && $('update-title').textContent.endsWith('4.0.0')`, 'заметки установленной версии');
+  await screenshot(win, 'update-400');
+  await js(win, `const box=$('update-notes'); const point=box.textContent.indexOf('Что стало безопаснее'); const range=document.createRange(); range.setStart(box.firstChild,point);range.setEnd(box.firstChild,point+1);box.scrollTop+=range.getBoundingClientRect().top-box.getBoundingClientRect().top-10;true`);
+  await screenshot(win, 'update-400-privacy');
   await js(win, `document.getElementById('update-close').click(); true`);
   await waitFor(win, `!${visible('update-modal')}`, 'окно закрылось');
   console.log('✔ при проверке видно, что нового в последней версии');

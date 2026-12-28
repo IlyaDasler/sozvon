@@ -41,6 +41,8 @@ window.PersonalPlayer = (() => {
   }
   function stop() {
     if (audio) {
+      unwatch?.();
+      unwatch=null;
       audio.onended=audio.onerror=audio.onplaying=audio.onpause=audio.ontimeupdate=audio.onloadedmetadata=null;
       audio.pause();
       audio.removeAttribute('src');
@@ -51,11 +53,13 @@ window.PersonalPlayer = (() => {
     index=-1;
     refresh();
   }
+  let unwatch;
   function play(i) {
     if (!tracks[i]) return;
     stop();
     index=i;
     const a=audio=new Audio();
+    unwatch=window.SovonCompanion?.watch(a,'soundtrack');
     a.onpause=a.onplaying=refresh;
     a.onended=()=>tracks[i+1]?play(i+1):part('stop').click();
     const failed=()=>{

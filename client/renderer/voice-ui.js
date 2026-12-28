@@ -351,7 +351,7 @@ function closeFullView() {
   clearTimeout(fullViewBarTimer);
   $('fullview').classList.add('hidden');
   $('fullview-video').srcObject = null;
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  if (document.fullscreenElement === $('fullview')) document.exitFullscreen().catch(() => {});
 }
 
 function updateFullView() {
@@ -369,7 +369,11 @@ function updateFullView() {
 
 // Кнопка говорит, что произойдёт: развернуть на весь монитор или вернуть в окно приложения
 function updateFullViewScreenButton() {
-  $('fullview-screen').textContent = document.fullscreenElement ? 'Свернуть в окно' : 'Во весь экран';
+  const btn = $('fullview-screen');
+  const expanded = document.fullscreenElement === $('fullview');
+  btn.title = btn.ariaLabel = expanded ? 'Вернуть в окно' : 'Во весь экран';
+  btn.setAttribute('aria-pressed', String(expanded));
+  if (fullView) showFullViewBar();
 }
 
 // ---------- Плавающее окно ----------
@@ -451,6 +455,7 @@ function startPipFrames() {
 function stopPipFrames() {
   clearInterval(pipTimer);
   pipTimer = null;
+  if (pipVideo) pipVideo.srcObject = null;
 }
 
 async function openFloating(key) {
@@ -467,6 +472,10 @@ async function openFloating(key) {
         new Promise((resolve) => setTimeout(() => resolve(null), 1200)),
       ]);
       // Успех — только явное подтверждение главного процесса
+      if (floatView !== key) {
+        if (!floatView && res?.ok) window.desktop.pip.close();
+        return;
+      }
       if (res?.ok === true) {
         pipActive = true;
         startPipFrames();
@@ -475,7 +484,8 @@ async function openFloating(key) {
     } catch {
       // Отдельное окно не открылось (нет прав, сбой системы) — показываем внутри приложения
     }
-    if (!floatView) return;
+    if (floatView !== key) return;
+    window.desktop.pip.close();
   }
   floatBox().classList.remove('hidden');
   placeFloating();
@@ -496,7 +506,8 @@ function closeFloating() {
 // Окно закрыли крестиком или Alt+F4 — прекращаем снимать кадры и запоминаем его размер
 window.desktop?.pip?.onClosed?.((bounds) => {
   if (bounds && Number.isFinite(bounds.width)) store.set('pip:bounds', bounds);
-  if (!floatView) return;
+  if (!floatView || !pipActive) return;
+  pipActive = false;
   floatView = null;
   stopPipFrames();
 });
@@ -521,18 +532,34 @@ function showFullViewBar() {
   fullViewBarTimer = setTimeout(() => $('fullview').classList.remove('show-bar'), 2500);
 }
 
-$('fullview').onmousemove = showFullViewBar;
+$('fullview').onpointermove = showFullViewBar;
+$('fullview').onpointerdown = showFullViewBar;
 $('fullview-video').ondblclick = closeFullView;
 $('fullview-exit').onclick = closeFullView;
-$('fullview-screen').onclick = () => {
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  else $('fullview').requestFullscreen().catch(() => {});
+$('fullview-screen').onclick = async () => {
+  const btn = $('fullview-screen');
+  if (!fullView || btn.disabled) return;
+  btn.disabled = true;
+  try {
+    if (document.fullscreenElement === $('fullview')) await document.exitFullscreen();
+    else await $('fullview').requestFullscreen();
+  } catch {
+    toast('Не удалось переключить полноэкранный режим.');
+  } finally {
+    btn.disabled = false;
+    updateFullViewScreenButton();
+  }
 };
-$('fullview-float').onclick = () => {
+$('fullview-float').onclick = async () => {
   const key = fullView;
   if (!key) return;
+  if (document.fullscreenElement === $('fullview')) {
+    try { await document.exitFullscreen(); }
+    catch { return toast('Сначала выйди из полноэкранного режима.'); }
+    if (fullView !== key) return;
+  }
   closeFullView();
-  openFloating(key);
+  await openFloating(key);
 };
 // Выход из полноэкранного режима ОС не закрывает просмотр — остаёмся развёрнутыми в окне
 document.addEventListener('fullscreenchange', updateFullViewScreenButton);

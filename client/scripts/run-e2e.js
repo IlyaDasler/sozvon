@@ -91,19 +91,27 @@ for (const name of names) {
   let res;
   let output;
   try {
-    res = spawnSync(electron, [...((name.startsWith('e2e-catalogue') || name === 'e2e-vk-native') ? [] : ['--no-sandbox']), ...gpu, 'scripts/e2e-entry.js'], {
-      cwd: client,
-      windowsHide: true,
-      env: {
-        ...env,
-        SOZVON_E2E_SCENARIO: name,
-        SOZVON_E2E_USER_DATA: profile,
-        SOZVON_E2E_SESSION_DATA: partition,
-        E2E_RESULT_FILE: resultFile
-      },
-      stdio: ['ignore', fd, fd],
-      timeout: scenarioTimeoutMs
-    });
+    res = spawnSync(
+      electron,
+      [
+        ...(name.startsWith('e2e-catalogue') || name === 'e2e-vk-native' ? [] : ['--no-sandbox']),
+        ...gpu,
+        'scripts/e2e-entry.js'
+      ],
+      {
+        cwd: client,
+        windowsHide: true,
+        env: {
+          ...env,
+          SOZVON_E2E_SCENARIO: name,
+          SOZVON_E2E_USER_DATA: profile,
+          SOZVON_E2E_SESSION_DATA: partition,
+          E2E_RESULT_FILE: resultFile
+        },
+        stdio: ['ignore', fd, fd],
+        timeout: scenarioTimeoutMs
+      }
+    );
   } finally {
     fs.closeSync(fd);
   }

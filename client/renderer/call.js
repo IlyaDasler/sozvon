@@ -444,8 +444,9 @@ function preferScreenCodecs(transceiver) {
 
 // Каждое соединение несёт четыре «слота» в одном и том же порядке. Включить камеру или экран —
 // значит просто подставить дорожку в готовый слот, без пересогласования соединения
-const SLOTS = ['mic', 'cam', 'screen', 'screenAudio'];
-const SLOT_KIND = { mic: 'audio', cam: 'video', screen: 'video', screenAudio: 'audio' };
+// Append only. Old peers still negotiate the same first four transceivers.
+const SLOTS = ['mic', 'cam', 'screen', 'screenAudio', 'roomMusic'];
+const SLOT_KIND = { mic: 'audio', cam: 'video', screen: 'video', screenAudio: 'audio', roomMusic: 'audio' };
 
 // Голос в Opus — 64 кбит/с вместо 32 по умолчанию, с защитой от потерь пакетов.
 // Видео сразу стартует с 8 Мбит/с: трансляции 1440p60 нужно ~14, и с 2,5 оценка канала разгонялась 15–20 с —
@@ -462,7 +463,7 @@ const tuneSdp = (sdp) =>
 // Свои микрофон, камера и экран — общие для всех соединений звонка
 class LocalMedia {
   constructor(onChange) {
-    this.tracks = { mic: null, cam: null, screen: null, screenAudio: null };
+    this.tracks = { mic: null, cam: null, screen: null, screenAudio: null, roomMusic: null };
     this.muted = false;
     this.micUnavailable = false;
     this.screenMode = DEFAULT_SCREEN_MODE;
@@ -851,6 +852,8 @@ class PeerLink {
     if (!enc) return;
     if (slot === 'mic') {
       enc.priority = enc.networkPriority = 'high';
+    } else if (slot === 'roomMusic') {
+      enc.maxBitrate = 128000;
     } else if (slot === 'cam') {
       enc.maxBitrate = 2_500_000;
       enc.maxFramerate = 30;
@@ -1152,6 +1155,17 @@ class MediaSession {
     this.onChange();
   }
 
+  listenMusic(host, level) {
+    if (this.musicHost===host && this.musicLevel===level) return;
+    const previous=this.musicHost;
+    this.musicHost=host;
+    this.musicLevel=Number.isFinite(level) ? Math.min(1,Math.max(0,level)) : 0;
+    for (const id of new Set([previous,host])) {
+      const peer=this.peers.get(id);
+      if (peer) this.applyPeerAudio(peer);
+    }
+  }
+
   applyPeerAudio(peer) {
     const voice = this.volumes[peer.id] ?? this.volumeOf?.(peer.id) ?? 1;
     const screen = this.screenVolumes[peer.id] ?? this.screenVolumeOf?.(peer.id) ?? 1;
@@ -1159,6 +1173,12 @@ class MediaSession {
     for (const [slot, el] of Object.entries(peer.audio)) {
       // Звук экрана — отдельная громкость: игру можно прикрутить, не трогая голос.
       // 100% на ползунке = 180% усиления, чтобы тихие стримы было слышно.
+      if (slot === 'roomMusic') {
+        el.volume = this.musicLevel ?? 0;
+        el.muted = this.deafened || !allowed.speak || this.musicHost !== peer.id;
+        if (el.setSinkId && el.sinkId !== this.sinkId) el.setSinkId(this.sinkId).catch(() => {});
+        continue;
+      }
       if (slot === 'screenAudio' && peer.screenGain) {
         el.volume = 1;
         const target = this.deafened ? 0 : screen * 1.8;

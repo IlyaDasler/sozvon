@@ -255,8 +255,7 @@ function roleEditor(hub, role, editable) {
   }
   if (role) {
     for (const [key,label,hint] of [
-      ['playlists','Создавать плейлисты','Создавать общие списки и управлять своими подборками'],
-      ['tracks','Загружать треки','Добавлять свои аудиофайлы в плейлисты канала']
+      ['tracks','Добавлять треки и ссылки','Добавлять свои аудиофайлы и публичные подборки в плейлисты канала']
     ]) {
       const field=boxes[key]=el('input',{type:'checkbox',className:'switch',checked:Boolean(perms & PERMS[key]),disabled:!editable || !isOwner});
       field.dataset.perm=key;
@@ -314,7 +313,8 @@ function roleEditor(hub, role, editable) {
   }
   form.onsubmit = async (e) => {
     e.preventDefault();
-    let value = 0;
+    // Keep the stored legacy bit unchanged when editing unrelated role settings.
+    let value = role ? role.perms & PERMS.playlists : 0;
     for (const [key, cb] of Object.entries(boxes)) if (cb.checked && (key !== 'packs' || boxes.admin.checked)) value |= PERMS[key];
     const body = role ? { name: nameInput.value.trim(), color: colorInput.dataset.color, perms: value } : { defaultPerms: value };
     await hubAction(role ? Api.patch(`/hubs/${hub.id}/roles/${role.id}`, body) : Api.patch(`/hubs/${hub.id}`, body), 'Права сохранены');

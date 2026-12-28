@@ -1,7 +1,7 @@
 window.ChannelOwl = (() => {
   const panel = $('owl-player'), pick = $('owl-pick'), files = $('owl-files');
   const pause = $('owl-pause'), next = $('owl-next'), end = $('owl-stop');
-  const avatar = () => el('img', { src:'studio/owl-icon.png', width:44, height:44, alt:'' });
+  const avatar = () => el('span', {className:'owl studio-owl-icon',ariaHidden:'true'});
   const {action,sourceTools}=window.OwlSurface;
   action($('owl-link'),'radio','Онлайн-эфир по ссылке');
   action($('owl-lists'),'lists','Мои плейлисты');
@@ -123,11 +123,19 @@ window.ChannelOwl = (() => {
       refresh();
     } catch (e) {toast(e.message);}
   };
+  let listenerOwl;
   function refresh() {
     const voice = state.room;
     const hosts = voice?.joined && !voice.reconnecting && state.selectedRoomId === voice.roomId && !player ? voice.owlHosts || [] : [];
     const gains = $('owl-gains');
     $('owl-live').classList.toggle('hidden',!hosts.length);
+    if (hosts.length) {
+      listenerOwl ??=window.SovonCompanion?.room($('owl-live').querySelector('img'),'soundtrack');
+      listenerOwl?.play(hosts.some(id=>!voice.owlPaused?.has(id)));
+    } else {
+      listenerOwl?.remove();
+      listenerOwl=null;
+    }
     const signature=hosts.map(id=>id+':'+!!voice.owlPaused?.has(id)).join(',');
     if (gains.dataset.hosts !== signature) {
       gains.dataset.hosts = signature;
@@ -178,7 +186,8 @@ window.ChannelOwl = (() => {
     const local = p.voice.session.local;
     if (local.music === p) local.music = null;
     window.OwlDeck.clear();
-    p.audio.onplaying = p.audio.onpause = null;
+    p.companion?.remove();
+    p.audio.onplaying = p.audio.onpause = p.audio.onwaiting = null;
     p.audio.onended = p.audio.onerror = p.audio.ontimeupdate = p.audio.onloadedmetadata = null;
     p.audio.pause();
     p.audio.removeAttribute('src');
@@ -264,7 +273,10 @@ window.ChannelOwl = (() => {
       ctx.createMediaStreamSource(new MediaStream([local.tracks.mic])).connect(mixed);
       const p = player = local.music = {voice, queue, ctx, audio, gain, localFiles:!library, past:[], file:queue[0], track:mixed.stream.getAudioTracks()[0], stop};
       window.OwlDeck.bind(p);
+      p.companion=window.SovonCompanion?.room(panel.querySelector('.owl-actions img'),'soundtrack');
+      audio.onwaiting=()=>p.companion?.play(false);
       audio.onplaying = audio.onpause = () => {
+        p.companion?.play(!audio.paused);
         if (p === player && state.room === voice) sendRoomState();
       };
       audio.onended = () => advance(p);

@@ -203,8 +203,7 @@
   padding:3px 7px; white-space:nowrap; flex:none;
 }
 #stage .tile-stop { color:var(--danger); background:#ff8a791a }
-#fullview .fullview-bar .btn { background:#151522b8; border:1px solid var(--line); backdrop-filter:blur(16px); border-radius:18px }
-#fullview .fullview-bar .btn:hover { background:#413848 }
+#fullview #fullview-exit:hover { background:#a43247; border-color:#ffa0af }
 #stage { container-type:inline-size }
 #stage .tile-tools .tile-volume input { width:82px }
 #stage .tile-tools:focus-within { opacity:1 }

@@ -1,0 +1,2 @@
+ALTER TABLE hub_playlists ADD COLUMN links TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE hub_playlists ADD COLUMN links_revision INTEGER NOT NULL DEFAULT 0;

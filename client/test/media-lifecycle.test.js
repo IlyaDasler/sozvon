@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 function media(devices = {}) {
   const sources = ['call.js', 'sfu.js'].map(name => fs.readFileSync(path.join(__dirname, '../renderer', name), 'utf8'));
-  return vm.runInNewContext([...sources, '({ LocalMedia, MediaSession, SfuSession })'].join('\n'), {
+  return vm.runInNewContext([...sources, '({ LocalMedia, MediaSession, SfuSession, publicationSlot })'].join('\n'), {
     window: {}, AbortController, DOMException, navigator: { mediaDevices: devices }, ScreenAcquire: require('../renderer/screen-acquire'),
     setInterval() {}, clearInterval() {}, setTimeout: setImmediate,
     E2EE: { fromB64: value => Uint8Array.from(Buffer.from(value, 'base64')) },
@@ -18,6 +18,34 @@ function media(devices = {}) {
 function track() {
   return { stopped: false, stop() { this.stopped = true; } };
 }
+
+test('only the current permitted host is audible and music volume is independent of speech', () => {
+  const {MediaSession,publicationSlot}=media();
+  assert.equal(publicationSlot({source:'microphone',trackName:'roomMusic'}),'roomMusic');
+  assert.equal(publicationSlot({source:'microphone',trackName:'mic'}),'microphone');
+  assert.equal(publicationSlot({source:'screen_share_audio',trackName:'roomMusic'}),'screen_share_audio');
+  const session=new MediaSession({settings:{},allowed:id=>({speak:id!==3})});
+  for (const id of [1,2,3]) {
+    const peer={id,audio:{roomMusic:{},mic:{}}};
+    session.peers.set(id,peer);
+    session.applyPeerAudio(peer);
+    assert.ok(peer.audio.roomMusic.muted);
+  }
+  const first=session.peers.get(1).audio;
+  session.listenMusic(1,.2);
+  session.setVolume(1,.7);
+  assert.equal(first.mic.volume,.7);
+  assert.equal(first.roomMusic.volume,.2);
+  assert.ok(!first.roomMusic.muted);
+  session.listenMusic(2,0);
+  assert.ok(first.roomMusic.muted);
+  assert.equal(session.peers.get(2).audio.roomMusic.volume,0);
+  session.listenMusic(3,.8);
+  assert.ok(session.peers.get(3).audio.roomMusic.muted);
+  session.deafened=true;
+  session.listenMusic(1,.9);
+  assert.ok(first.roomMusic.muted);
+});
 
 test('a missing microphone allows listening, retry preserves mute and old device events are ignored', async () => {
   const sources = [];

@@ -12,6 +12,119 @@ window.OwlOnline = (() => {
     resumeBar.classList.toggle('hidden',!target || !ignored || state.selectedRoomId!==voice?.roomId);
   }
   let shared;
+  // Only the active host's isolated music tab can issue this one-use ID.
+  // Never fall back to a microphone, desktop capture or a speaker loopback.
+  async function startRoomAudio(p) {
+    const source=await window.desktop.roomMusicSource(p.id);
+    if (!source || shared!==p) throw Error('Music tab unavailable');
+    const stream=await navigator.mediaDevices.getUserMedia({video:false,audio:{
+      mandatory:{chromeMediaSource:'tab',chromeMediaSourceId:source}
+    }});
+    const [track]=stream.getAudioTracks();
+    if (!track || shared!==p || p.voice!==state.room || !p.voice.joined || p.voice.session.closed) {
+      stream.getTracks().forEach(t=>t.stop());
+      return;
+    }
+    p.stream=stream;
+    track.contentHint='music';
+    const monitor=p.monitor=new Audio();
+    monitor.volume=p.surface.volume;
+    monitor.muted=muted;
+    monitor.srcObject=stream;
+    if (p.voice.session.sinkId && monitor.setSinkId) await monitor.setSinkId(p.voice.session.sinkId);
+    if (shared!==p) return;
+    track.onended=()=>{if (p===shared) endShared();};
+    await monitor.play();
+  }
+  function publishRoomAudio(p) {
+    const track=p.stream?.getAudioTracks()[0];
+    if (!track || track.readyState!=='live' || !p.ack || !p.relayAccepted || p!==shared || !p.voice.joined ||
+        p.voice!==state.room || !window.ChannelOwl.allowed(p.voice,'playlists')) return;
+    const local=p.voice.session.local;
+    if (local.tracks.roomMusic!==track) local.replace('roomMusic',track);
+  }
+  // The host keeps the original service queue. Only public IDs and short
+  // display labels travel over the room socket, never media or provider URLs.
+  const queueLimit=10000,chunkSize=60;
+  const queueLabel=s=>typeof s==='string' && !/[\x00-\x1f]/.test(s)?s.slice(0,96):'';
+  function prepareQueue(p,rows,index,now) {
+    const previous=p.queue;
+    const total=Math.min(queueLimit,rows.length);
+    let base=previous?.base || 0;
+    if (base+total>rows.length || index<base || index>=base+total)
+      base=Math.max(0,Math.min(rows.length-total,index-Math.floor(total/2)));
+    if (previous && previous.base===base && previous.entries.length===total &&
+        previous.entries.every((e,i)=>{
+          const row=rows[base+i];
+          return e.id===row.id && e.title===queueLabel(row.title) && e.artist===queueLabel(row.artist);
+        })) return previous;
+    // Coalesce updates while a long virtualized list fills in. Never throttle
+    // playback or selections that still fit in the already published window.
+    if (previous && total>600 && now-previous.sent<5000) return previous;
+    const entries=rows.slice(base,base+total).map(({id,title,artist})=>({id,title:queueLabel(title),artist:queueLabel(artist)}));
+    return {base,entries,sent:now};
+  }
+  function sendQueue(p,queue) {
+    p.queue=queue;
+    let offset=0;
+    const {entries}=queue;
+    function sendBatch() {
+      if (shared!==p || p.queue!==queue || !p.sent || state.room!==p.voice ||
+          !p.voice.joined || p.voice.reconnecting || !p.voice.owlInvited ||
+          !window.ChannelOwl.allowed(p.voice,'playlists')) return;
+      // Labels already pass the main process's 96-character limit. Split
+      // large queues over turns so a pick or pause can run between batches.
+      for (let i=0;i<4 && offset<entries.length;i++,offset+=chunkSize) {
+        if (socket?.send({type:'room:queue',roomId:p.voice.roomId,host:state.me.id,resource:p.resource,
+          offset,total:entries.length,entries:entries.slice(offset,offset+chunkSize)})===false) {
+          p.queue=null;
+          return;
+        }
+      }
+      if (offset<entries.length) setTimeout(sendBatch,16);
+    }
+    sendBatch();
+  }
+  function receiveQueue(source,msg) {
+    if (!source?.roomAudio || typeof source.resource!=='string' || msg.host!==source.host || msg.resource!==source.resource ||
+        !Number.isInteger(msg.offset) || msg.offset<0 || !Number.isInteger(msg.total) ||
+        msg.total<1 || msg.total>queueLimit || !Array.isArray(msg.entries) || !msg.entries.length ||
+        msg.entries.length>chunkSize || msg.offset+msg.entries.length>msg.total) return;
+    const resource=source.resource.slice(5);
+    if (!msg.entries.every(row=>window.MusicLinks.validTrack(resource,row?.id))) return;
+    if (!msg.offset) source.partial={total:msg.total,rows:[]};
+    const part=source.partial;
+    if (part?.total!==msg.total || part.rows.length!==msg.offset) return;
+    for (const row of msg.entries) part.rows.push({id:row.id,title:queueLabel(row.title),artist:queueLabel(row.artist)});
+    if (part.rows.length!==msg.total) return;
+    source.queue=part.rows;
+    source.displayRows=null;
+    source.partial=null;
+    if (source===incoming && shared?.relay) renderListener(shared);
+  }
+  function renderListener(p) {
+    if (p!==shared || !incoming || incoming.resource!==p.resource) return;
+    const {host,playing,position,at,track,before,after,duration}=incoming;
+    const elapsed=position+(playing?performance.now()-at:0);
+    const session=p.voice.session;
+    if (!session || session.closed || state.room!==p.voice || !p.voice.joined || p.voice.reconnecting) return endShared(false);
+    session.listenMusic(host,p.surface.volume);
+    const audio=session.peers.get(host)?.audio.roomMusic;
+    const receiving=audio?.srcObject?.getAudioTracks()[0]?.muted===false;
+    p.hint.textContent=!playing?'На паузе':receiving?'Идёт эфир':'Подключаю звук…';
+    p.companion?.play(playing && receiving);
+    if (!incoming.displayRows) {
+      const rows=incoming.queue;
+      const index=rows?.[incoming.activeIndex]?.id===track?incoming.activeIndex:rows?.findIndex(row=>row.id===track) ?? -1;
+      const row=rows?.[index];
+      const current={id:track,current:true,title:incoming.card?.title || row?.title || p.site,
+        artist:incoming.card?.artist || row?.artist,album:incoming.card?.album,duration};
+      incoming.displayRows=row ? rows.slice() : [current];
+      if (row) incoming.displayRows[index]=current;
+    }
+    p.surface.update({playing,roomPlaying:playing,track,before,after,duration,
+      position:duration?Math.min(elapsed,duration):elapsed,queue:incoming.displayRows});
+  }
   function requestPlayback(voice,source) {
     if (!source || voice!==state.room || !voice.joined || voice.reconnecting || source.host===state.me.id) return;
     socket?.send({type:'room:transport',roomId:voice.roomId,host:source.host,playing:!source.playing,
@@ -20,16 +133,26 @@ window.OwlOnline = (() => {
   function applySelection(voice,msg) {
     const p=shared;
     if (!p || p.viewer || !p.sent || p.voice!==voice || !voice.joined || !voice.owlInvited ||
-        p.resource!==msg.resource || p.track!==msg.track || p.track===msg.next ||
+        p.resource!==msg.resource || p.track!==msg.track ||
         !window.ChannelOwl.allowed(voice,'playlists') || !window.MusicLinks.validTrack(p.resource.slice(5),msg.next)) return;
-    p.surface.selectTrack(msg.next);
+    if (msg.index!=null && (!Number.isInteger(msg.index) || p.queue?.entries[msg.index]?.id!==msg.next)) return;
+    if (p.track===msg.next && (msg.index==null || msg.index===p.activeIndex)) return;
+    p.surface.selectTrack(msg.next,msg.index==null?undefined:p.queue.base+msg.index);
   }
   function applyPlayback(voice,msg) {
     if (!voice.joined || typeof msg.playing!=='boolean') return;
     if (msg.local) return window.ChannelOwl.transport(msg.playing);
     const p=shared;
-    if (p && !p.viewer && p.voice===voice && p.resource===msg.resource && (p.track || '')===msg.track && p.sent) {
-      window.desktop.musicPageClock(p.id,{action:'transport',track:msg.track,playing:msg.playing,muted}).catch(()=>{});
+    if (p && !p.viewer && p.voice===voice && p.resource===msg.resource && p.sent) {
+      // The room may still describe the outgoing row while a pick is in flight.
+      // Reject a late command for that row, but accept a pause for the new one.
+      if (p.selection && performance.now()-p.selection.at>=1500) p.selection=null;
+      const track=p.selection?.track || p.track || '';
+      if (msg.track && msg.track!==track) return;
+      p.revision++;
+      if (!msg.playing) p.surface.cancelStart();
+      window.desktop.musicPageClock(p.id,{action:'transport',track,playing:msg.playing,muted}).catch(()=>{})
+        .finally(()=>{if (p===shared) p.clock?.wake();});
       return;
     }
     const a=active;
@@ -44,9 +167,19 @@ window.OwlOnline = (() => {
     if (!p) return;
     shared=null;
     clearInterval(p.timer);
-    clearTimeout(p.edge);
+    p.clock?.stop();
+    if (p.relay) p.voice.session?.listenMusic(null,0);
+    if (p.monitor) {p.monitor.pause();p.monitor.srcObject=null;}
+    if (p.stream) {
+      const local=p.voice.session?.local;
+      const [track]=p.stream.getAudioTracks();
+      if (local?.tracks.roomMusic===track) local.replace('roomMusic',null);
+      track.onended=null;
+      track.stop();
+    }
+    p.companion?.remove();
     p.surface?.remove();
-    window.desktop.closeMusicPage(p.id,p.surface?.handoff);
+    if (!p.relay) window.desktop.closeMusicPage(p.id,p.surface?.handoff);
     if (p.viewer) p.button.parentElement?.querySelector('.owl-close')?.removeAttribute('hidden');
     else window.OwlSurface.broadcasting(p.button,false);
     window.OwlSurface.action(p.button,'play',p.label);
@@ -68,27 +201,50 @@ window.OwlOnline = (() => {
     window.OwlPlaylist.closeEmbed();
     window.PersonalPlayer.close();
     const id=crypto.randomUUID();
-    const p=shared={id,voice,viewer,button,hint,label:button.ariaLabel || button.textContent,text:hint.textContent,resource:'sync:'+(item.resource || item.publicCopy)};
+    const p=shared={id,voice,viewer,button,hint,revision:0,label:button.ariaLabel || button.textContent,text:hint.textContent,resource:'sync:'+(item.resource || item.publicCopy)};
     const catalogue=/^sync:(ya|zv|vk):/.test(p.resource);
+    if (!catalogue) p.companion=window.SovonCompanion?.room(hint.closest('.owl-meta') || hint,'cinema');
     window.OwlSurface.action(button,'busy','Открываю…');
     button.disabled=true;
-    const opened=window.desktop.openMusicPage(item.url,{id,viewer,resource:item.resource || item.publicCopy}).catch(()=>false);
+    p.site=item.site;
+    p.relay=catalogue && viewer && incoming.roomAudio;
+    p.broadcast=catalogue && !viewer && !!window.desktop.roomMusicSource;
+    const ok=p.relay || await window.desktop.openMusicPage(item.url,{id,viewer,roomAudio:p.broadcast,resource:item.resource || item.publicCopy}).catch(()=>false);
+    if (shared!==p) return;
+    p.broadcast=p.broadcast && ok?.roomAudio===true;
     p.surface=window.OwlSurface.mount(button.closest('.owl-playlist,#owl-offer'),id,{url:item.url,viewer,voice,stop:()=>endShared(),sequence:viewer?undefined:item.sequence,website:!!item.website,
+      relay:p.relay,
+      onDisc:disc=>{ p.companion=window.SovonCompanion?.room(disc,'soundtrack',{inside:true}); },
+      localLevel:p.relay || p.broadcast ? level=>{
+        if (p!==shared) return;
+        if (p.relay) voice.session.listenMusic(incoming.host,level);
+        else if (p.monitor) p.monitor.volume=level;
+      }:undefined,
+      refreshClock:()=>p.clock?.wake(),
       catalogue,roomToggle:()=>requestPlayback(voice,incoming),control:async(action,details)=>{
         if (p!==shared || !voice.joined || voice.reconnecting || voice!==state.room) return;
         if (viewer) {
-          if (!catalogue || action!=='pick' || !p.linked || incoming?.resource!==p.resource ||
-              !incoming.track || incoming.track===details.track ||
+          if (!catalogue || action!=='pick' || !(p.relay || p.linked) || incoming?.resource!==p.resource ||
+              !incoming.track ||
               !window.MusicLinks.validTrack(item.resource,details.track)) return;
+          const index=p.relay?details.index:undefined;
+          if (index!=null && (!Number.isInteger(index) || incoming.queue?.[index]?.id!==details.track)) return;
+          if (incoming.track===details.track && (index==null || index===incoming.activeIndex)) return;
           socket?.send({type:'room:pick',roomId:voice.roomId,host:incoming.host,
-            resource:p.resource,track:incoming.track,next:details.track});
+            resource:p.resource,track:incoming.track,next:details.track,index});
           return {changed:true};
         }
         if (!voice.owlInvited || !window.ChannelOwl.allowed(voice,'playlists')) return;
-        return window.desktop.musicPageClock(id,{...details,action,muted});
+        const revision=++p.revision;
+        p.selection=action==='pick' && details.track ? {track:details.track,at:performance.now()} : null;
+        let result;
+        try {
+          result=await window.desktop.musicPageClock(id,{...details,action,muted});
+          return result;
+        } finally {
+          if (revision===p.revision && !result?.changed) p.selection=null;
+        }
       }});
-    const ok=await opened;
-    if (shared!==p) return;
     if (!ok) {
       endShared();
       return toast('Не удалось открыть совместный плеер. Проверь доступ к странице.');
@@ -100,12 +256,13 @@ window.OwlOnline = (() => {
     }
     else window.OwlSurface.broadcasting(button,true);
     p.start=performance.now();
+    if (p.relay) {
+      p.timer=setInterval(()=>renderListener(p),400);
+      renderListener(p);
+      return;
+    }
     async function tick() {
       if (p!==shared) return;
-      if (p.busy) {
-        if (performance.now()-p.busy>8000) endShared();
-        return;
-      }
       if (voice!==state.room || !voice.joined || voice.reconnecting ||
           (viewer ? incoming?.resource!==p.resource : !voice.owlInvited || !window.ChannelOwl.allowed(voice,'playlists'))) return endShared();
       const now=performance.now();
@@ -114,20 +271,47 @@ window.OwlOnline = (() => {
       }
       const cmd=viewer?{muted,track:incoming.track,playing:incoming.playing,position:Math.min(86500000,Math.round(incoming.position+(incoming.playing?now-incoming.at:0)))}:{muted};
       let sample;
+      // IPC and initial capture can both settle after a newer transport
+      // command. Only the current revision may gate audio or publish state.
+      const revision=p.revision;
       if (catalogue) cmd.volume=p.surface.volume;
-      p.busy=now;
       try {sample=await window.desktop.musicPageClock(id,cmd);} catch {}
-      p.busy=false;
-      if (p!==shared) return;
+      if (p!==shared || revision!==p.revision || sample?.superseded) return;
       if (viewer && incoming?.resource!==p.resource) return endShared();
       // A room event may arrive while the provider processes the previous
       // command. Never paint a fresh track or pause over a stale response.
       if (viewer && (cmd.track!==incoming.track || cmd.playing!==incoming.playing)) return;
       if (!sample) return endShared();
+      // Even a new poll may still describe the outgoing row until the
+      // provider commits the selection. Don't publish its transitional pause.
+      if (p.selection) {
+        if (sample.track===p.selection.track || sample.auth || sample.challenge || sample.failed ||
+            now-p.selection.at>=1500) p.selection=null;
+        else return;
+      }
+      if (p.broadcast && sample.track && !sample.waiting && !p.stream) {
+        try {await startRoomAudio(p);}
+        catch {
+          if (p!==shared) return;
+          endShared();
+          return toast('Не удалось передать звук плеера в голосовую. Открой подборку ещё раз.');
+        }
+        if (p!==shared || revision!==p.revision) return;
+      }
+      p.linked=viewer && catalogue && sample.linked===true && !sample.waiting && sample.track===incoming.track;
+      // The deck may synchronously start another row or hand off the whole
+      // collection during update. The old end sample cannot pause that row.
+      if (p.surface.update(viewer ? {...sample,linked:p.linked,roomPlaying:incoming.playing,before:incoming.before,after:incoming.after} : sample) ||
+          p!==shared || revision!==p.revision) return;
+      if (p.stream) {
+        p.stream.getAudioTracks()[0].enabled=!!(sample.playing && !sample.auth && !sample.challenge && !sample.waiting &&
+          (p.relayAccepted || !voice.session.local.tracks.roomMusic));
+        publishRoomAudio(p);
+      }
+      p.companion?.play(sample.playing && !sample.waiting && !sample.failed && !sample.blocked &&
+        !sample.restoring && !sample.buffering && (!viewer || incoming.playing));
       if (viewer && !catalogue && typeof sample.viewerRequest==='boolean' && sample.viewerRequest!==incoming.playing)
         requestPlayback(voice,incoming);
-      p.linked=viewer && catalogue && sample.linked===true && !sample.waiting && sample.track===incoming.track;
-      if (p.surface.update(viewer ? {...sample,linked:p.linked,roomPlaying:incoming.playing,before:incoming.before,after:incoming.after} : sample)) return;
       if (viewer && catalogue && sample.waiting && !sample.auth && !sample.challenge) {
         hint.textContent=sample.unmatched?'Жду выбора трека у ведущего.':sample.selecting?'Переключаю трек…':'Ищу трек ведущего. Проверь доступ к записи.';
         return;
@@ -145,7 +329,8 @@ window.OwlOnline = (() => {
           if (p.playing || now-p.last>3500) {
             p.last=now;p.playing=false;
             socket?.send({type:'room:online',roomId:voice.roomId,hub:roomById(voice.roomId)?.hubId,
-              resource:p.resource,video:'',track:p.track,position:p.position,playing:false});
+              resource:p.resource,video:'',roomAudio:!!p.stream,track:p.track,position:p.position,playing:false,
+              activeIndex:p.activeIndex,before:p.before,after:p.after});
           }
           return;
         }
@@ -155,14 +340,16 @@ window.OwlOnline = (() => {
         if (p.sent && !viewer) {
           socket?.send({type:'room:online',roomId:voice.roomId,stop:true});
           p.sent=p.ack=p.last=0;
+          p.queue=null;
+          p.relayAccepted=false;
         }
         return;
       }
       if (viewer) {
-        hint.textContent=sample.blocked?(catalogue?'Сервис не запустил трек. Проверь доступ к записи.':'Нажми ▶ в плеере, чтобы разрешить звук.'):incoming.playing?'Общий плеер · Пауза для всех':'Общая пауза · Можно продолжить';
+        hint.textContent=sample.blocked?(catalogue?'Сервис не запустил трек. Проверь доступ к записи.':'Нажми ▶ в плеере, чтобы разрешить звук.'):incoming.playing?'Идёт эфир':'На паузе';
         return;
       }
-      hint.textContent=!p.ack?'Подключаю комнату…':sample.playing?'Идёт эфир · Пауза общая':'Общая пауза · Нажми ▶ в плеере';
+      hint.textContent=sample.buffering?'Загружаю музыку…':!p.ack?'Подключаю комнату…':sample.playing?'Идёт эфир':'На паузе';
       const track=catalogue && window.MusicLinks.validTrack(p.resource.slice(5),sample.track)?sample.track:'';
       if (catalogue && !track) {
         hint.textContent='Жду выбранный трек от сервиса…';
@@ -170,29 +357,35 @@ window.OwlOnline = (() => {
         if (!p.playing && now-p.last<3500) return;
         p.last=now;p.playing=false;
         socket?.send({type:'room:online',roomId:voice.roomId,hub:roomById(voice.roomId)?.hubId,
-          resource:p.resource,video:'',track:p.track,position:p.position,playing:false});
+          resource:p.resource,video:'',roomAudio:!!p.stream,track:p.track,position:p.position,playing:false,
+          activeIndex:p.activeIndex,before:p.before,after:p.after});
         return;
       }
       let index=track ? sample.queue?.findIndex(row=>row.id===track && row.current) ?? -1 : -1;
       if (track && index<0) index=sample.queue?.findIndex(row=>row.id===track) ?? -1;
       const before=index>0 ? sample.queue[index-1].id : '';
       const after=index>=0 ? sample.queue[index+1]?.id || '' : '';
-      if (p.last && p.track===track && p.before===before && p.after===after && now-p.last<4000 && p.playing===sample.playing &&
+      const row=p.stream && index>=0 ? sample.queue[index] : null;
+      const card=row ? {title:row.title,artist:row.artist,album:row.album} : undefined;
+      const duration=sample.duration>=500 ? sample.duration : row?.duration || 0;
+      const queue=row ? prepareQueue(p,sample.queue,index,now) : p.queue;
+      const activeIndex=queue?.entries[index-queue.base]?.id===track ? index-queue.base : undefined;
+      const stamp=JSON.stringify(card);
+      const changed=!p.sent || p.track!==track || p.stamp!==stamp || queue!==p.queue || p.activeIndex!==activeIndex;
+      if (!changed && p.duration===duration && p.last && p.before===before && p.after===after && now-p.last<4000 && p.playing===sample.playing &&
           Math.abs(sample.position-p.position-(sample.playing?now-p.last:0))<1200) return;
       if (!p.sent) p.sent=now;
-      p.before=before;p.after=after;
+      p.before=before;p.after=after;p.activeIndex=activeIndex;
+      p.stamp=stamp;p.duration=duration;
       p.last=now;p.track=track;p.position=sample.position;p.playing=sample.playing;
       socket?.send({type:'room:online',roomId:voice.roomId,hub:roomById(voice.roomId)?.hubId,
-        resource:p.resource,video:'',track,before,after,position:p.position,playing:p.playing});
+        resource:p.resource,video:'',track,before,after,activeIndex,roomAudio:!!p.stream,card,
+        duration,position:p.position,playing:p.playing});
+      if (queue && queue!==p.queue) sendQueue(p,queue);
     }
-    async function poll() {
-      if (p.busy) return tick();
-      clearTimeout(p.edge);
-      await tick();
-      if (shared===p && p.surface.nearEnd) p.edge=setTimeout(poll,100);
-    }
-    p.timer=setInterval(poll,420);
-    poll();
+    p.clock=window.OwlSurface.watchClock(id,tick,()=>p.surface.nearEnd,420,()=>{
+      if (shared===p) endShared();
+    });
   }
   function receiveShared(voice,next) {
     const item=window.MusicLinks.fromResource(next.resource.slice(5));
@@ -200,24 +393,38 @@ window.OwlOnline = (() => {
         next.position<0 || next.position>86500000 || typeof next.playing!=='boolean') return;
     if (next.track && !window.MusicLinks.validTrack(item.resource,next.track)) return;
     if (next.host===state.me.id) {
-      if (shared && !shared.viewer && shared.resource===next.resource) shared.ack=performance.now();
+      if (shared && !shared.viewer && shared.resource===next.resource) {
+        shared.ack=performance.now();
+        shared.relayAccepted=next.roomAudio===true;
+        if (shared.relayAccepted) publishRoomAudio(shared);
+      }
       return;
     }
-    if (!incoming || incoming.host!==next.host || incoming.resource!==next.resource) {
+    const roomAudio=next.roomAudio===true && !!next.track && /^(ya|vk|zv):/.test(item.resource) && !!voice.session?.listenMusic;
+    if (!incoming || incoming.host!==next.host || incoming.resource!==next.resource || incoming.roomAudio!==roomAudio) {
       clearIncoming();
-      incoming={voice,host:next.host,resource:next.resource};
-      const hint=el('span',{textContent:item.playerUrl?(item.site==='RUTUBE'?'RUTUBE':'Mover')+' · Совместный просмотр':item.website?'Открыть '+item.url+' в плеере? Сайт увидит подключение.':item.site+' · Общая пауза'});
+      incoming={voice,host:next.host,resource:next.resource,roomAudio};
+      const hint=el('span',{textContent:roomAudio?'Подключаю звук…':item.playerUrl?(item.site==='RUTUBE'?'RUTUBE':'Mover')+' · Совместный просмотр':item.website?'Открыть '+item.url+' в плеере? Сайт увидит подключение.':item.site});
       const join=smallButton(item.playerUrl?'Смотреть вместе':'Подключиться','owl-sync-join',()=>together(voice,item,join,hint,true));
       // Only canonical provider links may connect automatically. Never auto-load
       // an arbitrary site supplied by another participant.
       if (item.service || item.vkVideo || item.playerUrl) incoming.autoJoin={join,hint};
-      inviteBar.replaceChildren(hint,join,smallButton('Скрыть','owl-close',()=>{
+      const heading=roomAudio ? [window.OwlSurface.serviceBrand(item),el('div',{className:'owl-meta'},el('b',{textContent:item.site}),hint)] : [hint];
+      inviteBar.replaceChildren(...heading,join,smallButton('Скрыть','owl-close',()=>{
         if (shared?.viewer) endShared();
         incoming.hidden=true;refreshInvite(voice);
       }));
       window.OwlSurface.toolbar(inviteBar);
     }
-    Object.assign(incoming,{track:next.track || '',before:next.before,after:next.after,playing:next.playing,position:next.position,at:performance.now()});
+    incoming.displayRows=null;
+    if (incoming.track!==next.track) {
+      incoming.card=null;
+      incoming.duration=0;
+    }
+    if (roomAudio && next.card) incoming.card=next.card;
+    Object.assign(incoming,{track:next.track || '',activeIndex:next.activeIndex,before:next.before,after:next.after,playing:next.playing,position:next.position,at:performance.now()});
+    incoming.duration=next.duration || incoming.duration || 0;
+    if (shared?.relay) renderListener(shared);
     refreshInvite(voice);
     if (incoming.autoJoin && !incoming.hidden && !shared && window.desktop?.musicPageClock) {
       const {join,hint}=incoming.autoJoin;
@@ -343,11 +550,15 @@ window.OwlOnline = (() => {
     try {msg=JSON.parse(e.data);} catch {return;}
     if (!msg || !['initialDelivery','infoDelivery','onReady','onStateChange','onError','onAutoplayBlocked'].includes(msg.event)) return;
     if (msg.event==='onError') {
+      p.companion?.play(false);
       toast('YouTube не разрешил воспроизведение. Проверь доступность видео.');
       if (!p.viewer) {send(p,true);p.sent=null;p.video=null;}
       return;
     }
-    if (msg.event==='onAutoplayBlocked') return toast('Нажми ▶ в плеере YouTube, чтобы слушать эфир.');
+    if (msg.event==='onAutoplayBlocked') {
+      p.companion?.play(false);
+      return toast('Нажми ▶ в плеере YouTube, чтобы слушать эфир.');
+    }
     const info=msg.info;
     const status=msg.event==='onStateChange'?info:info?.playerState;
     const wasPlaying=p.playing, known=p.ready && p.video===target?.video;
@@ -356,6 +567,7 @@ window.OwlOnline = (() => {
       p.at=performance.now();
       p.status=status;
       p.playing=status===1;
+      p.companion?.play(p.playing);
     }
     if (Number.isFinite(info?.currentTime) && info.currentTime>=0 && info.currentTime<86400) {
       p.position=info.currentTime*1000;
@@ -380,6 +592,7 @@ window.OwlOnline = (() => {
   window.addEventListener('message',onMessage);
   function attach(frame,voice,viewer,video) {
     const p=active={id:crypto.randomUUID(),frame,voice,viewer,video,at:performance.now(),position:0,playing:false};
+    p.companion=window.SovonCompanion?.room(frame.closest('.owl-playlist')?.querySelector('.owl-meta'),frame.classList.contains('owl-audio')?'soundtrack':'cinema');
     if (frame.tagName==='VIDEO') {
       p.film=true;
       frame.volume=window.OwlDeck.savedLevel()/100;
@@ -392,6 +605,7 @@ window.OwlOnline = (() => {
       };
       frame.muted=muted;
       const update=event=>{
+        p.companion?.play(!frame.paused && !frame.ended && !frame.error && frame.readyState>=3 && event?.type!=='waiting');
         if (p!==active || frame.readyState<1 || frame.error) return;
         p.ready=true;
         if (viewer) {
@@ -410,6 +624,7 @@ window.OwlOnline = (() => {
       for (const event of events) frame.addEventListener(event,update);
       const timer=setInterval(update,500);
       return ()=>{
+        p.companion?.remove();
         frame.onvolumechange=null;
         clearInterval(timer);
         for (const event of events) frame.removeEventListener(event,update);
@@ -433,6 +648,7 @@ window.OwlOnline = (() => {
       else if (viewer && muted) command(p,'mute');
     },750);
     return ()=>{
+      p.companion?.remove();
       clearInterval(tick);
       clearTimeout(p.seekTimer);
       frame.removeEventListener('load',listen);
@@ -454,7 +670,20 @@ window.OwlOnline = (() => {
   }
   function receive(voice,msg) {
     if (voice!==state.room || voice.reconnecting) return;
-    if (!voice.joined) { pending={voice,msg}; return; }
+    if (msg.type==='room:queue') {
+      if (msg.roomId===voice.roomId) receiveQueue(voice.joined ? incoming : pending?.snapshot,msg);
+      return;
+    }
+    if (!voice.joined) {
+      // SFU setup can still be awaiting the connection when the initial
+      // playback snapshot and queue arrive. Retain them as one unit.
+      if (msg.type==='room:online') {
+        const next=msg.playback,old=pending?.snapshot;
+        const snapshot=next?.roomAudio ? {resource:next.resource,host:next.host,roomAudio:true} : null;
+        pending={voice,msg,snapshot:snapshot && old?.host===next.host && old.resource===next.resource ? old : snapshot};
+      }
+      return;
+    }
     if (msg.type==='room:pick') return applySelection(voice,msg);
     if (msg.type==='room:transport') return applyPlayback(voice,msg);
     if (msg.type==='room:online:denied') {
@@ -501,12 +730,22 @@ window.OwlOnline = (() => {
     else sync(active);
   }
   function resume(voice) {
-    if (pending?.voice===voice) receive(voice,pending.msg);
+    if (pending?.voice===voice) {
+      receive(voice,pending.msg);
+      const snapshot=pending.snapshot;
+      if (snapshot && incoming?.host===snapshot.host && incoming.resource===snapshot.resource) {
+        incoming.queue=snapshot.queue;
+        incoming.displayRows=null;
+        incoming.partial=snapshot.partial;
+        if (shared?.relay) renderListener(shared);
+      }
+    }
     pending=null;
   }
   function deafen(value) {
     if (muted===value) return;
     muted=value;
+    if (shared?.monitor) shared.monitor.muted=value;
     if (active?.film) active.frame.muted=value;
     else if (active) command(active,value?'mute':'unMute');
   }

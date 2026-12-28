@@ -1,0 +1,323 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const vm = require('node:vm');
+const { readFileSync } = require('node:fs');
+const { randomUUID } = require('node:crypto');
+const MusicLinks = require('../renderer/music-links');
+const online = readFileSync(require.resolve('../renderer/studio/online'), 'utf8');
+
+// Two independent renderers. Only the host owns a synthetic catalogue and
+// capture. A missing roomAudio flag would make the listener open the service.
+async function room(resource = 'ya:album/1') {
+  const item = MusicLinks.fromResource(resource);
+  const track = { readyState: 'live', stop() {} };
+  const changes = [], commands = [], chunks = [], timers = [], picks = [];
+  let now = 1000, sample;
+  const node = () => ({
+    closest() {}, replaceChildren() {}, querySelector: () => ({}),
+    classList: { toggle() {}, add() {} },
+  });
+  function client(id) {
+    const local = { tracks: {}, replace(k, v) { this.tracks[k] = v; } };
+    const voice = { joined: true, owlInvited: id===1, roomId: 5, session: {
+      local, listenMusic(_host,level) { this.level=level; }, peers: new Map(),
+    } };
+    const c = { voice };
+    const window = {
+      MusicLinks, addEventListener() {},
+      ChannelOwl: { allowed: () => id===1, stop() {} },
+      OwlPlaylist: { closePersonal() {}, closeEmbed() {}, endOffer() {} },
+      PersonalPlayer: { close() {} },
+      desktop: {
+        linkedMusicService: assert.fail,
+        openMusicPage: id === 1 ? async () => ({ roomAudio: true }) : assert.fail,
+        roomMusicSource: id === 1 ? async () => 'synthetic' : assert.fail,
+        musicPageClock: id === 1 ? async (_page, command) => {
+          if (!command.action) return sample;
+          commands.push(command);
+          return { changed: true };
+        } : assert.fail,
+      },
+      OwlSurface: {
+        action() {}, broadcasting() {}, toolbar() {}, serviceBrand: node,
+        mount(_node, _id, options) {
+          c.controls = options;
+          return { volume: 0.1, update(s) { c.last = s; return c.onUpdate?.(s); },
+            selectTrack(track,index) { picks.push([track,index]); },
+            remove() { c.last = null; }, cancelStart() { c.cancelled = true; } };
+        },
+        watchClock(_id, tick) { c.tick = tick; return { wake() {} }; },
+      },
+    };
+    vm.runInNewContext(online, {
+      window, $: node, el: node, smallButton: node, crypto: { randomUUID },
+      state: { room: voice, me: { id }, selectedRoomId: 5 }, roomById: () => ({ hubId: 2 }),
+      performance: { now: () => now }, socket: { send(msg) { c.send(msg); } },
+      setTimeout(fn,ms) { if (ms===16) timers.push(fn); }, clearTimeout() {}, setInterval() {}, clearInterval() {},
+      Audio: class { async play() {} }, navigator: { mediaDevices: {
+        getUserMedia: async () => ({ getAudioTracks: () => [track] }),
+      } },
+    });
+    c.online = window.OwlOnline;
+    c.receive = msg => c.online.receive(voice, msg);
+    return c;
+  }
+  const host = client(1), listener = client(2);
+  host.send = msg => {
+    if (msg.type==='room:queue') {
+      chunks.push(msg);
+      queueMicrotask(() => listener.receive(msg));
+      return;
+    }
+    changes.push(msg);
+    const event = { type: 'room:online', playback: msg.stop ? null : { ...msg, host: 1 } };
+    queueMicrotask(() => {
+      host.receive(event);
+      listener.receive(event);
+    });
+  };
+  listener.send = msg => host.receive(msg);
+  await host.online.together(host.voice, item, node(), node());
+  const tick = async (value, delta = 420) => {
+    sample = value;
+    now += delta;
+    await host.tick();
+  };
+  const drain = async () => {
+    while (timers.length) timers.shift()();
+    await Promise.resolve();
+  };
+  return { host, listener, commands, changes, chunks, picks, tick, track, drain, client };
+}
+
+const queue = [
+  { id: '1', title: 'One', artist: 'A', album: 'X', duration: 60000 },
+  { id: '2', title: 'Two', artist: 'B', album: 'Y', duration: 45000 },
+];
+const first = { queue, playing: true, track: '1', duration: 60000, position: 100, thumbnail: '/9j/AAAA' };
+
+test('a listener gets the host row duration and fresh card without remote artwork', async () => {
+  const { listener, commands, changes, track, tick } = await room();
+  await tick({ ...first, duration: 0 });
+  assert.equal(listener.last.duration, 60000);
+  assert.ok(!('cover' in changes[0]));
+  listener.receive({ type:'room:online', playback:{ ...changes[0], host:1, cover:'/9j/AAAA' } });
+  assert.ok(!('cover' in listener.last.queue[0]), 'ignore thumbnails sent by older clients');
+  listener.controls.roomToggle();
+  assert.equal(commands.at(-1).playing, false);
+  await tick({ ...first, playing: false, thumbnail: undefined });
+  assert.equal(track.enabled, false);
+  assert.equal(listener.last.playing, false);
+  assert.equal(listener.last.queue[0].title, 'One');
+  await tick({ queue, track: '2', position: 0, duration: 0, playing: true });
+  assert.equal(track.enabled, true);
+  assert.ok(!('cover' in listener.last.queue[0]));
+  assert.equal(listener.last.queue[1].title, 'Two');
+  assert.equal(listener.last.queue[1].artist, 'B');
+  assert.equal(listener.last.queue[1].album, 'Y');
+  assert.equal(listener.last.duration, 45000);
+  await tick({ queue, track: '2', position: 100, playing: true, thumbnail: '/9j/BBBB' });
+  assert.ok(changes.every(m => !('cover' in m)));
+});
+
+test('a guest receives ordered chunks, can select and pause, and keeps independent volume', async () => {
+  const { host, listener, commands, chunks, picks, tick, drain } = await room();
+  const rows = Array.from({length: 501}, (_, i) => ({
+    id: String(501-i), title: 'Песня', artist: 'Группа', cover: 'private', url: 'private', token: 'private',
+  }));
+  await tick({ ...first, queue: rows });
+  assert.equal(listener.last.queue.length, 1, 'partial snapshots are not visible');
+  await drain();
+  assert.equal(listener.last.queue.length, 501);
+  assert.equal(chunks.length, 9);
+  assert.ok(chunks.every(m=>m.entries.length<=60 && Buffer.byteLength(JSON.stringify(m))<49152));
+  assert.deepEqual(Object.keys(chunks[0].entries[0]), ['id','title','artist']);
+  assert.deepEqual(Array.from(listener.last.queue, e=>e.id), rows.map(e=>e.id));
+  await listener.controls.control('pick', { track:'242', index:259 });
+  assert.deepEqual(picks,[['242',259]]);
+  await listener.controls.control('pick', { track:'242', index:0 });
+  assert.equal(picks.length,1,'an old index cannot select another track');
+  await tick({ ...first, queue: rows, track: '242' });
+  assert.equal(chunks.length,9,'clock and track changes must not rebroadcast the queue');
+  assert.equal(listener.last.queue[259].current,true);
+  assert.equal(listener.last.before,'243');
+  assert.equal(listener.last.after,'241');
+  listener.controls.localLevel(0.35);
+  assert.equal(listener.voice.session.level,0.35);
+  assert.equal(host.voice.session.level,undefined);
+  listener.controls.roomToggle();
+  assert.equal(commands.at(-1).track,'242');
+  assert.equal(commands.at(-1).playing,false);
+  await tick({ ...first, queue: rows, track:'242', playing:false });
+  assert.equal(listener.last.playing,false);
+  assert.equal(chunks.length,9);
+});
+
+test('an SFU join retains a queue received before the voice session is ready, rejects other rooms and resets on change', async () => {
+  const { client, changes, chunks, tick }=await room();
+  await tick(first);
+  const late=client(3);
+  const playback={ ...changes[0],host:1 };
+  late.voice.joined=false;
+  late.receive({type:'room:online',playback});
+  late.receive(chunks[0]);
+  late.receive({type:'room:online',playback:{ ...playback,playing:false }});
+  late.voice.joined=true;
+  late.online.resume(late.voice);
+  assert.equal(late.last.queue.length,2);
+  assert.equal(late.last.playing,false);
+  for (const change of [{roomId:7},{host:2},{resource:'sync:ya:album/2'},{total:10001},{offset:2},{entries:[{id:'bad'}]}]) {
+    late.receive({...chunks[0],total:1,entries:[{id:'1'}],...change});
+    assert.equal(late.last.queue.length,2);
+  }
+  late.receive({type:'room:online',playback:{...playback,resource:'sync:ya:album/2'}});
+  assert.equal(late.last.queue.length,1);
+  late.receive(chunks[0]);
+  assert.equal(late.last.queue.length,1);
+});
+
+test('duplicate IDs use row indices and a 10001-track collection moves the window with the host', async () => {
+  const { listener, picks, tick, drain, chunks }=await room();
+  const repeated=[...queue,{...queue[0],current:true}];
+  await tick({...first,queue:repeated});
+  assert.equal(listener.last.queue[2].current,true);
+  await listener.controls.control('pick',{track:'1',index:0});
+  assert.deepEqual(picks,[['1',0]]);
+  const rows=Array.from({length:10001},(_,i)=>({id:String(i+1)}));
+  await tick({...first,queue:rows},5100);
+  await drain();
+  assert.equal(listener.last.queue.length,10000);
+  assert.equal(chunks.length,168);
+  await tick({...first,queue:rows,track:'10001'},5100);
+  await drain();
+  assert.equal(listener.last.queue.at(-1).id,'10001');
+  assert.equal(listener.last.queue[0].id,'2');
+  await listener.controls.control('pick',{track:'2',index:0});
+  assert.deepEqual(picks.at(-1),['2',1]);
+});
+
+test('a stopped broadcast must resend the track card when the same track returns', async () => {
+  const { listener, tick } = await room('zv:artist/1');
+  await tick(first);
+  await tick({ waiting: true, auth: true });
+  assert.equal(listener.last, null);
+  await tick(first);
+  assert.equal(listener.last.queue[0].title, 'One');
+  assert.ok(!('cover' in listener.last.queue[0]));
+});
+
+test('an old pause cannot override a pick, a pause of the new track is accepted', async () => {
+  for (const id of ['2', undefined]) {
+    const { host, listener, commands, tick } = await room();
+    await tick(first);
+    await host.controls.control('pick', { track: '2', index: 1 });
+    listener.controls.roomToggle();
+    assert.equal(commands.length, 1);
+    assert.ok(!host.cancelled);
+    host.receive({ type: 'room:transport', playing: false, resource: 'sync:ya:album/1', track: id });
+    assert.equal(host.cancelled, true);
+    assert.equal(commands.at(-1).track, '2');
+    assert.equal(commands.at(-1).playing, false);
+    await tick({ ...first, playing: false });
+    assert.equal(listener.last.playing, true, 'the outgoing row is still stale after the new pause request');
+    await tick({ queue, track: '2', position: 10, duration: 45000, playing: false });
+    assert.equal(listener.last.roomPlaying, false);
+    assert.equal(listener.last.track, '2');
+  }
+});
+
+test('auto-loop selection during a clock update never publishes the old final pause', async () => {
+  const { host, listener, changes, tick, track } = await room();
+  const last = { queue, track: '2', position: 44900, duration: 45000, playing: true };
+  await tick(last);
+  host.onUpdate = () => { host.controls.control('pick', { track: '1', index: 0 }); };
+  await tick({ ...last, playing: false, ended: '2', position: 45000 });
+  assert.equal(track.enabled, true);
+  host.onUpdate = null;
+  await tick(first);
+  assert.deepEqual(changes.map(m => [m.track, m.playing]), [['2', true], ['1', true]]);
+  assert.equal(listener.last.queue[0].title, 'One');
+});
+
+function makeDeck() {
+  const source = readFileSync(require.resolve('../renderer/studio/stream-view'), 'utf8');
+  const lists = readFileSync(require.resolve('../renderer/studio/music-lists'), 'utf8');
+  const el = (_tag, properties, ...children) => ({
+    ...properties, children, dataset: {}, classList: { toggle() {} },
+    get firstChild() { return this.children[0]; },
+    replaceChildren(...items) { this.children = items[0]?.fragment || items; },
+    contains: () => false, querySelector: () => null, setAttribute() {}, append() {},
+  });
+  const window = { OwlDeck: { savedLevel: () => 10 }, desktop: { musicPageClock: async () => {} } };
+  vm.runInNewContext(lists, { window });
+  const context = {
+    window, el, smallButton: (_label,className,onclick) => el('button',{className,onclick}), icon() {}, paintRange() {}, crypto: { randomUUID },
+    document: { createDocumentFragment() { return { fragment: [], append(i) { this.fragment.push(i); } }; } },
+  };
+  vm.runInNewContext(source.slice(source.indexOf('function musicDeck('), source.indexOf('function watchClock(')), context);
+  return context.musicDeck;
+}
+
+test('a guest skip superseded by another participant cannot lock the next buttons', async () => {
+  const requests=[];
+  let toggles=0;
+  const deck=makeDeck()({
+    voice:{}, viewer:true, relay:true, url:'https://zvuk.com/artist/1',
+    control:async (action,{track,index}) => { requests.push([action,track,index]); return {changed:true}; },
+    roomToggle:()=>{toggles++;},
+  });
+  const rows=[...queue,{id:'3',title:'Three'}];
+  const update=(track,before,after)=>deck.update({ ...first, roomPlaying:true, queue:rows, track,before,after });
+  update('1','','2');
+  const controls=deck.root.firstChild.children[1];
+  const [prev,pause,next]=controls.children;
+  assert.equal(prev.disabled,true);
+  assert.equal(next.disabled,false);
+  await next.onclick();
+  update('3','2','');
+  assert.equal(prev.disabled,false);
+  assert.equal(next.disabled,true);
+  await prev.onclick();
+  await deck.root.children[1].firstChild.firstChild.onclick();
+  pause.onclick();
+  assert.deepEqual(requests,[['pick','2',1],['pick','2',1],['pick','1',0]]);
+  assert.equal(toggles,1);
+});
+
+test('local vinyl in private chat and the room mascot stay mounted through pause, resume and track changes', () => {
+  const musicDeck = makeDeck();
+  for (const url of ['https://music.yandex.ru/album/1', 'https://zvuk.com/artist/1', 'https://vk.ru/music/playlist/1_1']) {
+    for (const role of [{}, { voice: {}, viewer: false }, { voice: {}, viewer: true }, { voice: {}, viewer: true, relay: true }]) {
+      const { root, update } = musicDeck({ ...role, url });
+      const mascot = () => root.firstChild.firstChild.firstChild;
+      const original = mascot();
+      assert.equal(original.className, role.voice ? 'owl-disc owl-sovon' : 'owl-disc owl-vinyl');
+      for (const [track, playing] of [['1', true], ['1', false], ['1', true], ['2', true]]) {
+        update({ ...first, track, playing, roomPlaying: playing,
+          queue: queue.map(row => ({ ...row, cover: `https://example.invalid/${row.id}` })) });
+        assert.equal(mascot(), original);
+        assert.equal('src' in mascot(), false);
+        assert.equal('art' in mascot().dataset, false);
+      }
+    }
+  }
+});
+
+test('a listener pause in the last 50 ms does not advance the playlist, a real end still does', () => {
+  const musicDeck = makeDeck();
+  const entries = [{ url: 'https://music.yandex.ru/album/1' }, { url: 'https://vk.ru/music/playlist/1_1' }];
+  for (const [index, { url }] of entries.entries()) {
+    const visited = [];
+    const sequence = { index, list: { entries }, go: i => visited.push(i) };
+    const deck = musicDeck({ url, sequence });
+    const last = { queue, track: '2', position: 44900, duration: 45000, playing: true };
+    deck.update(first);
+    deck.update(last);
+    deck.cancelStart();
+    deck.update({ ...last, playing: false, position: 44980 });
+    assert.deepEqual(visited, []);
+    deck.update({ ...last, position: 44990 });
+    deck.update({ ...last, playing: false, ended: '2', position: 45000 });
+    assert.deepEqual(visited, [1 - index]);
+  }
+});

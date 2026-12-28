@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
+	"image/jpeg"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"sozvon/server/internal/realtime"
 	"sozvon/server/internal/store"
@@ -11,16 +15,64 @@ import (
 
 // Catalogue IDs and public film paths are validated here. The server never fetches media.
 type onlinePlayback struct {
-	Host     int64  `json:"host"`
-	Resource string `json:"resource,omitempty"`
-	Video    string `json:"video"`
-	Track    string `json:"track,omitempty"`
-	Before   string `json:"before,omitempty"`
-	After    string `json:"after,omitempty"`
-	Position int64  `json:"position"`
-	Playing  bool   `json:"playing"`
-	hub      int64
-	updated  time.Time
+	Host        int64      `json:"host"`
+	Resource    string     `json:"resource,omitempty"`
+	Video       string     `json:"video"`
+	Track       string     `json:"track,omitempty"`
+	ActiveIndex *int64     `json:"activeIndex,omitempty"`
+	Before      string     `json:"before,omitempty"`
+	After       string     `json:"after,omitempty"`
+	Position    int64      `json:"position"`
+	Playing     bool       `json:"playing"`
+	Audio       bool       `json:"roomAudio,omitempty"`
+	Duration    int64      `json:"duration,omitempty"`
+	Card        *trackCard `json:"card,omitempty"`
+	Cover       string     `json:"cover,omitempty"`
+	hub         int64
+	updated     time.Time
+	queue       *roomQueue
+}
+
+// Only the current track's public display fields belong in a room snapshot.
+// Never relay service URLs (some have signatures), playlist entries or HTML.
+type trackCard struct {
+	Title  string `json:"title,omitempty"`
+	Artist string `json:"artist,omitempty"`
+	Album  string `json:"album,omitempty"`
+}
+
+var privateLabel = regexp.MustCompile("(?i)https?:|[@<>/?=\\\\]|[a-z0-9_-]{28,}|[[:cntrl:]\u202a-\u202e\u2066-\u2069]")
+
+func displayLabel(value any) string {
+	s, _ := value.(string)
+	if len(s) > 384 || utf8.RuneCountInString(s) > 96 || privateLabel.MatchString(s) {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+func (p *onlinePlayback) readCard(m map[string]any) {
+	if !p.Audio || p.Track == "" {
+		return
+	}
+	if fields, ok := m["card"].(map[string]any); ok {
+		card := trackCard{displayLabel(fields["title"]), displayLabel(fields["artist"]), displayLabel(fields["album"])}
+		if card != (trackCard{}) {
+			p.Card = &card
+		}
+	}
+	s, _ := m["cover"].(string)
+	if len(s) > 16384 || !strings.HasPrefix(s, "/9j/") {
+		return
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(s)
+	if err != nil {
+		return
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(raw))
+	if err == nil && cfg.Width > 0 && cfg.Width <= 160 && cfg.Height > 0 && cfg.Height <= 160 {
+		p.Cover = s
+	}
 }
 
 var publicVideo = regexp.MustCompile(`^[a-zA-Z0-9_-]{11}$`)
@@ -89,13 +141,23 @@ func (a *server) requestTrack(c *realtime.Conn, u *store.User, m map[string]any)
 	if room == nil || !room.allowPick(u.ID, host, c, resource, track, next) {
 		return
 	}
-	room.parts[host].conn.Send(map[string]any{"type": "room:pick", "roomId": id,
-		"resource": resource, "track": track, "next": next})
+	msg := map[string]any{"type": "room:pick", "roomId": id,
+		"resource": resource, "track": track, "next": next}
+	if m["index"] != nil {
+		index, ok := queueNumber(m["index"])
+		if !ok || index >= queueLimit || !room.online.validIndex(index, next) {
+			return
+		}
+		msg["index"] = index
+	} else if track == next {
+		return
+	}
+	room.parts[host].conn.Send(msg)
 }
 
 func (r *voiceRoom) allowPick(user, host int64, c *realtime.Conn, resource, track, next string) bool {
 	p := r.online
-	return user != host && p != nil && track != "" && next != "" && next != track &&
+	return user != host && p != nil && track != "" && next != "" && (next != track || p.ActiveIndex != nil) &&
 		validOnlineTrack(resource, next) && r.allowTransport(user, host, c, !p.Playing, false, resource, "", track)
 }
 
@@ -168,10 +230,18 @@ func (a *server) controlOnline(c *realtime.Conn, u *store.User, m map[string]any
 		// Adjacent IDs come from the host. A listener's service may sort the
 		// same playlist differently or expose just a subset of the queue.
 		if track != "" {
-			if before, ok := m["before"].(string); ok && before != track && validOnlineTrack(resource, before) {
+			next.Audio, _ = m["roomAudio"].(bool)
+			if idx, ok := queueNumber(m["activeIndex"]); ok && idx < queueLimit && next.Audio {
+				next.ActiveIndex = &idx
+			}
+			next.readCard(m)
+			if d, ok := number(m["duration"]); next.Audio && ok && d > 0 && d <= 86400000 {
+				next.Duration = d
+			}
+			if before, ok := m["before"].(string); ok && (before != track || next.ActiveIndex != nil) && validOnlineTrack(resource, before) {
 				next.Before = before
 			}
-			if after, ok := m["after"].(string); ok && after != track && validOnlineTrack(resource, after) {
+			if after, ok := m["after"].(string); ok && (after != track || next.ActiveIndex != nil) && validOnlineTrack(resource, after) {
 				next.After = after
 			}
 		}
@@ -198,8 +268,28 @@ func (v *voiceManager) setOnline(id, user int64, c *realtime.Conn, next *onlineP
 	if next == nil && (room.online == nil || room.online.Host != user) {
 		return false
 	}
+	// Send artwork once on change and in full snapshots to late joiners.
+	changed := true
+	old := room.online
+	sameSource := old != nil && next != nil && next.Audio && old.Audio && old.Host == next.Host &&
+		old.Resource == next.Resource && time.Since(old.updated) < 18*time.Second
+	if sameSource {
+		next.queue = old.queue
+	}
+	if sameSource && old.Track == next.Track {
+		if next.Card == nil {
+			next.Card = old.Card
+		}
+		if next.Duration == 0 {
+			next.Duration = old.Duration
+		}
+		if next.Cover == "" {
+			next.Cover = old.Cover
+		}
+		changed = old.Cover != next.Cover
+	}
 	room.online = next
-	room.sendOnlineLocked(id)
+	room.broadcastOnlineLocked(id, changed)
 	return true
 }
 
@@ -212,6 +302,10 @@ func (v *voiceManager) sendOnline(id int64) {
 }
 
 func (r *voiceRoom) sendOnlineLocked(id int64) {
+	r.broadcastOnlineLocked(id, true)
+}
+
+func (r *voiceRoom) broadcastOnlineLocked(id int64, includeCover bool) {
 	var data *onlinePlayback
 	if r.online != nil {
 		age := time.Since(r.online.updated)
@@ -219,6 +313,9 @@ func (r *voiceRoom) sendOnlineLocked(id int64) {
 			r.online = nil
 		} else {
 			snapshot := *r.online
+			if !includeCover {
+				snapshot.Cover = ""
+			}
 			if snapshot.Playing {
 				snapshot.Position += age.Milliseconds()
 			}

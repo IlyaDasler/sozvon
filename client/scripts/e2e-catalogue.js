@@ -21,11 +21,20 @@ runTest(async()=>{
   await wait('state.me && e2eeReady()');
   let login,latest,albumView;
   const albumOnly=process.env.E2E_LOGIN_ONLY==='album';
+  const zvOnly=process.env.E2E_CATALOGUE_ZV_ONLY==='1';
   const profiles=new Map();
   const player=createMusicPage({session:{fromPartition(id,options){
     if (profiles.has(id)) return profiles.get(id);
     const s=session.fromPartition(id,options);
     const before=s.webRequest.onBeforeRequest.bind(s.webRequest);
+    if(zvOnly){
+      const onError=s.webRequest.onErrorOccurred.bind(s.webRequest);
+      s.webRequest.onErrorOccurred=handler=>onError(r=>{
+        if(r.resourceType==='script' || r.resourceType==='mainFrame')
+          console.log('Catalogue request failed',r.resourceType,new URL(r.url).hostname,r.error);
+        handler(r);
+      });
+    }
     s.webRequest.onBeforeRequest=h=>before((q,cb)=>{
       if (!['mainFrame','script','stylesheet','image','xhr','font','webSocket','other','subFrame'].includes(q.resourceType) ||
         /\.(m3u8|aac|ogg|mp3|wav|mp4|flac|m4a|ts|opus|m4s|mpd|webm)(\?|$)|audio_stream|playback-token|\/stream\/|\/get-mp3\/|playback-info|musicstorage|music-stor|audio-cdn|audio\.vk|useraudio|\/streaming\//i.test(q.url)) return cb({cancel:true});
@@ -36,7 +45,21 @@ runTest(async()=>{
     });
     profiles.set(id,s);
     return s;
-  }},WebContentsView:class extends WebContentsView{constructor(opts){super(opts);if(albumOnly)albumView=this;}},
+  }},WebContentsView:class extends WebContentsView{constructor(opts){
+    super(opts);
+    if (zvOnly) {
+      const wc=this.webContents;
+      const start=Date.now();
+      for (const event of ['dom-ready','did-finish-load','did-start-loading','did-stop-loading','render-process-gone']) {
+        wc.on(event,()=>console.log('Catalogue lifecycle',event,Date.now()-start));
+      }
+    }
+    if(albumOnly)albumView=this;
+    this.webContents.on('did-fail-load',(_e,code,_desc,url,main)=>{
+      if(main)console.log('Catalogue navigation error',code,URL.canParse(url)?new URL(url).origin:'-');
+    });
+    this.webContents.on('did-navigate',(_e,url,status)=>console.log('Catalogue navigation',new URL(url).origin,status));
+  }},
   BrowserWindow:class extends BrowserWindow{constructor(opts){
     super({...opts,show:false});login=this;
     this.webContents.on('did-fail-load',(_e,code,_desc,url,main)=>{
@@ -45,6 +68,7 @@ runTest(async()=>{
     this.webContents.on('did-navigate',(_e,url,status)=>console.log('Login navigation',new URL(url).origin,status));
   }}});
   player.account('https://example.org','catalogue');
+  ipcMain.handle('music-page:last',()=>null);
   ipcMain.handle('music-page:open',(_ev,url,cfg)=>{latest=null;return player.open(url,win,cfg)});
   ipcMain.handle('music-page:clock',async(_ev,id,cmd)=>{
     assert(!cmd.action);
@@ -58,7 +82,7 @@ runTest(async()=>{
   await run("showFriendsTab('all');$('sovon-nav').click();true");
   await wait('state.sovonOpen');
   const problems=[];
-  for(const area of process.env.E2E_LOGIN_ONLY==='cold'?[]:(process.env.E2E_LOGIN_ONLY && !albumOnly)?['personal-online']:['personal-online','owl-listen']){
+  for(const area of albumOnly && process.env.E2E_VOICE_ONLY==='1'?['owl-listen']:process.env.E2E_LOGIN_ONLY==='cold'?[]:(process.env.E2E_LOGIN_ONLY && !albumOnly)?['personal-online']:['personal-online','owl-listen']){
     if(area==='owl-listen'){
       await run("openHub("+hub.id+");openRoomChat("+room.id+");openHubSettings("+hub.id+",'sovon');true");
       await wait("document.querySelector('.owl-role button')");
@@ -74,6 +98,7 @@ runTest(async()=>{
       await wait('state.room.owlInvited');
     }
     for(const [code,url] of Object.entries(links)){
+      if(zvOnly && code!=='zv')continue;
       if(process.env.E2E_LOGIN_ONLY && code!==(albumOnly?'ya':'zv'))continue;
       assert(['ya','vk','zv'].includes(code));
       assert.equal(new URL(url).hostname,{ya:'music.yandex.ru',vk:'vk.ru',zv:'zvuk.com'}[code]);
@@ -91,15 +116,17 @@ runTest(async()=>{
       await wait(root+".querySelector('.owl-deck')");
       for(let j=0;j<35;j++){
         await sleep(1000);
+        if(zvOnly && j%5===0)console.log('Catalogue clock',j,JSON.stringify({failed:latest?.failed,loading:latest?.loading,
+          restoring:latest?.restoring,waiting:latest?.waiting,cdnError:latest?.cdnError,challenge:latest?.challenge,count:latest?.queue?.length}));
         if(latest?.failed || latest?.challenge || latest?.denied || (j>=8 && latest?.queue?.length))break;
       }
       const report=await run("(()=>{const d="+root+".querySelector('.owl-deck'),q=d.querySelector('.owl-tracks'),b=d.querySelector('.owl-list-toggle');if(!b.disabled&&q.hidden)b.click();q.scrollTop=q.scrollHeight;const rows=[...q.querySelectorAll('button')];return {ids:rows.map(n=>n.dataset.track),count:rows.length,distinct:new Set(rows.map(n=>n.dataset.track)).size,visible:!!q.offsetWidth,overflow:d.scrollWidth>d.clientWidth+1,missing:rows.filter(n=>!n.querySelector('b').textContent).length,disabled:d.querySelector('.owl-toggle').disabled,feedback:!!d.querySelector('.owl-feedback').textContent}})()");
-      if(albumOnly){
-        const controls=await albumView.webContents.executeJavaScriptInIsolatedWorld(997,[{code:`(()=>{
+      if(albumOnly && report.count){
+        const controls=await Promise.race([sleep(5000).then(()=>-1),albumView.webContents.executeJavaScriptInIsolatedWorld(997,[{code:`(()=>{
           const rows=new Set(Array.from(document.querySelectorAll('a[href*="/track/"]'),link=>
             link.closest('li,[class*="HorizontalCardContainer"],[class*="TrackCard"],[role=row]')).filter(Boolean));
           return [...rows].filter(row=>row.querySelector('button[aria-label^="Воспроизведение"]:not(:disabled)')?.offsetWidth).length;
-        })()`}]);
+        })()`}])]);
         console.log('Album row controls',controls);
         if(controls<report.count)problems.push(area+' missing album Play buttons');
       }
@@ -118,7 +145,7 @@ runTest(async()=>{
       await sleep(550);
     }
   }
-  if(albumOnly){player.reset();assert.deepEqual(problems,[]);return;}
+  if(albumOnly || process.env.E2E_CATALOGUE_ONLY==='1'){player.reset();assert.deepEqual(problems,[]);return;}
   if(process.env.E2E_LOGIN_ONLY==='probe'){
     player.reset();
     player.account('https://example.org','catalogue');
