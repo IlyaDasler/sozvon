@@ -1088,7 +1088,10 @@ async function startSfu(v, grant) {
   session.onKeyMismatch = () => { if (v.reconnecting) recoverVoiceKey(v, session); };
   session.onPublishError = slot => {
     if (state.room !== v || v.session !== session) return;
-    if (slot === 'screenAudio') toast('Звук трансляции недоступен. Чтобы повторить, запустите показ заново.', 6000);
+    if (slot === 'roomMusic') {
+      window.OwlOnline?.endShared();
+      toast('Не удалось передать музыку в комнату. Запустите подборку ещё раз.', 6000);
+    } else if (slot === 'screenAudio') toast('Звук трансляции недоступен. Чтобы повторить, запустите показ заново.', 6000);
     else if (slot === 'screen') toast('Не удалось передать экран. Запустите показ ещё раз.', 6000);
     else toast('Не удалось передать видео. Включите камеру ещё раз.', 6000);
   };

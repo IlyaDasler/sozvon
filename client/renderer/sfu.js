@@ -125,6 +125,7 @@ class SfuSession extends MediaSession {
 
   onLocal(slot) {
     if (this.closed) return;
+    if (slot === 'roomMusic') this.cancelMusicRetry();
     if (slot === 'mic') {
       this.meter?.stop();
       const track = this.local.tracks.mic;
@@ -145,12 +146,37 @@ class SfuSession extends MediaSession {
       (!sources?.length || sources.includes(LivekitClient.Track.sourceToProto(LK_SOURCE[slot])));
   }
 
+  cancelMusicRetry() {
+    if (!this.musicRetry) return;
+    clearTimeout(this.musicRetry.timer);
+    this.musicRetry = null;
+  }
+
+  // Back off outside the serial publication queue so voice and camera stay responsive.
+  retryMusic(track) {
+    const attempt = this.musicRetry?.track === track ? this.musicRetry.attempt + 1 : 0;
+    this.cancelMusicRetry();
+    const delay = [300, 900, 2000][attempt];
+    if (!delay || track.readyState !== 'live') return false;
+    const retry = this.musicRetry = { track, attempt };
+    retry.timer = setTimeout(() => {
+      if (this.musicRetry !== retry || this.closed || !this.connected || this.outbound('roomMusic') !== track ||
+          track.readyState !== 'live' || !this.canPublish('roomMusic')) return;
+      this.publish('roomMusic');
+    }, delay);
+    return true;
+  }
+
   /** Дорожку слота заменили или убрали — публикуем новую вместо старой. По одной, чтобы не перепутать порядок */
   publish(slot) {
     this.publishing = this.publishing.then(async () => {
       const lp = this.room?.localParticipant;
       if (!lp || this.closed) return;
       const track = this.canPublish(slot) ? this.outbound(slot) : null;
+      if (slot === 'roomMusic' && this.musicRetry) {
+        if (track !== this.musicRetry.track) this.cancelMusicRetry();
+        else clearTimeout(this.musicRetry.timer);
+      }
       const old = this.published[slot];
       if (old?.mediaStreamTrack === track) return;
       if (old) await lp.unpublishTrack(old, false).catch(() => {});
@@ -179,12 +205,14 @@ class SfuSession extends MediaSession {
       try {
         const pub = await lp.publishTrack(track, options);
         if (this.closed) return;
+        if (slot === 'roomMusic') this.cancelMusicRetry();
         this.published[slot] = pub.track;
         this.prevVideo = {};
       } catch (err) {
         // A delayed rejection belongs to the old source, not its replacement.
         if (this.closed || this.outbound(slot) !== track || !this.canPublish(slot)) return;
         console.warn('LiveKit: не удалось отправить', slot, err.message);
+        if (slot === 'roomMusic' && this.retryMusic(track)) return;
         if (slot === 'mic') {
           this.local.loseMic(new Error('Не удалось передать голос в комнату.'));
           return;
@@ -359,6 +387,7 @@ class SfuSession extends MediaSession {
 
   close() {
     if (this.closed) return;
+    this.cancelMusicRetry();
     this.connected = false;
     super.close();
     this.watching.clear();
