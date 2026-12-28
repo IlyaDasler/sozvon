@@ -3,9 +3,16 @@
 const musicLinks = require('./renderer/music-links');
 const videoBridge = require('./room-video-bridge');
 
-// Only the host's canonical single-video URL may create this anonymous view.
+// Only a host's canonical YouTube URL may create this anonymous view.
 // Neither a catalogue nor a generic website can claim the same partition.
 function youtubeVideo(raw,config) {
+  const list=typeof raw==='string' && /^https:\/\/www\.youtube\.com\/playlist\?list=([\w-]{5,128})$/.exec(raw)?.[1];
+  if (list && typeof config?.resource==='string' && /^ytlist:[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(config.resource) &&
+      config.viewer===false && !config.personal && config.roomVideo===true && !config.roomAudio) {
+    const seed=/^RD([\w-]{11})$/.exec(list)?.[1] || 'videoseries';
+    return {youtube:true,resource:config.resource,
+      embed:'https://www.youtube-nocookie.com/embed/'+seed+'?controls=1&playsinline=1&autoplay=0&listType=playlist&list='+list};
+  }
   const id=typeof raw==='string' && /^https:\/\/www\.youtube\.com\/watch\?v=([\w-]{11})$/.exec(raw)?.[1];
   if (!id || config?.resource!=='yt:'+id || config.viewer!==false || config.personal ||
       config.roomVideo!==true || config.roomAudio) return;

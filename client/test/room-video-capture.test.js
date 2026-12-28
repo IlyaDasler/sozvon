@@ -226,6 +226,21 @@ test('a seek with only metadata keeps an existing stream but cannot open one or 
   assert.ok(!(await s.clock()).videoReady);
   assert.ok(s.stream.getTracks().every(t=>t.readyState==='ended'));
 });
+test('a playlist uses the host embed and a separate opaque room identifier',async t=>{
+  const s=setup(t);
+  const resource='ytlist:'+randomUUID();
+  for (const [list,seed] of [['RDsynthetic01','synthetic01'],['PLtest123','videoseries']]) {
+    const raw='https://www.youtube.com/playlist?list='+list;
+    for (const bad of [raw+'&si=extra',raw+'#1',raw+'%0a',raw.replace('www.','music.')])
+      assert.equal(await s.open({resource},bad),false);
+    for (const invalid of [{resource:'ytlist:'+list},{resource,viewer:true},{resource,personal:true},{resource,roomAudio:true}])
+      assert.equal(await s.open(invalid,raw),false);
+    assert.deepEqual(await s.open({resource},raw),{roomVideo:true});
+    assert.equal(s.wc.getURL(),'https://www.youtube-nocookie.com/embed/'+seed+'?controls=1&playsinline=1&autoplay=0&listType=playlist&list='+list);
+    assert.ok((await s.clock()).videoReady);
+    assert.ok(await s.source());
+  }
+});
 test('encrypted event permanently disqualifies the same video element',async t=>{
   const s=setup(t);
   await s.open();

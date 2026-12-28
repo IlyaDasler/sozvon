@@ -800,6 +800,9 @@ runTest(async () => {
   await wait("document.querySelector('.app-tip:not(.hidden)')?.textContent==='Онлайн-эфир по ссылке'");
   await run("$('owl-link').dispatchEvent(new MouseEvent('mouseout',{bubbles:true}));true");
   await wait("$('owl-lists').offsetWidth");
+  // This case exercises the legacy iframe. The stream cases use a room
+  // with video negotiation enabled and a real audio/video decoder.
+  await run("state.room.roomVideo=false;true");
   await run("$('owl-link').click();true");
   await wait("document.querySelector('.ask-text-input')");
   await checkSpacing();
@@ -814,7 +817,6 @@ runTest(async () => {
   // A local document exercises real Chromium iframe moves without loading any third-party media.
   // Legacy server rooms use page sync. e2e-video-room separately exercises
   // the negotiated WebRTC path with a real video and audio decoder.
-  await run("state.room.roomVideo=false;true");
   await run(`(() => {
     const create=document.createElement;
     document.createElement=function(tag,...args){

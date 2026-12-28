@@ -264,7 +264,7 @@ window.OwlPlaylist = (() => {
       el('div',{className:'owl-meta'},el('small',{textContent:together?'ГОЛОСОВАЯ КОМНАТА':share ? (viewer?'В ГОЛОСОВОЙ':'ВЫ ВЕДУЩИЙ') : item.vkVideo ? 'VK ВИДЕО' : item.website ? 'В БРАУЗЕРЕ' : 'ТОЛЬКО У ТЕБЯ'}),el('b',{textContent:item.site}),
       el('span',{textContent:voice && !share ? explain(item) : item.service ? 'Личный плеер. Вход нужен, только если его запросит сервис.' :
         item.film ? (voice ? explain(item) : 'Видео откроется только у тебя') :
-        item.youtubeId ? 'Запусти видео в плеере. Участники увидят общий поток, если запись разрешает передачу.' :
+        item.youtubeRoom ? 'Запусти видео в плеере. Участники увидят общий поток, если запись разрешает передачу.' :
         share ? 'YouTube откроется у каждого участника. Пауза и перемотка синхронизируются.' :
         item.music ? 'Видео откроется только по нажатию' : item.embed ? 'Звук не передаётся в комнату' : 'Прослушивание доступно на сайте сервиса'})));
     if (voice && item.website && window.desktop?.screen) {
@@ -288,14 +288,14 @@ window.OwlPlaylist = (() => {
       }));
       return box;
     }
-    if (together || item.youtubeId) {
+    if (together || item.youtubeRoom) {
       box.classList.add('owl-catalogue');
       const start=smallButton('Включить для всех в комнате','owl-sync',()=>{
         if (session===state.room && item===current) window.OwlOnline.together(session,
           item,start,box.querySelector('.owl-meta span'));
       });
       box.append(start);
-      if (item.youtubeId) return box;
+      if (item.youtubeRoom) return box;
     }
     const privatePage=!voice && !item.music && !item.film && !item.embed && window.MusicLinks.publicPage(item.url);
     const spotify=item.resource?.startsWith('sp:') && !!window.desktop?.openMusicPage;
@@ -491,11 +491,12 @@ window.OwlPlaylist = (() => {
     closeEmbed?.();
     place(false);
     session=v;
-    // Prepare the canonical single video before assigning current. The
-    // broadcast button uses object identity to reject stale cards.
+    // Keep playlist identifiers local. Room controls use an opaque session
+    // identifier, even for mixes whose URL contains the seed video.
     if (!viewer && v.roomVideo && item.music && window.desktop?.roomVideoSource) {
-      const id=new URL(item.url).searchParams.get('v');
-      if (/^[A-Za-z0-9_-]{11}$/.test(id || '')) item={...item,youtubeId:id,resource:'yt:'+id};
+      const params=new URL(item.url).searchParams,id=params.get('v');
+      if (/^[A-Za-z0-9_-]{11}$/.test(id || '')) item={...item,youtubeRoom:true,youtubeId:id,resource:'yt:'+id};
+      else if (params.has('list')) item={...item,youtubeRoom:true,resource:'ytlist:'+crypto.randomUUID()};
     }
     current=item;
     watching=viewer;

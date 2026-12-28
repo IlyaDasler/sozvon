@@ -84,7 +84,7 @@ func TestRoomVideoRelay(t *testing.T) {
 			t.Fatalf("music catalogue became a video source: %s", src)
 		}
 	}
-	for _, src := range []string{"", "film:https://example.org/a.mp4", "sync:vkv:clip1_2", "sync:web:https://example.org/movie/42"} {
+	for _, src := range []string{"", "film:https://example.org/a.mp4", "sync:vkv:clip1_2", "sync:ytlist:00000000-0000-4000-8000-000000000001", "sync:web:https://example.org/movie/42"} {
 		video := ""
 		if src == "" {
 			video = "abcdefghijk"
@@ -120,6 +120,16 @@ func TestRoomVideoRelay(t *testing.T) {
 		if read(hWS, "room:transport")["playing"] != true {
 			t.Fatal("resume")
 		}
+	}
+	// Rapid scrubbing is rate limited independently from play and pause.
+	for i := 0; i < 30; i++ {
+		a.requestTransport(g, guest, map[string]any{"roomId": float64(room.ID), "host": float64(host.ID),
+			"resource": msg["resource"], "video": msg["video"], "position": -1.0})
+	}
+	a.requestTransport(g, guest, map[string]any{"roomId": float64(room.ID), "host": float64(host.ID),
+		"resource": msg["resource"], "video": msg["video"], "playing": true})
+	if read(hWS, "room:transport")["playing"] != true {
+		t.Fatal("seeking must not disable transport")
 	}
 	// A paused socket cannot revive its stream, including when a delayed
 	// disconnect or stop arrives after the same account has reconnected.

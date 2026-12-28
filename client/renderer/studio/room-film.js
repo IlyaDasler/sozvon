@@ -9,6 +9,7 @@ window.RoomFilm=(()=>{
   function title(source) {
     if (source.video) return 'YouTube';
     const key=source.resource || '';
+    if (key.startsWith('sync:ytlist:')) return 'YouTube';
     if (key.startsWith('sync:')) return window.MusicLinks.fromResource(key.slice(5))?.site || 'Совместный просмотр';
     return 'Совместный просмотр';
   }

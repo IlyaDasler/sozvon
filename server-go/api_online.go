@@ -77,6 +77,7 @@ func (p *onlinePlayback) readCard(m map[string]any) {
 }
 
 var publicVideo = regexp.MustCompile(`^[a-zA-Z0-9_-]{11}$`)
+var roomPlaylist = regexp.MustCompile(`^sync:ytlist:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$`)
 
 var publicResource = regexp.MustCompile(`^(?:` +
 	`vkv:(?:live|video|clip)-?[1-9][0-9]{0,18}_[1-9][0-9]{0,18}|` +
@@ -169,7 +170,15 @@ func (a *server) requestTransport(c *realtime.Conn, u *store.User, m map[string]
 	host, valid := transportNumber(m["host"])
 	play, flag := m["playing"].(bool)
 	raw, seeking := m["position"]
-	if !ok || !valid || (!seeking && !flag) || host == u.ID || !a.userLimit(u.ID, "room-transport", 24, time.Minute) {
+	if !ok || !valid || (!seeking && !flag) || host == u.ID {
+		return
+	}
+	// Scrubbing must never exhaust the listener's pause/resume allowance.
+	if seeking {
+		if !a.userLimit(u.ID, "room-seek", 24, time.Minute) {
+			return
+		}
+	} else if !a.userLimit(u.ID, "room-transport", 24, time.Minute) {
 		return
 	}
 	local, _ := m["local"].(bool)
@@ -250,7 +259,9 @@ func (a *server) controlOnline(c *realtime.Conn, u *store.User, m map[string]any
 		}
 		pos, valid := number(m["position"])
 		playing, flag := m["playing"].(bool)
-		if !ok || !valid || !flag || !hasVideo || (!hasResource && m["resource"] != nil) || !validPlayback(video, resource, pos, playing) {
+		relay, _ := m["roomVideo"].(bool)
+		playlist := relay && video == "" && pos >= 0 && pos <= 86400000 && roomPlaylist.MatchString(resource)
+		if !ok || !valid || !flag || !hasVideo || (!hasResource && m["resource"] != nil) || (!playlist && !validPlayback(video, resource, pos, playing)) {
 			return
 		}
 		if !a.canPlayMusic(u.ID, c.SID, hub, id, true) {
@@ -260,10 +271,10 @@ func (a *server) controlOnline(c *realtime.Conn, u *store.User, m map[string]any
 		next = &onlinePlayback{Host: u.ID, Video: video, Track: track, Resource: resource, Position: pos, Playing: playing, hub: hub, updated: time.Now()}
 		// Adjacent IDs come from the host. A listener's service may sort the
 		// same playlist differently or expose just a subset of the queue.
-		if relay, _ := m["roomVideo"].(bool); relay {
+		if relay {
 			// A music catalogue can have an empty track while it loads. It is
 			// never a video source, even if the publisher sets roomVideo.
-			if track != "" || !(video != "" || strings.HasPrefix(resource, "film:") ||
+			if track != "" || !(playlist || video != "" || strings.HasPrefix(resource, "film:") ||
 				strings.HasPrefix(resource, "sync:web:") || strings.HasPrefix(resource, "sync:vkv:")) {
 				c.Send(map[string]any{"type": "room:online:denied", "roomId": id})
 				return

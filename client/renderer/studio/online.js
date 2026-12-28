@@ -314,7 +314,7 @@ window.OwlOnline = (() => {
     p.site=item.site;
     p.relay=relay;
     p.broadcast=catalogue && !viewer && !!window.desktop.roomMusicSource;
-    p.videoMode=!!(!catalogue && !viewer && voice.roomVideo && window.RoomVideoCapture && (item.website || item.vkVideo || item.youtubeId));
+    p.videoMode=!!(!catalogue && !viewer && voice.roomVideo && window.RoomVideoCapture && (item.website || item.vkVideo || item.youtubeRoom));
     const ok=p.relay || await window.desktop.openMusicPage(item.url,{id,viewer,roomAudio:p.broadcast,roomVideo:p.videoMode,resource:item.resource || item.publicCopy}).catch(()=>false);
     if (shared!==p) return;
     p.broadcast=p.broadcast && ok?.roomAudio===true;
