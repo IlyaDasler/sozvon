@@ -480,6 +480,7 @@ func (a *server) routes() http.Handler {
 
 			r.Post("/sovon", a.sovonChat)
 			r.Get("/sovon/limits", a.sovonLimits)
+			r.Post("/sovon/tour", a.claimSovonTour)
 			r.Get("/sovon/preferences", a.sovonPreferences)
 			r.Put("/sovon/preferences", a.sovonPreferences)
 			r.Get("/sovon/history", a.sovonHistory)

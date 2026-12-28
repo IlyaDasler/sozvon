@@ -926,6 +926,7 @@ function handleRoomEvent(msg) {
       }
       return;
     }
+    case 'room:pick':
     case 'room:transport':
     case 'room:online':
     case 'room:online:denied':

@@ -91,7 +91,7 @@ for (const name of names) {
   let res;
   let output;
   try {
-    res = spawnSync(electron, ['--no-sandbox', ...gpu, 'scripts/e2e-entry.js'], {
+    res = spawnSync(electron, [...(name === 'e2e-catalogue' ? [] : ['--no-sandbox']), ...gpu, 'scripts/e2e-entry.js'], {
       cwd: client,
       windowsHide: true,
       env: {

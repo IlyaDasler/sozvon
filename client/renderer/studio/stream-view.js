@@ -106,7 +106,7 @@ window.OwlSurface=(()=>{
     volume.oninput=()=>{window.OwlDeck.rememberLevel(+volume.value);updateLevel();};
     updateLevel();
     async function send(action,details={}) {
-      if (viewer || pending) return;
+      if ((viewer && (!sample.linked || action!=='pick')) || (pending && action!=='pick')) return;
       notice='';
       const request={action,track:details.track,previous:sample.track,playing:action!=='toggle' || !sample.playing,at:Date.now()};
       if (action!=='seek') {
@@ -125,8 +125,9 @@ window.OwlSurface=(()=>{
         message.textContent=notice;
       }
     }
-    const pick=id=>id===sample.track && !sample.waiting ?
-      (album && !sample.playing ? send('resume',{track:id}) : send('toggle')) : send('pick',{track:id});
+    const activeRow=rows=>rows.find(r=>r.id===sample.track && r.current) || rows.find(r=>r.id===sample.track);
+    const pick=(id,index)=>viewer && id===sample.track ? options.roomToggle() : id===sample.track && !sample.waiting && (index==null || sample.queue[index]===activeRow(sample.queue)) ?
+      (album && !sample.playing ? send('resume',{track:id}) : send('toggle')) : send('pick',{track:id,index});
     slider.oninput=()=>{dragging=true;paintRange(slider);clock.textContent=time(+slider.value)+' / '+time(+slider.max);};
     slider.onchange=()=>{dragging=false;send('seek',{position:+slider.value});};
     slider.onpointercancel=slider.onblur=()=>{dragging=false;};
@@ -137,10 +138,16 @@ window.OwlSurface=(()=>{
       if (sample.queue?.length) pick(sample.queue[0].id);
     });
     function step(delta) {
-      const rows=sample.queue || [],index=rows.findIndex(r=>r.id===sample.track);
+      if (viewer) {
+        const id=delta>0 ? sample.after : sample.before;
+        if (id) pick(id);
+        return;
+      }
+      const rows=sample.queue || [],index=rows.indexOf(activeRow(rows));
       // The service's Previous may restart the current song or use shuffled order.
       const adjacent=index>=0 && rows[index+delta];
-      return adjacent ? pick(adjacent.id) : send(delta>0?'next':'previous');
+      if (adjacent) return pick(adjacent.id,index+delta);
+      if (!viewer && !rows.length) return send(delta>0?'next':'previous');
     }
     const previous=smallButton('','owl-previous',()=>step(-1));
     const next=smallButton('','owl-next',()=>step(1));
@@ -170,10 +177,16 @@ window.OwlSurface=(()=>{
         el('div',{className:'owl-progress'},slider,clock),
         el('label',{className:'owl-level',title:'Громкость только у тебя'},icon('volume'),volume,percent),list),
       queue,message,retry);
-    return {root,get volume(){return +volume.value/100;},update(value) {
+    return {root,get volume(){return +volume.value/100;},
+    selectTrack(id) {
+      if (!viewer && !pending && !sample.waiting && id!==sample.track &&
+          sample.queue?.some(r=>r.id===id)) pick(id);
+    },
+    update(value) {
       sample=value || {};
       const rows=sample.queue || [];
-      const active=rows.find(r=>r.id===sample.track);
+      const selectable=!viewer || sample.linked===true;
+      const active=activeRow(rows);
       const now=Date.now();
       const gate=sample.auth || sample.challenge;
       if (sample.loading || sample.restoring || rows.length || gate || sample.playing) emptySince=null;
@@ -184,7 +197,7 @@ window.OwlSurface=(()=>{
       if (pending) {
         const match=pending.track && sample.track===pending.track;
         if (gate || sample.failed || confirmed(pending)) pending=null;
-        else if (album && match && pending.action==='pick' && sample.playing===false &&
+        else if (!viewer && album && match && pending.action==='pick' && sample.playing===false &&
             !pending.retried && now-pending.at>1500) {
           // A selection may update the album bar without starting playback.
           // Recheck the exact ID in the service before sending a single Play.
@@ -207,20 +220,24 @@ window.OwlSurface=(()=>{
       if (gate || (!rows.length && !notice && !sample.loading && (empty || sample.failed))) message.textContent=prompt;
       list.disabled=!rows.length;
       queueLabel.textContent=rows.length?'Очередь · '+rows.length:'Очередь';
-      const key=JSON.stringify([rows.length?'':prompt,rows]);
+      const key=JSON.stringify([selectable,rows.length?'':prompt,rows]);
       if (signature!==key) {
         signature=key;
-        queue.replaceChildren(...rows.map((r,i)=>{
-          const item=el(viewer?'div':'button',viewer?{}:{type:'button',onclick:()=>pick(r.id)},
+        const fragment=document.createDocumentFragment();
+        rows.forEach((r,i)=>{
+          const item=el(selectable?'button':'div',selectable?{type:'button',onclick:()=>pick(r.id,i)}:{},
             el('span',{textContent:String(i+1).padStart(2,'0')}),
             el('b',{textContent:r.title || 'Трек '+(i+1)}),el('span',{textContent:r.artist}));
           item.dataset.track=r.id;
-          return el('div',{role:'listitem'},item);
-        }));
+          fragment.append(el('div',{role:'listitem'},item));
+        });
+        queue.replaceChildren(fragment);
         if (!rows.length) queue.append(el('span',{textContent:prompt}));
       }
       const current=sample.track || '';
-      if (root.dataset.current!==current) {
+      const index=rows.indexOf(active);
+      if (root.dataset.current!==current || root.dataset.index!==String(index)) {
+        root.dataset.index=String(index);
         dragging=false;
         slider.value=0;
         paintRange(slider);
@@ -228,14 +245,13 @@ window.OwlSurface=(()=>{
       if (root.dataset.current!==current || queue.querySelector('[aria-current]')?.dataset.track!==sample.track) {
         root.dataset.current=current;
         queue.querySelector('[aria-current]')?.removeAttribute('aria-current');
-        const node=current && Array.from(queue.children).find(row=>row.firstChild?.dataset?.track===current)?.firstChild;
+        const node=active && queue.children[rows.indexOf(active)]?.firstChild;
         if (node) {
           node.setAttribute('aria-current','true');
           if (node.offsetTop<queue.scrollTop || node.offsetTop+node.offsetHeight>queue.scrollTop+queue.clientHeight)
             queue.scrollTop=node.offsetTop;
         }
       }
-      const index=rows.indexOf(active);
       status.textContent=active?.title || (active?'Трек '+(index+1):sample.playing?'Идёт воспроизведение':sample.failed?'Ошибка загрузки':gate?'Нужна проверка':viewer?'Жду ведущего':rows.length?'Выбери трек':empty?'Нет доступных треков':'Загружаю очередь…');
       const shown=active || (!sample.track && !sample.playing && !viewer ? rows[0] : null);
       if (!active && shown && !viewer && !sample.track) status.textContent=shown.title || 'Трек 1';
@@ -252,15 +268,19 @@ window.OwlSurface=(()=>{
         toggle.dataset.icon=action;
       }
       toggle.title=toggle.ariaLabel=(playing?'Пауза':'Воспроизвести')+(options.roomToggle?' для всех':'');
-      previous.disabled=next.disabled=!!pending || !sample.track;
+      if (viewer && selectable!==!!next.parentNode) transport.replaceChildren(selectable ? previous : toggle,...(selectable?[toggle,next]:[]));
+      previous.disabled=!!pending || !sample.track || (viewer ? !sample.before : !!rows.length && index<=0);
+      next.disabled=!!pending || !sample.track || (viewer ? !sample.after : !!rows.length && (index<0 || index===rows.length-1));
       toggle.disabled=viewer ? typeof sample.roomPlaying!=='boolean' : !!pending || (!sample.playing && !sample.track && !rows.length);
-      queue.inert=!!pending;
+      queue.inert=!!pending && pending.action!=='pick';
       slider.disabled=!!pending || !!viewer || sample.seekable===false || !sample.duration || !sample.track;
       if (!dragging) {
-        slider.max=sample.duration || 1;
-        slider.value=sample.duration ? sample.position || 0 : 0;
+        const duration=sample.duration || shown?.duration || 0;
+        slider.max=duration || 1;
+        slider.value=duration ? sample.position || 0 : 0;
         paintRange(slider);
-        clock.textContent=time(sample.position || 0)+' / '+(sample.duration ? time(sample.duration) : '—:—');
+        clock.textContent=time(sample.position || 0)+' / '+(duration ? time(duration) : '—:—');
+        slider.title=viewer?'Перематывает ведущий':sample.track && slider.disabled && !pending?'Сервис пока не разрешает перемотку':'Перемотать';
       }
     }};
   }
@@ -345,6 +365,7 @@ window.OwlSurface=(()=>{
     }
     const api=current={
       get volume(){return deck?.volume;},
+      selectTrack(id){deck?.selectTrack(id);},
       update(sample) {
         if (sample?.returned) modal.close();
         if (deck && sample?.challenge && !manual) showService(true);

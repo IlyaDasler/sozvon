@@ -15,6 +15,8 @@ type onlinePlayback struct {
 	Resource string `json:"resource,omitempty"`
 	Video    string `json:"video"`
 	Track    string `json:"track,omitempty"`
+	Before   string `json:"before,omitempty"`
+	After    string `json:"after,omitempty"`
 	Position int64  `json:"position"`
 	Playing  bool   `json:"playing"`
 	hub      int64
@@ -69,7 +71,35 @@ func validPlayback(video, resource string, position int64, playing bool) bool {
 	return publicVideo.MatchString(video) && position >= 0 && position <= 86400000
 }
 
-// A listener can only ask the current publisher to pause/resume. The
+// Provider login stays on the participant's device. Relay only catalogue
+// identifiers, scoped to the current room and track. The host checks its queue.
+func (a *server) requestTrack(c *realtime.Conn, u *store.User, m map[string]any) {
+	id, ok := number(m["roomId"])
+	host, valid := number(m["host"])
+	if !ok || !valid || host == u.ID || !a.userLimit(u.ID, "room-pick", 20, time.Minute) {
+		return
+	}
+	resource, _ := m["resource"].(string)
+	track, _ := m["track"].(string)
+	next, _ := m["next"].(string)
+	v := a.voice
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	room := v.rooms[id]
+	if room == nil || !room.allowPick(u.ID, host, c, resource, track, next) {
+		return
+	}
+	room.parts[host].conn.Send(map[string]any{"type": "room:pick", "roomId": id,
+		"resource": resource, "track": track, "next": next})
+}
+
+func (r *voiceRoom) allowPick(user, host int64, c *realtime.Conn, resource, track, next string) bool {
+	p := r.online
+	return user != host && p != nil && track != "" && next != "" && next != track &&
+		validOnlineTrack(resource, next) && r.allowTransport(user, host, c, !p.Playing, false, resource, "", track)
+}
+
+// A listener can ask the current publisher to pause/resume. The
 // publisher reports the actual clock back through the normal state path.
 func (a *server) requestTransport(c *realtime.Conn, u *store.User, m map[string]any) {
 	id, ok := number(m["roomId"])
@@ -135,6 +165,16 @@ func (a *server) controlOnline(c *realtime.Conn, u *store.User, m map[string]any
 			return
 		}
 		next = &onlinePlayback{Host: u.ID, Video: video, Track: track, Resource: resource, Position: pos, Playing: playing, hub: hub, updated: time.Now()}
+		// Adjacent IDs come from the host. A listener's service may sort the
+		// same playlist differently or expose just a subset of the queue.
+		if track != "" {
+			if before, ok := m["before"].(string); ok && before != track && validOnlineTrack(resource, before) {
+				next.Before = before
+			}
+			if after, ok := m["after"].(string); ok && after != track && validOnlineTrack(resource, after) {
+				next.After = after
+			}
+		}
 	}
 	if !a.voice.setOnline(id, u.ID, c, next) && !stop {
 		c.Send(map[string]any{"type": "room:online:denied", "roomId": id})

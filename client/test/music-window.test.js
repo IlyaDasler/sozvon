@@ -116,7 +116,9 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
   assert.equal(check(win.webContents,'automatic-fullscreen','https://zvuk.com'),false);
   assert.ok(win.visible && win.prefs.sandbox && win.prefs.contextIsolation && win.prefs.webSecurity);
   assert.equal(win.prefs.session,isolated);
-  assert.ok(!win.prefs.nodeIntegration && !win.prefs.preload);
+  assert.equal(win.prefs.nodeIntegration,false);
+  assert.equal(win.prefs.preload,require('node:path').resolve(__dirname,'../preload-catalogue.js'));
+  assert.equal(win.prefs.webviewTag,false);
   assert.equal(win.popups({url:'https://example.org/'}).action,'deny');
   assert.equal(check(),false);
   request(null,'media',ok=>assert.equal(ok,false));
@@ -135,6 +137,11 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
   for (const [url,cancel] of [['https://vk.ru/music',false],['https://vk.ru.attacker.example',true],['https://a@vk.ru/',true],['http://vk.com',true]]) {
     filter({resourceType:'mainFrame',url},r=>assert.equal(r.cancel,cancel));
   }
+  player.close();
+  assert.ok(await player.open('https://mover.uz/watch/Mcjx7eaI',parent,
+    {id:config.id,viewer:false,resource:'web:https://mover.uz/watch/Mcjx7eaI'}));
+  assert.equal(win.prefs.preload,undefined);
+  assert.equal(win.prefs.nodeIntegration,false);
   player.close();
 });
 

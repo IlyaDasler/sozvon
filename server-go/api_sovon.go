@@ -80,6 +80,17 @@ func (p *sovonProvider) configured() *sovonProvider {
 	return &copy
 }
 
+func (a *server) claimSovonTour(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	user := r.Context().Value(userKey).(*store.User)
+	first, err := a.store.ClaimSovonTour(user.ID)
+	if err != nil {
+		fail(500, "Не удалось сохранить отметку об обучении.").write(w)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"first": first})
+}
+
 func (a *server) sovonPreferences(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	user := r.Context().Value(userKey).(*store.User)

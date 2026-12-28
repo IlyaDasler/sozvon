@@ -160,9 +160,11 @@ runTest(async () => {
   await wait("!$('sovon-input').disabled");
   assert.equal(await run("$('sovon-dialog').dataset.pose"),'music');
   await screenshot(win,'sovon-link');
-  for (const [ver,expected] of [['4.0.0-test.109',true],['4.0.0-test.109',false],['4.0.0-test.110',true]]) {
-    assert.equal(await run(`SovonGuide.start(state.me.id,'${ver}').then(()=>$('owl-tour').open)`),expected);
-    if (expected) await run("$('owl-tour').close();true");
+  assert.equal(await run("$('owl-tour').open"),false);
+  for(const expected of [true,false]){
+    assert.equal(await run("SovonGuide.start(state.me.id).then(()=>$('owl-tour').open)"),expected);
+    if(expected) await run("$('owl-tour').close();true");
+    await sleep(120);
   }
   const {ipcMain}=require('electron');
   let connected=false;
@@ -617,8 +619,15 @@ runTest(async () => {
   ipcMain.handle('music-page:clock',(ev,id,cmd)=>{
     const binding=bindings.get(ev.sender.id);
     if(!binding || binding.id!==id)return null;
-    if(binding.viewer) {observed=cmd;return cmd;}
+    if(binding.viewer) {
+      observed=cmd;
+      if (!cmd.track) return cmd;
+      const linked=cmd.track.includes('_');
+      return {...cmd,linked,queue:[73,74,72].map(n=>({id:(linked?'-21_':'')+n,title:'Трек '+n}))};
+    }
     if (cmd?.action==='transport') sample.playing=cmd.playing;
+    if (cmd?.action==='toggle') sample.playing=!sample.playing;
+    if (cmd?.action==='seek') sample.position=cmd.position;
     if (cmd?.action==='pick') {
       sample={...sample,track:cmd.track,playing:true,position:0};
       return {changed:true};
@@ -709,7 +718,46 @@ runTest(async () => {
       if (track) {
         assert.equal(observed.track,track);
         assert.ok(await run("!!document.querySelector('#owl-listen .owl-next')"));
-        assert.ok(await js(second,"!document.querySelector('#owl-offer :is(.owl-next,.owl-previous,.owl-toggle)')"));
+        const deck="#owl-listen .owl-deck";
+        if (i===2) {
+          assert.ok(await run(`(()=>{
+            const d=document.querySelector('${deck}');
+            if (!d.querySelector('.owl-previous').disabled) return false;
+            const volume=d.querySelector('.owl-level input');
+            volume.value='7';volume.dispatchEvent(new Event('input'));
+            return OwlDeck.savedLevel()===7 && d.querySelector('.owl-level span').textContent==='7%';
+          })()`));
+          await sleep(600);
+          assert.notEqual(observed.volume,0.07);
+          assert.ok(await run(`(()=>{
+            const s=document.querySelector('${deck} .owl-progress input');
+            s.value=87000;
+            s.dispatchEvent(new Event('input'));
+            return true;
+          })()`));
+          await sleep(1000);
+          assert.equal(await run("document.querySelector('#owl-listen .owl-progress input').value"),'87000');
+          await run("document.querySelector('#owl-listen .owl-progress input').dispatchEvent(new Event('pointercancel'));true");
+        }
+        await wait("document.querySelector('#owl-listen .owl-toggle:enabled')");
+        await run("document.querySelector('#owl-listen .owl-toggle').click();true");
+        await wait("document.querySelector('#owl-listen .owl-toggle').dataset.icon==='play'");
+        await waitFor(second,"document.querySelector('#owl-offer .owl-room-toggle').dataset.icon==='play'",'Пауза с ведущего',4200);
+        const seek=pos=>run(`(()=>{
+          const slider=document.querySelector('${deck} .owl-progress input');
+          slider.value=${pos};slider.dispatchEvent(new Event('input'));
+          slider.dispatchEvent(new Event('change'));
+          return !slider.disabled;
+        })()`);
+        for(const pos of [96000,19200,144000]) assert.ok(await seek(pos));
+        await wait("document.querySelector('#owl-listen .owl-time').textContent==='2:24 / 3:12'");
+        await waitFor(second,"document.querySelector('#owl-offer .owl-progress input').disabled && document.querySelector('#owl-offer .owl-time').textContent.startsWith('2:24')",'Позиция после перемотки',4400);
+        assert.equal(observed.playing,false);
+        assert.ok(await seek(13000));
+        await run("document.querySelector('#owl-listen .owl-toggle').click();true");
+        await waitFor(second,"document.querySelector('#owl-offer .owl-room-toggle').dataset.icon==='pause'",'Продолжение с ведущего',4200);
+        await wait("document.querySelector('#owl-listen .owl-toggle:enabled')");
+        if(i!==2) assert.ok(await js(second,"!document.querySelector('#owl-offer :is(.owl-next,.owl-previous,.owl-toggle)')"));
         if (i===2) {
           assert.ok(await run("$('owl-intro').textContent.includes('Музыка и видео')"));
           await run("document.querySelector('#owl-listen .owl-next').click();true");
@@ -722,6 +770,25 @@ runTest(async () => {
           await wait("!document.querySelector('#owl-listen .owl-feedback').textContent");
           for(let retry=0;observed.track!==track && retry<25;retry++)await sleep(100);
           assert.equal(observed.track,track,'Возврат к предыдущей записи у слушателя');
+          await waitFor(second,"document.querySelector('#owl-offer .owl-next:enabled')",'Привязка VK',3500);
+          await js(second,"document.querySelector('#owl-offer .owl-next').click();true");
+          await wait("document.querySelector('#owl-listen .owl-deck').dataset.current==='-21_73'");
+          await waitFor(second,"document.querySelector('#owl-offer .owl-deck').dataset.current==='-21_73'",'Подтверждение выбора',3500);
+          await js(second,"document.querySelector('#owl-offer .owl-previous').click();true");
+          await wait("document.querySelector('#owl-listen .owl-deck').dataset.current==='-21_72'");
+          await waitFor(second,"document.querySelector('#owl-offer .owl-deck').dataset.current==='-21_72'",'Общий возврат',3500);
+          await run(`(()=>{
+            const d=document.querySelector('${deck}');
+            d.querySelector('.owl-list-toggle').click();
+            const rows=d.querySelectorAll('.owl-tracks button');
+            for (const n of [1,2,1,2,1,2,1,2,1,2]) rows[n].click();
+            return true;
+          })()`);
+          await wait("document.querySelector('#owl-listen .owl-deck').dataset.current==='-21_74' && document.querySelector('#owl-listen .owl-next').disabled");
+          await waitFor(second,"document.querySelector('#owl-offer .owl-deck').dataset.current==='-21_74' && document.querySelector('#owl-offer .owl-next').disabled",'Конец очереди',4500);
+          await run("document.querySelector('#owl-listen .owl-tracks button').click();true");
+          await wait("document.querySelector('#owl-listen .owl-deck').dataset.current==='-21_72'");
+          await waitFor(second,"document.querySelector('#owl-offer .owl-deck').dataset.current==='-21_72'",'Возврат к началу',4500);
         }
         // A new track must be sent even when both clocks have the same position.
         track=resource.startsWith('vk:')?'-21_74':'73';
@@ -922,20 +989,30 @@ runTest(async () => {
   await wait("$('owl-tour-open').offsetWidth");
   await run("$('owl-tour-open').click();true");
   await wait("$('owl-tour').open");
-  await run("for(let i=0;i<19;i++) $('owl-tour').querySelector('.tour-controls button:last-child').click();true");
-  await sleep(250);
-  await screenshot(win,'sovon-tour-live');
-  assert.equal(await run("$('owl-tour').querySelector('h2').textContent"),'Спроси меня при всех');
-  await run("$('owl-tour').querySelector('.tour-controls button').click();true");
-  assert.equal(await run("$('owl-tour').open"),false);
+  ipcMain.handle('music-page:status',()=>({ya:'connected',vk:'saved',zv:'guest',sp:'guest'}));
+  for(let i=0;i<7;i++){
+    await sleep(300);
+    await screenshot(win,'guide-'+i);
+    assert(await run(`(()=>{
+      const r=document.querySelector('.tour-focus').getBoundingClientRect();
+      const c=document.querySelector('.tour-card').getBoundingClientRect();
+      return r.width>12 && r.height>12 && (c.left>=r.right || c.right<=r.left || c.top>=r.bottom || c.bottom<=r.top)
+        && $('owl-tour').querySelector('h2').textContent===sovonTour.pages[${i}][1];
+    })()`),'tour step '+i);
+    await run("$('owl-tour').querySelector('.tour-controls button:last-child').click();true");
+  }
+  await sleep(150);
+  ipcMain.removeHandler('music-page:status');
+  assert(await run("!$('owl-tour').open && document.querySelector('#set-nav .active').dataset.tab==='about'"));
   await run("showSettingsTab('training');true");
   await wait("$('tour-topics').children.length===sovonTour.pages.length && $('tour-replay').offsetWidth");
   await wait("$('toast').classList.contains('hidden')");
   await sleep(750);
   await screenshot(win,'training-topics');
-  await run("$('tour-topics').children[23].click();true");
+  await run("$('tour-topics').children[3].click();true");
   await wait("$('owl-tour').open && $('owl-tour').querySelector('h2').textContent==='Плеер и очередь'");
   await run("$('owl-tour').close();true");
+  await sleep(100);
   assert.equal(await run("safeAttachmentName('test.exe.')"),'test.exe.blocked');
   await run("closeSettings();true");
   await wait("$('toast').classList.contains('hidden')");

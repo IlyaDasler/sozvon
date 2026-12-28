@@ -1,0 +1,113 @@
+'use strict';
+// Opt-in catalogue UI check, disposable clients only. No playback, no credentials,
+// no remote media. The unredacted input links stay outside the repository and logs.
+const {app,session,WebContentsView,BrowserWindow,ipcMain}=require('electron');
+const {api,register,openClient,runTest,js,waitFor,screenshot,sleep}=require('./e2e-lib');
+const {createMusicPage}=require('../music-window');
+const assert=require('node:assert/strict');
+runTest(async()=>{
+  assert(!app.commandLine.hasSwitch('no-sandbox'));
+  if(!process.env.E2E_CATALOGUE) return;
+  const links=JSON.parse(process.env.E2E_CATALOGUE || '{}');
+  assert.deepEqual(Object.keys(links).sort(),['vk','ya','zv']);
+  const account=await register('playerqa','Тест');
+  const hub=await api('POST','/hubs',{name:'Студия'},account.token);
+  const room=await api('POST','/rooms',{name:'Музыка',kind:'voice',hubId:hub.id},account.token);
+  const win=await openClient('catalogue',account);
+  win.setContentSize(1280,800);
+  const run=s=>js(win,s);
+  const wait=expr=>waitFor(win,expr,'Интерфейс плеера '+expr,12000);
+  await wait('state.me && e2eeReady()');
+  let login,latest;
+  const profiles=new Map();
+  const player=createMusicPage({session:{fromPartition(id,options){
+    if (profiles.has(id)) return profiles.get(id);
+    const s=session.fromPartition(id,options);
+    const before=s.webRequest.onBeforeRequest.bind(s.webRequest);
+    s.webRequest.onBeforeRequest=h=>before((q,cb)=>{
+      if (!['mainFrame','script','stylesheet','image','xhr','font','webSocket','other','subFrame'].includes(q.resourceType) ||
+        /\.(m3u8|aac|ogg|mp3|wav|mp4|flac|m4a|ts|opus|m4s|mpd|webm)(\?|$)|audio_stream|playback-token|\/stream\/|\/get-mp3\/|playback-info|musicstorage|music-stor|audio-cdn|audio\.vk|useraudio|\/streaming\//i.test(q.url)) return cb({cancel:true});
+      h(q,cb);
+    });
+    profiles.set(id,s);
+    return s;
+  }},WebContentsView,
+  BrowserWindow:class extends BrowserWindow{constructor(opts){super({...opts,show:false});login=this;}}});
+  player.account('https://example.org','catalogue');
+  ipcMain.handle('music-page:open',(_ev,url,cfg)=>{latest=null;return player.open(url,win,cfg)});
+  ipcMain.handle('music-page:clock',async(_ev,id,cmd)=>{
+    assert(!cmd.action);
+    latest=await player.clock(id,cmd);
+    return latest;
+  });
+  ipcMain.on('music-page:bounds',(_e,id,r)=>player.place(id,r));
+  ipcMain.on('music-page:close',(_e,id)=>player.close(id));
+  ipcMain.handle('music-page:status',()=>player.status());
+  ipcMain.handle('music-page:connect',(_e,code)=>player.connect(code,win));
+  await run("showFriendsTab('all');$('sovon-nav').click();true");
+  await wait('state.sovonOpen');
+  const problems=[];
+  for(const area of ['personal-online','owl-listen']){
+    if(area==='owl-listen'){
+      await run("openHub("+hub.id+");openRoomChat("+room.id+");openHubSettings("+hub.id+",'sovon');true");
+      await wait("document.querySelector('.owl-role button')");
+      await run("document.querySelector('.owl-role button').click();true");
+      await wait("document.querySelector('.owl-role input')");
+      for(const key of ['music','playlists']){
+        await run("document.querySelector('.owl-role [name="+key+"]').click();true");
+        await wait("hubById("+hub.id+").sovon?."+key+" && !document.querySelector('.owl-role').inert");
+      }
+      await run("closeHubSettings();joinRoomVoice("+room.id+");true");
+      await wait("state.room?.joined && $('owl-invite').offsetWidth");
+      await run("$('owl-invite').click();true");
+      await wait('state.room.owlInvited');
+    }
+    for(const [code,url] of Object.entries(links)){
+      assert(['ya','vk','zv'].includes(code));
+      assert.equal(new URL(url).hostname,{ya:'music.yandex.ru',vk:'vk.ru',zv:'zvuk.com'}[code]);
+      console.log('Opening',area,code);
+      latest=null;
+      if(area==='personal-online') await run("$('sovon-music').click();document.querySelector('.personal-link').click();true");
+      else await run("$('owl-link').click();true");
+      await wait("document.querySelector('.ask-text-input')");
+      await run("document.querySelector('.ask-text-input').value="+JSON.stringify(url)+";document.querySelector('.ask-text-card [data-ok]').click();true");
+      if(area==='owl-listen'){
+        await wait("document.querySelector('#owl-listen .owl-sync')");
+        await run("document.querySelector('#owl-listen .owl-sync').click();true");
+      }
+      const root="document.getElementById('"+area+"')";
+      await wait(root+".querySelector('.owl-deck')");
+      for(let j=0;j<35;j++){
+        await sleep(1000);
+        if(latest?.failed || latest?.challenge || latest?.denied || (j>=8 && latest?.queue?.length))break;
+      }
+      const report=await run("(()=>{const d="+root+".querySelector('.owl-deck'),q=d.querySelector('.owl-tracks'),b=d.querySelector('.owl-list-toggle');if(!b.disabled&&q.hidden)b.click();q.scrollTop=q.scrollHeight;const rows=[...q.querySelectorAll('button')];return {ids:rows.map(n=>n.dataset.track),count:rows.length,distinct:new Set(rows.map(n=>n.dataset.track)).size,visible:!!q.offsetWidth,overflow:d.scrollWidth>d.clientWidth+1,missing:rows.filter(n=>!n.querySelector('b').textContent).length,disabled:d.querySelector('.owl-toggle').disabled,feedback:!!d.querySelector('.owl-feedback').textContent}})()");
+      const inOrder=report.ids.every((id,i)=>latest?.queue?.[i]?.id===id);
+      delete report.ids;
+      const stats={inOrder,lengths:latest?.queue?.filter(r=>r.duration>0).length,firstLength:latest?.queue?.[0]?.duration};
+      console.log(code,JSON.stringify({report,stats,queue:latest?.queue?.length,failed:latest?.failed,challenge:latest?.challenge,auth:latest?.auth,denied:latest?.denied}));
+      if(!report.visible || report.missing || report.overflow || !report.count || stats.lengths!==report.count || report.disabled ||
+         report.count!==latest?.queue?.length || !inOrder || latest?.failed)
+        problems.push(area+' '+code);
+      if(report.visible){
+        await screenshot(win,area+'-'+code);
+        assert(await run(root+".querySelector('.owl-list-toggle').click();"+root+".querySelector('.owl-tracks').hidden"));
+      }
+      await run(area==='personal-online'?'OwlPlaylist.closePersonal();true':'OwlPlaylist.close();true');
+      await sleep(550);
+    }
+  }
+  await run("openSettings('services');true");
+  await wait("document.querySelectorAll('.owl-connect').length>=3");
+  await run("document.querySelectorAll('.owl-connect')[2].click();true");
+  for(let i=0;i<32;i++){
+    await sleep(1000);
+    const status=(await player.status()).zv;
+    if(i%5===0 || status!=='checking') console.log('Zvuk login',i+1,status,'overlay',login?.contentView.children.length);
+    if(status==='challenge'||status==='connected'||(status==='signingIn'&&i>15))break;
+  }
+  if(!['signingIn','connected'].includes((await player.status()).zv) || login?.contentView.children.length)
+    problems.push('Zvuk login');
+  player.reset();
+  assert.deepEqual(problems,[]);
+});

@@ -58,7 +58,11 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     const service=[...services].find(([,id])=>id===code)[0];
     const bucket=bucketFor({service},home);
     if (!bucket) return false;
-    if (bucket.login) {bucket.login.focus();return true;}
+    if (bucket.login) {
+      bucket.login.focus();
+      if (bucket.loginStatus==='loginFailed') bucket.retryLogin?.();
+      return true;
+    }
     const webPreferences={session:bucket.session,nodeIntegration:false,sandbox:true,contextIsolation:true,
       webSecurity:true,webviewTag:false,devTools:false};
     const login=bucket.login=new BrowserWindow({parent,width:900,height:720,autoHideMenuBar:true,title:service,webPreferences});
@@ -99,7 +103,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         <style>body{background:#1b1c2a;color:#fff;font:16px/1.5 system-ui;display:grid;place-items:center;margin:0;height:100vh}main{text-align:center;max-width:420px;padding:24px}p{color:#c6c5dc}a{display:inline-block;background:#8ee4d4;border-radius:20px;padding:8px 20px;color:#172331;text-decoration:none}</style>
         <main><h2>Вход в Звук</h2><p>${text}</p>${failed?'<a href="https://zvuk.com/">Повторить</a>':''}</main>`;
       cover.webContents.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(html)).catch(()=>{});
-      if (!failed) deadline=setTimeout(()=>showLoading(true),20000);
+      if (!failed) deadline=setTimeout(()=>showLoading(true),30000);
     };
     const load=()=>{
       if (zv) {
@@ -114,6 +118,8 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       });
     };
     if (zv) {
+      bucket.retryLogin=load;
+      wc.on('dom-ready',()=>{if (bucket.login===login) check();});
       login.on('resize',resize);
       wc.on('did-fail-load',(_e,n,_description,_url,main)=>{if(main && n!==-3) showLoading(true);});
       wc.on('render-process-gone',()=>showLoading(true));
@@ -167,6 +173,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     login.once('closed',()=>{
       clearInterval(timer);
       reveal();
+      bucket.retryLogin=undefined;
       bucket.loginStatus=undefined;
       bucket.login=null;
       if (bucket.state!=='connected') bucket.state=undefined;
@@ -351,7 +358,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     if (!bucket) return false;
     const webPreferences={session:bucket.session,nodeIntegration:false,sandbox:true,contextIsolation:true,
       webSecurity:true,webviewTag:false,devTools:false,backgroundThrottling:false};
-    const view=new WebContentsView({webPreferences});
+    const view=new WebContentsView({webPreferences:info.service ? {
+      ...webPreferences,preload:require('node:path').join(__dirname,'preload-catalogue.js')
+    } : webPreferences});
     const wc=view.webContents;
     const catalogueResource=info.service ? info.resource || info.publicCopy ||
       ({'VK Музыка':'vk:','Яндекс Музыка':'ya:','Звук':'zv:'})[info.service] : null;
@@ -533,7 +542,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       else if (resource?.startsWith('ya:') && command?.action==='resume' && musicLinks.validTrack(resource,command.track))
         target={resumeId:command.track};
       else if (resource && ['previous','next'].includes(command?.action)) target={move:command.action};
-      else if (resource && command?.action==='pick' && musicLinks.validTrack(resource,command.track)) target={move:'pick',track:command.track};
+      else if (resource && command?.action==='pick' && musicLinks.validTrack(resource,command.track)) target={move:'pick',track:command.track,index:Number.isSafeInteger(command.index) && command.index>=0?command.index:null};
       else if (resource && command?.action==='seek' && Number.isSafeInteger(command.position) &&
           command.position>=0 && command.position<=86400000) target={seek:command.position};
       else if (command?.action) return null;
@@ -623,8 +632,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         } catch {return '';}
       };
       const details=resource ? {returned,denied:!!value?.denied,cdnError:!!p.cdnError,auth:!!value?.auth,guest:bucket.state==='guest',
-        queue:Array.isArray(value?.queue)?value.queue.slice(0,200).filter(r=>musicLinks.validTrack(resource,r?.id))
-          .map(r=>({id:r.id,title:label(r.title),artist:label(r.artist),album:label(r.album),cover:cover(r.cover)})):[],
+        linked:!!bucket.name && bucket.state==='connected' && !value?.auth && !value?.challenge,
+        queue:Array.isArray(value?.queue)?value.queue.filter(r=>musicLinks.validTrack(resource,r?.id))
+          .map(r=>({id:r.id,...(r.current?{current:true}:{}),...(Number.isSafeInteger(r.duration) && r.duration>0 && r.duration<=86400000?{duration:r.duration}:{}),title:label(r.title),artist:label(r.artist),album:label(r.album),cover:cover(r.cover)})):[],
         ...(value?.seekable===false?{seekable:false}:{}),
         duration:Number.isSafeInteger(value?.duration) && value.duration>0 && value.duration<=86400000?value.duration:0
       } : {returned};
@@ -660,7 +670,20 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
   if (!service) for (const frame of document.querySelectorAll('iframe')) {
     if (frame.contentDocument && frame.clientWidth>=200 && frame.clientHeight>=100) documents.push(frame.contentDocument);
   }
+  if (service && !globalThis.audioWatch) {
+    globalThis.audioWatch=true;
+    document.addEventListener('sozvon-audio-play',event=>{
+      const a=event.relatedTarget;
+      if (!(a instanceof HTMLAudioElement) || a.ownerDocument!==document || a.mediaKeys) return;
+      globalThis.activeAudio=a;
+      if (typeof globalThis.localLevel==='number') a.volume=globalThis.localLevel;
+    });
+  }
+  if (service && typeof level==='number') globalThis.localLevel=level;
   const candidates=documents.flatMap(doc=>Array.from(doc.querySelectorAll('audio,video'))).filter(m=>m.readyState>=1 && !m.error && !m.mediaKeys);
+  const detached=service && globalThis.activeAudio;
+  if (detached && !detached.isConnected && !detached.mediaKeys && !detached.error && detached.readyState>=1 && !detached.ended)
+    candidates.unshift(detached);
   const visible=selector=>Array.from(document.querySelectorAll(selector)).some(n=>n.getClientRects().length && getComputedStyle(n).visibility!=='hidden');
   if (!candidates.length && (visible('iframe[src*="captcha"],[class*="captcha"],[id*="captcha"]') ||
       /я не робот|подтвердите,? что вы человек|verify you are human|пройдите проверку, чтобы получить доступ|разверните картинку горизонтально/i.test(document.body?.innerText?.slice(0,1200)))) {
@@ -697,9 +720,10 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
       target=null;
     }
   }
-  if (!media) return {waiting:true,queue,connection,hasPlayer:!!document.querySelector('video,audio,iframe[allowfullscreen]')};
+  if (!media) return {waiting:true,track,queue,connection,hasPlayer:!!document.querySelector('video,audio,iframe[allowfullscreen]')};
   let blocked=false;
-  const duration=listed || Math.round(media.duration*1000);
+  const measured=Math.round(media.duration*1000);
+  const duration=Number.isFinite(measured) && measured>0 ? measured : listed || 0;
   if (service && target?.track && duration>0 && target.position>=duration) {
     if (!media.paused) media.pause();
     return {waiting:true};
@@ -731,7 +755,8 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
     }
   }
   return {track,queue,connection,duration,position:Number.isFinite(media.currentTime)?Math.round(media.currentTime*1000):0,
-    playing:!media.paused && !media.ended && media.readyState>=3,blocked};
+    playing:!media.paused && !media.ended && media.readyState>=3,blocked,
+    ...(service?{seekable:media.seekable.length>0 || Number.isFinite(media.duration) && media.duration>0}:{})};
 }
 
 // Runs in the same isolated world as pageClock. Read public catalogue rows
@@ -812,18 +837,31 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
     id=inside(mark) || inside(mark.closest(row));
     if (id) break;
   }
+  // Many links within one row may expose the same ID. Conversely the same
+  // recording can intentionally appear twice in a playlist.
+  const ordered=[];
+  const containers=new Set();
   let entries;
   const rows=()=>{
     if (entries) return entries;
     entries=new Map();
     for (const n of document.querySelectorAll(ids)) {
       const key=vkTrack(n) || number(n);
-      if (!key || entries.has(key) || n.closest(bar)) continue;
+      if (!key || n.closest(bar)) continue;
       let container=n.closest(row) || n.parentElement?.closest('[class*="Track"],[class*="track"]');
       // A title link can sit inside a nested component, with Play on a sibling.
       for (let depth=0;container && depth<4;depth++,container=container.parentElement) {
         if (inside(container)!==key) break;
-        if (container.querySelector(play) || container.querySelector(pauseSelector)) {entries.set(key,container);break;}
+        if (container.querySelector(play) || container.querySelector(pauseSelector)) {
+          // Nested VK wrappers and title links share a single transport.
+          const transport=container.querySelector(play) || container.querySelector(pauseSelector);
+          if (!containers.has(transport)) {
+            containers.add(transport);
+            ordered.push([key,container]);
+            if (!entries.has(key) || container.matches(current)) entries.set(key,container);
+          }
+          break;
+        }
       }
     }
     return entries;
@@ -850,7 +888,10 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
       more.click();
     }
   }
-  const button=key=>control(rows().get(key),play);
+  const button=(key,index)=>{
+    const node=rows().get(key);
+    return control(ordered[index]?.[0]===key ? ordered[index][1] : node,play);
+  };
   function press(b,point) {
     // Some music controls start on pointerdown, others on click.
     for (const type of ['pointerdown','mousedown','pointerup','mouseup']) {
@@ -863,19 +904,19 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
   }
   function selectControl(b) {
     // Bring virtualized album rows into view and issue a single activation.
-    if (service==='ya') {
+    if (service==='ya' || vk) {
       b.scrollIntoView({block:'nearest'});
       b.click();
     } else press(b);
   }
   if (action) {
-    let b=action==='pick'?button(wanted):move(action);
+    let b=action==='pick'?button(wanted,target.index):move(action);
     if (!b && id && action!=='pick') {
       const list=Array.from(rows().keys()),index=list.indexOf(id);
       if (index!==-1) b=button(list[index+(action==='next'?1:-1)]);
     }
     if (b) {
-      if (action==='pick') globalThis.chosenRow={id:wanted,at:performance.now()};
+      if (action==='pick') globalThis.chosenRow={id:wanted,index:target.index,at:performance.now()};
       else globalThis.chosenRow=null;
       selectControl(b);
     }
@@ -893,7 +934,10 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
   const headerArt=albumView && document.querySelector('img[class*="PageHeaderCover_coverImage"]');
   const text=n=>n?.textContent?.trim().slice(0,96);
   const stamp=/^(?:\d{1,2}:)?\d{1,3}:[0-5]\d$/;
-  for (const [key,node] of rows()) {
+  rows();
+  const activeIndex=id ? ordered.findIndex(([key,node])=>key===id && (node.matches(current) || node.querySelector(current))) : -1;
+  const selectedIndex=activeIndex>=0 ? activeIndex : selected && selected.id===id ? selected.index : -1;
+  for (const [key,node] of ordered) {
     const title=node.querySelector('[data-testid="MusicTrackRow_Title"],.audio_row__title_inner,.audio_row__title,[data-testid="track-title"],[class*="Track_title"],[class*="Info_titleRow"],[class*="Meta_albumLink"]') ||
       Array.from(node.querySelectorAll('a[href*="/track/"],a[href^="/audio"]')).find(n=>text(n) && !stamp.test(text(n)));
     const artists=node.querySelector('[data-testid="MusicTrackRow_Authors"],.audio_row__performers,[data-testid="track-artist"],[class*="Track_artist"]');
@@ -902,9 +946,8 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
     const img=node.querySelector('img') || headerArt;
     const meta=key===id ? navigator.mediaSession?.metadata : null;
     const name=text(title);
-    queue.push({id:key,title:name && !stamp.test(name)?name:meta?.title,artist:artist || meta?.artist,album:album || meta?.album,
+    queue.push({id:key,...(id===key && queue.length===selectedIndex ? {current:true}:{}),title:name && !stamp.test(name)?name:meta?.title,artist:artist || meta?.artist,album:album || meta?.album,
       cover:img?.currentSrc || img?.src || meta?.artwork?.[0]?.src});
-    if (queue.length===200) break;
   }
   // VK replaces the static row duration with elapsed time while playing.
   // Cache only inactive rows. A live time label is never the track length.
@@ -915,13 +958,16 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
   };
   let elapsedLabel=0;
   for (const [key,node] of rows()) {
-    const value=readTime(node.querySelector('[class*="CommonControlsBar_duration"],[data-testid="MusicTrackRow_Duration"],[class*="Controls_duration"],.audio_row__duration,time'));
+    const stampNode=node.querySelector('[class*="CommonControlsBar_duration"],[data-testid="MusicTrackRow_Duration"],[class*="Controls_duration"],.audio_row__duration,time');
+    const value=readTime(stampNode);
     if (vk && key===id && node.querySelector('[data-testid="MusicTrackRow_Duration"],.audio_row__duration')) {
       if (value && value<durations.get(key)) elapsedLabel=value;
       continue;
     }
-    if (value && !durations.has(key) && durations.size<2000) durations.set(key,value);
+    if (value && !durations.has(key)) durations.set(key,value);
   }
+  for(const entry of queue) if(durations.has(entry.id)) entry.duration=durations.get(entry.id);
+  for(const key of durations.keys()) if (key!==id && !entries.has(key)) durations.delete(key);
   const listed=durations.get(id) || 0;
   // A provider can play a detached Audio object. Only trust the provider's
   // current track and transport, never infer success from a click alone.
@@ -964,9 +1010,12 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
           }
         }
       }
-      const volume=find('input[type="range"][aria-label*="ромк"],input[type="range"][aria-label*="volume" i]');
-      if (volume && typeof level==='number' && +volume.max>0 && Math.abs(+volume.value/+volume.max-level)>.01)
-        change(volume,level*volume.max);
+      const volumeSelector='input[type="range"]:is([aria-label*="ромк"],[aria-label*="volume" i],[class*="volume" i],[data-testid*="volume" i]),[class*="Volume"] input[type="range"],[data-testid*="volume" i] input[type="range"]';
+      const volume=find(volumeSelector) || document.querySelector(volumeSelector);
+      if (volume && volume!==timeline && typeof level==='number' && !volume.disabled) {
+        const max=Number(volume.max || 100);
+        if (max>0 && Math.abs(+volume.value/max-level)>.0001) change(volume,level*max);
+      }
       if (target?.resumeId===id && resume && !pause && !playing) selectControl(resume);
       const desired=target?.expected===id?target?.desired:target?.playing;
       if (target?.toggle || (typeof desired==='boolean' && desired!==playing)) {
@@ -990,7 +1039,7 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
     return {queue,waiting:true,selecting:!!b && now-globalThis.lastSelection.time<2800};
   }
   if (wanted) globalThis.lastSelection=null;
-  return {track:id,queue,listed:vk?listed:0};
+  return {track:id,queue,listed};
 }
 
 module.exports = { createMusicPage, musicPageUrl };

@@ -107,7 +107,19 @@ func TestRoomTransportScope(t *testing.T) {
 		r.allowTransport(3, 1, l, false, false, src, "", p.Track) {
 		t.Fatal("bad transport scope")
 	}
+	if !r.allowPick(2, 1, l, src, p.Track, "-5_9") ||
+		r.allowPick(2, 1, h, src, p.Track, "-5_9") ||
+		r.allowPick(3, 1, l, src, p.Track, "-5_9") ||
+		r.allowPick(2, 1, l, src, "-5_3", "-5_9") ||
+		r.allowPick(2, 1, l, src, p.Track, "42") ||
+		r.allowPick(2, 1, l, src, p.Track, p.Track) ||
+		r.allowPick(2, 1, l, src, p.Track, "https://example.org") {
+		t.Fatal("wrong room, track or service for selection")
+	}
 	p.updated = time.Now().Add(-time.Minute)
+	if r.allowPick(2, 1, l, src, p.Track, "-5_9") {
+		t.Fatal("expired selection")
+	}
 	if r.allowTransport(2, 1, l, false, false, src, "", p.Track) {
 		t.Fatal("expired")
 	}

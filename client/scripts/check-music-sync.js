@@ -9,8 +9,8 @@ const {fromResource}=require('../renderer/music-links');
 app.setPath('userData',fs.mkdtempSync(path.join(app.getPath('temp'),'sovon-player-')));
 app.commandLine.appendSwitch('mute-audio');
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-function silentWav() {
-  const data=Buffer.alloc(44+8000*30,128);
+function silentWav(seconds=30) {
+  const data=Buffer.alloc(44+8000*seconds,128);
   data.fill(0,0,44);
   data.write('RIFF');data.writeUInt32LE(data.length-8,4);data.write('WAVEfmt ',8);
   data.writeUInt32LE(16,16);data.writeUInt16LE(1,20);data.writeUInt16LE(1,22);
@@ -88,6 +88,15 @@ async function verify(parent,resource) {
   await viewer.clock(sample);
   assert.ok(await viewer.run('a.currentTime>=10 && !a.paused'));
   assert.equal(viewer.muted(),false);
+  const listener=await create(parent,resource,true);
+  await viewer.clock({...sample,volume:0.12});
+  await listener.clock({...sample,volume:0.23});
+  await delay(120);
+  await listener.clock({...sample,volume:0.23});
+  assert.equal(await host.run('a.volume'),0.4);
+  assert.equal(await viewer.run('a.volume'),0.12);
+  assert.ok(await listener.run('a.volume===0.23 && !a.paused'));
+  listener.close();
   await viewer.clock({action:'return'});
   assert.equal(viewer.muted(),false);
   assert.equal(await viewer.clock({action:'next'}),null);
@@ -254,9 +263,89 @@ async function verifyAccount(parent) {
   console.log('account isolation + return + clear OK');
 }
 app.whenReady().then(async()=>{
-  setTimeout(()=>{console.error('Timed out');app.exit(1);},18000).unref();
+  setTimeout(()=>{console.error('Timed out');app.exit(1);},135000).unref();
   const parent=new BrowserWindow({show:false});
+  async function checkClock(resource) {
+    const device=await create(parent,resource,false,true);
+    try {
+      await device.clock({volume:0.1});
+      await device.run(`const separate=new Audio(${JSON.stringify(silentWav(75))});a.remove();
+        document.querySelector('li').dataset.playing='true';separate.play().then(()=>true)`);
+      const start=performance.now();
+      for (const seconds of [5,15,30,60]) {
+        await delay(Math.max(0,seconds*1000-(performance.now()-start)));
+        const sample=await device.clock({});
+        const diff=Math.abs(sample.position-(performance.now()-start));
+        assert.ok(sample.playing && diff<650,resource+' time '+seconds+' drift '+diff);
+        assert.equal(sample.duration,75000);
+      }
+      await device.clock({action:'toggle'});
+      const paused=await device.clock({});
+      await delay(1100);
+      assert.equal((await device.clock({})).position,paused.position);
+      await device.clock({action:'seek',position:3100});
+      await device.clock({action:'toggle'});
+      for(const position of [54000,26000,35000,6000,13000]) await device.clock({action:'seek',position});
+      await delay(600);
+      const final=await device.clock({});
+      assert.ok(final.playing && final.position>=13000 && final.position<14500);
+      assert.equal(await device.run('separate.volume'),0.1);
+      console.log(resource.slice(0,2)+' 5/15/30/60 clock, pause, rapid seeks OK');
+    } finally {device.close();}
+  }
   for (const resource of ['ya:playlists/123','vk:music/playlist/-10_6','zv:artist/77/tracks']) await verify(parent,resource);
+  for (const resource of ['vk:music/playlist/-10_6','ya:album/154487','zv:artist/77/tracks']) {
+    const device=await create(parent,resource,false,true);
+    await device.run(`const hiddenAudio=new Audio(a.src);a.remove();
+      const first=document.querySelector('li');first.dataset.playing='true';true`);
+    await device.clock({volume:0.1});
+    await device.run("hiddenAudio.play().then(()=>true)");
+    await delay(120);
+    const started=await device.clock({});
+
+    assert.equal(started.duration,30000,resource+' detached duration');
+    assert.equal(started.playing,true);
+    assert.equal(await device.run("hiddenAudio.volume"),0.1);
+    for(const level of [0,0.01,0.1,0.5,1,0.1]){
+      await device.clock({volume:level});
+      assert.equal(await device.run("hiddenAudio.volume"),level);
+      assert.equal(device.muted(),level===0);
+      if(level===0) {
+        const before=(await device.clock({})).position;
+        await delay(240);
+        assert.ok((await device.clock({})).position>before);
+      }
+    }
+    await device.clock({action:'toggle'});
+    await device.clock({volume:0.07});
+    assert.ok(await device.run('hiddenAudio.volume===0.07 && hiddenAudio.paused'));
+    for(const position of [7500,22500,1200,0]){
+      await device.clock({action:'seek',position});
+      await delay(80);
+      const now=await device.clock({});
+      assert.equal(now.position,position);
+      assert.equal(now.playing,false);
+    }
+    await device.clock({action:'toggle'});
+    await delay(140);
+    assert.ok((await device.clock({})).position>0);
+    assert.ok(await device.run('!hiddenAudio.paused && hiddenAudio.volume===0.07'));
+    await device.run("hiddenAudio.pause();hiddenAudio.removeAttribute('src');true");
+    for(const count of [0,1,2,17,199,200,201,1001,257,5,0]){
+      const keys=Array.from({length:count},(_,i)=>(resource.startsWith('vk:')?'-45_':'')+String(9000-(count===257 ? i*19%257 : i)));
+      await device.run(`document.body.innerHTML=${JSON.stringify(keys.map(k=>'<li data-track-id="'+k+'"><button aria-label="Play"></button></li>').join(''))};true`);
+      const state=await device.clock({});
+      assert.deepEqual(state.queue.map(r=>r.id),keys);
+    }
+    const repeated=(resource.startsWith('vk:')?'-45_':'')+'73';
+    const order=[repeated,repeated+'8',repeated];
+    await device.run(`document.body.innerHTML=${JSON.stringify(order.map((k,i)=>'<li data-track-id="'+k+'"><a href="/track/'+k+'">Same</a><button aria-label="Play" onclick="document.body.dataset.play='+i+'"></button></li>').join(''))};true`);
+    assert.deepEqual((await device.clock({})).queue.map(r=>r.id),order);
+    await device.clock({action:'pick',track:repeated,index:2});
+    assert.equal(await device.run("document.body.dataset.play"),'2');
+    device.close();
+    console.log(resource.slice(0,2)+' detached play, seek, level and 0..1001 rows OK');
+  }
   const personal=await create(parent,'vk:music/playlist/-10_6',false,true);
   assert.equal((await personal.clock({})).queue.length,3);
   assert.ok((await personal.clock({action:'pick',track:'-10_2'})).changed);
@@ -372,5 +461,6 @@ app.whenReady().then(async()=>{
   const clip='7716bd3e665725c3c008ae7ab4ff02e2';
   await verifyVideo(parent,'https://rutube.ru/video/'+clip+'/','https://rutube.ru/play/embed/'+clip);
   await verifyAccount(parent);
+  await Promise.all(['vk:music/playlist/-15_2','ya:album/823','zv:artist/27/tracks'].map(checkClock));
   parent.destroy();app.exit(0);
 }).catch(error=>{console.error(error);app.exit(1);});

@@ -1250,7 +1250,7 @@ $('auth-form').onsubmit = async (e) => {
 
 let initialE2eeSetup = Promise.resolve();
 
-async function enterMain(user, password = '', keyBackup) {
+async function enterMain(user, password = '', keyBackup, restored = false) {
   if (user.deletedAt) {
     showRecovery(user, password);
     return;
@@ -1272,7 +1272,7 @@ async function enterMain(user, password = '', keyBackup) {
   initialE2eeSetup.then(() => window.SovonChat?.resume()).catch(() => {});
   initialE2eeSetup.then(() => {
     checkSession();
-    return window.SovonGuide?.start(user.id);
+    if (!restored) return window.SovonGuide?.start(user.id);
   }).catch(() => {});
   loadCustomSounds();
 
@@ -4790,7 +4790,7 @@ async function bootAfterConnection() {
     try {
       const profile = await Api.get('/me');
       if (!Number.isSafeInteger(profile?.id) || profile.id <= 0) throw Api.networkError();
-      return enterMain(profile);
+      return enterMain(profile, '', undefined, true);
     } catch (err) {
       if (Api.base !== session.base || Api.token !== session.token) return;
       // Keep the saved credential for a retry, but never use it on the sign-in screen.

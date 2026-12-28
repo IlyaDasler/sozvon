@@ -17,6 +17,13 @@ window.OwlOnline = (() => {
     socket?.send({type:'room:transport',roomId:voice.roomId,host:source.host,playing:!source.playing,
       resource:source.resource || '',track:source.track || '',video:source.resource?'':source.video});
   }
+  function applySelection(voice,msg) {
+    const p=shared;
+    if (!p || p.viewer || !p.sent || p.voice!==voice || !voice.joined || !voice.owlInvited ||
+        p.resource!==msg.resource || p.track!==msg.track || p.track===msg.next ||
+        !window.ChannelOwl.allowed(voice,'playlists') || !window.MusicLinks.validTrack(p.resource.slice(5),msg.next)) return;
+    p.surface.selectTrack(msg.next);
+  }
   function applyPlayback(voice,msg) {
     if (!voice.joined || typeof msg.playing!=='boolean') return;
     if (msg.local) return window.ChannelOwl.transport(msg.playing);
@@ -65,8 +72,16 @@ window.OwlOnline = (() => {
     const opened=window.desktop.openMusicPage(item.url,{id,viewer,resource:item.resource || item.publicCopy}).catch(()=>false);
     p.surface=window.OwlSurface.mount(button.parentElement,id,{url:item.url,viewer,website:!!item.website,
       catalogue,roomToggle:()=>requestPlayback(voice,incoming),control:async(action,details)=>{
-        if (p!==shared || viewer || !voice.joined || voice.reconnecting || !voice.owlInvited ||
-            !window.ChannelOwl.allowed(voice,'playlists')) return;
+        if (p!==shared || !voice.joined || voice.reconnecting || voice!==state.room) return;
+        if (viewer) {
+          if (!catalogue || action!=='pick' || !p.linked || incoming?.resource!==p.resource ||
+              !incoming.track || incoming.track===details.track ||
+              !window.MusicLinks.validTrack(item.resource,details.track)) return;
+          socket?.send({type:'room:pick',roomId:voice.roomId,host:incoming.host,
+            resource:p.resource,track:incoming.track,next:details.track});
+          return {changed:true};
+        }
+        if (!voice.owlInvited || !window.ChannelOwl.allowed(voice,'playlists')) return;
         return window.desktop.musicPageClock(id,{...details,action,muted});
       },
       toggle:()=>window.desktop.musicPageClock(id,{action:'toggle',muted}).catch(()=>{})});
@@ -103,7 +118,8 @@ window.OwlOnline = (() => {
       // command. Never paint a fresh track or pause over a stale response.
       if (viewer && (cmd.track!==incoming.track || cmd.playing!==incoming.playing)) return;
       if (!sample) return endShared();
-      p.surface.update(viewer ? {...sample,roomPlaying:incoming.playing} : sample);
+      p.linked=viewer && catalogue && sample.linked===true && !sample.waiting && sample.track===incoming.track;
+      p.surface.update(viewer ? {...sample,linked:p.linked,roomPlaying:incoming.playing,before:incoming.before,after:incoming.after} : sample);
       if (viewer && catalogue && sample.waiting && !sample.auth && !sample.challenge) {
         hint.textContent=sample.unmatched?'Жду выбора трека у ведущего.':sample.selecting?'Переключаю трек…':'Ищу трек ведущего. Проверь доступ к записи.';
         return;
@@ -148,12 +164,17 @@ window.OwlOnline = (() => {
           resource:p.resource,video:'',track:p.track,position:p.position,playing:false});
         return;
       }
-      if (p.last && p.track===track && now-p.last<4000 && p.playing===sample.playing &&
+      let index=track ? sample.queue?.findIndex(row=>row.id===track && row.current) ?? -1 : -1;
+      if (track && index<0) index=sample.queue?.findIndex(row=>row.id===track) ?? -1;
+      const before=index>0 ? sample.queue[index-1].id : '';
+      const after=index>=0 ? sample.queue[index+1]?.id || '' : '';
+      if (p.last && p.track===track && p.before===before && p.after===after && now-p.last<4000 && p.playing===sample.playing &&
           Math.abs(sample.position-p.position-(sample.playing?now-p.last:0))<1200) return;
       if (!p.sent) p.sent=now;
+      p.before=before;p.after=after;
       p.last=now;p.track=track;p.position=sample.position;p.playing=sample.playing;
       socket?.send({type:'room:online',roomId:voice.roomId,hub:roomById(voice.roomId)?.hubId,
-        resource:p.resource,video:'',track,position:p.position,playing:p.playing});
+        resource:p.resource,video:'',track,before,after,position:p.position,playing:p.playing});
     }
     p.timer=setInterval(tick,420);
     tick();
@@ -170,7 +191,7 @@ window.OwlOnline = (() => {
     if (!incoming || incoming.host!==next.host || incoming.resource!==next.resource) {
       clearIncoming();
       incoming={voice,host:next.host,resource:next.resource};
-      const hint=el('span',{textContent:item.playerUrl?(item.site==='RUTUBE'?'RUTUBE':'Mover')+' · Совместный просмотр':item.website?'Открыть '+item.url+' в плеере? Сайт увидит подключение.':item.site+(item.vkVideo?' · Общая пауза':' · Треки переключает ведущий')});
+      const hint=el('span',{textContent:item.playerUrl?(item.site==='RUTUBE'?'RUTUBE':'Mover')+' · Совместный просмотр':item.website?'Открыть '+item.url+' в плеере? Сайт увидит подключение.':item.site+' · Общая пауза'});
       const join=smallButton(item.playerUrl?'Смотреть вместе':'Подключиться','owl-sync-join',()=>together(voice,item,join,hint,true));
       // Only canonical provider links may connect automatically. Never auto-load
       // an arbitrary site supplied by another participant.
@@ -180,7 +201,7 @@ window.OwlOnline = (() => {
         incoming.hidden=true;refreshInvite(voice);
       }));
     }
-    Object.assign(incoming,{track:next.track || '',playing:next.playing,position:next.position,at:performance.now()});
+    Object.assign(incoming,{track:next.track || '',before:next.before,after:next.after,playing:next.playing,position:next.position,at:performance.now()});
     refreshInvite(voice);
     if (incoming.autoJoin && !incoming.hidden && !shared && window.desktop?.musicPageClock) {
       const {join,hint}=incoming.autoJoin;
@@ -406,6 +427,7 @@ window.OwlOnline = (() => {
   function receive(voice,msg) {
     if (voice!==state.room || voice.reconnecting) return;
     if (!voice.joined) { pending={voice,msg}; return; }
+    if (msg.type==='room:pick') return applySelection(voice,msg);
     if (msg.type==='room:transport') return applyPlayback(voice,msg);
     if (msg.type==='room:online:denied') {
       if (shared && !shared.viewer) endShared(false);
