@@ -36,6 +36,71 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     }
     return false;
   }
+  // Persist only a hint to recheck this specific partition, never credentials
+  // or a positive login result. The hint is not used to authorize playback.
+  function zvukHint(storage,remember) {
+    if(!storage.storagePath)return false;
+    const fs=require('node:fs');
+    const file=require('node:path').join(storage.storagePath,'sozvon-zvuk-recheck');
+    try{
+      if(remember===true && !fs.existsSync(file))fs.writeFileSync(file,'1',{flag:'wx'});
+      if(remember===false)fs.rmSync(file,{force:true});
+      return fs.existsSync(file);
+    }catch{return false;}
+  }
+  // A saved Zvuk session can exist without the legacy cookie. Only a visible
+  // account control on the service origin confirms a live connection.
+  function checkZvuk(bucket) {
+    if (bucket.probe || bucket.login || bucket.state || clearing.has(bucket.name)) return;
+    const view=new WebContentsView({webPreferences:{session:bucket.session,sandbox:true,
+      contextIsolation:true,nodeIntegration:false,webSecurity:true,webviewTag:false,devTools:false}});
+    const wc=view.webContents;
+    const home=homes.get('zv');
+    let timer,deadline,guestSince,busy=false;
+    const finish=state=>{
+      if(bucket.probe!==wc)return;
+      clearTimeout(deadline);
+      clearInterval(timer);
+      bucket.probe=bucket.probeView=bucket.stopProbe=null;
+      if(state && !bucket.login && !bucket.state){
+        bucket.state=state;
+        if(state==='connected')zvukHint(bucket.session,true);
+      }
+      if(!wc.isDestroyed())wc.close();
+    };
+    bucket.probe=wc;
+    bucket.probeView=view;
+    bucket.stopProbe=()=>finish();
+    const check=async()=>{
+      if(busy || bucket.probe!==wc)return;
+      if(bucket.state || bucket.login)return finish();
+      busy=true;
+      try{
+        const url=wc.getURL();
+        if(new URL(url).origin!=='https://zvuk.com')return;
+        const code='('+zvukLoginState.toString()+')(('+profileVisible.toString()+'))';
+        const state=await wc.executeJavaScriptInIsolatedWorld(997,[{code}]);
+        if(bucket.probe!==wc || wc.getURL()!==url)return;
+        if(state==='connected')finish('connected');
+        else if(state==='challenge')finish('verifyZvuk');
+        else if(state==='zvukHome' && !wc.isLoadingMainFrame()){
+          // Give the service time to restore a signed-in profile after hydration.
+          guestSince??=Date.now();
+          if(Date.now()-guestSince>=3000)finish('guest');
+        }else guestSince=null;
+      }catch{}finally{busy=false;}
+    };
+    wc.setAudioMuted(true);
+    wc.setWindowOpenHandler(()=>({action:'deny'}));
+    view.setBounds({x:0,y:0,width:1050,height:720});
+    view.setVisible(false);
+    wc.on('dom-ready',check);
+    wc.on('did-finish-load',check);
+    wc.on('render-process-gone',()=>finish('unknown'));
+    timer=setInterval(check,600);
+    deadline=setTimeout(()=>finish('unknown'),18000);
+    wc.loadURL(home).catch(e=>{if(e.code!=='ERR_ABORTED')finish('unknown');});
+  }
   async function status() {
     if (!owner) return {};
     const profile=owner;
@@ -45,9 +110,19 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       if (clearing.has(name)) return [code,'checking'];
       if (bucket?.login) return [code,bucket.loginStatus || 'checking'];
       if (bucket?.state && bucket.state!=='saved') return [code,bucket.state];
+      if (bucket?.probe) return [code,'checking'];
       try {
         const storage=bucket?.session || session.fromPartition(name,{cache:code==='zv'});
-        return [code,await savedLogin(storage,code)?'saved':'offline'];
+        const saved=await savedLogin(storage,code);
+        // Cache presence is only a migration hint for profiles from test.113.
+        if(code==='zv' && WebContentsView && (saved || zvukHint(storage) || (await storage.getCacheSize?.())>0)){
+          if(profile!==owner || clearing.has(name))return [code,'checking'];
+          const current=bucketFor({service:'Звук'},homes.get(code));
+          if(!current)return [code,'checking'];
+          if(!current.login && !current.state)checkZvuk(current);
+          return [code,current.loginStatus || current.state || 'checking'];
+        }
+        return [code,saved?'saved':'offline'];
       } catch {return [code,'unknown'];}
     }));
     return profile===owner ? Object.fromEntries(entries) : {};
@@ -58,6 +133,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     const service=[...services].find(([,id])=>id===code)[0];
     const bucket=bucketFor({service},home);
     if (!bucket) return false;
+    bucket.stopProbe?.();
     if (bucket.login) {
       bucket.login.focus();
       if (bucket.loginStatus==='loginFailed') bucket.retryLogin?.();
@@ -148,7 +224,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         }
         if (!bucket.origins.has(origin)) return;
         if (zv) {
-          const state=await wc.executeJavaScriptInIsolatedWorld(997,[{code:'('+zvukLoginState.toString()+')()'}]);
+          const state=await wc.executeJavaScriptInIsolatedWorld(997,[{code:'('+zvukLoginState.toString()+')(('+profileVisible.toString()+'))'}]);
           if (bucket.login!==login || wc.getURL()!==here || popup) return;
           if (!state) {
             if (!cover) showLoading(false);
@@ -156,11 +232,12 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
           }
           reveal();
           bucket.loginStatus=state;
-          if (state==='challenge' || state==='zvukHome') return;
+          if (state!=='connected') return;
         }
-        const confirmed=await wc.executeJavaScriptInIsolatedWorld(997,[{code:'('+profileVisible.toString()+')()'}]);
+        const confirmed=zv || await wc.executeJavaScriptInIsolatedWorld(997,[{code:'('+profileVisible.toString()+')()'}]);
         if (confirmed!==true || bucket.login!==login || popup || wc.getURL()!==here) return;
         bucket.state='connected';
+        if(zv)zvukHint(bucket.session,true);
         // Persist the provider's own session before disposing of the sign-in view.
         bucket.session.flushStorageData();
         await bucket.session.cookies.flushStore().catch(()=>{});
@@ -191,7 +268,10 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       bucket.retryLogin=undefined;
       bucket.loginStatus=undefined;
       bucket.login=null;
-      if (bucket.state!=='connected') bucket.state=undefined;
+      if (bucket.state!=='connected') {
+        bucket.state=undefined;
+        if (zv && !clearing.has(bucket.name)) zvukHint(bucket.session,true);
+      }
       if (popup && !popup.isDestroyed()) popup.destroy();
     });
     load();
@@ -204,12 +284,14 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     clearing.add(name);
     try {
       if (player?.bucket.name===name || (player?.ephemeral && player.catalogueResource?.startsWith(code+':'))) close();
+      sessions.get(name)?.stopProbe?.();
       sessions.get(name)?.login?.destroy();
       const storage=session.fromPartition(name,{cache:code==='zv'});
       await storage.closeAllConnections();
       await storage.clearData();
+      if(code==='zv')zvukHint(storage,false);
       const bucket=sessions.get(name);
-      if (bucket) bucket.state=undefined;
+      if (bucket) bucket.state=code==='zv'?'offline':undefined;
       await storage.clearAuthCache();
       await storage.cookies.flushStore();
       return true;
@@ -217,6 +299,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     finally {clearing.delete(name);}
   }
   function release(bucket) {
+    bucket.stopProbe?.();
     bucket.login?.destroy();
     if (!bucket.name) bucket.session.clearStorageData().catch(()=>{});
     else {
@@ -337,6 +420,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     isolated.webRequest.onBeforeRequest((request,done)=>{
       let target;
       try {target=new URL(request.url);} catch {return done({cancel:true});}
+      if (bucket.probe && request.webContentsId===bucket.probe.id &&
+          (request.resourceType==='media' || (request.resourceType==='mainFrame' && target.origin!==origin) ||
+           /\.(?:m3u8|aac|ogg|mp3|wav|mp4|flac|m4a|ts|opus|m4s|mpd|webm)$|audio_stream|playback-token|\/stream\/|playback-info|audio-cdn|\/streaming\//i.test(target.pathname))) return done({cancel:true});
       if (info.website && request.resourceType!=='mainFrame' && (target.protocol==='data:' ||
           (target.protocol==='blob:' && target.origin===origin))) return done({cancel:false});
       if (service && !['mainFrame','subFrame'].includes(request.resourceType)) {
@@ -600,7 +686,11 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       if (resource && !follow && !muted && value && !value.auth && !value.challenge) wc.setAudioMuted(false);
       if (resource && typeof value?.playing==='boolean') p.playing=value.playing;
       if (resource && (value?.auth || value?.challenge)) p.playing=false;
-      if (resource && value?.connection) bucket.state=value.connection;
+      if (resource && value?.connection) {
+        if (resource.startsWith('zv:') && bucket.name && value.connection==='connected' && bucket.state!=='connected')
+          zvukHint(bucket.session,true);
+        bucket.state=value.connection;
+      }
       else if (resource && bucket.state==='auth' && !value?.auth) bucket.state=undefined;
       if (target?.move) return {changed:value?.changed===true,auth:!!value?.auth,challenge:!!value?.challenge};
       p.waiting=!!value?.waiting;
@@ -679,19 +769,29 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
   return {open,close,reset,clock,place,account,forget,status,connect};
 }
 
-function zvukLoginState() {
+function zvukLoginState(profile) {
   const text=document.body?.innerText?.trim() || '';
   if (/пройдите проверку|разверните картинку|не с ботом|я не робот/i.test(text) || document.querySelector('iframe[src*="captcha"]')) return 'challenge';
   const visible=n=>n.getClientRects().length && n.offsetWidth>0;
-  if (Array.from(document.querySelectorAll('button,a,[role=button]')).some(n=>visible(n) && /^войти$/i.test(n.innerText?.trim()))) return 'zvukHome';
+  if (Array.from(document.querySelectorAll('button,a,[role=button]')).some(n=>visible(n) && getComputedStyle(n).visibility!=='hidden' && /^войти$/i.test(n.innerText?.trim()))) return 'zvukHome';
+  if (profile()) return 'connected';
   if (Array.from(document.querySelectorAll('input,button,iframe[src*="sber"],canvas,header a')).some(visible)) return 'signingIn';
   return '';
 }
 
 function profileVisible() {
   const visible=s=>Array.from(document.querySelectorAll(s)).some(n=>n.getClientRects().length && getComputedStyle(n).visibility!=='hidden');
-  return !visible('input[type="password"],[data-testid="left_menu_login_button"],button[aria-label="Войти"]') &&
-    visible('#top_profile_link,[data-testid="top_profile_link"],[data-testid="user-widget-link"],[data-test-id="USER_PROFILE"],[data-testid="profile-button"],header [aria-label="Мой профиль"],[aria-label="Выйти"],[data-testid="user-widget-avatar"],[data-test-id="USER_AVATAR"],[data-testid="HeaderProfileButton"],button[aria-label="Профиль пользователя"]');
+  if (visible('input[type="password"],[data-testid="left_menu_login_button"],button[aria-label="Войти"]')) return false;
+  if (location.origin==='https://zvuk.com') {
+    const nav=':is(nav,[role="navigation"],header)';
+    if (Array.from(document.querySelectorAll('button,a,[role=button]')).some(n=>n.getClientRects().length &&
+        getComputedStyle(n).visibility!=='hidden' && /^войти$/i.test(n.innerText?.trim()))) return false;
+    const button=nav+' :is(button,[role="button"])';
+    if (visible(button+':is([aria-label="Профиль"],[title="Профиль"],:has(img[alt="Аватар пользователя"]),:has([aria-label="Аватар пользователя"]))')) return true;
+    if (visible(nav+' a[href="/notifications"]') && Array.from(document.querySelectorAll(button)).some(n=>
+      n.getClientRects().length && n.innerText?.trim()==='Профиль'))return true;
+  }
+  return visible('#top_profile_link,[data-testid="top_profile_link"],[data-testid="user-widget-link"],[data-test-id="USER_PROFILE"],[data-testid="profile-button"],header [aria-label="Мой профиль"],[aria-label="Выйти"],[data-testid="user-widget-avatar"],[data-test-id="USER_AVATAR"],[data-testid="HeaderProfileButton"],button[aria-label="Профиль пользователя"]');
 }
 
 function applyLevel(level) {
@@ -739,6 +839,8 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
       connection='guest';
     else if (profile())
       connection='connected';
+    else if (service==='zv' && Array.from(document.querySelectorAll('button,a,[role=button]')).some(n=>n.getClientRects().length && getComputedStyle(n).visibility!=='hidden' && /^войти$/i.test(n.innerText?.trim())))
+      connection='guest';
   }
   // Animated covers on music pages are not the audio transport.
   const available=service ? candidates.filter(m=>m.tagName==='AUDIO') : candidates;

@@ -224,6 +224,8 @@ async function verifyVideo(parent,url='https://mover.uz/watch/Mcjx7eaI',expected
 }
 async function verifyAccount(parent) {
   const sessions=new Set();
+  const profile='<nav><button aria-label="Профиль"><img alt="Аватар пользователя"></button><a href="/notifications">Уведомления</a></nav>';
+  let zvukPage='',zvukLoads=0;
   let view;
   class LocalView extends WebContentsView {constructor(opts){super(opts);view=this;}}
   let login;
@@ -234,6 +236,10 @@ async function verifyAccount(parent) {
     if (!sessions.has(s)) {
       sessions.add(s);
       s.protocol.handle('https',req=>{
+        if(req.url==='https://zvuk.com/' && zvukPage){
+          zvukLoads++;
+          return new Response(zvukPage,{headers:{'content-type':'text/html;charset=utf-8'}});
+        }
         const body=req.url.includes('passport.yandex.ru')?'<input type="password">':fixture('ya',false);
         return new Response(body,{headers:{'content-type':'text/html'}});
       });
@@ -299,10 +305,38 @@ async function verifyAccount(parent) {
   assert.equal((await instance.status()).zv,'zvukId');
   assert.equal(login.contentView.children.length,0);
   await login.webContents.loadURL('https://zvuk.com/');
-  await login.webContents.executeJavaScript("document.body.innerHTML='<header><button aria-label=Выйти>Профиль</button></header>';true");
+  await login.webContents.executeJavaScript("document.body.innerHTML="+JSON.stringify(profile)+";true");
   for(let i=0;i<60 && !login.isDestroyed();i++) await delay(50);
   assert.ok(login.isDestroyed());
   assert.equal((await instance.status()).zv,'connected');
+  // Restore a confirmed web profile without relying on a particular cookie name.
+  instance.reset();
+  zvukPage=profile;
+  instance.account(base,14);
+  assert.equal((await instance.status()).zv,'checking');
+  for(let i=0;i<60 && (await instance.status()).zv==='checking';i++) await delay(50);
+  assert.equal((await instance.status()).zv,'connected');
+  assert.equal(zvukLoads,1);
+  const track=await open(base,14,'https://zvuk.com/track/1');
+  await track.executeJavaScript("document.body.insertAdjacentHTML('beforeend',"+JSON.stringify(profile)+");true");
+  assert.equal((await instance.clock(id,{})).linked,true);
+  await track.executeJavaScript("document.querySelector('nav').innerHTML='<button>Войти</button>';true");
+  assert.equal((await instance.clock(id,{})).linked,false);
+  assert.equal((await instance.status()).zv,'guest');
+  instance.account(base,15);
+  assert.notEqual((await instance.status()).zv,'connected');
+  instance.account(base,14);
+  zvukPage='<nav><button>Войти</button></nav>'+profile;
+  for(let i=0;i<100 && (await instance.status()).zv==='checking';i++) await delay(50);
+  assert.equal((await instance.status()).zv,'guest');
+  instance.reset();
+  instance.account(base,14);
+  zvukPage='<main>Разверните картинку горизонтально</main>'+profile;
+  for(let i=0;i<60 && (await instance.status()).zv==='checking';i++) await delay(50);
+  assert.equal((await instance.status()).zv,'verifyZvuk');
+  assert.ok(await instance.forget('zv'));
+  assert.equal((await instance.status()).zv,'offline');
+  console.log('Zvuk ID profile, restart, guest and logout OK');
   assert.equal(await (await open(base,14)).executeJavaScript("localStorage.getItem('test')"),'same-profile');
   assert.equal(await instance.forget('invalid'),false);
   assert.ok(await instance.forget('ya'));
