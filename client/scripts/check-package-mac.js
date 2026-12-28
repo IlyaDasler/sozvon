@@ -40,7 +40,7 @@ async function checkApp(app, arch, dir) {
     const source = fs.readFileSync(path.join(root, file), 'utf8');
     for (const [, dep] of source.matchAll(/require\(['"](\.\/[^'"]+)['"]\)/g)) {
       const isDir = fs.existsSync(path.join(root, dep)) && fs.statSync(path.join(root, dep)).isDirectory();
-      required.add(path.posix.normalize(isDir ? `${dep}/index.js` : dep.endsWith('.js') ? dep : `${dep}.js`));
+      required.add(path.posix.normalize(isDir ? `${dep}/index.js` : /\.(?:js|json)$/.test(dep) ? dep : `${dep}.js`));
     }
     // path.join(__dirname, 'renderer', 'index.html') — берём путь целиком, а не последний кусок
     for (const [, args] of source.matchAll(/path\.join\(__dirname, ((?:'[^']+'(?:, )?)+)\)/g))

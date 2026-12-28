@@ -18,7 +18,7 @@ for (const file of ['main.js', 'preload.js', ...fs.readdirSync(root).filter((f) 
   for (const [, dep] of source.matchAll(/require\(['"](\.\/[^'"]+)['"]\)/g)) {
     // require('./native/capture') — папка: берём её index.js
     const dir = fs.existsSync(path.join(root, dep)) && fs.statSync(path.join(root, dep)).isDirectory();
-    required.add(path.posix.normalize(dir ? `${dep}/index.js` : dep.endsWith('.js') ? dep : `${dep}.js`));
+    required.add(path.posix.normalize(dir ? `${dep}/index.js` : /\.(?:js|json)$/.test(dep) ? dep : `${dep}.js`));
   }
   // Файлы рядом с приложением: path.join(__dirname, 'assets', 'tray.png') и т. п. — значок трея, страница, preload
   for (const [, args] of source.matchAll(/path\.join\(__dirname, ((?:'[^']+'(?:, )?)+)\)/g))
