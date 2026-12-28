@@ -120,6 +120,14 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
   assert.equal(win.prefs.preload,require('node:path').resolve(__dirname,'../preload-catalogue.js'));
   assert.equal(win.prefs.webviewTag,false);
   assert.equal(win.popups({url:'https://example.org/'}).action,'deny');
+  for(const [url,cancel] of [
+    ['https://id.zvuk.com/login',false],['https://zvuk.com/',false],
+    ['https://id.zvuk.com.evil.example/login',true],['http://id.zvuk.com/',true],
+    ['https://id.zvuk.com:8080/',true],['https://guest@id.zvuk.com/',true]
+  ]){
+    filter({resourceType:'mainFrame',url},r=>assert.equal(r.cancel,cancel,url));
+    assert.equal(win.popups({url}).action,url==='https://id.zvuk.com/login'?'allow':'deny',url);
+  }
   assert.equal(check(),false);
   request(null,'media',ok=>assert.equal(ok,false));
   filter({resourceType:'mainFrame',url:'https://example.org/'},r=>assert.ok(r.cancel));
@@ -134,6 +142,7 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
   assert.equal(win.popups({url:'https://id.vk.ru/login'}).action,'deny');
   player.place(config.id,{x:10,y:190,width:930,height:400});
   assert.equal(win.popups({url:'https://id.vk.ru/login'}).action,'allow');
+  filter({resourceType:'mainFrame',url:'https://id.zvuk.com/'},r=>assert.ok(r.cancel));
   for (const [url,cancel] of [['https://vk.ru/music',false],['https://vk.ru.attacker.example',true],['https://a@vk.ru/',true],['http://vk.com',true]]) {
     filter({resourceType:'mainFrame',url},r=>assert.equal(r.cancel,cancel));
   }

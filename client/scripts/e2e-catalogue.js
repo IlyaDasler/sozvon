@@ -3,7 +3,8 @@
 // no remote media. The unredacted input links stay outside the repository and logs.
 const {app,session,WebContentsView,BrowserWindow,ipcMain}=require('electron');
 const {api,register,openClient,runTest,js,waitFor,screenshot,sleep}=require('./e2e-lib');
-const {createMusicPage}=require('../music-window');
+const {clientRoot}=require('./e2e-client-root');
+const {createMusicPage}=require(require('node:path').join(clientRoot,'music-window.js'));
 const assert=require('node:assert/strict');
 runTest(async()=>{
   assert(!app.commandLine.hasSwitch('no-sandbox'));
@@ -27,12 +28,21 @@ runTest(async()=>{
     s.webRequest.onBeforeRequest=h=>before((q,cb)=>{
       if (!['mainFrame','script','stylesheet','image','xhr','font','webSocket','other','subFrame'].includes(q.resourceType) ||
         /\.(m3u8|aac|ogg|mp3|wav|mp4|flac|m4a|ts|opus|m4s|mpd|webm)(\?|$)|audio_stream|playback-token|\/stream\/|\/get-mp3\/|playback-info|musicstorage|music-stor|audio-cdn|audio\.vk|useraudio|\/streaming\//i.test(q.url)) return cb({cancel:true});
-      h(q,cb);
+      h(q,result=>{
+        if(q.resourceType==='mainFrame' && result.cancel)console.log('Frame blocked',new URL(q.url).origin);
+        cb(result);
+      });
     });
     profiles.set(id,s);
     return s;
   }},WebContentsView,
-  BrowserWindow:class extends BrowserWindow{constructor(opts){super({...opts,show:false});login=this;}}});
+  BrowserWindow:class extends BrowserWindow{constructor(opts){
+    super({...opts,show:false});login=this;
+    this.webContents.on('did-fail-load',(_e,code,_desc,url,main)=>{
+      if(main)console.log('Login navigation error',code,URL.canParse(url)?new URL(url).origin:'-');
+    });
+    this.webContents.on('did-navigate',(_e,url,status)=>console.log('Login navigation',new URL(url).origin,status));
+  }}});
   player.account('https://example.org','catalogue');
   ipcMain.handle('music-page:open',(_ev,url,cfg)=>{latest=null;return player.open(url,win,cfg)});
   ipcMain.handle('music-page:clock',async(_ev,id,cmd)=>{
@@ -47,7 +57,7 @@ runTest(async()=>{
   await run("showFriendsTab('all');$('sovon-nav').click();true");
   await wait('state.sovonOpen');
   const problems=[];
-  for(const area of ['personal-online','owl-listen']){
+  for(const area of process.env.E2E_LOGIN_ONLY==='cold'?[]:process.env.E2E_LOGIN_ONLY?['personal-online']:['personal-online','owl-listen']){
     if(area==='owl-listen'){
       await run("openHub("+hub.id+");openRoomChat("+room.id+");openHubSettings("+hub.id+",'sovon');true");
       await wait("document.querySelector('.owl-role button')");
@@ -63,6 +73,7 @@ runTest(async()=>{
       await wait('state.room.owlInvited');
     }
     for(const [code,url] of Object.entries(links)){
+      if(process.env.E2E_LOGIN_ONLY && code!=='zv')continue;
       assert(['ya','vk','zv'].includes(code));
       assert.equal(new URL(url).hostname,{ya:'music.yandex.ru',vk:'vk.ru',zv:'zvuk.com'}[code]);
       console.log('Opening',area,code);
@@ -103,11 +114,26 @@ runTest(async()=>{
   for(let i=0;i<32;i++){
     await sleep(1000);
     const status=(await player.status()).zv;
-    if(i%5===0 || status!=='checking') console.log('Zvuk login',i+1,status,'overlay',login?.contentView.children.length);
-    if(status==='challenge'||status==='connected'||(status==='signingIn'&&i>15))break;
+    if(i%5===0)console.log('Zvuk login',i+1,status,'overlay',login?.contentView.children.length);
+    if(status==='zvukHome' || status==='loginFailed' || status==='zvukId')break;
   }
-  if(!['signingIn','connected'].includes((await player.status()).zv) || login?.contentView.children.length)
-    problems.push('Zvuk login');
+  const wc=login?.webContents;
+  const origin=()=>wc && !wc.isDestroyed() && URL.canParse(wc.getURL()) && new URL(wc.getURL()).origin;
+  if(origin()==='https://zvuk.com' && (await player.status()).zv==='zvukHome'){
+    // Only the public guest button. Never fill in, read or submit any fields.
+    await wc.executeJavaScriptInIsolatedWorld(997,[{code:`Array.from(document.querySelectorAll('button,a,[role=button]')).find(b=>b.getClientRects().length && b.innerText.trim()==='Войти')?.click();true`}],true);
+  }
+  let form=false;
+  for(let i=0;i<40;i++){
+    await sleep(350);
+    const status=(await player.status()).zv;
+    if(status==='loginFailed' || status==='challenge')break;
+    if(origin()!=='https://id.zvuk.com' || status!=='zvukId' || login.contentView.children.length)continue;
+    form=await wc.executeJavaScriptInIsolatedWorld(997,[{code:`Array.from(document.querySelectorAll('input[type=tel],input[autocomplete=tel]')).some(n=>n.getClientRects().length && !n.disabled)`}]).catch(()=>false);
+    if(form)break;
+  }
+  console.log('Zvuk ID', (await player.status()).zv,'phone form visible',form);
+  if(!form)problems.push('Zvuk ID phone form');
   player.reset();
   assert.deepEqual(problems,[]);
 });

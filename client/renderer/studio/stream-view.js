@@ -66,10 +66,10 @@ window.OwlSurface=(()=>{
       const render=status=>{
         label.dataset.status=status;
         label.textContent=({connected:'Подключено',saved:'Вход сохранён на устройстве',guest:'Гостевой доступ',
-          offline:'Не подключено',checking:'Проверяю…',challenge:'Пройди проверку в окне Звука',loginFailed:'Звук не загрузился',signingIn:'Заверши вход в окне сервиса',auth:'Требуется вход'})[status] || 'Не удалось проверить вход';
+          offline:'Не подключено',checking:'Проверяю…',challenge:'Пройди проверку в окне Звука',loginFailed:'Не удалось открыть вход в Звук',zvukHome:'Нажми «Войти» в окне Звука',zvukId:'Заверши вход по номеру телефона в окне Звука',signingIn:'Заверши вход в окне сервиса',auth:'Требуется вход'})[status] || 'Не удалось проверить вход';
         clear.hidden=status!=='connected' && status!=='saved';
         connect.hidden=status==='connected' || status==='checking' || !window.desktop.connectMusicService;
-        connect.textContent=['challenge','loginFailed','signingIn'].includes(status)?'Показать окно':status==='saved'?'Проверить вход':'Подключить';
+        connect.textContent=status==='loginFailed'?'Повторить вход':['challenge','zvukHome','zvukId','signingIn'].includes(status)?'Показать окно':status==='saved'?'Проверить вход':'Подключить';
       };
       render('checking');
       services.set(code,render);
@@ -78,7 +78,7 @@ window.OwlSurface=(()=>{
         el('div',{},el('b',{textContent:name}),label),el('div',{className:'owl-service-actions'},connect,clear)));
     }
   }
-  function musicDeck(options,showService,reload) {
+  function musicDeck(options,showService,reload,id) {
     const viewer=options.viewer;
     const album=/^https:\/\/music\.yandex\.[a-z]+\/album\//.test(options.url);
     let sample={},signature='',dragging=false,pending,notice='',emptySince,lastAttempt;
@@ -103,7 +103,16 @@ window.OwlSurface=(()=>{
     const volume=el('input',{type:'range',min:0,max:100,value:window.OwlDeck.savedLevel(),ariaLabel:'Моя громкость'});
     const percent=el('span');
     const updateLevel=()=>{paintRange(volume);percent.textContent=volume.value+'%';};
-    volume.oninput=()=>{window.OwlDeck.rememberLevel(+volume.value);updateLevel();};
+    let levelFrame;
+    volume.oninput=()=>{
+      window.OwlDeck.rememberLevel(+volume.value);
+      updateLevel();
+      if (levelFrame) return;
+      levelFrame=requestAnimationFrame(()=>{
+        levelFrame=0;
+        if(root.isConnected) window.desktop.musicPageClock(id,{action:'level',volume:+volume.value/100}).catch(()=>{});
+      });
+    };
     updateLevel();
     async function send(action,details={}) {
       if ((viewer && (!sample.linked || action!=='pick')) || (pending && action!=='pick')) return;
@@ -324,7 +333,7 @@ window.OwlSurface=(()=>{
     full.before(verify,retry,back);
     slot.onfullscreenchange=()=>{full.textContent=document.fullscreenElement===slot?'Выйти из полноэкранного режима':'На весь экран';};
     slot.append(controls,screen,modal);
-    const deck=options.catalogue ? musicDeck(options,showService,()=>window.desktop.musicPageClock(id,{action:'reload'})) : null;
+    const deck=options.catalogue ? musicDeck(options,showService,()=>window.desktop.musicPageClock(id,{action:'reload'}),id) : null;
     let manual=false;
     function showService(visible) {
       manual=visible;

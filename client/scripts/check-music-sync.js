@@ -9,8 +9,16 @@ const {fromResource}=require('../renderer/music-links');
 app.setPath('userData',fs.mkdtempSync(path.join(app.getPath('temp'),'sovon-player-')));
 app.commandLine.appendSwitch('mute-audio');
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-function silentWav(seconds=30) {
+function silentWav(seconds=30,probe=false) {
   const data=Buffer.alloc(44+8000*seconds,128);
+  if(probe){
+    // Repeatable broadband probe. Never send the signal to an output device.
+    let seed=123;
+    for(let i=44;i<data.length;i++){
+      seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+      data[i]=96+(seed>>>26);
+    }
+  }
   data.fill(0,0,44);
   data.write('RIFF');data.writeUInt32LE(data.length-8,4);data.write('WAVEfmt ',8);
   data.writeUInt32LE(16,16);data.writeUInt16LE(1,20);data.writeUInt16LE(1,22);
@@ -42,6 +50,39 @@ async function create(parent,resource,viewer,personal=false) {
   for(let i=0;i<60&&!await run('a.readyState>=3');i++) await delay(50);
   assert.ok(await run('a.readyState>=3 && !window.desktop && !window.require'));
   return {run,clock:cmd=>instance.clock(id,cmd),close:instance.reset,muted:()=>view.webContents.isAudioMuted()};
+}
+async function verifySignal(parent,resource) {
+  const device=await create(parent,resource,false,true);
+  try{
+    // Intentionally start before the very first poll, as on autoplay pages.
+    await device.run(`const ctx=new AudioContext({sinkId:{type:'none'}});
+      const meter=ctx.createAnalyser(), guard=ctx.createGain();
+      meter.fftSize=4096;
+      guard.gain.value=0;
+      const probe=new Audio(${JSON.stringify(silentWav(12,true))});a.remove();
+      document.querySelector('li').dataset.playing='true';
+      ctx.createMediaElementSource(probe).connect(meter).connect(guard).connect(ctx.destination);
+      const rms=()=>{
+        const samples=new Float32Array(meter.fftSize);
+        meter.getFloatTimeDomainData(samples);
+        return Math.sqrt(samples.reduce((sum,n)=>sum+n*n,0)/samples.length);
+      };
+      ctx.resume().then(()=>probe.play()).then(()=>true)`);
+    await device.clock({volume:0.07});
+    assert.equal(await device.run('probe.volume'),0.07,'early autoplay captured');
+    let baseline;
+    for(const level of [1,0.5,0.1,0.01,0,0.1]){
+      assert.ok((await device.clock({action:'level',volume:level})).changed);
+      await delay(350);
+      assert.equal(await device.run('probe.volume'),level);
+      const signal=await device.run('rms()');
+      if(level===1)baseline=signal;
+      console.log(resource, 'gain',level, 'RMS',signal.toFixed(6));
+      assert.ok(baseline>0.01,'No probe signal');
+      assert.ok(Math.abs(signal/baseline-level)<=level*0.15+0.00001,'Signal does not match volume');
+    }
+    await device.run('ctx.close().then(()=>true)');
+  }finally{device.close();}
 }
 async function verify(parent,resource) {
   const host=await create(parent,resource,false),viewer=await create(parent,resource,true);
@@ -250,6 +291,14 @@ async function verifyAccount(parent) {
   for(let i=0;i<50 && (await instance.status()).zv!=='challenge';i++) await delay(50);
   assert.equal((await instance.status()).zv,'challenge');
   assert.equal(login.contentView.children.length,0);
+  await login.webContents.executeJavaScript("document.body.innerHTML='<header><button>Войти</button></header>';true");
+  for(let i=0;i<50 && (await instance.status()).zv!=='zvukHome';i++) await delay(50);
+  assert.equal((await instance.status()).zv,'zvukHome');
+  await login.webContents.loadURL('https://id.zvuk.com/login');
+  for(let i=0;i<50 && (await instance.status()).zv!=='zvukId';i++) await delay(50);
+  assert.equal((await instance.status()).zv,'zvukId');
+  assert.equal(login.contentView.children.length,0);
+  await login.webContents.loadURL('https://zvuk.com/');
   await login.webContents.executeJavaScript("document.body.innerHTML='<header><button aria-label=Выйти>Профиль</button></header>';true");
   for(let i=0;i<60 && !login.isDestroyed();i++) await delay(50);
   assert.ok(login.isDestroyed());
@@ -265,6 +314,9 @@ async function verifyAccount(parent) {
 app.whenReady().then(async()=>{
   setTimeout(()=>{console.error('Timed out');app.exit(1);},135000).unref();
   const parent=new BrowserWindow({show:false});
+  for(const resource of ['ya:playlists/123','vk:music/playlist/-10_6','zv:artist/77/tracks']){
+    await verifySignal(parent,resource);
+  }
   async function checkClock(resource) {
     const device=await create(parent,resource,false,true);
     try {
