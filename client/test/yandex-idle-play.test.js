@@ -1,0 +1,174 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {randomUUID}=require('node:crypto');
+const {EventEmitter}=require('node:events');
+const vm=require('node:vm');
+const {createMusicPage}=require('../music-window');
+const url='https://music.yandex.ru/album/42';
+function makeDeck(t,onCommand){
+  const elements=[];
+  const el=(_,props,...children)=>({
+    ...props,children,dataset:{},classList:{toggle(){}},isConnected:true,
+    get firstChild(){return this.children[0];},
+    replaceChildren(...items){this.children=items[0]?.fragment || items;},
+    contains:()=>false,querySelector:()=>null,setAttribute(){},append(){},before(){},close(){},remove(){}
+  });
+  let now=10000;
+  t.mock.method(Date,'now',()=>now);
+  const context={
+    window:{OwlDeck:{savedLevel:()=>10},desktop:{positionMusicPage(){}}},
+    el:(...args)=>{const node=el(...args);elements.push(node);return node;},
+    smallButton:(_,className,onclick)=>{const node=el('button',{className,onclick});elements.push(node);return node;},
+    paintRange(){},requestAnimationFrame(){},cancelAnimationFrame(){},
+    document:{createElementNS:()=>el(),createDocumentFragment(){return {fragment:[],append(i){this.fragment.push(i);}};}}};
+  for (const [key,value] of Object.entries(context)) {
+    const old=Object.getOwnPropertyDescriptor(globalThis,key);
+    globalThis[key]=value;
+    t.after(()=>{if(old)Object.defineProperty(globalThis,key,old);else delete globalThis[key];});
+  }
+  const path=require.resolve('../renderer/studio/stream-view');
+  delete require.cache[path];
+  require('../renderer/studio/stream-view');
+  t.after(()=>{delete require.cache[path];});
+  const commands=[];
+  const deck=window.OwlSurface.mount(el(),randomUUID(),{url,catalogue:true,
+    control:async(action,opts)=>{commands.push([action,opts.track,opts.silentStart]);return onCommand?.(action,opts) ?? {changed:true};}});
+  const base={queue:[{id:'4'},{id:'3'}],track:'4',playing:false,position:0,duration:190000};
+  const delayed={...base,track:'3',streamTimeout:true,buffering:true,receiving:false,canResume:true};
+  deck.update(base);deck.selectTrack('3',1);
+  return {commands,deck,element:name=>elements.findLast(node=>node.className===name),
+    tick(ms,override={}){now=10000+ms;deck.update({...delayed,...override});}};
+}
+test('slow open range keeps the new selection through missing and stale labels, exposes manual retry',t=>{
+  const {commands,tick,element}=makeDeck(t);
+  const active={receivingTrack:'3',streamDelayed:true,buffering:false,streamTimeout:false};
+  tick(4100,{...active,receiving:true});
+  assert.match(element('owl-feedback').textContent,/дольше обычного/);
+  assert.equal(element('owl-retry').hidden,false);
+  tick(6000,{...active,track:'4'});
+  tick(10300,{...active,track:undefined,waiting:true});
+  tick(19000,{...active,receiving:true,streamTimeout:true});
+  tick(25000,{...active,receiving:true});
+  tick(26100,{playing:true,position:290});
+  assert.deepEqual(commands.map(x=>x[0]),['pick']);
+  assert.equal(element('owl-feedback').textContent,'');
+  assert.equal(element('owl-retry').hidden,true);
+});
+test('automatic reload refused by a fresh range restores the pending selection',async t=>{
+  const {commands,tick}=makeDeck(t,(action,opts)=>{
+    if(action==='reload')return {superseded:true,receivingTrack:opts.ifIdle};
+  });
+  tick(4100,{canResume:false});
+  await new Promise(resolve=>setImmediate(resolve));
+  tick(6300,{returned:true,receiving:true,receivingTrack:'3'});
+  tick(7500,{playing:true,position:90});
+  assert.deepEqual(commands.map(x=>x[0]),['pick','reload']);
+});
+test('a permanently open stream has a finite UI wait even without a terminal network event',t=>{
+  const {commands,tick,deck}=makeDeck(t);
+  tick(5000,{receiving:true});
+  tick(46000,{receiving:true});
+  assert.equal(deck.startFailed,true);
+  tick(64000);
+  assert.deepEqual(commands.map(x=>x[0]),['pick']);
+});
+test('one verified Play before reload, no further command if clock starts moving',t=>{
+  const {commands,tick}=makeDeck(t);
+  tick(4100,{receiving:true});
+  assert.equal(commands.length,1);
+  tick(4800);
+  assert.deepEqual(commands,[['pick','3',undefined],['resume','3',true]]);
+  tick(5050);
+  tick(5400,{playing:true,position:250});
+  tick(8700,{playing:true,position:3550});
+  assert.equal(commands.length,2);
+});
+test('one cold fallback, never repeat on another timeout',t=>{
+  const {commands,tick}=makeDeck(t);
+  tick(4100);tick(4800);tick(5500);
+  assert.deepEqual(commands.map(x=>x[0]),['pick','resume','reload']);
+  tick(8000,{returned:true});
+  tick(12400);
+  assert.deepEqual(commands.map(x=>x[0]),['pick','resume','reload','pick']);
+});
+test('a remote pause during the bounded wait cancels recovery',t=>{
+  const {commands,deck,tick}=makeDeck(t);
+  tick(4100); deck.cancelStart();tick(9000);
+  assert.deepEqual(commands.map(x=>x[0]),['pick','resume']);
+});
+test('no explicit Play signal preserves the original one-shot fallback',t=>{
+  const {commands,tick}=makeDeck(t);
+  tick(4100,{canResume:undefined});
+  assert.deepEqual(commands.map(x=>x[0]),['pick','reload']);
+});
+async function fixture(t){
+  let now=10000;
+  t.mock.method(Date,'now',()=>now);
+  const state={id:'3',label:'Воспроизвести',time:'0',clicks:0};
+  const region={getAttribute:key=>key==='data-track-id'?state.id:null,
+    querySelector:s=>s.includes('таймкод')?timeline:null,
+    querySelectorAll:s=>s.includes('audio_row_play_button')?[button]:s.includes('таймкод')?[timeline]:[],
+    contains:b=>b===button
+  };
+  const button={getAttribute:key=>key==='aria-label'?state.label:null,closest:()=>null,getClientRects:()=>[{}],
+    scrollIntoView(){},click(){state.clicks++;}};
+  const timeline={...button,max:'190',get value(){return state.time;}};
+  const rows=['4','3'].map(id=>({
+    play:id==='3'?button:{...button},
+    getAttribute:key=>key==='data-track-id'?id:null,closest(s){return s.includes('[data-track-id]')?this:null;},
+    isConnected:true,matches:()=>false,querySelector(s){return this.querySelectorAll(s)[0];},
+    querySelectorAll(s){return s.includes('audio_row_play_button')?[this.play]:[];}
+  }));
+  const world=vm.createContext({location:new URL(url),Date,navigator:{},performance,Event,MouseEvent:Event,PointerEvent:Event,
+    getComputedStyle:()=>({visibility:'visible'}),
+    document:{addEventListener(){},dispatchEvent(){},querySelector:s=>s.includes('player-region')?region:null,
+      querySelectorAll:s=>s.startsWith('[data-audio],')?rows:[]}
+  });
+  let wc,before;
+  class View {
+    constructor(){
+      wc=this.webContents=Object.assign(new EventEmitter(),{id:1,getURL:()=>url,async loadURL(){},
+        isDestroyed:()=>false,isLoadingMainFrame:()=>false,setAudioMuted(){},setWindowOpenHandler(){},close(){},
+        async executeJavaScriptInIsolatedWorld(_, [{code}]){return vm.runInContext(code,world);}
+      });
+    }
+    setVisible(){} setBounds(){}
+  }
+  const storage=Object.assign(new EventEmitter(),{
+    setPermissionCheckHandler(){},setPermissionRequestHandler(){},async clearStorageData(){},
+    webRequest:{onBeforeRequest(fn){before=fn;},onBeforeSendHeaders(){},onResponseStarted(){},onErrorOccurred(){}}
+  });
+  const api=createMusicPage({session:{fromPartition:()=>storage},WebContentsView:View});
+  const parent=Object.assign(new EventEmitter(),{isDestroyed:()=>false,getContentSize:()=>[1200,860],
+    webContents:{getZoomFactor:()=>1},contentView:{addChildView(){},removeChildView(){}}});
+  const id=randomUUID();
+  t.after(()=>api.shutdown());
+  assert.ok(await api.open(url,parent,{id,personal:true}));
+  wc.emit('dom-ready');
+  const clock=(cmd={})=>api.clock(id,cmd);
+  const range=num=>before({url:'https://media.strm.yandex.net/example',resourceType:'xhr',method:'GET',id:num,webContentsId:1},()=>{});
+  await clock();
+  assert.ok((await clock({action:'pick',track:'3',index:1})).changed);
+  state.clicks=0;
+  range(10);
+  now+=25200;
+  return {state,clock,range,resume:()=>clock({action:'resume',silentStart:true,track:'3'})};
+}
+test('real isolated clock rechecks ID and Play after timeout',async t=>{
+  const {state,clock,resume}=await fixture(t);
+  const stuck=await clock();
+  assert.ok(stuck.streamTimeout && stuck.canResume && !stuck.receiving);
+  await resume();
+  assert.equal(state.clicks,1);
+});
+for(const variant of ['parallel','time','track','ambiguous'])test('skip recovery after a change: '+variant,async t=>{
+  const {state,clock,range,resume}=await fixture(t);
+  assert.ok((await clock()).streamTimeout);
+  if(variant==='parallel')range(11);
+  if(variant==='time')state.time='3';
+  if(variant==='track')state.id='4';
+  if(variant==='ambiguous')state.label='Воспроизведение';
+  await resume();
+  assert.equal(state.clicks,0);
+});

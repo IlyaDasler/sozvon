@@ -190,7 +190,7 @@ window.OwlPlaylist = (() => {
     if (item?.website) return 'Встроенное видео не найдено. Открой страницу в плеере. Для общей паузы нужна совместимая запись.';
     if (item?.publicCopy) return 'Музыку услышат все в голосовой. Ключ из ссылки останется у тебя.';
     if (item?.film) return 'При запуске адрес файла увидят участники голосовой комнаты. Используй только публичные записи.';
-    if (item?.music) return 'YouTube синхронизируется в голосовой после запуска. Участники увидят текущее видео.';
+    if (item?.music) return 'Запусти видео YouTube в плеере. Участники увидят его в голосовой комнате.';
     if (item?.service && item.resource) return 'Выбери трек для всей голосовой. Пауза общая, громкость каждый настраивает у себя.';
     if (item?.resource) return 'Для этой ссылки доступен личный плеер.';
     if (item?.service) return 'Личная ссылка. Откроется только у тебя, без отправки в комнату.';
@@ -264,7 +264,8 @@ window.OwlPlaylist = (() => {
       el('div',{className:'owl-meta'},el('small',{textContent:together?'ГОЛОСОВАЯ КОМНАТА':share ? (viewer?'В ГОЛОСОВОЙ':'ВЫ ВЕДУЩИЙ') : item.vkVideo ? 'VK ВИДЕО' : item.website ? 'В БРАУЗЕРЕ' : 'ТОЛЬКО У ТЕБЯ'}),el('b',{textContent:item.site}),
       el('span',{textContent:voice && !share ? explain(item) : item.service ? 'Личный плеер. Вход нужен, только если его запросит сервис.' :
         item.film ? (voice ? explain(item) : 'Видео откроется только у тебя') :
-        share ? 'Запусти видео, чтобы участники голосовой подключились к эфиру.' :
+        item.youtubeId ? 'Запусти видео в плеере. Участники увидят общий поток, если запись разрешает передачу.' :
+        share ? 'YouTube откроется у каждого участника. Пауза и перемотка синхронизируются.' :
         item.music ? 'Видео откроется только по нажатию' : item.embed ? 'Звук не передаётся в комнату' : 'Прослушивание доступно на сайте сервиса'})));
     if (voice && item.website && window.desktop?.screen) {
       const page=window.MusicLinks.publicPage(item.url);
@@ -287,13 +288,14 @@ window.OwlPlaylist = (() => {
       }));
       return box;
     }
-    if (together) {
+    if (together || item.youtubeId) {
       box.classList.add('owl-catalogue');
       const start=smallButton('Включить для всех в комнате','owl-sync',()=>{
         if (session===state.room && item===current) window.OwlOnline.together(session,
           item,start,box.querySelector('.owl-meta span'));
       });
       box.append(start);
+      if (item.youtubeId) return box;
     }
     const privatePage=!voice && !item.music && !item.film && !item.embed && window.MusicLinks.publicPage(item.url);
     const spotify=item.resource?.startsWith('sp:') && !!window.desktop?.openMusicPage;
@@ -378,6 +380,7 @@ window.OwlPlaylist = (() => {
           referrerPolicy:'strict-origin-when-cross-origin',src:src.href});
         if (item.film) {
           frame.className=item.audio?'owl-audio':'owl-youtube';
+          if (share && !viewer && !item.audio && session?.roomVideo) frame.crossOrigin='anonymous';
           frame.setAttribute('controlslist','noplaybackrate nodownload');
           frame.src=window.sozvonUrlPolicy.previewMediaUrl(item.url,'video');
           frame.onerror=()=>{
@@ -488,6 +491,12 @@ window.OwlPlaylist = (() => {
     closeEmbed?.();
     place(false);
     session=v;
+    // Prepare the canonical single video before assigning current. The
+    // broadcast button uses object identity to reject stale cards.
+    if (!viewer && v.roomVideo && item.music && window.desktop?.roomVideoSource) {
+      const id=new URL(item.url).searchParams.get('v');
+      if (/^[A-Za-z0-9_-]{11}$/.test(id || '')) item={...item,youtubeId:id,resource:'yt:'+id};
+    }
     current=item;
     watching=viewer;
     docked=detached=false;
@@ -563,7 +572,7 @@ window.OwlPlaylist = (() => {
     const user=state.me?.id,base=Api.base,recent=typeof prefill==='string'?null:await lastCollection();
     if (state.room!==v || current!==previous || user!==state.me?.id || base!==Api.base) return;
     const value=await askText(previous?'Заменить ссылку':'Онлайн-эфир',typeof prefill==='string'?prefill:previous?.url||'',{
-      hint:'Вставь ссылку и нажми ▶ в плеере. На сайтах общая пауза доступна для совместимых записей. У каждого должен быть доступ к ним.',
+      hint:v.roomVideo?'Вставь ссылку и нажми ▶ в плеере. Для общего потока достаточно доступа у ведущего. Защищённые записи не передаются.':'Вставь ссылку и нажми ▶ в плеере. На сайтах общая пауза доступна для совместимых записей. У каждого должен быть доступ к ним.',
       recent,validate, describe:value=>canCheck(parse(value))?'При сохранении проверим, есть ли на странице открытое видео. Сайт увидит запрос с твоего устройства.':explain(parse(value)),
       maxlength:2048,label:'Видео, трек, альбом, исполнитель или плейлист'});
     if (!value || user!==state.me?.id || base!==Api.base || state.room!==v || !v.owlInvited || current!==previous || !window.ChannelOwl.allowed(v,'playlists')) return;

@@ -1,0 +1,109 @@
+'use strict';
+
+// Electron's WebFrameMain.executeJavaScript runs in the untrusted page world.
+// Only inspect frame metadata here. Resolve the matching same-origin documents
+// through the isolated top world; never inject into arbitrary frames.
+function permittedFrames(wc) {
+  const top=wc.mainFrame;
+  if (!top || top.detached || top.origin!==new URL(wc.getURL()).origin) return [];
+  return top.frames.filter(frame=>!frame.detached && frame.origin===top.origin &&
+    /^(?:https:\/\/rutube\.ru\/play\/embed\/[a-f0-9]{32}\/?|https:\/\/mover\.uz\/video\/embed\/[\w-]{4,64}\/?|https:\/\/vkvideo\.ru\/video_ext\.php\?oid=-?[1-9]\d{0,18}&id=[1-9]\d{0,18}(?:&hd=2)?)$/.test(frame.url))
+    .slice(0,8).map(frame=>frame.url);
+}
+
+// These routines execute only in world 997 of the provider WebContents.
+// No site-provided functions, postMessage, device selection or tab capture.
+function eligible(video,expected,frames) {
+  const doc=video?.ownerDocument;
+  // A backwards seek can temporarily drop to HAVE_METADATA. Keep the existing
+  // peer only for the same source while seeking, never start capture this way.
+  const peer=globalThis.roomVideoPeer;
+  const seeking=video?.readyState===1 && video.seeking && peer?.video===video && peer.src===video.currentSrc;
+  if (!doc || location.href!==expected || !video.isConnected || video.tagName!=='VIDEO' ||
+      video.srcObject || video.mediaKeys || globalThis.roomProtectedVideo===video || video.error || video.ended ||
+      !video.currentSrc || !/^(?:blob:)?https:\/\//.test(video.currentSrc) ||
+      (video.readyState<2 && !seeking) || !video.videoWidth || !video.videoHeight ||
+      typeof video.captureStream!=='function') return false;
+  const visible=node=>{
+    const r=node.getBoundingClientRect(), view=node.ownerDocument.defaultView;
+    return !!view && Math.min(r.right,view.innerWidth)-Math.max(r.left,0)>=200 &&
+      Math.min(r.bottom,view.innerHeight)-Math.max(r.top,0)>=100 &&
+      node.checkVisibility({opacityProperty:true,visibilityProperty:true,contentVisibilityAuto:true});
+  };
+  if (!visible(video)) return false;
+  if (doc!==document) {
+    const frame=doc.defaultView.frameElement;
+    if (!frame || frame.ownerDocument!==document || frame.contentDocument!==doc ||
+        !frames.includes(doc.URL) || doc.location.origin!==location.origin || !visible(frame)) return false;
+  }
+  for (const root of new Set([document,doc,video.getRootNode()])) {
+    for (const node of root.querySelectorAll('input[type="password"],input[autocomplete="one-time-code"],form[action*="login"],iframe[src*="captcha"],[id*="captcha"],[class*="captcha"],[aria-modal="true"],dialog[open]')) {
+      if (node.getClientRects().length && node.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
+    }
+  }
+  return true;
+}
+
+async function bridge(key,offer,expected,frames,eligible) {
+  if (!offer) {
+    if (globalThis.roomVideoPeer?.key===key) globalThis.roomVideoPeer.close();
+    return null;
+  }
+  const video=globalThis.roomVideoElement;
+  if (!eligible(video,expected,frames) || video.readyState<2) return null;
+  globalThis.roomVideoPeer?.close();
+  const src=video.currentSrc;
+  // The browser enforces CORS and protected media checks. Refuse sources
+  // without both captured tracks, with no screen or speaker fallback.
+  const stream=video.captureStream();
+  let pc,watch,expiry;
+  const events=new AbortController();
+  const close=()=>{
+    events.abort();
+    clearInterval(watch);
+    clearTimeout(expiry);
+    pc?.close();
+    stream.getTracks().forEach(t=>t.stop());
+    if (globalThis.roomVideoPeer?.key===key) globalThis.roomVideoPeer=null;
+  };
+  const live=()=>{
+    try {
+      return globalThis.roomVideoPeer?.key===key && video.currentSrc===src &&
+        globalThis.roomVideoElement===video && eligible(video,expected,frames) &&
+        stream.getTracks().every(t=>t.readyState==='live');
+    } catch {return false;}
+  };
+  try {
+    if (stream.getVideoTracks().length!==1 || stream.getAudioTracks().length!==1) throw Error();
+    pc=new RTCPeerConnection({iceServers:[],bundlePolicy:'max-bundle'});
+    globalThis.roomVideoPeer={key,close,video,src};
+    video.addEventListener('encrypted',()=>{globalThis.roomProtectedVideo=video;close();},{signal:events.signal});
+    for (const type of ['emptied','error','ended','abort'])
+      video.addEventListener(type,close,{signal:events.signal});
+    window.addEventListener('pagehide',close,{signal:events.signal});
+    for (const t of stream.getTracks()) t.addEventListener('ended',close,{signal:events.signal});
+    watch=setInterval(()=>{if (!live()) close();},250);
+    expiry=setTimeout(close,10000);
+    pc.onconnectionstatechange=()=>{
+      if (pc.connectionState==='connected') clearTimeout(expiry);
+      if (['failed','closed','disconnected'].includes(pc.connectionState)) close();
+    };
+    await pc.setRemoteDescription({type:'offer',sdp:offer});
+    for (const t of stream.getTracks()) pc.addTrack(t,stream);
+    await pc.setLocalDescription(await pc.createAnswer());
+    if (pc.iceGatheringState!=='complete') await new Promise(resolve=>{
+      const timer=setTimeout(resolve,1200);
+      pc.onicegatheringstatechange=()=>{
+        if (pc.iceGatheringState==='complete') {clearTimeout(timer);resolve();}
+      };
+    });
+    if (!live()) throw Error();
+    return pc.localDescription.sdp;
+  } catch {close();return null;}
+}
+
+function captureCode(key,offer,url,frames) {
+  return '('+bridge.toString()+')('+[key,offer,url,frames].map(v=>JSON.stringify(v)).join(',')+
+    ',('+eligible.toString()+'))';
+}
+module.exports={permittedFrames,eligible,captureCode};

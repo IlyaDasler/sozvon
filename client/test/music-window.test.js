@@ -144,13 +144,13 @@ test('Prepared VK playlist checks the empty shell before handoff and never retri
 });
 
 test('MusicPage uses a separate sandbox, denies permissions and cleans up on close', async () => {
-  let win, filter, check, request, response, headers, networkError, cleared = false,serial=0,repairs=0;
+  let win, filter, check, request, response, completed, headers, networkError, cleared = false,serial=0,repairs=0;
   const connections=[];
   const isolated = Object.assign(new EventEmitter(), {
     preconnect({url}){connections.push(url);},
     setPermissionCheckHandler(cb){ check=cb; },
     setPermissionRequestHandler(cb){ request=cb; },
-    webRequest:{onBeforeRequest(cb){filter=cb;},onBeforeSendHeaders(cb){headers=cb;},onResponseStarted(cb){response=cb;},onErrorOccurred(cb){networkError=cb;}},
+    webRequest:{onBeforeRequest(cb){filter=cb;},onBeforeSendHeaders(cb){headers=cb;},onResponseStarted(cb){response=cb;},onCompleted(cb){completed=cb;},onErrorOccurred(cb){networkError=cb;}},
     async closeAllConnections(){repairs++;},
     async clearStorageData(){cleared=true;}
   });
@@ -219,6 +219,14 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
     albumSample.selecting=true;
     assert.ok(!(await player.clock(config.id,{})).streamTimeout,'selection is still changing');
     albumSample.selecting=false;
+    const body=await player.clock(config.id,{});
+    assert.ok(body.receiving && !body.streamTimeout,'206 headers do not complete a range');
+    Date.now=()=>streamClock()+19000;
+    networkError({webContentsId:active.id,id:17,error:'net::ERR_CONNECTION_RESET',resourceType:'xhr'});
+    const resetting=await player.clock(config.id,{});
+    assert.ok(resetting.receiving && resetting.streamTimeout,'protect a parallel range during reset');
+    assert.deepEqual(await player.clock(config.id,{action:'reload',ifIdle:'5'}),{superseded:true,receivingTrack:'5'});
+    Date.now=()=>streamClock()+29000;
     const silent=await player.clock(config.id,{});
     assert.equal(silent.streamTimeout,true,'a silent album range must not block recovery for 45 seconds');
     assert.equal(silent.receiving,false);
@@ -227,7 +235,9 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
     assert.equal(repairs,0,'no connections closed by a timeout');
     response({webContentsId:active.id,id:19,statusCode:206});
     assert.ok(!(await player.clock(config.id,{})).streamTimeout,'late successful headers allow playback to continue');
-    assert.ok(!(await player.clock(config.id,{})).buffering);
+    assert.ok((await player.clock(config.id,{})).receiving);
+    completed({webContentsId:active.id,id:19,statusCode:206});
+    assert.ok((await player.clock(config.id,{})).receiving,'give the decoder a bounded grace period');
     loading('media.strm.yandex.net',active.id,21);
     networkError({webContentsId:active.id,id:21,error:'net::ERR_CONNECTION_RESET',resourceType:'xhr'});
     loading('media.strm.yandex.net',active.id,22);
@@ -242,12 +252,14 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
     networkError({webContentsId:active.id,id:24,error:'net::ERR_ABORTED',resourceType:'xhr'});
     assert.ok((await player.clock(config.id,{})).streamTimeout,'cancellation cannot confirm recovery');
     response({webContentsId:active.id,id:23,statusCode:206});
-    assert.ok(!(await player.clock(config.id,{})).streamTimeout);
+    assert.ok((await player.clock(config.id,{})).streamTimeout,'late ranges cannot extend the whole selection indefinitely');
     loading('media.strm.yandex.net',active.id,25);
     Date.now=()=>streamClock()+49000;
     albumSample.playing=true;
+    albumSample.position=165;
     assert.ok(!(await player.clock(config.id,{})).streamTimeout,'a working player retires stalled ranges');
     albumSample.playing=false;
+    albumSample.position=0;
     networkError({webContentsId:active.id,id:25,error:'net::ERR_CONNECTION_RESET',resourceType:'xhr'});
     assert.ok(!(await player.clock(config.id,{})).streamTimeout,'late errors cannot restart a paused track');
     await player.clock(config.id,{action:'pick',track:'5',index:4});

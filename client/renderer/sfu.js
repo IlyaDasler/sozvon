@@ -7,7 +7,14 @@ const LK_SOURCE = { mic: 'microphone', cam: 'camera', screen: 'screen_share', sc
 const LK_SLOT = Object.fromEntries(Object.entries(LK_SOURCE).map(([slot, source]) => [source, slot]));
 // LiveKit grants audio publication with the room's speaker permission.
 LK_SOURCE.roomMusic = 'microphone';
-const publicationSlot = pub => pub.source === 'microphone' && pub.trackName === 'roomMusic' ? 'roomMusic' : pub.source;
+// Older clients map every camera/screen publication to its device. UNKNOWN
+// keeps the shared player separate even on receivers without this feature.
+LK_SOURCE.roomVideo = 'unknown';
+const publicationSlot = pub => {
+  if (pub.source === 'microphone' && pub.trackName === 'roomMusic') return 'roomMusic';
+  if (pub.source === 'unknown' && pub.trackName === 'roomVideo') return 'roomVideo';
+  return pub.source;
+};
 const LK_QUALITY = { excellent: 3, good: 2, poor: 1, lost: 1 };
 
 class SfuSession extends MediaSession {
@@ -23,6 +30,7 @@ class SfuSession extends MediaSession {
     from.handOver();
     this.room = null;
     this.published = {}; // слот -> опубликованная дорожка
+    this.retries = new Map();
     this.publishing = Promise.resolve();
     this.quality = null;
     this.keyRequest = 0;
@@ -125,7 +133,7 @@ class SfuSession extends MediaSession {
 
   onLocal(slot) {
     if (this.closed) return;
-    if (slot === 'roomMusic') this.cancelMusicRetry();
+    this.cancelRetry(slot);
     if (slot === 'mic') {
       this.meter?.stop();
       const track = this.local.tracks.mic;
@@ -146,23 +154,26 @@ class SfuSession extends MediaSession {
       (!sources?.length || sources.includes(LivekitClient.Track.sourceToProto(LK_SOURCE[slot])));
   }
 
-  cancelMusicRetry() {
-    if (!this.musicRetry) return;
-    clearTimeout(this.musicRetry.timer);
-    this.musicRetry = null;
+  cancelRetry(slot) {
+    const retry = this.retries.get(slot);
+    if (!retry) return;
+    clearTimeout(retry.timer);
+    this.retries.delete(slot);
   }
 
   // Back off outside the serial publication queue so voice and camera stay responsive.
-  retryMusic(track) {
-    const attempt = this.musicRetry?.track === track ? this.musicRetry.attempt + 1 : 0;
-    this.cancelMusicRetry();
+  retryPublication(slot, track) {
+    const previous = this.retries.get(slot);
+    const attempt = previous?.track === track ? previous.attempt + 1 : 0;
+    this.cancelRetry(slot);
     const delay = [300, 900, 2000][attempt];
     if (!delay || track.readyState !== 'live') return false;
-    const retry = this.musicRetry = { track, attempt };
+    const retry = { track, attempt };
+    this.retries.set(slot, retry);
     retry.timer = setTimeout(() => {
-      if (this.musicRetry !== retry || this.closed || !this.connected || this.outbound('roomMusic') !== track ||
-          track.readyState !== 'live' || !this.canPublish('roomMusic')) return;
-      this.publish('roomMusic');
+      if (this.retries.get(slot) !== retry || this.closed || !this.connected || this.outbound(slot) !== track ||
+          track.readyState !== 'live' || !this.canPublish(slot)) return;
+      this.publish(slot);
     }, delay);
     return true;
   }
@@ -173,9 +184,10 @@ class SfuSession extends MediaSession {
       const lp = this.room?.localParticipant;
       if (!lp || this.closed) return;
       const track = this.canPublish(slot) ? this.outbound(slot) : null;
-      if (slot === 'roomMusic' && this.musicRetry) {
-        if (track !== this.musicRetry.track) this.cancelMusicRetry();
-        else clearTimeout(this.musicRetry.timer);
+      const retry = this.retries.get(slot);
+      if (retry) {
+        if (track !== retry.track) this.cancelRetry(slot);
+        else clearTimeout(retry.timer);
       }
       const old = this.published[slot];
       if (old?.mediaStreamTrack === track) return;
@@ -189,6 +201,10 @@ class SfuSession extends MediaSession {
         name: slot === 'screen' || slot === 'screenAudio' ? slot + ':' + this.local.presentationId : slot,
         ...(slot === 'mic' && { dtx: true, red: true }),
         ...(slot === 'roomMusic' && { dtx: false, audioPreset: { maxBitrate: 128000 } }),
+        ...(slot === 'roomVideo' && {
+          simulcast: false, videoCodec: 'vp8', videoEncoding: { ...ROOM_VIDEO_ENCODING },
+          degradationPreference: 'maintain-framerate',
+        }),
         ...(slot === 'cam' && { simulcast: true }),
         // Для экрана LiveKit берёт screenShareEncoding, а не videoEncoding.
         // VP8 без SVC/SVC-слоёв не даёт серверу незаметно выбрать 640p;
@@ -205,14 +221,14 @@ class SfuSession extends MediaSession {
       try {
         const pub = await lp.publishTrack(track, options);
         if (this.closed) return;
-        if (slot === 'roomMusic') this.cancelMusicRetry();
+        this.cancelRetry(slot);
         this.published[slot] = pub.track;
         this.prevVideo = {};
       } catch (err) {
         // A delayed rejection belongs to the old source, not its replacement.
         if (this.closed || this.outbound(slot) !== track || !this.canPublish(slot)) return;
         console.warn('LiveKit: не удалось отправить', slot, err.message);
-        if (slot === 'roomMusic' && this.retryMusic(track)) return;
+        if ((slot === 'roomMusic' || slot === 'roomVideo') && this.retryPublication(slot, track)) return;
         if (slot === 'mic') {
           this.local.loseMic(new Error('Не удалось передать голос в комнату.'));
           return;
@@ -231,7 +247,29 @@ class SfuSession extends MediaSession {
 
   // ---------- Собеседники ----------
 
-  /** Трансляцию (экран и его звук) получаем, только пока смотрим; остальное — всегда */
+  listenMusic(host, level) {
+    const previous = this.musicHost;
+    super.listenMusic(host, level);
+    if (previous !== host) {
+      this.updateRoomVideo(previous);
+      this.updateRoomVideo(host);
+    }
+  }
+
+  applyAllowed() {
+    this.updateRoomVideo(this.musicHost);
+    super.applyAllowed();
+  }
+
+  updateRoomVideo(id) {
+    if (!id) return;
+    const p = this.room?.remoteParticipants?.get(String(id));
+    if (p) for (const pub of p.trackPublications.values()) {
+      if (publicationSlot(pub) === 'roomVideo') this.applySubscription(p, pub);
+    }
+  }
+
+  /** Экран — по запросу зрителя, видео плеера — только от текущего ведущего. */
   applySubscription(p, pub) {
     if (this.closed || (this.room && this.room.remoteParticipants.get(p.identity) !== p)) return;
     const screen = pub.source === 'screen_share' || pub.source === 'screen_share_audio';
@@ -247,7 +285,8 @@ class SfuSession extends MediaSession {
       }
       if (current) this.watchedPresentations.set(id, current);
     }
-    const want = !screen || this.watching.has(id);
+    const want = pub.source === 'unknown' ? publicationSlot(pub) === 'roomVideo' && this.canReceiveRoomVideo(id)
+      : !screen || this.watching.has(id);
     if (pub.isSubscribed !== want) pub.setSubscribed(want);
   }
 
@@ -288,12 +327,13 @@ class SfuSession extends MediaSession {
   }
 
   setRemoteTrack(p, source, track, lkTrack = null) {
-    const slot = source === 'roomMusic' ? source : LK_SLOT[source];
+    const slot = source === 'roomMusic' || source === 'roomVideo' ? source : LK_SLOT[source];
     if (this.closed || !slot) return;
     // Отписка может прийти уже после отключения участника.
     if (track) this.addRemote(p);
     const peer = this.peers.get(Number(p.identity));
     if (peer?.participant !== p) return;
+    if (track && slot === 'roomVideo' && (track.kind !== 'video' || !this.canReceiveRoomVideo(peer.id))) return;
     if (track && (slot === 'screen' || slot === 'screenAudio') && !this.watching.has(peer.id)) return;
     peer.lk ??= {};
     // Дорожку заменили (выкл/вкл шумоподавления): новую уже подписали, а отписка от старой пришла позже —
@@ -387,7 +427,7 @@ class SfuSession extends MediaSession {
 
   close() {
     if (this.closed) return;
-    this.cancelMusicRetry();
+    for (const slot of this.retries.keys()) this.cancelRetry(slot);
     this.connected = false;
     super.close();
     this.watching.clear();

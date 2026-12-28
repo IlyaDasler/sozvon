@@ -1,0 +1,275 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {randomUUID}=require('node:crypto');
+const {EventEmitter}=require('node:events');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const {createMusicPage}=require('../music-window');
+const {permittedFrames}=require('../room-video-bridge');
+
+const link='https://media.example.org/one';
+const offer='v=0\r\nm=video 9 RTP/SAVPF 96\r\na=recvonly\r\nm=audio 9 RTP/SAVPF 111\r\na=recvonly\r\n';
+class Track extends EventTarget {
+  constructor(kind) {super(); this.kind=kind;this.readyState='live';}
+  stop() {this.readyState='ended';}
+}
+class Stream {
+  constructor(tracks=[]) {this.tracks=tracks;}
+  addTrack(t) {this.tracks.push(t);}
+  getTracks() {return this.tracks;}
+  getAudioTracks() {return this.tracks.filter(t=>t.kind==='audio');}
+  getVideoTracks() {return this.tracks.filter(t=>t.kind==='video');}
+}
+function setup(t) {
+  const state={id:randomUUID(),video:true,probes:0};
+  const video=Object.assign(new EventTarget(),{tagName:'VIDEO',paused:false,readyState:4,
+    currentSrc:'blob:https://media.example.org/synthetic',duration:90,currentTime:1,
+    classList:{contains:()=>false},clientWidth:960,clientHeight:540,videoWidth:960,videoHeight:540,
+    isConnected:true,checkVisibility:()=>!state.hidden,
+    getBoundingClientRect:()=>({left:0,top:0,right:960,bottom:540,width:960,height:540}),
+    captureStream(){
+      state.probes++;
+      if (state.cors) throw Error('SecurityError');
+      return state.stream=new Stream([new Track('video'),...state.silent?[]:[new Track('audio')]]);
+    }});
+  const blocker={getClientRects:()=>[{}],checkVisibility:()=>true,contains:()=>true};
+  const doc={defaultView:{innerWidth:1000,innerHeight:560},body:{innerText:''},
+    elementFromPoint:()=>blocker,querySelector(){},
+    querySelectorAll(s) {
+      if(s.includes('password') && state.login)return [blocker];
+      if(s.includes('captcha') && state.challenge)return [blocker];
+      if(s==='audio,video' && state.video)return [video];
+      return [];
+    }};
+  video.ownerDocument=doc;
+  video.getRootNode=()=>doc;
+  class Peer {
+    constructor(cfg) {assert.equal(cfg.iceServers.length,0);this.iceGatheringState='complete';}
+    async setRemoteDescription(offer) {this.offer=offer;}
+    addTrack() {}
+    async createAnswer() {return {type:'answer',sdp:'v=0\r\nsynthetic'};}
+    async setLocalDescription(answer) {this.localDescription=answer;}
+    close() {state.closed=true;}
+  }
+  const world=vm.createContext({document:doc,performance,window:new EventTarget(),AbortController,
+    getComputedStyle:()=>({visibility:'visible'}),RTCPeerConnection:Peer,setInterval,clearInterval,
+    setTimeout,clearTimeout});
+  class View {
+    constructor() {
+      this.webContents=state.wc=Object.assign(new EventEmitter(),{
+        getURL:()=>world.location.href,
+        loadURL:async url=>{
+          world.location=new URL(url);
+          state.wc.mainFrame={origin:world.location.origin,frames:[]};
+        },
+        isDestroyed:()=>false,isLoadingMainFrame:()=>false,
+        async executeJavaScriptInIsolatedWorld(id,[{code}]){
+          assert.equal(id,997);
+          return vm.runInContext(code,world);
+        },setAudioMuted(){},setWindowOpenHandler(handler){state.popup=handler;},close(){}
+      });
+    }
+    setVisible(v){this.visible=v;}
+    getVisible(){return this.visible;}
+    setBounds(){}
+  }
+  const session={fromPartition(name,options){
+    state.partition=name;
+    state.options=options;
+    return Object.assign(new EventEmitter(),{webRequest:{
+      onBeforeRequest(fn){state.allow=fn;},
+      onHeadersReceived(fn){state.received=fn;},
+      onBeforeSendHeaders(fn){state.headers=fn;}
+    },clearCache(){},
+      setPermissionCheckHandler(){},setPermissionRequestHandler(){},async clearStorageData(){}});
+  }};
+  const api=createMusicPage({session,WebContentsView:View});
+  const requester={isDestroyed:()=>false,getZoomFactor:()=>1};
+  const parent=Object.assign(new EventEmitter(),{isDestroyed:()=>false,getContentSize:()=>[1200,860],
+    webContents:requester,contentView:{addChildView(){},removeChildView(){}}});
+  api.account('https://example.org',1);
+  t.after(()=>api.shutdown());
+  const id=state.id;
+  return Object.assign(state,{api,requester,world,element:video,
+    clock:()=>api.clock(id,{}),source:(key=randomUUID())=>api.videoSource(id,requester,key,offer),
+    async open(options={},url=link) {
+      const result=await api.open(url,parent,{id,viewer:false,resource:'web:'+url,roomVideo:true,...options});
+      api.place(id,{x:10,y:100,width:960,height:540});
+      return result;
+    }});
+}
+test('YouTube only accepts one canonical anonymous host embed, without browser navigation',async t=>{
+  const s=setup(t),id='synthetic01';
+  const raw='https://www.youtube.com/watch?v='+id;
+  const embed='https://www.youtube-nocookie.com/embed/'+id+'?controls=1&playsinline=1&autoplay=0';
+  const cfg={resource:'yt:'+id};
+  for (const bad of [raw+'&list=RD'+id,raw+'#1',raw+'xx',raw+'\n',embed,raw.replace('www.','music.'),raw.replace('www.','a@www.')])
+    assert.equal(await s.open(cfg,bad),false,bad);
+  for (const bad of [{viewer:true},{roomVideo:false},{personal:true},{roomAudio:true},{resource:'yt:synthetic02'}])
+    assert.equal(await s.open({...cfg,...bad},raw),false);
+  assert.equal(await s.open({},embed.split('?')[0]),false);
+  assert.equal(s.wc,undefined);
+  assert.deepEqual(await s.open(cfg,raw),{roomVideo:true});
+  assert.equal(s.wc.getURL(),embed);
+  assert.equal(s.options.cache,false);
+  assert.doesNotMatch(s.partition,/^persist:/);
+  const partition=s.partition;
+  assert.equal(s.popup({url:raw}).action,'deny');
+  for (const type of ['will-redirect','will-navigate','will-frame-navigate','login']) {
+    let blocked=false;
+    s.wc.emit(type,{preventDefault(){blocked=true;}},raw,{},()=>{});
+    assert.ok(blocked,type);
+  }
+  const request=(url,resourceType='mainFrame')=>new Promise(resolve=>s.allow({url,resourceType,method:'GET'},resolve));
+  assert.equal((await request(embed)).cancel,false);
+  assert.equal((await request(raw)).cancel,true);
+  assert.equal((await request(embed,'subFrame')).cancel,true);
+  assert.equal((await request(embed+'#x')).cancel,true);
+  assert.equal((await request('https://accounts.google.com/','xhr')).cancel,true);
+  assert.equal((await request('https://youtube.com.example.org/test','media')).cancel,true);
+  const {requestHeaders}=await new Promise(resolve=>s.headers({url:embed,resourceType:'mainFrame',
+    requestHeaders:{Cookie:'secret',AUTHORIZATION:'secret'}},resolve));
+  assert.deepEqual(requestHeaders,{Referer:'https://sozvon.sslip.io/'});
+  const {responseHeaders}=await new Promise(resolve=>s.received({resourceType:'mainFrame',
+    responseHeaders:{'Set-Cookie':['id=a'],'permissions-policy':['camera=()']}},resolve));
+  assert.deepEqual(responseHeaders,{'permissions-policy':['camera=()','encrypted-media=()']});
+  assert.deepEqual(await s.open(cfg,raw),{roomVideo:true});
+  assert.notEqual(s.partition,partition);
+  assert.equal((await s.clock()).videoReady,true);
+  assert.ok(await s.source());
+  s.element.dispatchEvent(new Event('encrypted'));
+  assert.ok(s.stream.getTracks().every(t=>t.readyState==='ended'));
+  assert.ok(!(await s.clock()).videoReady);
+  assert.equal(await s.source(),null);
+  s.wc.emit('did-navigate-in-page',{},embed+'#another',true);
+  assert.equal(await s.clock(),null);
+});
+test('only the room host with a fresh visible player clock can capture',async t=>{
+  const s=setup(t);
+  assert.equal(await s.open({viewer:true}),false);
+  assert.equal(await s.open({personal:true}),false);
+  assert.equal(await s.open({roomAudio:true}),false);
+  assert.equal(await s.open({resource:'ya:album/1'},'https://music.yandex.ru/album/1'),false);
+  assert.deepEqual(await s.open(),{roomVideo:true});
+  assert.equal(await s.source(),null);
+  assert.equal((await s.clock()).videoReady,true);
+  assert.equal(await s.api.videoSource(s.id,{},randomUUID(),offer),null);
+  assert.equal(await s.api.videoSource(randomUUID(),s.requester,randomUUID(),offer),null);
+  assert.equal(await s.api.videoSource(s.id,s.requester,randomUUID(),offer.replace('recvonly','sendrecv')),null);
+  assert.equal(s.api.audioSource(s.id,s.requester),null);
+  assert.equal(s.probes,0);
+  assert.ok(await s.source());
+  assert.equal(s.stream.getTracks().length,2);
+  s.api.place(s.id,null);
+  assert.ok(s.stream.getTracks().every(t=>t.readyState==='ended'));
+  assert.equal(await s.source(),null);
+});
+test('no sharing authentication, challenge, invisible, protected, foreign page or device video',async t=>{
+  const s=setup(t);
+  await s.open();
+  for (const [object,key,value] of [[s,'login',true],[s,'challenge',true],[s,'hidden',true],
+      [s.element,'mediaKeys',{}],[s.element,'srcObject',{}],[s.element,'isConnected',false],
+      [s.world,'location',new URL(link+'/login')]]) {
+    const saved=object[key];
+    object[key]=value;
+    assert.ok(!(await s.clock()).videoReady,key);
+    assert.equal(await s.source(),null);
+    object[key]=saved;
+  }
+  assert.equal(s.probes,0);
+});
+test('browser refusal and partial capture fail closed, no fallback',async t=>{
+  const s=setup(t);
+  await s.open();
+  await s.clock();
+  s.cors=true;
+  assert.equal(await s.source(),null);
+  await s.clock();
+  s.cors=false;s.silent=true;
+  assert.equal(await s.source(),null);
+  assert.equal(s.probes,2);
+  assert.ok(s.stream.getTracks().every(t=>t.readyState==='ended'));
+});
+test('source revocation covers popup, navigation, retry with stale stop',async t=>{
+  const s=setup(t);
+  await s.open({resource:'vkv:video-1_2'},'https://vkvideo.ru/video-1_2');
+  await s.clock();
+  const old=randomUUID(),key=randomUUID();
+  assert.ok(await s.source(old));
+  assert.ok(await s.source(key));
+  s.api.stopVideo(s.id,s.requester,old);
+  assert.ok(s.stream.getTracks().every(t=>t.readyState==='live'));
+  s.element.dispatchEvent(new Event('emptied'));
+  assert.ok(s.stream.getTracks().every(t=>t.readyState==='ended'));
+  await s.clock();assert.ok(await s.source());
+  s.wc.emit('did-start-navigation',{},{isMainFrame:true});
+  assert.ok(s.stream.getTracks().every(t=>t.readyState==='ended'));
+  await s.clock();assert.ok(await s.source());
+  s.wc.emit('did-create-window',Object.assign(new EventEmitter(),{
+    isDestroyed:()=>true,webContents:Object.assign(new EventEmitter(),{setWindowOpenHandler(){}})}));
+  assert.ok(s.stream.getTracks().every(t=>t.readyState==='ended'));
+  assert.equal(await s.source(),null);
+});
+test('a seek with only metadata keeps an existing stream but cannot open one or switch source',async t=>{
+  const s=setup(t);
+  await s.open();
+  Object.assign(s.element,{readyState:1,seeking:true});
+  assert.ok(!(await s.clock()).videoReady);
+  Object.assign(s.element,{readyState:4,seeking:false});
+  assert.ok((await s.clock()).videoReady);
+  assert.ok(await s.source());
+  Object.assign(s.element,{readyState:1,seeking:true});
+  assert.ok((await s.clock()).videoReady);
+  assert.ok(s.stream.getTracks().every(t=>t.readyState==='live'));
+  s.element.currentSrc+='-other';
+  assert.ok(!(await s.clock()).videoReady);
+  assert.ok(s.stream.getTracks().every(t=>t.readyState==='ended'));
+});
+test('encrypted event permanently disqualifies the same video element',async t=>{
+  const s=setup(t);
+  await s.open();
+  await s.clock();
+  assert.ok(await s.source());
+  s.element.dispatchEvent(new Event('encrypted'));
+  assert.ok(s.stream.getTracks().every(t=>t.readyState==='ended'));
+  assert.equal((await s.clock()).videoReady,false);
+  assert.equal(await s.source(),null);
+});
+test('iframe allowlist is scoped to the current origin and canonical embed URL',()=>{
+  const origin='https://rutube.ru',url=origin+'/play/embed/'+'a'.repeat(32);
+  const frames=[{origin,url},{origin,url:url+'?token=x'},{origin,url:origin+'/login'},
+    {origin,url,detached:true},{origin:'https://mover.uz',url:'https://mover.uz/video/embed/1234/'}];
+  assert.deepEqual(permittedFrames({getURL:()=>url,mainFrame:{origin,frames}}),[url]);
+});
+test('renderer negotiates only receives and does not send SDP over the room socket',async t=>{
+  const s=setup(t);
+  await s.open();await s.clock();
+  let pc,ended=0;
+  class Peer {
+    constructor() {pc=this;this.iceGatheringState='complete';}
+    addTransceiver(kind,opts) {assert.equal(opts.direction,'recvonly');}
+    async createOffer() {return {sdp:offer};}
+    async setLocalDescription(o) {this.localDescription=o;}
+    async setRemoteDescription(answer) {
+      assert.equal(answer.type,'answer');
+      for (const track of s.stream.getTracks()) this.ontrack({track:new Track(track.kind)});
+      this.connectionState='connected';
+      this.onconnectionstatechange();
+    }
+    close(){}
+  }
+  const window={desktop:{roomVideoSource:(id,key,sdp)=>s.api.videoSource(id,s.requester,key,sdp),
+    onRoomVideoEnded:()=>()=>{},
+    stopRoomVideo:(id,key)=>s.api.stopVideo(id,s.requester,key)}};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../renderer/studio/video-capture'),'utf8'),
+    {window,MediaStream:Stream,RTCPeerConnection:Peer,crypto:{randomUUID},setTimeout,clearTimeout});
+  const result=await window.RoomVideoCapture.start(s.id,()=>ended++);
+  assert.equal(result.stream.getTracks().length,2);
+  pc.connectionState='disconnected';
+  pc.onconnectionstatechange();
+  assert.equal(ended,1);
+  result.close();
+  assert.equal(ended,1);
+  assert.ok(s.stream.getTracks().every(t=>t.readyState==='ended'));
+});

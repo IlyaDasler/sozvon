@@ -1,6 +1,17 @@
 'use strict';
 
 const musicLinks = require('./renderer/music-links');
+const videoBridge = require('./room-video-bridge');
+
+// Only the host's canonical single-video URL may create this anonymous view.
+// Neither a catalogue nor a generic website can claim the same partition.
+function youtubeVideo(raw,config) {
+  const id=typeof raw==='string' && /^https:\/\/www\.youtube\.com\/watch\?v=([\w-]{11})$/.exec(raw)?.[1];
+  if (!id || config?.resource!=='yt:'+id || config.viewer!==false || config.personal ||
+      config.roomVideo!==true || config.roomAudio) return;
+  return {youtube:true,resource:'yt:'+id,
+    embed:'https://www.youtube-nocookie.com/embed/'+id+'?controls=1&playsinline=1&autoplay=0'};
+}
 
 function musicPageUrl(raw) {
   const page = musicLinks.parse(raw);
@@ -311,6 +322,8 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     if (!bucket) return false;
     bucket.stopProbe?.();
     if (bucket.login) {
+      if (bucket.login.isMinimized?.()) bucket.login.restore();
+      if (bucket.login.isVisible?.()===false) bucket.login.show();
       bucket.login.focus();
       if (bucket.loginStatus==='loginFailed') bucket.retryLogin?.();
       return true;
@@ -418,8 +431,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         if (zv) {
           const currentDocument=documentId;
           const state=await wc.executeJavaScriptInIsolatedWorld(997,[{code:'('+zvukLoginState.toString()+')(('+profileVisible.toString()+'))'}]);
-          if (bucket.login!==login || wc.getURL()!==here || popup || documentId!==currentDocument || !state) return;
-          bucket.loginStatus=state;
+          if (bucket.login!==login || wc.getURL()!==here || popup || documentId!==currentDocument) return;
+          // A blank transition after a manual check is not proof of login or another challenge.
+          bucket.loginStatus=state || 'signingIn';
           if (state!=='connected') return;
         }
         const confirmed=zv || await wc.executeJavaScriptInIsolatedWorld(997,[{code:'('+profileVisible.toString()+')()'}]);
@@ -527,6 +541,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       standby.expiry=setTimeout(discardStandby,1500);
     } else discardStandby();
     if (!p) return;
+    revokeVideo(p);
     player=null;
     clearTimeout(p.wake);
     p.cancelRead?.();
@@ -572,12 +587,24 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       }
     }
     p.view.setVisible(false);
+    revokeVideo(p);
     if (p.catalogueResource) p.view.setBounds(catalogueBounds(p.catalogueResource));
   }
   // Yandex mounts album controls only for rows inside the viewport. Keep
   // enough height for a normal album, also after dismissing a challenge.
   function catalogueBounds(resource) {
     return {x:0,y:0,width:1100,height:resource.startsWith('ya:album/')?1820:700};
+  }
+  // A range can spend ~19 s waiting for headers, then more time reading
+  // a partial response. Neither an earlier failed parallel request nor a
+  // temporary stale player label makes it safe to restart that transfer.
+  // Cap the whole selection too, so background retries cannot extend it forever.
+  function albumInFlight(p,now,phaseMs=25000) {
+    if (!p.requestedTrack || now>=p.albumDeadline) return false;
+    if (p.lastRangeResponse && now-p.lastRangeResponse<4000) return true;
+    for (const r of p.streamRequests.values())
+      if (r.track===p.requestedTrack && now-r.at<phaseMs) return true;
+    return false;
   }
   function startLoading(p) {
     p.failed=false;
@@ -591,7 +618,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     p.streamTimeout=false;
     p.streamRequests=new Map();
     p.lastRangeResponse=0;
+    p.albumDeadline=0;
     p.requestedTrack=null;
+    p.albumPick=null;
     p.nativePlaying=false;
     p.interruption=p.lastTrack=p.userCommand=p.albumClock=null;
     p.playing=false;
@@ -660,28 +689,57 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       callback(fullscreen(wc,perm,details?.requestingUrl,details));
     });
     isolated.on('will-download',bucket.preventDownload);
-    const streamDone=(request,failed=false,ignore=false)=>{
+    if (info.youtube) {
+      // Same application origin as the official embeds in main.js. Never
+      // forward a user's watch URL, cookies or HTTP credentials to the view.
+      isolated.webRequest.onBeforeSendHeaders((request,done)=>{
+        const headers=request.requestHeaders;
+        for (const key of Object.keys(headers)) {
+          if (/^(cookie|authorization)$/i.test(key) ||
+              (request.resourceType==='mainFrame' && /^referer$/i.test(key))) delete headers[key];
+        }
+        if (request.resourceType==='mainFrame' && request.url===url)
+          headers.Referer='https://sozvon.sslip.io/';
+        done({requestHeaders:headers});
+      });
+      isolated.webRequest.onHeadersReceived((request,done)=>{
+        const headers=request.responseHeaders || {};
+        for (const key of Object.keys(headers)) if (/^set-cookie$/i.test(key)) delete headers[key];
+        if (request.resourceType==='mainFrame') {
+          const name=Object.keys(headers).find(k=>/^permissions-policy$/i.test(k)) || 'Permissions-Policy';
+          headers[name]=[...(headers[name] || []),'encrypted-media=()'];
+        }
+        done({responseHeaders:headers});
+      });
+    }
+    const streamDone=(request,failed=false,ignore=false,headersOnly=false)=>{
       if (player?.bucket!==bucket || request.webContentsId!==player.wc.id) return;
       const transfer=player.streamRequests?.get(request.id);
       if (!transfer) return;
-      player.streamRequests.delete(request.id);
+      if (service==='ya' && request.statusCode>=400) failed=true;
+      const success=!ignore && !failed && !request.error && (request.statusCode===200 || request.statusCode===206);
+      if (service==='ya' && headersOnly && success) {
+        // onResponseStarted means headers, not completion of the body.
+        // Keep this request until onCompleted or onErrorOccurred.
+        transfer.at=Date.now();
+      } else player.streamRequests.delete(request.id);
       // Zvuk cancels its own XHR after ten seconds without headers. A quick
       // cancellation during a selection change is normal and must be ignored.
       if (service==='zv' && request.error==='net::ERR_ABORTED' &&
           transfer.track===player.requestedTrack && Date.now()-transfer.at>=9500) failed=true;
-      if (!ignore && !failed && (request.statusCode===200 || request.statusCode===206)) {
+      if (success) {
         // A successful parallel range is progress even while another request
         // is still waiting for its headers. Give the decoder time to start.
-        if (service==='ya' && transfer.track===player.requestedTrack) player.lastRangeResponse=Date.now();
+        if (service==='ya' && !headersOnly && transfer.track===player.requestedTrack) player.lastRangeResponse=Date.now();
         bucket.transports.delete(transfer.origin);
         bucket.transports.add(transfer.origin);
         if (bucket.transports.size>4) bucket.transports.delete(bucket.transports.values().next().value);
       }
       if (failed) player.streamTimeout=true;
-      else if (!ignore && (request.statusCode===200 || request.statusCode===206)) player.streamTimeout=false;
+      else if (success) player.streamTimeout=false;
     };
     if (service==='ya' || service==='zv') {
-      isolated.webRequest.onResponseStarted?.(r=>streamDone(r));
+      isolated.webRequest.onResponseStarted?.(r=>streamDone(r,false,false,true));
       isolated.webRequest.onCompleted?.(r=>streamDone(r));
       // Yandex also measures CDN latency with small, unrelated GETs.
       // Only a byte-range transfer is evidence of this album buffering.
@@ -707,6 +765,17 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     isolated.webRequest.onBeforeRequest((request,done)=>{
       let target;
       try {target=new URL(request.url);} catch {return done({cancel:true});}
+      if (info.youtube) {
+        if (request.resourceType==='mainFrame') return done({cancel:request.url!==url || request.method!=='GET'});
+        if (request.resourceType==='subFrame') return done({cancel:true});
+        if (target.protocol==='blob:' && target.origin===origin) return done({cancel:false});
+        if (target.protocol==='data:' && ['image','font'].includes(request.resourceType)) return done({cancel:false});
+        // The player handles its own public resources. Never open login pages,
+        // credentials-bearing URLs or non-HTTPS destinations.
+        return done({cancel:target.protocol!=='https:' || !!target.username || !!target.password || !!target.port ||
+          /^(?:accounts|myaccount|signin)\./.test(target.hostname) ||
+          !/(^|\.)(?:youtube-nocookie\.com|youtube\.com|ytimg\.com|googlevideo\.com|ggpht\.com|gstatic\.com|google\.com|googleapis\.com|doubleclick\.net|googlesyndication\.com)$/.test(target.hostname)});
+      }
       const preparing=standby?.bucket===bucket && request.webContentsId===standby.wc.id;
       if ((preparing || bucket.probe && request.webContentsId===bucket.probe.id) &&
           (request.resourceType==='media' || /^cdn(?:-hls-slicer|\d+)\.zvuk\.com$/.test(target.hostname) ||
@@ -844,16 +913,20 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       !value.playing && !value.selecting && !value.queue?.length;
   }
   async function open(raw,parent,config,temporary=false) {
-    const info=musicLinks.parse(raw) || musicLinks.publicPage(raw);
+    const info=youtubeVideo(raw,config) || musicLinks.parse(raw) || musicLinks.publicPage(raw);
     const id=config?.id;
     const sync=config && !config.personal;
     if (!info || !parent || parent.isDestroyed() || typeof id!=='string' || !/^[a-f0-9-]{36}$/.test(id)) return false;
     if (sync && (typeof config.viewer!=='boolean' || !config.resource ||
         config.resource!==(info.resource || (!config.viewer && info.publicCopy)) ||
-        !/^(?:ya|zv|vk|vkv|web):/.test(config.resource))) return false;
+        !(info.youtube || /^(?:ya|zv|vk|vkv|web):/.test(config.resource)))) return false;
+    if (info.website && /(^|\.)youtube-nocookie\.com$/.test(new URL(raw).hostname)) return false;
     const spotify=info.resource?.startsWith('sp:') && raw===info.url;
-    const url=spotify || info.vkVideo ? info.embed : info.website && info.url===raw ? (info.playerUrl || info.url) : musicPageUrl(raw);
+    const url=spotify || info.vkVideo || info.youtube ? info.embed : info.website && info.url===raw ? (info.playerUrl || info.url) : musicPageUrl(raw);
     if (!url) return false;
+    const roomVideo=!!(sync && config.viewer===false && owner && (info.website || info.vkVideo || info.youtube) &&
+      config.roomVideo===true && !config.roomAudio && !temporary);
+    if (config?.roomVideo===true && !roomVideo) return false;
     const next=standby;
     const reuse=next && !temporary && !config.viewer && next.url===url && next.profile===owner &&
       next.parent===parent && !next.playing && !next.audioInterrupted && !next.wc.isDestroyed() &&
@@ -872,7 +945,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       standby=null;
     }
     close();
-    const bucket=reuse ? next.bucket : bucketFor(info,url,temporary);
+    const bucket=reuse ? next.bucket : bucketFor(info,url,temporary || !!info.youtube);
     if (!bucket) return false;
     bucket.stopProbe?.();
     const webPreferences=pagePreferences(bucket);
@@ -900,6 +973,17 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     if (catalogueResource) wc.setAudioMuted(true);
     const p=player={id,url,catalogueResource,originalLink:raw,profile:owner,parent,view,wc,bucket,config,viewer:!!config.viewer,ephemeral:temporary || !!info.website,website:!!info.website && !temporary,dispose:()=>{if(player===p)close(id);}};
     p.roomAudio=!!(sync && !p.viewer && catalogueResource && config.roomAudio===true);
+    p.roomVideo=roomVideo;
+    if (info.youtube) {
+      p.ephemeral=true;
+      const block=event=>event.preventDefault();
+      wc.on('login',(event,_details,_auth,cancel)=>{event.preventDefault();cancel();});
+      wc.on('will-redirect',block);
+      wc.on('will-frame-navigate',block);
+      wc.on('did-navigate-in-page',(_event,current,main)=>{
+        if (main && current!==url) p.dispose();
+      });
+    }
     parent.once('closed',p.dispose);
     if (catalogueResource && !p.viewer) {
       // Only a playing host may recover from an interruption at the instant
@@ -937,6 +1021,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       }
     });
     wc.on('did-start-navigation',(_event,details)=>{
+      if (p.roomVideo && (details?.isMainFrame ?? _event.isMainFrame)) revokeVideo(p);
       if (p.catalogueResource && (details?.isMainFrame ?? _event.isMainFrame) && !(details?.isSameDocument ?? _event.isSameDocument))
         startLoading(p);
       if (p.viewer && p.catalogueResource && details?.isMainFrame!==false) wc.setAudioMuted(true);
@@ -973,6 +1058,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       }
     });
     wc.on('will-navigate',(event,target)=>{
+      if (info.youtube) return event.preventDefault();
       let origin;
       try {origin=new URL(typeof target==='string'?target:event.url).origin;} catch {}
       if (!bucket.origins.has(origin) && !bucket.auth.has(origin)) event.preventDefault();
@@ -987,7 +1073,8 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       return {action:'deny'};
     });
     wc.on('did-create-window',popup=>{
-      if (p!==player || p.popup) return popup.destroy();
+      if (info.youtube || p!==player || p.popup) return popup.destroy();
+      revokeVideo(p);
       p.popup=popup;
       popup.webContents.setWindowOpenHandler(()=>({action:'deny'}));
       popup.webContents.on('did-finish-load',()=>{
@@ -1023,7 +1110,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     } catch (error) {
       if (p!==player || error.code!=='ERR_ABORTED' || !wc.getURL()) {close(id);return false;}
     } finally {clearTimeout(timer);}
-    return player===p;
+    return player===p && (roomVideo ? {roomVideo:true} : true);
   }
   async function clock(id,command) {
     const p=player;
@@ -1031,7 +1118,18 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     const {wc,bucket}=p;
     try {
       const resource=p.catalogueResource;
+      if (p.url.startsWith('https://www.youtube-nocookie.com/embed/') && wc.getURL()!==p.url) {
+        revokeVideo(p);
+        return {waiting:true,failed:true};
+      }
       const follow=resource && p.viewer;
+      // Re-check at IPC delivery. A new range or a new selection may have
+      // arrived between the UI clock sample and an automatic recovery.
+      if (resource?.startsWith('ya:') && command?.ifIdle &&
+          (command.action==='reload' || command.action==='resume')) {
+        if (p.requestedTrack!==command.ifIdle || p.playing) return {superseded:true};
+        if (albumInFlight(p,Date.now())) return {superseded:true,receivingTrack:p.requestedTrack};
+      }
       if (command?.action==='prepare') return {prepared:prepare(p,command.url)};
       if (resource && !follow && command?.action && command.action!=='level') {
         if (resource.startsWith('ya:')) p.cancelRead?.();
@@ -1069,6 +1167,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         return {waiting:true};
       }
       if (command?.action==='reload' && (p.ephemeral || resource || p.waiting)) {
+        revokeVideo(p);
         p.failed=false;
         if (resource) returnToItem(p);
         else wc.reload();
@@ -1116,18 +1215,28 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       } else if (resource && command?.action==='toggle' && typeof command.playing==='boolean' && musicLinks.validTrack(resource,command.track))
         target={desired:command.playing,expected:command.track,gesture:true};
       else if (command?.action==='toggle') target={toggle:true};
-      else if (resource?.startsWith('ya:') && command?.action==='resume' && musicLinks.validTrack(resource,command.track))
+      else if (resource?.startsWith('ya:') && command?.action==='resume' && musicLinks.validTrack(resource,command.track)) {
         target={resumeId:command.track};
+        if (command.silentStart===true) {
+          const now=Date.now();
+          if (!p.streamTimeout || p.requestedTrack!==command.track || p.playing || albumInFlight(p,now))
+            return {superseded:true};
+          target.silentStart=true;
+          target.expiresAt=now+800;
+        }
+      }
       else if (resource && ['previous','next'].includes(command?.action)) target={move:command.action};
       else if (resource && command?.action==='pick' && musicLinks.validTrack(resource,command.track)) target={move:'pick',track:command.track,index:Number.isSafeInteger(command.index) && command.index>=0?command.index:null};
-      else if (resource && command?.action==='seek' && Number.isSafeInteger(command.position) &&
+      else if ((resource || p.roomVideo) && command?.action==='seek' && Number.isSafeInteger(command.position) &&
           command.position>=0 && command.position<=86400000) target={seek:command.position};
       else if (command?.action) return null;
-      if (/^(ya|zv):/.test(resource) && (target?.move || target?.resumeId || target?.desired!=null || target?.seek!=null)) {
+      if (!target?.silentStart && /^(ya|zv):/.test(resource) && (target?.move || target?.resumeId || target?.desired!=null || target?.seek!=null)) {
         p.streamRequests?.clear();
         p.streamTimeout=false;
         p.lastRangeResponse=0;
         p.requestedTrack=target.track || target.resumeId || (target.desired && target.expected) || null;
+        if (resource.startsWith('ya:') && !command?.ifIdle)
+          p.albumDeadline=p.requestedTrack ? Date.now()+36000 : 0;
         if (target.move || target.seek!=null) p.albumClock=null;
       }
       if (resource?.startsWith('zv:') && (target?.move || target?.desired)) {
@@ -1136,8 +1245,13 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       }
       const albumPick=resource?.startsWith('ya:') && target?.move==='pick';
       if (albumPick) target.expiresAt=Date.now()+4000;
+      if (albumPick) p.albumPick={track:target.track,at:Date.now()};
+      else if (p.albumPick && target && target.resumeId!==p.albumPick.track) p.albumPick=null;
       const clockCode=()=>'('+pageClock.toString()+')('+JSON.stringify(target)+','+
-        (resource ? JSON.stringify(resource.slice(0,2))+',('+catalogue.toString()+')' : 'null,null')+','+JSON.stringify(p.volume??null)+','+(resource?'('+profileVisible.toString()+'),'+Boolean(p.nativePlaying):'null')+')';
+        (resource ? JSON.stringify(resource.slice(0,2))+',('+catalogue.toString()+')' : 'null,null')+','+JSON.stringify(p.volume??null)+','+(resource?'('+profileVisible.toString()+'),'+Boolean(p.nativePlaying):'null,false')+
+        (p.roomVideo ? ',('+videoBridge.eligible.toString()+'),'+JSON.stringify(p.url)+','+
+          JSON.stringify(videoBridge.permittedFrames(wc)) : '')+')';
+      const observedKey=p.videoActive;
       let value;
       if (resource) {
         if (p.probe && !command?.action) return {superseded:true};
@@ -1209,6 +1323,26 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         }
       } else value=await wc.executeJavaScriptInIsolatedWorld(997,[{code:clockCode()}]);
       if (player!==p) return null;
+      // The service can update the album label first, then expose the old
+      // song's clock (even playing=true) before its new media loads. Filter
+      // this before acknowledging a pick or retiring outstanding transfers.
+      const pick=p.albumPick;
+      if (pick && (value?.challenge || value?.auth || value?.ended===pick.track ||
+          albumPick && !value?.changed)) p.albumPick=null;
+      if (pick && !target && pick.track===value?.track && !value.waiting &&
+          !value.auth && !value.challenge && value.ended!==pick.track && Number.isFinite(value.position)) {
+        const elapsed=Date.now()-pick.at;
+        if (value.position>elapsed+1100) pick.stale=value.position;
+        if (pick.stale && (!value.position || Math.abs(value.position-pick.stale)<Math.min(1000,pick.stale/2))) {
+          const duration=value.queue?.find(row=>row.id===pick.track)?.duration;
+          value={...value,playing:false,position:0,duration:duration || 0,seekable:false};
+        } else if (value.playing && value.position>0) p.albumPick=null;
+      }
+      // The service can flip its button to Pause before the first frame.
+      // Don't acknowledge a zero clock and discard its in-flight ranges.
+      if (resource?.startsWith('ya:') && p.requestedTrack && p.requestedTrack===value?.track &&
+          value.playing && value.position===0 && (p.streamRequests.size || p.streamTimeout || p.lastRangeResponse))
+        value={...value,playing:false};
       if (resource && !p.roomAudio && !follow && !muted && p.volume!==0 && value && !value.auth && !value.challenge) wc.setAudioMuted(false);
       if (resource && typeof value?.playing==='boolean') {
         p.playing=value.playing;
@@ -1302,16 +1436,25 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       const label=s=>typeof s==='string' && !/https?:|@|[\\/?=]|[\w-]{28,}|[\u202a-\u202e\u2066-\u2069]/i.test(s)
         ? s.replace(/\s+/g,' ').trim().slice(0,96) : '';
       const now=Date.now();
+      const album=resource?.startsWith('ya:') && !follow && p.requestedTrack && !value?.auth && !value?.challenge;
+      const inFlight=album && albumInFlight(p,now);
+      // Warn and warm an extra connection at four seconds, without cancelling
+      // a live range. A fresh parallel request or new headers clear the hint.
+      const delayed=inFlight && !albumInFlight(p,now,4000) && !value?.playing && !value?.position;
+      if (delayed) warmTransport(bucket,'ya');
       let awaiting=false,late=false;
+      if (album && value?.track===p.requestedTrack && !value.playing) {
+        awaiting=!!inFlight;
+        late=!awaiting && !value.selecting && !value.waiting && value.position===0 &&
+          !!(p.lastRangeResponse || p.streamRequests.size);
+      }
       if (p.streamRequests?.size) for (const [key,transfer] of p.streamRequests) {
         // The album can still have a live request after 22 s. Let the
         // bounded UI wait expire before retiring orphaned network events.
         if (now-transfer.at>(resource?.startsWith('ya:')?60000:22000)) p.streamRequests.delete(key);
-        else if (transfer.track===value?.track && !value.playing && !value.auth && !value.challenge &&
+        else if (!album && transfer.track===value?.track && !value.playing && !value.auth && !value.challenge &&
             (p.requestedTrack===value.track || value.buffering)) {
-          // A request leaves the map on response headers, before any body is
-          // read. Allow one retry of a silent start only when *every* request
-          // for the selected row lacks headers. Never preempt a parallel load.
+          // Zvuk removes requests on receipt of headers.
           if (p.requestedTrack===value.track && value.position===0 && value.playing===false &&
               !value.selecting && !value.waiting && now-Math.max(transfer.at,p.lastRangeResponse)>=4000) late=true;
           else awaiting=true;
@@ -1323,6 +1466,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         warmTransport(bucket,resource.slice(0,2));
       }
       const details=resource ? {returned,
+        ...(inFlight ? {receivingTrack:p.requestedTrack}:{}),
+        ...(delayed ? {streamDelayed:true}:{}),
+        ...(value?.canResume && p.streamTimeout && !awaiting && p.requestedTrack===value.track ? {canResume:true}:{}),
         // A late album request is still open. Keep the buffering display
         // until recovery, but distinguish it from a healthy parallel load.
         ...(value?.buffering || awaiting || late && resource.startsWith('ya:') ? {buffering:true}:{}),
@@ -1334,6 +1480,13 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         ...(value?.seekable===false?{seekable:false}:{}),
         duration:Number.isSafeInteger(value?.duration) && value.duration>0 && value.duration<=86400000?value.duration:0
       } : {returned};
+      if (p.roomVideo) {
+        details.videoReady=!!(value?.videoReady && !value.waiting && videoAllowed(p,p.parent.webContents));
+        if (!details.videoReady || (observedKey && observedKey===p.videoKey && value.videoActive!==observedKey)) revokeVideo(p);
+        if (details.videoReady) p.videoReadyUntil=Date.now()+2500;
+        if (Number.isSafeInteger(value?.duration) && value.duration>0 && value.duration<=86400000)
+          details.duration=value.duration;
+      }
       if (details.queue?.length && !p.viewer && !p.remembered && owner && p.profile===owner &&
           !details.denied && !details.auth && !value?.challenge) {
         p.remembered=true;
@@ -1424,10 +1577,51 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     p.audioUntil=Date.now()+5000;
     return token;
   }
+  function videoAllowed(p,requester) {
+    return player===p && p.roomVideo && !p.viewer && owner && p.profile===owner &&
+      !p.parent.isDestroyed() && p.parent.webContents===requester && !requester.isDestroyed() &&
+      !p.wc.isDestroyed() && p.view.getVisible() && !p.signingIn && !p.challenge &&
+      !p.failed && !p.restoring && !p.popup && p.wc.getURL()===p.url &&
+      p.bucket.origins.has(new URL(p.url).origin);
+  }
+  function revokeVideo(p) {
+    p.videoReadyUntil=0;
+    const key=p.videoKey;
+    p.videoActive=p.videoKey=null;
+    if (key && !p.parent.isDestroyed() && !p.parent.webContents.isDestroyed())
+      p.parent.webContents.send?.('music-page:video-ended',p.id,key);
+    if (key && !p.wc.isDestroyed())
+      p.wc.executeJavaScriptInIsolatedWorld(997,[{code:videoBridge.captureCode(key,null,p.url,[])}]).catch(()=>{});
+  }
+  function stopVideo(id,requester,key) {
+    if (player?.id===id && player?.videoKey===key && player?.parent.webContents===requester)
+      revokeVideo(player);
+  }
+  async function videoSource(id,requester,key,offer) {
+    const p=player;
+    if (!p || p.id!==id || !videoAllowed(p,requester) || !(p.videoReadyUntil>Date.now()) ||
+        typeof key!=='string' || !/^[a-f0-9-]{36}$/.test(key) ||
+        typeof offer!=='string' || !offer.startsWith('v=0\r\n') || offer.length>65536 ||
+        (offer.match(/^m=/gm)||[]).length!==2 || !/^m=video /m.test(offer) || !/^m=audio /m.test(offer) ||
+        (offer.match(/^a=recvonly\r?$/gm)||[]).length!==2) return null;
+    if (p.videoKey) revokeVideo(p);
+    p.videoKey=key;
+    try {
+      const code=videoBridge.captureCode(key,offer,p.url,videoBridge.permittedFrames(p.wc));
+      const answer=await p.wc.executeJavaScriptInIsolatedWorld(997,[{code}]);
+      if (p.videoKey===key && videoAllowed(p,requester) && typeof answer==='string' &&
+          answer.startsWith('v=0\r\n') && answer.length<=65536) {
+        p.videoActive=key;
+        return answer;
+      }
+    } catch { /* No fallback to tab, desktop or microphone. */ }
+    if (p.videoKey===key) revokeVideo(p);
+    return null;
+  }
   function linked(code) {
     return !!owner && typeof code==='string' && sessions.get(partition(code))?.state==='connected';
   }
-  return {open,close,reset,shutdown,clearCache,clock,place,account,forget,status,connect,lastPlaylist,library,audioSource,linked};
+  return {open,close,reset,shutdown,clearCache,clock,place,account,forget,status,connect,lastPlaylist,library,audioSource,videoSource,stopVideo,linked};
 }
 
 function serviceLoginState(profile) {
@@ -1443,8 +1637,12 @@ function serviceLoginState(profile) {
 
 function zvukLoginState(profile) {
   const text=document.body?.innerText?.trim() || '';
-  if (/пройдите проверку|разверните картинку|не с ботом|я не робот/i.test(text) || document.querySelector('iframe[src*="captcha"]')) return 'challenge';
   const visible=n=>n.getClientRects().length && n.offsetWidth>0;
+  // A completed check can leave its iframe in the DOM. Only a visible
+  // challenge takes precedence; login still requires the real profile UI.
+  if (/пройдите проверку|разверните картинку|не с ботом|я не робот/i.test(text) ||
+      Array.from(document.querySelectorAll('iframe[src*="captcha"]')).some(n=>
+        visible(n) && n.offsetHeight>0 && getComputedStyle(n).visibility==='visible')) return 'challenge';
   if (Array.from(document.querySelectorAll('button,a,[role=button]')).some(n=>visible(n) && getComputedStyle(n).visibility!=='hidden' && /^войти$/i.test(n.innerText?.trim()))) return 'zvukHome';
   if (profile()) return 'connected';
   if (Array.from(document.querySelectorAll('input,button,iframe[src*="sber"],canvas,header a')).some(visible)) return 'signingIn';
@@ -1484,7 +1682,7 @@ function applyLevel(level) {
 }
 
 // Only explicit music transport clicks receive activation. Polls and followers never do.
-function pageClock(target,service,identify,level,profile,nativePlaying) {
+function pageClock(target,service,identify,level,profile,nativePlaying,eligible,expected,frames) {
   if (service==='ya' && target?.transportSerial) {
     if (target.transportSerial<=globalThis.lastTransportSerial ||
         (target.expiresAt && Date.now()>=target.expiresAt)) return {changed:false};
@@ -1492,7 +1690,8 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
   }
   const documents=[document];
   if (!service) for (const frame of document.querySelectorAll('iframe')) {
-    if (frame.contentDocument && frame.clientWidth>=200 && frame.clientHeight>=100) documents.push(frame.contentDocument);
+    if (frame.contentDocument && frame.clientWidth>=200 && frame.clientHeight>=100 &&
+        (!eligible || frames.includes(frame.contentDocument.URL))) documents.push(frame.contentDocument);
   }
   if (!service) {
     // The main VK video lives in an open shadow root. Its recommendation
@@ -1555,7 +1754,11 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
   if (detached && !detached.isConnected && !detached.mediaKeys && !detached.error && detached.readyState>=1 && !detached.ended)
     candidates.unshift(detached);
   const visible=selector=>Array.from(document.querySelectorAll(selector)).some(n=>n.getClientRects().length && getComputedStyle(n).visibility!=='hidden');
-  if (!candidates.length && (visible('iframe[src*="captcha"],[class*="captcha"],[id*="captcha"]') ||
+  const checkSelector='iframe[src*="captcha"],[class*="captcha"],[id*="captcha"]';
+  const checkVisible=service==='zv' ? Array.from(document.querySelectorAll(candidates.length?'iframe[src*="captcha"]':checkSelector)).some(n=>
+    n.getClientRects().length && n.offsetWidth>0 && n.offsetHeight>0 && getComputedStyle(n).visibility==='visible') :
+    !candidates.length && visible(checkSelector);
+  if (checkVisible || (!candidates.length &&
       /я не робот|подтвердите,? что вы человек|verify you are human|пройдите проверку, чтобы получить доступ|разверните картинку горизонтально/i.test(document.body?.innerText?.slice(0,1200)))) {
     return {waiting:true,challenge:true};
   }
@@ -1583,7 +1786,26 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
   const videos=service ? [] : available.filter(m=>m.tagName==='VIDEO' && m.clientWidth>=200 && m.clientHeight>=100);
   const primary=videos.find(m=>m.classList.contains('player-media')) ||
     videos.sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight || Number(a.paused)-Number(b.paused))[0];
+  // Metadata may arrive under a manual verification overlay. A footer
+  // widget elsewhere on the site should not interrupt an accessible film.
+  if (!service && candidates.length) {
+    const checks=Array.from(document.querySelectorAll(checkSelector)).filter(n=>
+      n.getClientRects().length && getComputedStyle(n).visibility!=='hidden');
+    if (checks.length) {
+      if (!primary) return {waiting:true,challenge:true};
+      const {left,top,width,height}=primary.getBoundingClientRect();
+      const center=document.elementFromPoint(left+width/2,top+height/2);
+      if (checks.some(n=>n.contains(center) || n.closest('dialog[open],[aria-modal="true"]')?.contains(center)))
+        return {waiting:true,challenge:true};
+    }
+  }
   const media=primary || available.find(m=>!m.paused && !m.ended) || available.find(m=>!m.ended);
+  if (eligible) {
+    globalThis.roomVideoElement=eligible(primary,expected,frames) ? primary : null;
+    if (!globalThis.roomVideoElement && globalThis.roomVideoPeer) globalThis.roomVideoPeer.close();
+    if (expected.startsWith('https://www.youtube-nocookie.com/embed/') && !globalThis.roomVideoElement)
+      return {waiting:true};
+  }
   let track,queue,listed,ended;
   if (service) {
     const following=typeof target?.playing==='boolean';
@@ -1758,6 +1980,7 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
   if (!service && globalThis.videoFollow?.media===media)
     globalThis.videoFollow.actual=!media.paused && !media.ended;
   return {track,queue,ended,connection,duration,position:Number.isFinite(media.currentTime)?Math.round(media.currentTime*1000):0,
+    ...(eligible?{videoReady:!!globalThis.roomVideoElement,videoActive:globalThis.roomVideoPeer?.key}:{}),
     playing:!media.paused && !media.ended && (!service || media.readyState>=3),blocked,
     ...(service?{seekable:media.seekable.length>0 || Number.isFinite(media.duration) && media.duration>0}:{})};
 }
@@ -2072,6 +2295,22 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
   if (wanted && id===wanted && globalThis.lastSelection?.id===wanted && nativePlaying) globalThis.lastSelection=null;
   // A paused preloaded Audio can belong to the previous track. On an album,
   // use the provider's control for the selected row before touching that Audio.
+  // Only an explicit idle Play in the exact player's region can recover a
+  // failed start. Never toggle the generic row control or a paused preload.
+  function idlePlay() {
+    if (!region || !id || inside(region)!==id || nativePlaying || navigator.mediaSession?.playbackState==='playing' ||
+        media && (!media.paused || media.currentTime || media.seeking) ||
+        control(region,pauseSelector) || control(rows().get(id),pauseSelector)) return;
+    const timecode=region.querySelector('input[type="range"][aria-label*="таймкод"]');
+    if (!timecode || timecode.value!=='0') return;
+    const start=control(region,play);
+    if (start && /^(?:Play|Воспроизвести|Слушать)$/i.test((start.getAttribute('aria-label') || start.title || '').trim())) return start;
+  }
+  if (service==='ya' && target?.silentStart) {
+    const start=target.resumeId===id && idlePlay();
+    if (start) selectControl(start);
+    return {track:id,queue,waiting:true,selecting:!!start};
+  }
   const resumeAlbum=target?.resumeId===id || target?.desired===true && target.expected===id && !target.restore &&
     (!media || media.duration<0.5 || !media.currentTime);
   if (service==='ya' && resumeAlbum && id && (!media || media.paused)) {
@@ -2163,7 +2402,8 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
           selectControl(b);
         }
       }
-      return {track:id,queue,playing,position:Math.round(time),duration,seekable:!!range,blocked:!!target?.playing && !playing};
+      return {track:id,queue,playing,position:Math.round(time),duration,seekable:!!range,blocked:!!target?.playing && !playing,
+        ...(service==='ya' && !target && !playing && !time && idlePlay()?{canResume:true}:{})};
     }
   }
   if (wanted && (id!==wanted || !media)) {

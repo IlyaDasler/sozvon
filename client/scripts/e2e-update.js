@@ -105,6 +105,9 @@ runTest(async () => {
   await screenshot(win, 'update-400');
   await js(win, `const box=$('update-notes'); const point=box.textContent.indexOf('Что стало безопаснее'); const range=document.createRange(); range.setStart(box.firstChild,point);range.setEnd(box.firstChild,point+1);box.scrollTop+=range.getBoundingClientRect().top-box.getBoundingClientRect().top-10;true`);
   await screenshot(win, 'update-400-privacy');
+  await js(win, `onUpdateStatus({state:'latest',current:'4.0.1',notes:${JSON.stringify(notes)}});true`);
+  await waitFor(win, `$('update-title').textContent === 'У вас последняя версия 4.0' &&
+    updateStatus.current === '4.0.1' && $('update-notes').textContent === ${JSON.stringify(notes)}`, 'заголовок выпуска и точный номер сборки');
   await js(win, `document.getElementById('update-close').click(); true`);
   await waitFor(win, `!${visible('update-modal')}`, 'окно закрылось');
   console.log('✔ при проверке видно, что нового в последней версии');
@@ -148,7 +151,7 @@ runTest(async () => {
     onUpdateStatus({ state: 'checking' });
     expect($('update-now').disabled || hidden('update-now'), 'повтор доступен во время проверки');
     onUpdateStatus({ state: 'available', version: '4.0.1', notes: 'Исправлено подключение' });
-    expect($('update-title').textContent.includes('4.0.1') && $('update-now').textContent === 'Обновить' &&
+    expect($('update-title').textContent === 'Доступно обновление 4.0' && updateStatus.version === '4.0.1' && $('update-now').textContent === 'Обновить' &&
       !$('update-now').disabled && !$('update-error').textContent, 'после восстановления сети осталась старая ошибка');
     onUpdateStatus({ state: 'checking' });
     onUpdateStatus({ state: 'latest', current: '4.0.0', notes: 'Установленная версия' });

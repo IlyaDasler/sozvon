@@ -4284,6 +4284,9 @@ function notesToText(html) {
   return text.replace(/\n{3,}/g, '\n\n').trim() || fallback;
 }
 
+// Только заголовок выпуска. Для сравнения версий и диагностики сохраняем полный номер сборки.
+const releaseTitleVersion = version => version === '4.0.1' ? '4.0' : version;
+
 /** mode: 'available' | 'latest' | 'error'.
  *  latest — версия уже последняя: показываем, что нового в ней, без кнопок обновления.
  *  error — проверка не удалась: объясняем, даём повторить и ссылку на релизы */
@@ -4304,8 +4307,8 @@ function openUpdateModal(mode = 'available') {
   $('update-title').textContent = failed
     ? UPDATE_TEXT.error(s)
     : latest
-      ? `У вас последняя версия ${s.current}`
-      : `Доступно обновление ${s.version}`;
+      ? `У вас последняя версия ${releaseTitleVersion(s.current)}`
+      : `Доступно обновление ${releaseTitleVersion(s.version)}`;
   $('update-current').textContent = failed
     ? s.installFailed ? `Вы продолжаете работать в версии ${s.current}.`
       : `Сейчас у вас версия ${s.current}. Повторите проверку, когда соединение восстановится.`

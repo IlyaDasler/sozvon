@@ -18,3 +18,7 @@ test('4.0 highlights design and Sovon, separates privacy and retains Mac upgrade
     assert.throws(() => verifyReleaseNotes({ releaseNotes: bad }, '4.0.0'), /Описание обновления/);
   }
 });
+
+test('the replacement 4.0 build retains the original public notes', () => {
+  verifyReleaseNotes({ releaseNotes: releaseNotes('4.0.0') }, '4.0.1');
+});

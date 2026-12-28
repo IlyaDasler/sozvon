@@ -1,0 +1,139 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {randomUUID}=require('node:crypto');
+const {EventEmitter}=require('node:events');
+const {createMusicPage}=require('../music-window');
+const url='https://music.yandex.ru/album/42';
+async function fixture(t){
+  let now=10000,wc,before,headers,complete,fail;
+  t.mock.method(Date,'now',()=>now);
+  const queue=[{id:'2',duration:236000},{id:'12',duration:181000}];
+  const sample={track:'2',position:27000,playing:true,duration:236000,queue};
+  class View {
+    constructor(){
+      wc=this.webContents=Object.assign(new EventEmitter(),{id:1,getURL:()=>url,async loadURL(){},
+        isDestroyed:()=>false,isLoadingMainFrame:()=>false,setAudioMuted(){},setWindowOpenHandler(){},close(){},
+        async executeJavaScriptInIsolatedWorld(_,__,gesture){return gesture?{changed:true}:{...sample};}
+      });
+    }
+    setVisible(){} setBounds(){}
+  }
+  const storage=Object.assign(new EventEmitter(),{
+    setPermissionCheckHandler(){},setPermissionRequestHandler(){},async clearStorageData(){},
+    webRequest:{onBeforeRequest(fn){before=fn;},onBeforeSendHeaders(){},onResponseStarted(fn){headers=fn;},
+      onCompleted(fn){complete=fn;},onErrorOccurred(fn){fail=fn;}}
+  });
+  const api=createMusicPage({session:{fromPartition:()=>storage},WebContentsView:View});
+  const parent=Object.assign(new EventEmitter(),{isDestroyed:()=>false,getContentSize:()=>[1200,860],
+    webContents:{getZoomFactor:()=>1},contentView:{addChildView(){},removeChildView(){}}});
+  const id=randomUUID();
+  t.after(()=>api.shutdown());
+  assert.ok(await api.open(url,parent,{id,viewer:false,resource:'ya:album/42',roomAudio:true}));
+  wc.emit('dom-ready');
+  const clock=(cmd={})=>api.clock(id,cmd);
+  const tick=(ms,position,playing,duration=181000)=>{now=10000+ms;Object.assign(sample,{position,playing,duration});return clock();};
+  assert.equal((await clock()).position,27000);
+  assert.ok((await clock({action:'pick',track:'12',index:1})).changed);
+  sample.track='12';
+  const range=id=>before({url:'https://media.strm.yandex.net/example',resourceType:'xhr',method:'GET',id,webContentsId:1},()=>{});
+  range(10);
+  return {sample,clock,tick,range,headers,complete,fail};
+}
+test('delayed headers, 206 body, then completion protect the same row until real playback',async t=>{
+  const {tick,clock,headers,complete}=await fixture(t);
+  const response={webContentsId:1,id:10,statusCode:206};
+  const first=await tick(3850,0,false);
+  assert.ok(first.receiving && !first.streamDelayed);
+  for(const ms of [4100,5800,19000]){
+    const stalled=await tick(ms,0,true);
+    assert.ok(stalled.streamDelayed && !stalled.streamTimeout && stalled.receiving);
+    assert.equal(stalled.playing,false);
+  }
+  headers(response);
+  assert.ok(!(await tick(20500,0,false)).streamDelayed);
+  const partial=await tick(25700,0,false);
+  assert.ok(partial.streamDelayed && partial.receiving && !partial.streamTimeout);
+  complete(response);
+  assert.ok((await tick(27000,0,false)).receiving);
+  assert.ok((await clock({action:'reload',ifIdle:'12'})).superseded);
+  const ok=await tick(28300,90,true);
+  assert.ok(ok.playing && !ok.streamDelayed && !ok.receiving && !ok.streamTimeout);
+  assert.ok((await clock({action:'reload',ifIdle:'12'})).superseded);
+});
+test('a range opened before the automatic reload wins the race, but cannot prolong a dead selection forever',async t=>{
+  const {tick,clock,fail,range,headers}=await fixture(t);
+  await tick(4400,0,false);
+  fail({webContentsId:1,id:10,error:'net::ERR_CONNECTION_RESET'});
+  const terminal=await tick(4750,0,false);
+  assert.ok(terminal.streamTimeout && !terminal.receiving);
+  range(11);
+  for(const action of ['resume','reload']){
+    const result=await clock({action,track:'12',ifIdle:'12'});
+    assert.ok(result.superseded && result.receivingTrack==='12');
+  }
+  const open=await tick(19000,0,false);
+  assert.ok(open.receiving && open.streamDelayed);
+  headers({webContentsId:1,id:11,statusCode:206});
+  await tick(35000,0,false);
+  range(12);
+  const exhausted=await tick(36100,0,false);
+  assert.ok(exhausted.streamTimeout && !exhausted.receiving && !exhausted.receivingTrack);
+  assert.ok((await clock({action:'reload',ifIdle:'12'})).waiting);
+});
+test('nonmatching bar does not misattribute a delayed range, new selection discards stale signals',async t=>{
+  const {sample,tick,clock,headers,fail}=await fixture(t);
+  sample.track='2';
+  const previous=await tick(8100,0,false);
+  assert.equal(previous.receivingTrack,'12');
+  assert.ok(!previous.receiving);
+  await clock({action:'pick',track:'2',index:0});
+  headers({webContentsId:1,id:10,statusCode:206});
+  fail({webContentsId:1,id:10,error:'net::ERR_CONNECTION_RESET'});
+  const changed=await tick(8600,0,false);
+  assert.ok(!changed.streamTimeout && !changed.receivingTrack && !changed.streamDelayed);
+  assert.ok((await clock({action:'reload',ifIdle:'12'})).superseded);
+});
+test('2 to 12: 0 → stale 28 playing → paused 28 must not acknowledge the pick or lose timeout',async t=>{
+  const {tick}=await fixture(t);
+  assert.equal((await tick(63,0,false)).position,0);
+  const ghost=await tick(271,28000,true,236000);
+  assert.deepEqual([ghost.track,ghost.position,ghost.duration,ghost.playing],['12',0,181000,false]);
+  assert.equal((await tick(752,28000,false)).position,0);
+  const pending=await tick(5200,28000,false);
+  assert.equal(pending.receiving,true);
+  assert.equal(pending.position,0);
+  const late=await tick(25400,28000,false);
+  assert.equal(late.streamTimeout,true);
+  assert.equal(late.receiving,false);
+  assert.equal((await tick(31000,28000,false)).position,0);
+  const started=await tick(31300,270,true);
+  assert.ok(started.playing && !started.streamTimeout && started.position===270);
+});
+test('first sample 3:13 from previous mini player must not start a new row near the end',async t=>{
+  const {tick}=await fixture(t);
+  const ghost=await tick(170,193000,true,197000);
+  assert.equal(ghost.playing,false);
+  assert.equal(ghost.position,0);
+  assert.equal((await tick(600,150,true)).position,150);
+});
+test('manual seek can land on the stale position',async t=>{
+  const {clock,tick}=await fixture(t);
+  await tick(270,28000,true);
+  await clock({action:'seek',position:28000});
+  assert.equal((await tick(450,28000,false)).position,28000);
+});
+test('new pick supersedes a stale position',async t=>{
+  const {clock,tick,sample}=await fixture(t);
+  await tick(270,28000,true);
+  await clock({action:'pick',track:'2',index:0});
+  sample.track='2';
+  const first=await tick(550,210,true,236000);
+  assert.ok(first.playing && first.position===210);
+});
+test('real paused and playing clocks remain available after start',async t=>{
+  const {tick}=await fixture(t);
+  assert.equal((await tick(1080,1000,true)).position,1000);
+  assert.equal((await tick(28200,28000,false)).position,28000);
+  assert.equal((await tick(29200,28600,true)).position,28600);
+});

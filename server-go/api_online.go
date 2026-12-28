@@ -25,6 +25,7 @@ type onlinePlayback struct {
 	Position    int64      `json:"position"`
 	Playing     bool       `json:"playing"`
 	Audio       bool       `json:"roomAudio,omitempty"`
+	RoomVideo   bool       `json:"roomVideo,omitempty"`
 	Duration    int64      `json:"duration,omitempty"`
 	Card        *trackCard `json:"card,omitempty"`
 	Cover       string     `json:"cover,omitempty"`
@@ -161,13 +162,14 @@ func (r *voiceRoom) allowPick(user, host int64, c *realtime.Conn, resource, trac
 		validOnlineTrack(resource, next) && r.allowTransport(user, host, c, !p.Playing, false, resource, "", track)
 }
 
-// A listener can ask the current publisher to pause/resume. The
+// A listener can ask the current publisher to pause/resume or seek. The
 // publisher reports the actual clock back through the normal state path.
 func (a *server) requestTransport(c *realtime.Conn, u *store.User, m map[string]any) {
-	id, ok := number(m["roomId"])
-	host, valid := number(m["host"])
+	id, ok := transportNumber(m["roomId"])
+	host, valid := transportNumber(m["host"])
 	play, flag := m["playing"].(bool)
-	if !ok || !valid || !flag || host == u.ID || !a.userLimit(u.ID, "room-transport", 24, time.Minute) {
+	raw, seeking := m["position"]
+	if !ok || !valid || (!seeking && !flag) || host == u.ID || !a.userLimit(u.ID, "room-transport", 24, time.Minute) {
 		return
 	}
 	local, _ := m["local"].(bool)
@@ -178,11 +180,39 @@ func (a *server) requestTransport(c *realtime.Conn, u *store.User, m map[string]
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	room := v.rooms[id]
-	if room == nil || !room.allowTransport(u.ID, host, c, play, local, resource, video, track) {
+	if room == nil {
+		return
+	}
+	if seeking {
+		pos, valid := transportNumber(raw)
+		if !valid || local || track != "" || !room.allowVideoSeek(u.ID, host, c, resource, video, pos) {
+			return
+		}
+		// A seek never changes the playback state. Only the publisher can
+		// confirm a new position in a subsequent room:online snapshot.
+		room.parts[host].conn.Send(map[string]any{"type": "room:transport", "roomId": id, "host": host,
+			"resource": resource, "video": video, "track": "", "position": pos, "playing": room.online.Playing})
+		return
+	}
+	if !room.allowTransport(u.ID, host, c, play, local, resource, video, track) {
 		return
 	}
 	room.parts[host].conn.Send(map[string]any{"type": "room:transport", "roomId": id, "playing": play,
 		"local": local, "resource": resource, "video": video, "track": track})
+}
+
+func transportNumber(raw any) (int64, bool) {
+	n, ok := number(raw)
+	if f, float := raw.(float64); float && float64(n) != f {
+		return 0, false
+	}
+	return n, ok
+}
+
+func (r *voiceRoom) allowVideoSeek(user, host int64, c *realtime.Conn, resource, video string, pos int64) bool {
+	p := r.online
+	return user != host && p != nil && p.RoomVideo && pos >= 0 && pos <= 86400000 &&
+		(p.Duration == 0 || pos <= p.Duration) && r.allowTransport(user, host, c, !p.Playing, false, resource, video, "")
 }
 
 func (r *voiceRoom) allowTransport(user, host int64, c *realtime.Conn, play, local bool, resource, video, track string) bool {
@@ -195,6 +225,7 @@ func (r *voiceRoom) allowTransport(user, host int64, c *realtime.Conn, play, loc
 	}
 	p := r.online
 	return p != nil && time.Since(p.updated) < 18*time.Second && p.Host == host && p.Playing != play &&
+		(!p.RoomVideo || (from.roomVideo && to.roomVideo && to.perms&4 != 0)) &&
 		p.Resource == resource && p.Video == video && p.Track == track &&
 		(video != "" || strings.HasPrefix(resource, "film:") || strings.HasPrefix(resource, "sync:"))
 }
@@ -229,7 +260,20 @@ func (a *server) controlOnline(c *realtime.Conn, u *store.User, m map[string]any
 		next = &onlinePlayback{Host: u.ID, Video: video, Track: track, Resource: resource, Position: pos, Playing: playing, hub: hub, updated: time.Now()}
 		// Adjacent IDs come from the host. A listener's service may sort the
 		// same playlist differently or expose just a subset of the queue.
-		if track != "" {
+		if relay, _ := m["roomVideo"].(bool); relay {
+			// A music catalogue can have an empty track while it loads. It is
+			// never a video source, even if the publisher sets roomVideo.
+			if track != "" || !(video != "" || strings.HasPrefix(resource, "film:") ||
+				strings.HasPrefix(resource, "sync:web:") || strings.HasPrefix(resource, "sync:vkv:")) {
+				c.Send(map[string]any{"type": "room:online:denied", "roomId": id})
+				return
+			}
+			next.RoomVideo = true
+			next.Audio, _ = m["roomAudio"].(bool)
+			if d, ok := transportNumber(m["duration"]); ok && d > 0 && d <= 86400000 {
+				next.Duration = d
+			}
+		} else if track != "" {
 			next.Audio, _ = m["roomAudio"].(bool)
 			if idx, ok := queueNumber(m["activeIndex"]); ok && idx < queueLimit && next.Audio {
 				next.ActiveIndex = &idx
@@ -262,6 +306,9 @@ func (v *voiceManager) setOnline(id, user int64, c *realtime.Conn, next *onlineP
 	if p == nil || p.conn != c || c == nil || (next != nil && (p.perms&2 == 0 || next.Host != user)) {
 		return false
 	}
+	if next != nil && next.RoomVideo && (!p.roomVideo || p.perms&4 == 0) {
+		return false
+	}
 	if room.online != nil && room.online.Host != user && time.Since(room.online.updated) < 18*time.Second {
 		return false
 	}
@@ -271,7 +318,7 @@ func (v *voiceManager) setOnline(id, user int64, c *realtime.Conn, next *onlineP
 	// Send artwork once on change and in full snapshots to late joiners.
 	changed := true
 	old := room.online
-	sameSource := old != nil && next != nil && next.Audio && old.Audio && old.Host == next.Host &&
+	sameSource := old != nil && next != nil && !old.RoomVideo && !next.RoomVideo && next.Audio && old.Audio && old.Host == next.Host &&
 		old.Resource == next.Resource && time.Since(old.updated) < 18*time.Second
 	if sameSource {
 		next.queue = old.queue
@@ -324,7 +371,12 @@ func (r *voiceRoom) broadcastOnlineLocked(id int64, includeCover bool) {
 	}
 	for _, p := range r.parts {
 		if p.conn != nil {
-			p.conn.Send(map[string]any{"type": "room:online", "roomId": id, "playback": data})
+			// A legacy player would open the service in its own browser.
+			playback := data
+			if data != nil && data.RoomVideo && !p.roomVideo {
+				playback = nil
+			}
+			p.conn.Send(map[string]any{"type": "room:online", "roomId": id, "playback": playback})
 		}
 	}
 }

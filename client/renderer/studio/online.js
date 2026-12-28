@@ -8,6 +8,8 @@ window.OwlOnline = (() => {
   const inviteBar=$('owl-offer');
   let incoming, expiry;
   function refreshInvite(voice) {
+    incoming?.film?.refresh(voice===incoming.voice && voice.joined && state.selectedRoomId===voice.roomId &&
+      !state.sovonOpen && !settingsOpen());
     inviteBar.classList.toggle('hidden',!incoming || incoming.hidden || voice!==incoming.voice || !voice.joined || state.selectedRoomId!==voice.roomId);
     resumeBar.classList.toggle('hidden',!target || !ignored || state.selectedRoomId!==voice?.roomId);
   }
@@ -42,6 +44,91 @@ window.OwlOnline = (() => {
         p.voice!==state.room || !window.ChannelOwl.allowed(p.voice,'playlists')) return;
     const local=p.voice.session.local;
     if (local.tracks.roomMusic!==track) local.replace('roomMusic',track);
+  }
+
+  // Only publish the two tracks of the authorised source. Neither the camera
+  // nor the user's screen is ever a fallback for an unavailable video.
+  function publishVideo(p) {
+    if (!p.videoMode || !p.stream || !p.relayAccepted || !p.ack || p.viewer ||
+        (p!==active && p!==shared) || p.voice!==state.room || !p.voice.owlInvited ||
+        !window.ChannelOwl.allowed(p.voice,'playlists')) return;
+    const local=p.voice.session?.local;
+    const [picture]=p.stream.getVideoTracks(),[sound]=p.stream.getAudioTracks();
+    if (!local || local.closed || picture?.readyState!=='live') return;
+    if (sound?.readyState==='live') {
+      sound.enabled=!!p.playing;
+      if (local.tracks.roomMusic!==sound) local.replace('roomMusic',sound);
+    }
+    if (local.tracks.roomVideo!==picture) local.replace('roomVideo',picture);
+  }
+  function releaseVideo(p) {
+    const local=p.voice.session?.local;
+    const stream=p.stream;
+    p.stream=null;
+    p.relayAccepted=false;
+    p.capture?.close();
+    p.capture=null;
+    for (const track of stream?.getTracks() || []) {
+      const slot=track.kind==='video'?'roomVideo':'roomMusic';
+      if (local?.tracks[slot]===track) local.replace(slot,null);
+      track.stop();
+    }
+  }
+  function stopVideo(voice) {
+    if (shared?.videoMode && shared.voice===voice) endShared();
+    if (active?.videoMode && active.voice===voice) window.OwlPlaylist.close();
+  }
+  function withdrawVideo(p) {
+    releaseVideo(p);
+    if (p.sent && state.room===p.voice && p.voice.joined && !p.voice.reconnecting)
+      socket?.send({type:'room:online',roomId:p.voice.roomId,stop:true});
+    p.sent=p.ack=p.last=0;
+  }
+  async function connectVideo(p) {
+    let capture;
+    try {
+      capture=await window.RoomVideoCapture.start(p.id,()=>{
+        if (p===shared && p.capture===capture) withdrawVideo(p);
+      });
+    } catch {
+      p.retryVideoAt=performance.now()+4000;
+      return;
+    }
+    if (p!==shared || p.voice!==state.room || !p.voice.joined || p.voice.reconnecting) {
+      capture.close();
+      return;
+    }
+    p.capture=capture;
+    p.stream=capture.stream;
+  }
+  function receiveVideo(voice,next) {
+    if (!voice.roomVideo || !Number.isSafeInteger(next.position) || next.position<0 ||
+        typeof next.playing!=='boolean') return;
+    const source=next.resource || next.video;
+    if (next.host===state.me.id) {
+      const p=shared?.resource===source ? shared : active?.video===source ? active : null;
+      if (p?.videoMode && p.voice===voice && p.sent && p.stream) {
+        p.ack=performance.now();
+        p.relayAccepted=true;
+        publishVideo(p);
+      }
+      return;
+    }
+    target=null;
+    ignored=false;
+    clearTimeout(timeout);
+    if (active?.viewer) window.OwlPlaylist.close();
+    if (incoming?.film && incoming.host===next.host && incoming.source===source && incoming.voice===voice) {
+      incoming.film.update(next);
+    } else {
+      clearIncoming();
+      const slot=el('div');
+      inviteBar.append(slot);
+      incoming={voice,source,host:next.host,resource:next.resource,film:window.RoomFilm.mount(slot,voice,next)};
+    }
+    clearTimeout(expiry);
+    expiry=setTimeout(clearIncoming,18500);
+    refreshInvite(voice);
   }
   // The host keeps the original service queue. Only public IDs and short
   // display labels travel over the room socket, never media or provider URLs.
@@ -142,15 +229,28 @@ window.OwlOnline = (() => {
   function applyPlayback(voice,msg) {
     if (!voice.joined || typeof msg.playing!=='boolean') return;
     if (msg.local) return window.ChannelOwl.transport(msg.playing);
+    if (msg.position!=null) {
+      if (!Number.isSafeInteger(msg.position) || msg.position<0 || msg.position>86400000) return;
+      const source=msg.resource || msg.video;
+      if (active?.videoMode && active.voice===voice && active.video===source && active.relayAccepted) {
+        active.frame.currentTime=msg.position/1000;
+      } else if (shared?.videoMode && shared.voice===voice && shared.resource===source && shared.relayAccepted) {
+        const host=shared;
+        host.revision++;
+        window.desktop.musicPageClock(host.id,{action:'seek',position:msg.position,muted}).catch(()=>{})
+          .finally(()=>{if (host===shared) host.clock?.wake();});
+      }
+      return;
+    }
     const p=shared;
-    if (p && !p.viewer && p.voice===voice && p.resource===msg.resource && p.sent) {
+    if (p && !p.viewer && p.voice===voice && p.resource===(msg.resource || msg.video) && p.sent) {
       // The room may still describe the outgoing row while a pick is in flight.
       // Reject a late command for that row, but accept a pause for the new one.
       if (p.selection && performance.now()-p.selection.at>=1500) p.selection=null;
       const track=p.selection?.track || p.track || '';
       if (msg.track && msg.track!==track) return;
       p.revision++;
-      if (!msg.playing) p.surface.cancelStart();
+      if (!msg.playing) p.surface.cancelStart?.();
       window.desktop.musicPageClock(p.id,{action:'transport',track,playing:msg.playing,muted}).catch(()=>{})
         .finally(()=>{if (p===shared) p.clock?.wake();});
       return;
@@ -170,6 +270,7 @@ window.OwlOnline = (() => {
     p.clock?.stop();
     if (p.relay) p.voice.session?.listenMusic(null,0);
     if (p.monitor) {p.monitor.pause();p.monitor.srcObject=null;}
+    if (p.videoMode) releaseVideo(p);
     if (p.stream) {
       const local=p.voice.session?.local;
       const [track]=p.stream.getAudioTracks();
@@ -204,7 +305,8 @@ window.OwlOnline = (() => {
     window.OwlPlaylist.closeEmbed();
     window.PersonalPlayer.close();
     const id=crypto.randomUUID();
-    const p=shared={id,voice,viewer,button,hint,revision:0,label:button.ariaLabel || button.textContent,text:hint.textContent,resource:'sync:'+(item.resource || item.publicCopy)};
+    const p=shared={id,voice,viewer,button,hint,revision:0,label:button.ariaLabel || button.textContent,text:hint.textContent,
+      resource:item.youtubeId || 'sync:'+(item.resource || item.publicCopy)};
     const catalogue=/^sync:(ya|zv|vk):/.test(p.resource);
     if (!catalogue) p.companion=window.SovonCompanion?.room(hint.closest('.owl-meta') || hint,'cinema');
     window.OwlSurface.action(button,'busy','Открываю…');
@@ -212,9 +314,14 @@ window.OwlOnline = (() => {
     p.site=item.site;
     p.relay=relay;
     p.broadcast=catalogue && !viewer && !!window.desktop.roomMusicSource;
-    const ok=p.relay || await window.desktop.openMusicPage(item.url,{id,viewer,roomAudio:p.broadcast,resource:item.resource || item.publicCopy}).catch(()=>false);
+    p.videoMode=!!(!catalogue && !viewer && voice.roomVideo && window.RoomVideoCapture && (item.website || item.vkVideo || item.youtubeId));
+    const ok=p.relay || await window.desktop.openMusicPage(item.url,{id,viewer,roomAudio:p.broadcast,roomVideo:p.videoMode,resource:item.resource || item.publicCopy}).catch(()=>false);
     if (shared!==p) return;
     p.broadcast=p.broadcast && ok?.roomAudio===true;
+    if (p.videoMode && ok && !ok.roomVideo) {
+      endShared();
+      return toast('Обнови настольное приложение для передачи видео в комнату.');
+    }
     p.surface=window.OwlSurface.mount(button.closest('.owl-playlist,#owl-offer'),id,{url:item.url,viewer,voice,stop:()=>endShared(),sequence:viewer?undefined:item.sequence,website:!!item.website,
       relay:p.relay,
       onDisc:disc=>{ p.companion=window.SovonCompanion?.room(disc,'soundtrack',{inside:true}); },
@@ -306,7 +413,22 @@ window.OwlOnline = (() => {
       // collection during update. The old end sample cannot pause that row.
       if (p.surface.update(viewer ? {...sample,linked:p.linked,roomPlaying:incoming.playing,before:incoming.before,after:incoming.after} : sample) ||
           p!==shared || revision!==p.revision) return;
-      if (p.stream) {
+      if (p.videoMode) {
+        const ready=sample.videoReady && !sample.waiting && !sample.auth && !sample.challenge;
+        if (ready && !p.stream && !sample.playing) {
+          hint.textContent='Нажми ▶ в плеере, чтобы начать общий просмотр.';
+          return;
+        }
+        if (!ready && p.stream) withdrawVideo(p);
+        if (ready && !p.stream && !(p.retryVideoAt>now)) {
+          await connectVideo(p);
+          if (p!==shared || revision!==p.revision) return;
+        }
+        if (!sample.waiting && !p.stream) {
+          hint.textContent=sample.videoReady?'Подключаю видеопоток…':'Этот источник не передаёт видео в комнату.';
+          return;
+        }
+      } else if (p.stream) {
         p.stream.getAudioTracks()[0].enabled=!!(sample.playing && !sample.auth && !sample.challenge && !sample.waiting &&
           (p.relayAccepted || !voice.session.local.tracks.roomMusic));
         publishRoomAudio(p);
@@ -320,11 +442,11 @@ window.OwlOnline = (() => {
         return;
       }
       const embedded=item.playerUrl || item.vkVideo;
-      if (embedded && !viewer && !sample.auth && !sample.challenge && sample.waiting && !p.sent) {
+      if (!p.videoMode && embedded && !viewer && !sample.auth && !sample.challenge && sample.waiting && !p.sent) {
         // Invite viewers as soon as the public embed opens, even before Play.
         sample={playing:false,position:0};
       }
-      if (!viewer && (catalogue || embedded) && p.sent && sample.waiting && !sample.auth && !sample.challenge) {
+      if (!viewer && !p.videoMode && (catalogue || embedded) && p.sent && sample.waiting && !sample.auth && !sample.challenge) {
         // Keep listeners connected through a provider's transient media reload.
         p.gap ??= now;
         if (embedded || now-p.gap<12000) {
@@ -381,8 +503,10 @@ window.OwlOnline = (() => {
       p.before=before;p.after=after;p.activeIndex=activeIndex;
       p.stamp=stamp;p.duration=duration;
       p.last=now;p.track=track;p.position=sample.position;p.playing=sample.playing;
+      if (p.videoMode) publishVideo(p);
       socket?.send({type:'room:online',roomId:voice.roomId,hub:roomById(voice.roomId)?.hubId,
-        resource:p.resource,video:'',track,before,after,activeIndex,roomAudio:!!p.stream,card,
+        resource:item.youtubeId?'':p.resource,video:item.youtubeId || '',track,before,after,activeIndex,
+        roomAudio:!!p.stream,roomVideo:p.videoMode,card,
         duration,position:p.position,playing:p.playing});
       if (queue && queue!==p.queue) sendQueue(p,queue);
     }
@@ -438,9 +562,10 @@ window.OwlOnline = (() => {
     expiry=setTimeout(clearIncoming,18500);
   }
   function clearIncoming() {
+    incoming?.film?.dispose();
     if (shared?.viewer) endShared();
     clearTimeout(expiry);
-    if (incoming) window.OwlPlaylist.endOffer(incoming.resource);
+    if (incoming && !incoming.film) window.OwlPlaylist.endOffer(incoming.resource);
     incoming=null;
     inviteBar.replaceChildren();
     inviteBar.classList.add('hidden');
@@ -492,10 +617,11 @@ window.OwlOnline = (() => {
     const last=p.sent;
     if (last && last.video===p.video && last.playing===p.playing &&
         now-last.time<5000 && Math.abs(position-last.position-(last.playing?now-last.time:0))<1100) return;
-    if (last && now-last.time<350) return;
+    if (last && now-last.time<350 && last.playing===p.playing) return;
     p.sent={video:p.video,position,playing:p.playing,time:now};
     socket?.send({type:'room:online',roomId:p.voice.roomId,hub:roomById(p.voice.roomId)?.hubId,
-      ...(p.film?{resource:p.video,video:''}:{video:p.video}),position,playing:p.playing});
+      ...(p.film?{resource:p.video,video:''}:{video:p.video}),position,playing:p.playing,
+      ...(p.videoMode?{roomVideo:true,roomAudio:!!p.stream?.getAudioTracks().length,duration:p.duration}:{})});
   }
   function post(p,message) {
     if (p===active) p.frame.contentWindow?.postMessage(JSON.stringify({...message,id:p.id,channel:'widget'}),origin);
@@ -598,6 +724,7 @@ window.OwlOnline = (() => {
     p.companion=window.SovonCompanion?.room(frame.closest('.owl-playlist')?.querySelector('.owl-meta'),frame.classList.contains('owl-audio')?'soundtrack':'cinema');
     if (frame.tagName==='VIDEO') {
       p.film=true;
+      p.videoMode=!!(!viewer && voice.roomVideo && !frame.classList.contains('owl-audio'));
       frame.volume=window.OwlDeck.savedLevel()/100;
       let previous=frame.volume;
       frame.onvolumechange=()=>{
@@ -621,6 +748,27 @@ window.OwlOnline = (() => {
         p.position=frame.currentTime*1000;
         p.at=performance.now();
         p.playing=!frame.paused && !frame.ended && frame.readyState>=3;
+        if (p.videoMode) {
+          if (frame.ended) {
+            if (p.sent || p.stream) withdrawVideo(p);
+            return;
+          }
+          if (!p.stream) {
+            if (frame.readyState<2 || !frame.videoWidth || p.warned) return;
+            try {p.stream=frame.captureStream();} catch {}
+            if (!p.stream?.getVideoTracks().length) {
+              releaseVideo(p);
+              p.warned=true;
+              return toast('Источник не поддерживает передачу видео в комнату.');
+            }
+          }
+          if (p.sent && performance.now()-(p.ack || p.sent.time)>15000) {
+            stopVideo(voice);
+            return toast('Комната не подтвердила эфир.');
+          }
+          p.duration=Number.isFinite(frame.duration)?Math.round(frame.duration*1000):0;
+          publishVideo(p);
+        }
         send(p);
       };
       const events=['play','playing','pause','seeked','loadedmetadata','waiting','ended'];
@@ -631,6 +779,7 @@ window.OwlOnline = (() => {
         frame.onvolumechange=null;
         clearInterval(timer);
         for (const event of events) frame.removeEventListener(event,update);
+        if (p.videoMode) releaseVideo(p);
         if (p!==active) return;
         active=null;
         if (viewer) {ignored=!!target;offer();}
@@ -696,7 +845,14 @@ window.OwlOnline = (() => {
       return;
     }
     const next=msg.playback;
-    if (shared && !shared.viewer && shared.ack && (!next || next.host!==state.me.id || next.resource!==shared.resource)) endShared(false);
+    if (shared && !shared.viewer && shared.ack && (!next || next.host!==state.me.id || (next.resource || next.video)!==shared.resource ||
+        (shared.videoMode && !next.roomVideo))) endShared(false);
+    if (active?.videoMode && active.ack && (!next?.roomVideo || next.host!==state.me.id || next.resource!==active.video)) {
+      active.sent=null;
+      window.OwlPlaylist.close();
+    }
+    if (next?.roomVideo===true) return receiveVideo(voice,next);
+    if (incoming?.film) clearIncoming();
     const film=typeof next?.resource==='string' && next.resource.startsWith('film:');
     if (!next?.resource || film) clearIncoming();
     if ((!film && next?.resource) || !next || next.host===state.me.id) {
@@ -752,5 +908,5 @@ window.OwlOnline = (() => {
     if (active?.film) active.frame.muted=value;
     else if (active) command(active,value?'mute':'unMute');
   }
-  return {sharing:()=>!!shared,together,endShared,attach,receive,reset,resume,deafen,refreshInvite,restoreOffer};
+  return {sharing:()=>!!shared,together,endShared,attach,receive,reset,resume,deafen,refreshInvite,restoreOffer,stopVideo};
 })();

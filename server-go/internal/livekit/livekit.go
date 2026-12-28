@@ -75,6 +75,9 @@ func (o Options) JoinGrant(roomID int64, userID int64, name string, speak bool, 
 	if video {
 		sources = append(sources, "camera", "screen_share", "screen_share_audio")
 	}
+	if speak && video {
+		sources = append(sources, "unknown") // dedicated shared player, never a camera
+	}
 	now := time.Now().Unix()
 	token := sign(o.Secret, map[string]any{
 		"iss":  o.Key,
@@ -170,6 +173,9 @@ func (o Options) UpdateSources(roomID, userID int64, speak, video bool) error {
 	}
 	if video {
 		sources = append(sources, "CAMERA", "SCREEN_SHARE", "SCREEN_SHARE_AUDIO")
+	}
+	if speak && video {
+		sources = append(sources, "UNKNOWN")
 	}
 	return o.twirp("UpdateParticipant", map[string]any{
 		"room": o.Room(roomID), "identity": itoa(userID),

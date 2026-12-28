@@ -157,13 +157,18 @@ window.OwlSurface=(()=>{
     let zvukPaused=false;
     // Keep the requested row across a single cold reload. Never restart an
     // already moving player or replay a request after a different selection.
-    async function recoverQueue(request) {
+    async function recoverQueue(request,automatic=false) {
       follow?.manual();
       stall=null;
       const current=pending=lastAttempt={...request,reloading:true,recovered:true,ready:false,at:Date.now()};
       notice=message.textContent='';
       retry.hidden=true;
-      const result=await options.control('reload',{}).catch(()=>null);
+      const guarded=yandex && automatic && request.track;
+      const result=await options.control('reload',guarded?{ifIdle:request.track}:{}).catch(()=>null);
+      if (guarded && pending===current && result?.superseded) {
+        pending=lastAttempt=result.receivingTrack===request.track ? request : null;
+        return;
+      }
       if (pending===current && (!result || result.failed)) {
         pending=null;
         notice='Не удалось заново открыть подборку. Нажми «Повторить».';
@@ -375,10 +380,13 @@ window.OwlSurface=(()=>{
       const active=activeRow(rows);
       const now=Date.now();
       const gate=sample.auth || sample.challenge;
-      // Only suppress recovery while the provider still reports buffering.
+      // The service bar can still name the previous row or have no ID while
+      // the new range is loading. Only protect the explicitly requested ID.
+      const receiving=yandex && pending?.track && (sample.receivingTrack===pending.track ||
+        sample.receiving && pending.track===sample.track);
       if (yandex && !viewer && pending?.playing && !pending.reloading) {
-        if (sample.buffering && pending.track===sample.track && !sample.playing) pending.bufferedAt=now;
-        pending.accepted=!!pending.bufferedAt && now-pending.bufferedAt<800 && !sample.playing;
+        if (receiving || sample.buffering && pending.track===sample.track && !sample.playing) pending.bufferedAt=now;
+        pending.accepted=receiving || !!pending.bufferedAt && now-pending.bufferedAt<800 && !sample.playing;
       }
       const atStart=sample.position===0;
       if (yandex && pending?.playing && pending.track===sample.track && pending.previous!==sample.track &&
@@ -431,21 +439,25 @@ window.OwlSurface=(()=>{
             notice='Не удалось восстановить выбранный трек. Нажми «Повторить».';
           }
         } else if (!viewer && (zvuk || yandex) && match && pending.playing && !pending.recovered &&
-            sample.streamTimeout && !sample.receiving && !sample.waiting && !sample.playing && atStart &&
+            sample.streamTimeout && !receiving && !sample.receiving && !sample.waiting && !sample.playing && atStart &&
             !sample.loading && !sample.restoring && !sample.selecting && active && now-pending.at>1500) {
-          recoverQueue(pending);
-        } else if (!viewer && yandex && !pending.accepted && match && pending.action==='pick' && !sample.waiting && sample.playing===false &&
+          if (yandex && pending.action==='pick' && !pending.retried && sample.canResume) {
+            pending.retried=now;
+            options.control('resume',{track:pending.track,silentStart:true}).catch(()=>{});
+          } else if (!pending.retried || now-pending.retried>=1000) recoverQueue(pending,true);
+        } else if (!viewer && yandex && !pending.accepted && match && pending.action==='pick' && !sample.waiting && !sample.selecting &&
+            !sample.loading && !sample.restoring && !sample.streamTimeout && sample.playing===false &&
             !pending.retried && now-pending.at>1000) {
           // A selection may update the album bar without starting playback.
           // Recheck the exact ID in the service before sending a single Play.
           pending.retried=now;
-          options.control('resume',{track:pending.track}).catch(()=>{});
+          options.control('resume',{track:pending.track,ifIdle:pending.track}).catch(()=>{});
         } else if (!viewer && yandex && !pending.accepted && pending.playing && pending.track && !pending.recovered &&
             now-pending.at>4500 && (!pending.retried || now-pending.retried>1000) && !sample.playing && !sample.position && !sample.selecting &&
             !sample.loading && !sample.restoring && rows.some(r=>r.id===pending.track)) {
-          recoverQueue(pending);
+          recoverQueue(pending,true);
         } else if ((!pending.retried || now-pending.retried>1000) &&
-            now-pending.at>(buffering && pending.playing?(yandex?45000:25000):yandex?9000:5500)) {
+            now-pending.at>((buffering || receiving) && pending.playing?(yandex?45000:25000):yandex?9000:5500)) {
           notice=!pending.playing?'Не удалось поставить на паузу.':
             sample.playing?(unchanged(pending)?'Трек не переключился. Нажми «Повторить».':''):
             buffering?'Трек долго загружается. Выбери другой или нажми «Повторить».':
@@ -459,16 +471,19 @@ window.OwlSurface=(()=>{
       if (zvuk && !pending && (gate || sample.playing && !notice)) lastAttempt=null;
       // The service can keep its buffering flag after the last transfer failed.
       // Don't let it suppress Retry or restart the selection a second time.
-      const interrupted=(yandex || zvuk) && pending?.recovered && !sample.receiving && !sample.selecting &&
+      const delayed=!!(receiving && sample.streamDelayed && !gate && !sample.failed &&
+        pending?.playing && !pending.reloading && !sample.playing);
+      const interrupted=(yandex || zvuk) && pending?.recovered && !receiving && !sample.receiving && !sample.selecting &&
         pending.playing && !pending.reloading && sample.streamTimeout &&
         pending.track===sample.track && !sample.playing && !gate;
-      message.textContent=notice || (interrupted?'Соединение с потоком прервалось. Можно повторить запуск или выбрать другой трек.':
+      message.textContent=notice || (delayed?'Яндекс Музыка загружает трек дольше обычного. Можно подождать или выбрать другой трек.':
+        interrupted?'Соединение с потоком прервалось. Можно повторить запуск или выбрать другой трек.':
         albumLoading && pending && now-pending.at>1200?
           (sample.streamTimeout?'Яндекс Музыка повторно загружает трек…':'Яндекс Музыка загружает трек…'):
         zvuk && pending?.playing && now-pending.at>1200 && !sample.playing ?
         'Звук загружает трек…':stalled?'Загрузка остановилась. Можно повторить или выбрать другой трек.':
         stall?(stall.position?'Звук загружает продолжение…':'Звук загружает трек…'):'');
-      retry.hidden=!(sample.failed || empty || notice || stalled || interrupted);
+      retry.hidden=!(sample.failed || empty || notice || stalled || interrupted || delayed);
       const prompt=sample.denied?'VK ограничил доступ к плейлисту. Проверь аккаунт или вставь полную ссылку через «Заменить ссылку».':sample.cdnError?'Не удалось загрузить плеер с cdn-new.zvuk.com. Проверь доступ к сайту Звука и нажми «Повторить».':sample.failed?'Сервис не загрузился. Проверь соединение и нажми «Повторить».':
         sample.challenge?'Сервис просит пройти проверку.':sample.auth?'Подключи аккаунт в настройках «Музыкальные сервисы».':
           empty?'Сервис не показал доступных треков. Проверь вход или повтори загрузку.':'Загружаю список треков…';

@@ -812,6 +812,9 @@ runTest(async () => {
   assert.equal(await run("window.OwlPlaylist.parse('https://zvuk.com/track/123456?utm_source=a').url"),'https://zvuk.com/track/123456');
   assert.equal(await run("!!window.OwlPlaylist.parse('https://zvuk.com/track/123456?token=no')"),false);
   // A local document exercises real Chromium iframe moves without loading any third-party media.
+  // Legacy server rooms use page sync. e2e-video-room separately exercises
+  // the negotiated WebRTC path with a real video and audio decoder.
+  await run("state.room.roomVideo=false;true");
   await run(`(() => {
     const create=document.createElement;
     document.createElement=function(tag,...args){

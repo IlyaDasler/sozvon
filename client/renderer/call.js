@@ -442,11 +442,10 @@ function preferScreenCodecs(transceiver) {
   } catch {}
 }
 
-// Каждое соединение несёт четыре «слота» в одном и том же порядке. Включить камеру или экран —
-// значит просто подставить дорожку в готовый слот, без пересогласования соединения
-// Append only. Old peers still negotiate the same first four transceivers.
-const SLOTS = ['mic', 'cam', 'screen', 'screenAudio', 'roomMusic'];
-const SLOT_KIND = { mic: 'audio', cam: 'video', screen: 'video', screenAudio: 'audio', roomMusic: 'audio' };
+// Только добавляем в конец. У старых клиентов остаются прежние номера слотов.
+const SLOTS = ['mic', 'cam', 'screen', 'screenAudio', 'roomMusic', 'roomVideo'];
+const SLOT_KIND = { mic: 'audio', cam: 'video', screen: 'video', screenAudio: 'audio', roomMusic: 'audio', roomVideo: 'video' };
+const ROOM_VIDEO_ENCODING = { maxBitrate: 3_000_000, maxFramerate: 30 };
 
 // Голос в Opus — 64 кбит/с вместо 32 по умолчанию, с защитой от потерь пакетов.
 // Видео сразу стартует с 8 Мбит/с: трансляции 1440p60 нужно ~14, и с 2,5 оценка канала разгонялась 15–20 с —
@@ -463,7 +462,7 @@ const tuneSdp = (sdp) =>
 // Свои микрофон, камера и экран — общие для всех соединений звонка
 class LocalMedia {
   constructor(onChange) {
-    this.tracks = { mic: null, cam: null, screen: null, screenAudio: null, roomMusic: null };
+    this.tracks = Object.fromEntries(SLOTS.map(slot => [slot, null]));
     this.muted = false;
     this.micUnavailable = false;
     this.screenMode = DEFAULT_SCREEN_MODE;
@@ -854,6 +853,9 @@ class PeerLink {
       enc.priority = enc.networkPriority = 'high';
     } else if (slot === 'roomMusic') {
       enc.maxBitrate = 128000;
+    } else if (slot === 'roomVideo') {
+      Object.assign(enc, ROOM_VIDEO_ENCODING);
+      params.degradationPreference = 'maintain-framerate';
     } else if (slot === 'cam') {
       enc.maxBitrate = 2_500_000;
       enc.maxFramerate = 30;
@@ -1153,6 +1155,20 @@ class MediaSession {
       }
     }
     this.onChange();
+  }
+
+  // The host comes from the authenticated room snapshot. A viewer needs no
+  // camera, screen-share consent or permission to publish their own video.
+  canReceiveRoomVideo(host) {
+    if (this.closed || !host || this.musicHost !== host) return false;
+    const allowed = this.allowed?.(host);
+    return !allowed || !!(allowed.speak && allowed.video);
+  }
+
+  roomVideoTrack(host) {
+    if (!this.canReceiveRoomVideo(host)) return null;
+    const track = this.peers.get(host)?.tracks?.roomVideo;
+    return track?.kind === 'video' && track.readyState === 'live' ? track : null;
   }
 
   listenMusic(host, level) {

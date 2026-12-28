@@ -80,6 +80,13 @@ contextBridge.exposeInMainWorld('desktop', {
     return ()=>ipcRenderer.removeListener('music-page:wake',wake);
   },
   roomMusicSource: id => ipcRenderer.invoke('music-page:audio',id),
+  roomVideoSource: (id,session,offer) => ipcRenderer.invoke('music-page:video',id,session,offer),
+  stopRoomVideo: (id,session) => ipcRenderer.send('music-page:stop-video',id,session),
+  onRoomVideoEnded: (id,session,callback) => {
+    const ended=(_event,source,key)=>{if (source===id && key===session) callback();};
+    ipcRenderer.on('music-page:video-ended',ended);
+    return ()=>ipcRenderer.removeListener('music-page:video-ended',ended);
+  },
   linkedMusicService: code => ipcRenderer.invoke('music-page:linked',code),
   openExternal: (url) => ipcRenderer.invoke('open-external', String(url)),
   // Открыть Telegram: установленное приложение, иначе веб-версия

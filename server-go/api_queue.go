@@ -129,7 +129,7 @@ func (r *voiceRoom) queueHost(host int64, c *realtime.Conn, resource string) boo
 	p := r.online
 	h := r.parts[host]
 	return c != nil && h != nil && h.conn == c && h.perms&2 != 0 && p != nil && p.Host == host &&
-		p.Audio && p.Resource == resource && time.Since(p.updated) < 18*time.Second
+		p.Audio && !p.RoomVideo && p.Resource == resource && time.Since(p.updated) < 18*time.Second
 }
 
 // Replay on join/resume only, after the room's current playback snapshot.

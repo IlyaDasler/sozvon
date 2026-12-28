@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
+const vm = require('node:vm');
 const { createMusicPage } = require('../music-window');
 
 const home = 'https://zvuk.com/';
@@ -52,6 +53,94 @@ function fixture(t) {
   return { login, views, status: async () => (await page.status()).zv };
 }
 
+test('Zvuk ignores a completed hidden check only after confirming the profile', async t => {
+  const { login, status } = fixture(t);
+  const frame = { offsetWidth: 320, offsetHeight: 160, getClientRects: () => [{}] };
+  const profile = { getClientRects: () => [{}] };
+  const password = { getClientRects: () => [{}], get value() { throw Error('Must never read password'); } };
+  let visibility = 'visible', signedIn = true, passwordShown = false;
+  const document = {
+    body: { innerText: '' },
+    querySelectorAll(selector) {
+      if (selector.includes('captcha')) return [frame];
+      if (selector.includes('type="password"') && passwordShown) return [password];
+      if (selector.includes('Аватар пользователя') && signedIn) return [profile];
+      if (selector.startsWith('input,button') && passwordShown) return [{ ...profile, offsetWidth: 100 }];
+      return [];
+    },
+  };
+  const world = vm.createContext({ location: new URL(home), document,
+    getComputedStyle: n => ({ visibility: n === frame ? visibility : 'visible' }) });
+  login.webContents.executeJavaScriptInIsolatedWorld = async (_, [{ code }]) => vm.runInContext(code, world);
+  const check = async expected => {
+    login.webContents.emit('did-finish-load');
+    await settle();
+    assert.equal(await status(), expected);
+  };
+  login.navigate(home, 403);
+  await settle();
+  assert.equal(await status(), 'challenge');
+  visibility = 'hidden';
+  document.body.innerText = 'Разверните картинку горизонтально';
+  await check('challenge');
+  document.body.innerText = '';
+  passwordShown = true;
+  await check('signingIn');
+  assert.equal(login.isDestroyed(), false);
+  signedIn = false;
+  passwordShown = false;
+  await check('signingIn');
+  assert.equal(login.isDestroyed(), false);
+  signedIn = true;
+  await check('connected');
+  assert.ok(login.isDestroyed());
+});
+
+test('Zvuk player never confirms a profile behind a visible check even with preloaded media', async t => {
+  const frame = { offsetWidth: 300, offsetHeight: 150, getClientRects: () => [{}] };
+  const document = {
+    body: { innerText: '' }, addEventListener() {}, dispatchEvent() {},
+    querySelectorAll(selector) {
+      if (selector.includes('captcha')) return [frame];
+      if (selector.includes('Аватар пользователя')) return [{ getClientRects: () => [{}] }];
+      if (selector === 'audio,video') return [{ tagName: 'AUDIO', readyState: 2, paused: true }];
+      return [];
+    },
+  };
+  const url = home + 'track/42';
+  const world = vm.createContext({ location: new URL(url), document, Event, getComputedStyle: () => ({ visibility: 'visible' }) });
+  let wc;
+  class View {
+    constructor() {
+      this.webContents = wc = Object.assign(new EventEmitter(), {
+        loadURL: async () => {}, getURL: () => url, setWindowOpenHandler() {}, setAudioMuted() {},
+        executeJavaScriptInIsolatedWorld: async (_, [{ code }]) => vm.runInContext(code, world),
+        isDestroyed: () => false, isLoadingMainFrame: () => false, close() {},
+      });
+    }
+    setBounds() {}
+    setVisible() {}
+  }
+  const session = { fromPartition: () => Object.assign(new EventEmitter(), {
+    setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, webRequest: { onBeforeRequest() {} },
+    flushStorageData() {}, cookies: { async get() { return []; }, async flushStore() {} }, async clearCache() {},
+  }) };
+  const page = createMusicPage({ WebContentsView: View, session });
+  t.after(() => page.shutdown());
+  page.account('https://app.example.org', 1);
+  const parent = Object.assign(new EventEmitter(), { isDestroyed: () => false, getContentSize: () => [1200,860],
+    webContents: { getZoomFactor: () => 1 }, contentView: { addChildView() {}, removeChildView() {} } });
+  const id = require('node:crypto').randomUUID();
+  assert.ok(await page.open(url, parent, { id, viewer: true, resource: 'zv:track/42' }));
+  wc.emit('dom-ready');
+  const sample = () => page.clock(id, { playing: false, position: 0 });
+  const challenge = await sample();
+  assert.ok(challenge.challenge && !challenge.linked);
+  frame.offsetHeight = 0;
+  const result = await sample();
+  assert.ok(!result.challenge && result.linked);
+});
+
 test('Zvuk shows trusted pages independently of selectors and never restores the splash over a challenge', async t => {
   const { login, views, status } = fixture(t);
   login.navigate('https://zvuk.com.example.org/');
@@ -69,6 +158,7 @@ test('Zvuk shows trusted pages independently of selectors and never restores the
   login.state = '';
   t.mock.timers.tick(31000);
   await settle();
+  assert.equal(await status(), 'signingIn');
   assert.equal(views.size, 0);
   assert.equal(login.isDestroyed(), false);
   login.navigate('https://id.zvuk.com/login');

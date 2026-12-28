@@ -1036,7 +1036,7 @@ async function joinRoomVoice(roomId) {
 }
 
 // sfu — умеем голос через медиасервер (большие комнаты)
-const sendRoomJoin = (roomId) => socket?.send({ type: 'room:join', roomId, sfu: true, ...audioFlags() });
+const sendRoomJoin = (roomId) => socket?.send({ type: 'room:join', roomId, sfu: true, roomVideo: true, ...audioFlags() });
 
 // Каждый с каждым соединения рвутся вместе с сервером; медиасервер живёт своей связью — его собеседников не трогаем
 function dropP2pPeers(v) {
@@ -1046,10 +1046,11 @@ function dropP2pPeers(v) {
 
 // Сервер прислал, кто уже в канале: новичок сам соединяется с каждым.
 // Большая комната — подключаемся к медиасерверу, забрав уже открытый микрофон
-async function onRoomJoined({ roomId, peers, media, livekit }) {
+async function onRoomJoined({ roomId, peers, media, livekit, roomVideo }) {
   const v = state.room;
   if (!v || v.roomId !== roomId) return;
   if (v.connectingSfu) return;
+  v.roomVideo = roomVideo === true;
   if (media === 'sfu' && !(v.session instanceof SfuSession)) {
     v.connectingSfu = true;
     try {
@@ -1088,7 +1089,10 @@ async function startSfu(v, grant) {
   session.onKeyMismatch = () => { if (v.reconnecting) recoverVoiceKey(v, session); };
   session.onPublishError = slot => {
     if (state.room !== v || v.session !== session) return;
-    if (slot === 'roomMusic') {
+    if (slot === 'roomVideo' || (slot === 'roomMusic' && session.local.tracks.roomVideo)) {
+      window.OwlOnline?.stopVideo?.(v);
+      toast('Не удалось передать видео в комнату. Запустите просмотр ещё раз.', 6000);
+    } else if (slot === 'roomMusic') {
       window.OwlOnline?.endShared();
       toast('Не удалось передать музыку в комнату. Запустите подборку ещё раз.', 6000);
     } else if (slot === 'screenAudio') toast('Звук трансляции недоступен. Чтобы повторить, запустите показ заново.', 6000);
@@ -1127,6 +1131,10 @@ function applyRoomPerms() {
   const session = v?.session;
   if (!session) return;
   const mine = voiceAllowed(state.me.id);
+  if ((!mine.speak || !mine.video) && session.local.tracks.roomVideo) {
+    window.OwlOnline?.stopVideo?.(v);
+    toast('Прав для совместного просмотра больше нет.');
+  }
   if (!mine.video) {
     const { tracks, cameraRequest, screenRequest } = session.local;
     const wasSharing = tracks.cam || tracks.screen || cameraRequest || screenRequest || screenPickerSession === session;

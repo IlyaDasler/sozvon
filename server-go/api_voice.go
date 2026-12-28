@@ -24,6 +24,7 @@ type voiceParticipant struct {
 	music       bool
 	musicPaused bool
 	deafened    bool
+	roomVideo   bool
 	video       bool
 	screen      bool
 	preview     string
@@ -162,6 +163,10 @@ func (v *voiceManager) since(roomID int64) any {
 
 // join возвращает список тех, кто уже был в комнате (без новичка)
 func (v *voiceManager) join(roomID, userID int64, conn *realtime.Conn, media string, muted, deafened bool, perms int64) []int64 {
+	return v.joinWithVideo(roomID, userID, conn, media, muted, deafened, perms, false)
+}
+
+func (v *voiceManager) joinWithVideo(roomID, userID int64, conn *realtime.Conn, media string, muted, deafened bool, perms int64, roomVideo bool) []int64 {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	room, exists := v.rooms[roomID]
@@ -178,7 +183,8 @@ func (v *voiceManager) join(roomID, userID int64, conn *realtime.Conn, media str
 	if room.online != nil && room.online.Host == userID {
 		room.online = nil
 	}
-	room.parts[userID] = &voiceParticipant{conn: conn, sid: conn.SID, generation: conn.Generation(), perms: perms, muted: muted, deafened: deafened, joinedAt: time.Now().UnixMilli()}
+	room.parts[userID] = &voiceParticipant{conn: conn, sid: conn.SID, generation: conn.Generation(), perms: perms,
+		muted: muted, deafened: deafened, roomVideo: roomVideo, joinedAt: time.Now().UnixMilli()}
 	return peers
 }
 
@@ -350,6 +356,9 @@ func (v *voiceManager) changePermissions(roomID, userID, perms int64) (string, b
 		part.music = false
 	}
 	if perms&4 == 0 {
+		if room.online != nil && room.online.Host == userID && room.online.RoomVideo {
+			room.online = nil
+		}
 		part.video = false
 		part.screen = false
 		part.preview = ""
@@ -575,7 +584,8 @@ func (a *server) roomJoin(conn *realtime.Conn, user *store.User, message map[str
 		muted = true
 	}
 	deafened, _ := message["deafened"].(bool)
-	peers := a.voice.join(roomID, user.ID, conn, media, muted, deafened, perms)
+	roomVideo, _ := message["roomVideo"].(bool)
+	peers := a.voice.joinWithVideo(roomID, user.ID, conn, media, muted, deafened, perms, roomVideo)
 	if available, err := a.store.ChannelAvailable("room", roomID); err != nil || !available {
 		a.voice.leave(roomID, user.ID)
 		fail("not-member")
@@ -586,7 +596,7 @@ func (a *server) roomJoin(conn *realtime.Conn, user *store.User, message map[str
 	if media == "sfu" {
 		grant = a.livekit.JoinGrant(roomID, user.ID, user.DisplayName, perms&2 != 0, perms&4 != 0)
 	}
-	joined := map[string]any{"type": "room:joined", "roomId": roomID, "peers": peers, "media": media}
+	joined := map[string]any{"type": "room:joined", "roomId": roomID, "peers": peers, "media": media, "roomVideo": roomVideo}
 	if grant != nil {
 		joined["livekit"] = grant
 	}

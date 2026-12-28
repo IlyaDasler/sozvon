@@ -46,6 +46,8 @@ mainIpc.handle('music-page:open', (_event, url, sync) => musicPage.open(url, win
 mainIpc.on('music-page:close', (_event, id, handoff) => musicPage.close(id, handoff));
 mainIpc.handle('music-page:clock', (_event,id,state) => musicPage.clock(id,state));
 mainIpc.handle('music-page:audio', (event,id) => musicPage.audioSource(id,event.sender));
+mainIpc.handle('music-page:video', (event,id,session,offer) => musicPage.videoSource(id,event.sender,session,offer));
+mainIpc.on('music-page:stop-video', (event,id,session) => musicPage.stopVideo(id,event.sender,session));
 mainIpc.handle('music-page:linked', (_event,code) => musicPage.linked(code));
 // Бета живёт в отдельном профиле и не мешает установленной версии: их можно держать открытыми
 // одновременно, настройки и сессии не пересекаются
@@ -90,7 +92,7 @@ const { validateTelegramBotLink } = require('./renderer/telegram-link');
 
 protocol.registerSchemesAsPrivileged([{
   scheme: 'sozvon-preview',
-  privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
+  privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true },
 }]);
 
 applyChromiumFlags(app);

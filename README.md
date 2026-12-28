@@ -2,7 +2,7 @@
 
 Голосовые комнаты, видеозвонки и чаты для друзей. Смотрите видео вместе, собирайте плейлисты из ссылок и обсуждайте всё в одном окне.
 
-[Скачать для Windows и macOS](https://github.com/IlyaDasler/sozvon/releases/latest) · [Открыть в браузере](https://135-106-226-12.sslip.io/) · [Что нового в 4.0](docs/release-4.0.0.md) · [Исправления в 4.0.1](docs/release-4.0.1.md) · [Конфиденциальность](docs/privacy.md)
+[Скачать для Windows и macOS](https://github.com/IlyaDasler/sozvon/releases/latest) · [Открыть в браузере](https://135-106-226-12.sslip.io/) · [Что нового в 4.0](docs/release-4.0.1.md) · [Конфиденциальность](docs/privacy.md)
 
 ![Общий чат канала «Тропа» в Созвоне 4.0. Сверху каналы, слева комнаты, справа Совон и участники](docs/screenshot.png)
 
@@ -39,11 +39,11 @@
 
 Для настольного клиента нужна версия **4.0 или новее**. Если Созвон уже установлен, перезапустите приложение или выберите «Проверить обновления». Сохраните папку профиля.
 
-| Система | Установщик 4.0.0 |
+| Система | Установщик 4.0 |
 | --- | --- |
-| Windows x64 | [Скачать EXE](https://135-106-226-12.sslip.io/updates/win/Sozvon-Setup-4.0.0.exe) |
-| Mac с Apple Silicon | [Скачать DMG для Apple Silicon](https://135-106-226-12.sslip.io/updates/mac/Sozvon-4.0.0-arm64.dmg) |
-| Mac с Intel | [Скачать DMG для Intel](https://135-106-226-12.sslip.io/updates/mac/Sozvon-4.0.0-x64.dmg) |
+| Windows x64 | [Скачать EXE](https://135-106-226-12.sslip.io/updates/win/Sozvon-Setup-4.0.1.exe) |
+| Mac с Apple Silicon | [Скачать DMG для Apple Silicon](https://135-106-226-12.sslip.io/updates/mac/Sozvon-4.0.1-arm64.dmg) |
+| Mac с Intel | [Скачать DMG для Intel](https://135-106-226-12.sslip.io/updates/mac/Sozvon-4.0.1-x64.dmg) |
 
 **Windows.** Для установки в папку текущего пользователя не нужны права администратора. См. [подписание сборок](docs/code-signing.md).
 
