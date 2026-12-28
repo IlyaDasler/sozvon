@@ -8,6 +8,10 @@ const {createMusicPage}=require(process.env.SOZVON_TEST_ASAR?path.join(process.e
 const {fromResource}=require('../renderer/music-links');
 app.setPath('userData',fs.mkdtempSync(path.join(app.getPath('temp'),'sovon-player-')));
 app.commandLine.appendSwitch('mute-audio');
+// A launcher can close its console while the hidden probe is running.
+for (const stream of [process.stdout,process.stderr]) stream.on('error',error=>{
+  if (error.code!=='EPIPE') throw error;
+});
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function silentWav(seconds=30,probe=false) {
   const data=Buffer.alloc(44+8000*seconds,128);
@@ -112,6 +116,24 @@ async function verify(parent,resource) {
   let sample=await host.clock({});
   assert.equal(sample.track,number(1));
   assert.ok(sample.playing && sample.position>=10000);
+  if (resource.startsWith('zv:')) {
+    // No OS volume changes or external requests. Simulate a provider dropping
+    // the transport at minimize and replacing a paused element with a preload.
+    parent.emit('minimize');
+    await host.run('a.pause();a.currentTime=0;true');
+    await host.clock({});
+    await delay(180);
+    const recovered=await host.clock({});
+    assert.ok(recovered.playing && recovered.position>=10000,'background position was restored');
+    parent.emit('hide');
+    await host.clock({action:'transport',track:number(1),playing:false});
+    assert.equal((await host.clock({})).playing,false,'explicit pause wins');
+    await host.run('a.currentTime=0;true');
+    await host.clock({action:'toggle',track:number(1),playing:true});
+    await delay(150);
+    assert.ok((await host.clock({})).playing,'resume selected row after background reset');
+    await host.clock({action:'seek',position:10000});
+  }
   await host.clock({action:'transport',track:number(2),playing:false});
   assert.equal((await host.clock({})).playing,true);
   for (const playing of [false,false,true]) {

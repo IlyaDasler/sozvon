@@ -36,6 +36,7 @@ const mainIpc = trustedIpcMain(ipcMain, isTrustedMainIpc);
 const musicPage = require('./music-window').createMusicPage({ WebContentsView, session, BrowserWindow });
 mainIpc.handle('music-page:connect', (_event, code) => musicPage.connect(code, win));
 mainIpc.handle('music-page:last', () => musicPage.lastPlaylist());
+mainIpc.handle('music-page:library', (_event, change) => musicPage.library(change));
 mainIpc.handle('music-page:status', () => musicPage.status());
 mainIpc.handle('music-page:forget', (_event, code) => musicPage.forget(code));
 mainIpc.on('music-page:bounds', (_event,id,rect) => musicPage.place(id,rect));

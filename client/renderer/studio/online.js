@@ -70,7 +70,7 @@ window.OwlOnline = (() => {
     button.textContent='Открываю…';
     button.disabled=true;
     const opened=window.desktop.openMusicPage(item.url,{id,viewer,resource:item.resource || item.publicCopy}).catch(()=>false);
-    p.surface=window.OwlSurface.mount(button.parentElement,id,{url:item.url,viewer,website:!!item.website,
+    p.surface=window.OwlSurface.mount(button.parentElement,id,{url:item.url,viewer,voice,stop:()=>endShared(),sequence:viewer?undefined:item.sequence,website:!!item.website,
       catalogue,roomToggle:()=>requestPlayback(voice,incoming),control:async(action,details)=>{
         if (p!==shared || !voice.joined || voice.reconnecting || voice!==state.room) return;
         if (viewer) {
@@ -119,7 +119,7 @@ window.OwlOnline = (() => {
       if (viewer && (cmd.track!==incoming.track || cmd.playing!==incoming.playing)) return;
       if (!sample) return endShared();
       p.linked=viewer && catalogue && sample.linked===true && !sample.waiting && sample.track===incoming.track;
-      p.surface.update(viewer ? {...sample,linked:p.linked,roomPlaying:incoming.playing,before:incoming.before,after:incoming.after} : sample);
+      if (p.surface.update(viewer ? {...sample,linked:p.linked,roomPlaying:incoming.playing,before:incoming.before,after:incoming.after} : sample)) return;
       if (viewer && catalogue && sample.waiting && !sample.auth && !sample.challenge) {
         hint.textContent=sample.unmatched?'Жду выбора трека у ведущего.':sample.selecting?'Переключаю трек…':'Ищу трек ведущего. Проверь доступ к записи.';
         return;

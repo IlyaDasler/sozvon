@@ -4,9 +4,9 @@ window.OwlPlaylist = (() => {
   let session, closeEmbed, inVoice = false, detached = false;
   let current, watching = false, docked = false;
   const replace = () => smallButton('Заменить ссылку','owl-replace',chooseLink);
-  function fullButton(compact=false) {
+  function fullButton(compact=false,target=panel) {
     const button=smallButton('На весь экран','owl-full',async ()=>{
-      const frame=panel.querySelector('iframe,video');
+      const frame=target.matches('.owl-surface') ? target : target.querySelector('iframe,video,.owl-surface');
       if (!frame) return;
       try {
         if (document.fullscreenElement) await document.exitFullscreen();
@@ -59,7 +59,7 @@ window.OwlPlaylist = (() => {
       panel.prepend(frameBar);
       panel.append(sizeGrip);
       panel.classList.add('owl-floating');
-      fit();
+      roomFloat.fit();
     } else {
       room.moveBefore(panel,$('owl-live'));
       frameBar.remove();
@@ -68,40 +68,76 @@ window.OwlPlaylist = (() => {
       panel.style.cssText = '';
     }
   }
-  let bounds;
-  function fit(rect=bounds) {
-    if (!panel.classList.contains('owl-floating') || panel.classList.contains('owl-docked')) return;
-    const top = Math.ceil($('titlebar').getBoundingClientRect().bottom)+8;
-    const maxW = innerWidth-24, maxH = innerHeight-top-12;
-    const width = Math.min(maxW,Math.max(400,rect?.width ?? 460));
-    const height = Math.min(maxH,Math.max(264,rect?.height ?? 314));
-    const left = Math.max(12,Math.min(innerWidth-width-12,rect?.left ?? innerWidth-width-24));
-    const y = Math.max(top,Math.min(innerHeight-height-12,rect?.top ?? innerHeight-height-100));
-    bounds = {left,top:y,width,height};
-    Object.assign(panel.style,{left:left+'px',top:y+'px',width:width+'px',height:height+'px'});
-  }
-  window.addEventListener('resize',()=>fit());
-  for (const handle of [frameBar,sizeGrip]) {
-    let drag;
-    handle.onpointerdown = e => {
-      if (e.button!==0 || (handle===frameBar && e.target.closest('button'))) return;
-      drag={x:e.clientX,y:e.clientY,rect:bounds};
-      handle.setPointerCapture(e.pointerId);
-      panel.classList.add('owl-dragging');
+  function draggable(panel,frameBar,sizeGrip) {
+    let bounds;
+    function fit(rect=bounds) {
+      if (!(panel.classList.contains('owl-floating') || panel.classList.contains('player-pop')) || panel.classList.contains('owl-docked')) return;
+      const top = Math.ceil($('titlebar').getBoundingClientRect().bottom)+8;
+      const maxW = innerWidth-24, maxH = innerHeight-top-12;
+      const width = Math.min(maxW,Math.max(400,rect?.width ?? 460));
+      const height = Math.min(maxH,Math.max(264,rect?.height ?? 314));
+      const left = Math.max(12,Math.min(innerWidth-width-12,rect?.left ?? innerWidth-width-24));
+      const y = Math.max(top,Math.min(innerHeight-height-12,rect?.top ?? innerHeight-height-100));
+      bounds = {left,top:y,width,height};
+      Object.assign(panel.style,{left:left+'px',top:y+'px',width:width+'px',height:height+'px'});
+    }
+    const resize=()=>fit();
+    window.addEventListener('resize',resize);
+    for (const handle of [frameBar,sizeGrip]) {
+      let drag;
+      handle.onpointerdown = e => {
+        if (e.button!==0 || (handle===frameBar && e.target.closest('button'))) return;
+        drag={x:e.clientX,y:e.clientY,rect:bounds};
+        handle.setPointerCapture(e.pointerId);
+        panel.classList.add('owl-dragging');
+      };
+      handle.onpointermove = e => {
+        if (!drag || !handle.hasPointerCapture(e.pointerId)) return;
+        const x=e.clientX-drag.x, y=e.clientY-drag.y, r=drag.rect;
+        fit(handle===frameBar ? {...r,left:r.left+x,top:r.top+y} : {...r,width:r.width+x,height:r.height+y});
+      };
+      handle.onlostpointercapture = () => {drag=null;panel.classList.remove('owl-dragging');};
+    }
+    sizeGrip.onkeydown=e=>{
+      if (!e.key.startsWith('Arrow')) return;
+      e.preventDefault();
+      fit({...bounds,width:bounds.width+24*((e.key==='ArrowRight')-(e.key==='ArrowLeft')),
+        height:bounds.height+24*((e.key==='ArrowDown')-(e.key==='ArrowUp'))});
     };
-    handle.onpointermove = e => {
-      if (!drag || !handle.hasPointerCapture(e.pointerId)) return;
-      const x=e.clientX-drag.x, y=e.clientY-drag.y, r=drag.rect;
-      fit(handle===frameBar ? {...r,left:r.left+x,top:r.top+y} : {...r,width:r.width+x,height:r.height+y});
-    };
-    handle.onlostpointercapture = () => {drag=null;panel.classList.remove('owl-dragging');};
+    return {fit,dispose:()=>window.removeEventListener('resize',resize)};
   }
-  sizeGrip.onkeydown=e=>{
-    if (!e.key.startsWith('Arrow')) return;
-    e.preventDefault();
-    fit({...bounds,width:bounds.width+24*((e.key==='ArrowRight')-(e.key==='ArrowLeft')),
-      height:bounds.height+24*((e.key==='ArrowDown')-(e.key==='ArrowUp'))});
-  };
+  const roomFloat=draggable(panel,frameBar,sizeGrip);
+
+  // Move the existing node, preserving the iframe document, native view and clock.
+  function popout(node,back,stop,video=false) {
+    const home=node.parentElement;
+    const anchor=document.createComment('player');
+    node.before(anchor);
+    const grip=el('button',{type:'button',className:'owl-resize',ariaLabel:'Размер плеера'});
+    const bar=el('div',{className:'owl-float-bar'},el('b',{textContent:back?'Голосовая':'Личный плеер'}),
+      smallButton(back?'В комнату':'К Совону','pop-return',()=>{
+        if (settingsOpen()) closeSettings();
+        if (back) back();
+        else if (!state.sovonOpen) selectContact(null,{sovon:true});
+        show(false);
+      }),video && fullButton(true,node),smallButton('Закрыть','pop-close',stop));
+    const win=el('div',{className:'player-pop'},bar,grip);
+    const drag=draggable(win,bar,grip);
+    function show(value) {
+      if (value===win.isConnected || !home.moveBefore || !anchor.isConnected) return;
+      if (value) {
+        const full=bar.querySelector('.owl-full');
+        if (full) full.hidden=!!node.querySelector('.owl-deck');
+        document.body.append(win);
+        win.moveBefore(node,grip);
+        drag.fit();
+      } else {
+        home.moveBefore(node,anchor);
+        win.remove();
+      }
+    }
+    return {show,dispose(){show(false);win.remove();anchor.remove();drag.dispose();}};
+  }
   const youtube = (video, list) => {
     const resource = video || 'videoseries';
     const params = new URLSearchParams({controls:'1',playsinline:'1',autoplay:'0'});
@@ -163,7 +199,15 @@ window.OwlPlaylist = (() => {
     return 'Нужна публичная HTTPS-ссылка на видео или музыку. Убери пароли, токены и параметры доступа.';
   }
   const personal=$('personal-online');
+  const personalPop=popout(personal,null,closePersonal,true);
+  const localPop=popout($('personal-player'),null,()=>window.PersonalPlayer.close());
+  function visitPersonal(here) {
+    if (!here && !$('personal-player').classList.contains('playing')) window.PersonalPlayer?.close();
+    localPop.show(!here && $('personal-player').classList.contains('playing'));
+    personalPop.show(!here && !personal.classList.contains('hidden') && !inVoice && !!closeEmbed);
+  }
   function closePersonal() {
+    personalPop.show(false);
     if (!inVoice) closeEmbed?.();
     personal.classList.add('hidden');
     personal.replaceChildren();
@@ -176,7 +220,7 @@ window.OwlPlaylist = (() => {
     } catch { /* Older desktop versions only support pasting the link. */ }
   }
   async function personalLink(initial) {
-    if (!state.sovonOpen) return;
+    if (!state.sovonOpen && !initial?.sequence) return;
     let item=initial;
     if (!item) {
       const user=state.me?.id,base=Api.base,recent=await lastCollection();
@@ -192,13 +236,18 @@ window.OwlPlaylist = (() => {
     if (!item) return;
     if (window.OwlOnline.sharing() || inVoice && closeEmbed)
       return toast('Сейчас работает плеер голосовой. Останови его, чтобы запустить личный.');
+    const keepFloating=personal.parentElement?.classList.contains('player-pop');
     closePersonal();
     window.PersonalPlayer.close();
     const row=card(item,false,false,true);
+    if (document.body.moveBefore) row.append(smallButton('Плавающее окно','owl-float',()=>personalPop.show(true)));
+    if (item.film || item.music) row.append(fullButton(false,personal));
+    window.MusicLists.controls(row,item,null);
     row.append(smallButton('Заменить ссылку','owl-replace',()=>personalLink()),smallButton('Закрыть','',closePersonal));
     personal.append(row);
     personal.classList.remove('hidden');
     row.querySelector('.owl-open')?.click();
+    if (!state.sovonOpen || keepFloating) personalPop.show(true);
   }
   function card(item, voice = false, viewer = false, personalView = false) {
     const together=voice && !viewer && (item.service || item.vkVideo) && (item.resource || item.publicCopy);
@@ -255,7 +304,7 @@ window.OwlPlaylist = (() => {
         const hint=box.querySelector('.owl-meta span');
         const text=hint.textContent;
         const opened=window.desktop.openMusicPage(item.url,{id,personal:true}).catch(()=>false);
-        const surface=window.OwlSurface.mount(box,id,{url:item.url,website:!!privatePage,catalogue:!!item.service,
+        const surface=window.OwlSurface.mount(box,id,{url:item.url,sequence:item.sequence,website:!!privatePage,catalogue:!!item.service,
           control:(action,details)=>window.desktop.musicPageClock(id,{...details,action}),
           toggle:()=>window.desktop.musicPageClock(id,{action:'toggle'}).catch(()=>{})});
         let timer,busy=false;
@@ -288,7 +337,7 @@ window.OwlPlaylist = (() => {
           busy=false;
           if (closeEmbed!==stop) return;
           if (!sample) return stop();
-          surface.update(sample);
+          if (surface.update(sample)) return;
           hint.textContent=sample.failed?'Страница не загрузилась. Нажми «Повторить».':sample.restoring?'Возвращаю запись…':item.service && sample.waiting ? (sample.auth?'Войди через настройки «Музыкальные сервисы».':sample.challenge?'Пройди проверку сервиса.':sample.queue?.length?'Выбери трек в очереди.':sample.loading?'Загружаю сервис…':sample.denied?'VK ограничил доступ к плейлисту.':'Проверяю доступ к трекам.') : sample.challenge?'Пройди проверку здесь или выбери «Окно проверки».':sample.auth?'Заверши вход у сервиса.':sample.waiting?'Выбери запись на странице. Если сервис запросит вход, войди у него.':'Личный плеер · Слышишь только ты';
         }
         timer=setInterval(tick,600);
@@ -296,15 +345,11 @@ window.OwlPlaylist = (() => {
       });
       box.append(play);
     }
-    if (item.music && !share) {
-      box.append(el('div',{className:'owl-help',textContent:item.mix ?
-        'YouTube может ограничить воспроизведение микса. Для режима «Трек» открой YouTube Music.' :
-        'Для прослушивания без видео выбери «Трек» в YouTube Music, если доступно по подписке.'}));
-    }
     if (!spotify && (item.embed || item.film) && !item.service && (!item.vkVideo || viewer)) {
       const play = smallButton(item.vkVideo ? 'Смотреть здесь' : share ? 'В эфир' : item.music ? 'Плеер YouTube' : 'Открыть плеер','owl-open',() => {
+        if (!voice && !personalView) return personalLink(item);
         if (!voice && (window.OwlOnline.sharing() || inVoice && closeEmbed)) return toast('Сначала останови плеер голосовой.');
-        if (voice) window.OwlOnline.endShared();
+        if (voice) {window.OwlOnline.endShared();closePersonal();}
         if (box.querySelector('iframe,video')) { if (viewer) close(); else closeEmbed?.(); return; }
         closeEmbed?.();
         window.PersonalPlayer.close();
@@ -377,16 +422,7 @@ window.OwlPlaylist = (() => {
       play.setAttribute('aria-expanded','false');
       box.append(play);
     }
-    if (item.music) box.append(link(item.music,'YouTube Music ↗'));
-    if (!vkMusic && !together) box.append(link(item.url,item.music?'Оригинал ↗':'На сайте ↗'));
-    if (!voice && (item.service || item.vkVideo || item.music || item.film || window.MusicLinks.publicPage(item.url))) {
-      box.prepend(smallButton('В голосовую','owl-to-voice',async()=>{
-        const v=state.room;
-        if (!v || !window.ChannelOwl.allowed(v,'playlists')) return toast('Нужны подключение к голосовой и право ведущего.');
-        openRoomChat(v.roomId);
-        await fromChat(v.roomId,item.url);
-      }));
-    }
+    if (!item.music && !vkMusic && !together) box.append(link(item.url,'На сайте ↗'));
     if (!voice && !personalView) box.append(smallButton('Свои треки','owl-local',()=>window.PersonalPlayer.open()));
     return box;
   }
@@ -414,13 +450,14 @@ window.OwlPlaylist = (() => {
     place(floating);
     if (floating && room.moveBefore) {
       dock(docked);
-      if (!docked) fit();
+      if (!docked) roomFloat.fit();
       frameBar.querySelector('.owl-collapse').textContent=here?'Закрепить':'Свернуть';
     }
     panel.classList.toggle('hidden', !here && !(floating && room.moveBefore));
   }
   function show(v,item,viewer=false) {
     window.OwlOnline.endShared();
+    if (!inVoice) closePersonal();
     closeEmbed?.();
     place(false);
     session=v;
@@ -428,6 +465,7 @@ window.OwlPlaylist = (() => {
     watching=viewer;
     docked=detached=false;
     const row=card(item,true,viewer);
+    if (!viewer) window.MusicLists.controls(row,item,v);
     if (!viewer) row.append(replace(),smallButton('Закрыть','',close));
     if (!viewer && item.service && window.ChannelOwl.allowed(v)) {
       row.append(el('div',{className:'owl-source-options'},
@@ -510,6 +548,17 @@ window.OwlPlaylist = (() => {
       return true;
     }
   }
+  function playListItem(item,voice) {
+    if (!voice) {
+      item.sequence.finish=()=>{closePersonal();toast('Плейлист завершён.');};
+      return personalLink(item);
+    }
+    if (watching || state.room!==voice || !voice.owlInvited || !window.ChannelOwl.allowed(voice,'playlists')) return;
+    item.sequence.finish=()=>{close();toast('Плейлист завершён.');};
+    show(voice,item);
+    panel.querySelector('.owl-sync')?.click();
+  }
+  $('owl-lists').onclick=()=>window.MusicLists.open(state.room,current,current?.sequence?.list.id);
   $('owl-link').onclick=chooseLink;
-  return {parse, fromChat, card, watch, watchOffer, endOffer, refresh, close, closePersonal,personalLink, closeEmbed:()=>closeEmbed?.()};
+  return {parse,popout,visitPersonal,floatLocal:value=>localPop.show(value),playListItem, fromChat, card, watch, watchOffer, endOffer, refresh, close, closePersonal,personalLink, closeEmbed:()=>closeEmbed?.()};
 })();

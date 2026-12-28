@@ -6,7 +6,7 @@ async function freshDevice(username) {
   const login = await api('POST','/login',{username,password:'test-pass-1'});
   const win = await openClient('owl-fresh',login);
   await js(win,"showFriendsTab('all');$('sovon-friend').click();true");
-  await waitFor(win,"!$('sovon-input').disabled && $('sovon-feed').textContent.includes('YouTube Music') && $('sovon-feed').textContent.includes('Я Совон') && $('sovon-feed').textContent.includes('старая переписка')","Восстановление диалога после входа",15000);
+  await waitFor(win,"!$('sovon-input').disabled && $('sovon-feed').textContent.includes('YouTube') && $('sovon-feed').textContent.includes('Я Совон') && $('sovon-feed').textContent.includes('старая переписка')","Восстановление диалога после входа",15000);
   await js(win,"$('sovon-input').value='Привет';$('sovon-form').requestSubmit();true");
   await waitFor(win,"!$('sovon-input').disabled && $('sovon-feed').textContent.includes('О чём поговорим')","Ответ на новом устройстве");
   win.setContentSize(1280,920);
@@ -155,10 +155,13 @@ runTest(async () => {
   await wait("$('sovon-status').textContent.includes('закрытая информация')");
   assert.equal(await run("$('sovon-feed').textContent.includes('чужие ключи')"),false);
   await run(`$('sovon-input').value='https://youtube.com/playlist?list=${mix}&playnext=1&si=example';$('sovon-form').requestSubmit();true`);
-  await wait("$('sovon-feed').textContent.includes('YouTube Music') && !$('sovon-feed').querySelector('iframe')");
+  await wait("$('sovon-feed').textContent.includes('YouTube') && !$('sovon-feed').querySelector('iframe')");
   await sleep(220);
   await wait("!$('sovon-input').disabled");
   assert.equal(await run("$('sovon-dialog').dataset.pose"),'music');
+  assert.ok(await run(`$('sovon-feed').textContent.includes('Сохранил ссылку в нашей переписке.') &&
+    !$('sovon-feed').textContent.includes('В голосовую') && !$('sovon-feed').querySelector('.owl-to-voice')`));
+  assert.ok(await run("!$('sovon-feed').querySelector('.owl-playlist a')"));
   await screenshot(win,'sovon-link');
   assert.equal(await run("$('owl-tour').open"),false);
   for(const expected of [true,false]){
@@ -270,13 +273,43 @@ runTest(async () => {
   ipcMain.handle('music-page:clock',(_event,_id,cmd)=>{if(cmd.action==='reload')failed=false;
     return auth?{waiting:true,auth:true}:failed?{waiting:true,failed:true}:challenge?{waiting:true,challenge:true}:({returned,playing:true,position:13000,duration:185000,track:'-500_1',queue:[{id:'-500_1',title:'Личная запись'}]});});
   ipcMain.handle('music-page:last',()=> 'https://vk.ru/music/playlist/-500_12_personal');
+  const db=require('../music-lists').createLibrary(()=>'a'.repeat(64),()=>process.env.SOZVON_E2E_USER_DATA,require('../safe-storage'));
+  ipcMain.handle('music-page:library',(_event,change)=>db(change));
   await run("$('sovon-music').click();document.querySelector('.personal-link').click();true");
   await wait("document.querySelector('.ask-text-input')");
   assert.ok(await run("!document.querySelector('.ask-text-input').value && !document.querySelector('.ask-text-card').innerText.includes('_personal')"));
+  const checkSpacing=async()=>{
+    await wait("document.querySelector('.ask-text-recent')");
+    await sleep(250);
+    assert.ok(await run(`document.querySelector('.ask-text-card [data-cancel]').getBoundingClientRect().top-
+      document.querySelector('.ask-text-recent').getBoundingClientRect().bottom>=10`));
+  };
+  await checkSpacing();
+  await screenshot(win,'personal-recent');
   await run("document.querySelector('.ask-text-recent').click();true");
   await wait("document.querySelector('#personal-online .owl-toggle')?.disabled===false");
   assert.ok(!rect && await run("document.querySelector('#personal-online .owl-deck').textContent.includes('Личная запись')"));
+  assert.ok(await run(`!$('personal-online').textContent.includes('В голосовую') &&
+    !$('personal-online').querySelector('.owl-to-voice') && !!$('personal-online').querySelector('.owl-replace')`));
   await screenshot(win,'personal-inline-99');
+  await run("document.querySelector('#personal-online .owl-float').click();true");
+  await wait("document.querySelector('.player-pop #personal-online .owl-deck').offsetWidth>200");
+  await run("document.querySelector('.player-pop .pop-return').click();true");
+  await wait("document.querySelector('#sovon-dialog #personal-online .owl-deck')");
+  await run("document.querySelector('#personal-online .mix-open').click();true");
+  await wait("document.querySelector('.mixes .mix-content')?.inert===false");
+  await run("document.querySelector('.mixes input').value='На вечер';document.querySelector('.mixes form').requestSubmit();true");
+  await wait("document.querySelector('.mixes textarea')");
+  await run("document.querySelector('.mixes textarea').value='https://zvuk.com/track/72 https://music.yandex.ru/album/823';document.querySelector('.mix-add').click();true");
+  await wait("document.querySelectorAll('.mix-entry').length===2");
+  await run("document.querySelector('.mix-current').click();true");
+  await wait("document.querySelectorAll('.mix-entry').length===3");
+  await run("document.querySelector('.mix-entry [title=Ниже]').click();true");
+  await wait("document.querySelector('.mix-entry').textContent.includes('Яндекс')");
+  assert.ok(await run("!document.querySelector('.mixes').innerHTML.includes('_personal')"));
+  await screenshot(win,'online-playlists');
+  await run("document.querySelector('.mixes header button').click();true");
+  await wait("!document.querySelector('.mixes')");
   for(const [width,height] of [[1720,1040],[1660,860],[1050,760]]) {
     win.setContentSize(width,height);
     await wait('innerWidth==='+width);
@@ -302,6 +335,7 @@ runTest(async () => {
   auth=false;
   challenge=true;
   for (let i=0;!rect && i<40;i++) await sleep(100);
+  if(!rect) await screenshot(win,'failed-challenge');
   assert.ok(rect?.width>100 && rect.height>70,'native view positioned inside personal chat');
   await wait("document.querySelector('#personal-online .owl-verify').offsetWidth>0");
   await run("document.querySelector('#personal-online .owl-verify').click();true");
@@ -315,6 +349,23 @@ runTest(async () => {
   assert.ok(!await run("$('sovon-feed').textContent.includes('_personal')"));
   ipcMain.removeHandler('music-page:open');
   ipcMain.removeHandler('music-page:clock');
+  await run(`(()=>{
+    const create=document.createElement;
+    document.createElement=function(tag,...args){
+      const n=create.call(this,tag,...args);
+      if(tag==='iframe') Object.defineProperty(n,'src',{set(){n.srcdoc='<body>Личный кадр</body>';}});
+      return n;
+    };
+    try {document.querySelector('#sovon-feed .owl-open').click();} finally {document.createElement=create;}
+    return true;
+  })()`);
+  await wait("document.querySelector('#personal-online iframe')?.contentDocument?.body?.textContent==='Личный кадр'");
+  await run("window.privateFrame=document.querySelector('#personal-online iframe').contentDocument;selectContact(null);true");
+  await wait("document.querySelector('.player-pop iframe')?.contentDocument===window.privateFrame");
+  await screenshot(win,'personal-movie-pop');
+  await run("document.querySelector('.player-pop .pop-return').click();true");
+  await wait("state.sovonOpen && document.querySelector('#sovon-dialog #personal-online iframe')?.contentDocument===window.privateFrame");
+  await run("window.privateFrame=null;window.OwlPlaylist.closePersonal();true");
   await run(`window.testAudio=()=>{
     const bytes=new ArrayBuffer(240044), view=new DataView(bytes);
     for(const [offset,str] of [[0,'RIFF'],[8,'WAVEfmt '],[36,'data']]) for(let i=0;i<str.length;i++)view.setUint8(offset+i,str.charCodeAt(i));
@@ -339,7 +390,7 @@ runTest(async () => {
   const otherRun = code=>js(other,code);
   const otherWait = expr=>waitFor(other,expr,'История на другом устройстве',15000);
   await otherRun("showFriendsTab('all');$('sovon-friend').click();true");
-  await otherWait("!$('sovon-input').disabled && $('sovon-feed').textContent.includes('YouTube Music') && $('sovon-feed').textContent.includes('Я Совон')");
+  await otherWait("!$('sovon-input').disabled && $('sovon-feed').textContent.includes('YouTube') && $('sovon-feed').textContent.includes('Я Совон')");
   await checkDevice(account.user.username);
   await wait("$('sovon-feed').textContent.includes('О чём поговорим')");
   await sleep(250);
@@ -494,12 +545,15 @@ runTest(async () => {
   await run("hideMenu();true");
   await run("$('owl-invite').click();true");
   await wait("state.room.owlInvited && $('owl-pick').offsetWidth");
+  await wait("$('owl-lists').offsetWidth");
   await run("$('owl-link').click();true");
   await wait("document.querySelector('.ask-text-input')");
+  await checkSpacing();
   await run(`document.querySelector('.ask-text-input').value='https://youtube.com/playlist?list=${mix}&si=example';document.querySelector('.ask-text-card [data-ok]').click();true`);
-  await wait("$('owl-listen').textContent.includes('YouTube Music') && !$('owl-listen').querySelector('iframe')");
+  await wait("$('owl-listen').textContent.includes('YouTube') && !$('owl-listen').querySelector('iframe')");
   assert.equal(await run("$('owl-listen').innerHTML.includes('si=')"),false);
   await sleep(250);
+  assert.ok(await run("!$('owl-listen').querySelector('.owl-playlist a')"));
   await screenshot(win,'sovon-private-mix');
   assert.equal(await run("window.OwlPlaylist.parse('https://zvuk.com/track/123456?utm_source=a').url"),'https://zvuk.com/track/123456');
   assert.equal(await run("!!window.OwlPlaylist.parse('https://zvuk.com/track/123456?token=no')"),false);
@@ -690,7 +744,10 @@ runTest(async () => {
   await js(second,"document.createElement=window.qaCreate;true");
   // Only synthetic transport data. Never load a provider, song or private URL.
   let sample={playing:true,position:13000}, observed;
-  const bindings=new Map();
+  const bindings=new Map(), videoRects=new Map();
+  ipcMain.on('music-page:bounds',(ev,id,bounds)=>{
+    if (bindings.get(ev.sender.id)?.id===id) videoRects.set(ev.sender.id,bounds);
+  });
   ipcMain.handle('music-page:open',(ev,url,config)=>{
     if (config.viewer) assert(!url.includes('testPrivateKey'));
     if (!config.viewer && config.resource==='vk:music/playlist/-500_12')
@@ -708,7 +765,8 @@ runTest(async () => {
       return {...cmd,linked,queue:[73,74,72].map(n=>({id:(linked?'-21_':'')+n,title:'Трек '+n}))};
     }
     if (cmd?.action==='transport') sample.playing=cmd.playing;
-    if (cmd?.action==='toggle') sample.playing=!sample.playing;
+    if (cmd?.action==='toggle') sample.playing=cmd.playing ?? !sample.playing;
+    if (cmd?.action==='resume' && cmd.track===sample.track) sample.playing=true;
     if (cmd?.action==='seek') sample.position=cmd.position;
     if (cmd?.action==='pick') {
       sample={...sample,track:cmd.track,playing:true,position:0};
@@ -753,6 +811,33 @@ runTest(async () => {
       await waitFor(second,"!!document.querySelector('.owl-sync-join')",'Общий плеер',5000);
       await waitFor(second,"document.querySelector('.owl-sync-join')?.textContent==='Отключиться'",'Автоматическое подключение участника',5000);
       assert.equal(bindings.size,2);
+      if (!track) {
+        for (const w of [win,second]) {
+          const where=w===win?'#owl-listen':'#owl-offer';
+          await js(w,`document.querySelector('${where} .owl-float').click();true`);
+          await waitFor(w,"document.querySelector('.player-pop .owl-screen')?.offsetHeight>80",'Плавающее видео',3500);
+          const left=await js(w,"document.querySelector('.player-pop .owl-screen').getBoundingClientRect().left");
+          for(let attempt=0;attempt<30 && videoRects.get(w.webContents.id)?.x!==left;attempt++) await sleep(50);
+          assert.equal(videoRects.get(w.webContents.id)?.x,left,'Координаты видео в плавающем окне');
+          if(w===win && resource.startsWith('vkv:')) {
+            await win.webContents.executeJavaScript("document.querySelector('.player-pop .owl-full').click();true",true);
+            await wait("document.fullscreenElement?.matches('.owl-surface')");
+            await run("document.exitFullscreen()");
+            await wait("!document.fullscreenElement");
+            await sleep(250);
+            await screenshot(win,'vk-movie-pop');
+          }
+          await js(w,"document.querySelector('.player-pop .pop-return').click();true");
+          await waitFor(w,`document.querySelector('${where} .owl-screen')?.offsetHeight>80`,'Возврат видео',3500);
+          assert.equal(bindings.size,2);
+        }
+        const original=bindings.get(win.webContents.id);
+        await run("showFriendsTab('all');true");
+        await wait("document.querySelector('.player-pop .owl-screen')?.offsetHeight>80");
+        await run(`openRoomChat(${room.id});true`);
+        await wait("document.querySelector('#owl-listen .owl-screen')?.offsetHeight>80");
+        assert.ok(original && bindings.get(win.webContents.id)===original);
+      }
       if (track) {
         assert.ok(await run("document.querySelector('#owl-listen .owl-deck').offsetHeight>80 && !document.querySelector('#owl-listen .owl-screen').offsetHeight"));
         assert.ok(await run("document.querySelectorAll('#owl-listen .owl-tracks button').length===3"));
@@ -907,6 +992,24 @@ runTest(async () => {
   }
   await run("window.OwlPlaylist.close();true");
   await waitFor(second,"!$('owl-offer').children.length",'Закрытие общего плеера',5000);
+  await run("$('owl-lists').click();true");
+  await wait("document.querySelectorAll('.mix-entry').length===3");
+  assert.ok(await run("document.querySelector('.mix-entry').textContent.includes('Яндекс')"));
+  sample={track:'72',playing:false,position:0};
+  await run("document.querySelector('.mix-play').click();true");
+  await wait("document.querySelector('#owl-listen .mix-playing')?.textContent.includes('1 / 3')");
+  await wait("document.querySelector('#owl-listen .owl-deck.is-playing')");
+  await sleep(250);
+  await screenshot(win,'playlist-in-room');
+  await waitFor(second,"window.qaOnline.at(-1)?.playback?.resource==='sync:ya:album/823' && document.querySelector('#owl-offer .owl-deck.is-playing')",'Эфир из личной подборки',6500);
+  sample={track:'74',playing:true,position:191500};
+  await wait("document.querySelector('#owl-listen .owl-deck').dataset.current==='74'");
+  sample={track:'72',playing:true,position:100};
+  await wait("document.querySelector('#owl-listen .mix-playing')?.textContent.includes('2 / 3')");
+  await waitFor(second,"window.qaOnline.at(-1)?.playback?.resource==='sync:zv:track/72' && document.querySelector('#owl-offer .owl-deck.is-playing')",'Смена сервиса у слушателя',6500);
+  assert.ok(await js(second,"!$('owl-offer').textContent.includes('На вечер')"));
+  await run("window.OwlPlaylist.close();true");
+  await waitFor(second,"!$('owl-offer').children.length",'Остановка подборки',5000);
   await run("window.qaAsk=askText;askText=async(t,v,opts)=>{const u='https://invalid.invalid/episodes/1/';const s=await opts.validate(u);return s?null:u;};true");
   await run("$('owl-link').onclick().then(()=>{askText=window.qaAsk;return true;})");
   await wait("document.querySelector('#owl-listen .owl-window') && !document.querySelector('#owl-listen iframe')");

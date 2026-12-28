@@ -80,6 +80,7 @@ window.OwlSurface=(()=>{
   }
   function musicDeck(options,showService,reload,id) {
     const viewer=options.viewer;
+    const follow=options.sequence && window.MusicLists.follow(options);
     const album=/^https:\/\/music\.yandex\.[a-z]+\/album\//.test(options.url);
     let sample={},signature='',dragging=false,pending,notice='',emptySince,lastAttempt;
     const retry=smallButton('Повторить','owl-retry',async()=>{
@@ -131,6 +132,7 @@ window.OwlSurface=(()=>{
         lastAttempt=request;
         message.textContent='';
       }
+      if (action==='toggle' && sample.track) details={...details,track:sample.track,playing:request.playing};
       const result=await options.control(action,details).catch(()=>null);
       if (!root.isConnected || (action!=='seek' && pending!==request)) return;
       if (result?.auth || result?.challenge) {
@@ -201,6 +203,7 @@ window.OwlSurface=(()=>{
     },
     update(value) {
       sample=value || {};
+      if (follow?.(sample,pick)) return true;
       const rows=sample.queue || [];
       const selectable=!viewer || sample.linked===true;
       const active=activeRow(rows);
@@ -368,6 +371,13 @@ window.OwlSurface=(()=>{
       showService(false);
     }
     parent.append(slot);
+    let floating, wasHere;
+    if (options.voice && !deck && document.body.moveBefore) {
+      floating=window.OwlPlaylist.popout(slot,()=>{
+        if (state.room===options.voice) openRoomChat(options.voice.roomId);
+      },options.stop,true);
+      full.before(smallButton('Плавающее окно','owl-float',()=>floating.show(true)));
+    }
     toggle.disabled=true;
     let last='', frame, stamp=0;
     function layout(now) {
@@ -375,11 +385,16 @@ window.OwlSurface=(()=>{
       frame=requestAnimationFrame(layout);
       if (now-stamp<30) return;
       stamp=now;
+      if (floating && !modal.open && !document.fullscreenElement) {
+        const here=state.selectedRoomId===options.voice.roomId && !state.sovonOpen && !settingsOpen();
+        if (wasHere!==undefined && here!==wasHere) floating.show(!here);
+        wasHere=here;
+      }
       let rect=null;
       const {top,left,width,height,right,bottom}=screen.getBoundingClientRect();
       if (width>120 && height>72 && top>=28 && bottom<=innerHeight+1 && left>=0 && right<=innerWidth+1 &&
           !document.querySelector('dialog[open]:not(.owl-check),#dialog:not(.hidden),#room-create:not(.hidden),.ask-backdrop:not(.hidden)') &&
-          (document.fullscreenElement===slot || !settingsOpen()) &&
+          (document.fullscreenElement===slot || slot.closest('.player-pop') || !settingsOpen()) &&
           [left+12,right-12,left+width/2].every(x=>[top+12,bottom-12,top+height/2].every(y=>document.elementFromPoint(x,y)===screen))) {
         rect={x:left,y:top,width,height};
       }
@@ -396,7 +411,7 @@ window.OwlSurface=(()=>{
           modal.close();
           showService(false);
         }
-        deck?.update(sample);
+        if (deck?.update(sample)) return true;
         verify.hidden=modal.open || !(sample?.challenge || sample?.auth || (sample?.waiting && manual));
         slot.classList.toggle('owl-verifying',!!(sample?.challenge || sample?.auth));
         if (screen.textContent) screen.textContent='';
@@ -411,6 +426,7 @@ window.OwlSurface=(()=>{
         modal.close();
         cancelAnimationFrame(frame);
         window.desktop.positionMusicPage(id,null);
+        floating?.dispose();
         slot.remove();
       }
     };

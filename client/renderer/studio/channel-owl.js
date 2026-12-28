@@ -148,6 +148,7 @@ window.ChannelOwl = (() => {
     if (player?.localFiles && !upload) return stop();
     pick.classList.toggle('hidden',!upload || !invited);
     $('owl-link').classList.toggle('hidden',!online || !invited);
+    $('owl-lists').classList.toggle('hidden',!online || !invited || !window.desktop?.musicLibrary);
     window.OwlPlaylist.refresh(voice);
     panel.classList.toggle('hidden', !(active || online) || state.selectedRoomId !== voice?.roomId);
     panel.classList.toggle('playing',!!player);

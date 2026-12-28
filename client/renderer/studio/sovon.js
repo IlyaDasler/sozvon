@@ -116,6 +116,7 @@ window.SovonChat = (() => {
   }
   window.addEventListener('online',refreshQuota);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden) refreshQuota();});
+  const savedLinkReply = 'Сохранил ссылку в нашей переписке.';
   function paint() {
     if (!state.sovonOpen) { feed.replaceChildren(); return; }
     $('sovon-intro').classList.toggle('hidden', !!chat?.lines.length);
@@ -130,9 +131,10 @@ window.SovonChat = (() => {
       const source = document.createElement('small');
       source.textContent = item.mine ? 'Вы' : item.topic?.startsWith('idea-') ? 'Совон · Черновик идеи' : item.offline ? 'Совон · Базовый режим' : 'Совон';
       const text = document.createElement('div');
-      text.textContent = item.text;
-      row.append(source, text);
       const playlist = window.OwlPlaylist.parse(item.playlist);
+      // Older playlist replies mentioned a shortcut removed from personal chat.
+      text.textContent = playlist && !item.mine ? savedLinkReply : item.text;
+      row.append(source, text);
       if (playlist) row.append(window.OwlPlaylist.card(playlist));
       feed.insertBefore(row, previous ? previous.nextSibling : feed.firstChild);
       previous = row;
@@ -203,9 +205,8 @@ window.SovonChat = (() => {
     $('sovon-nav').classList.toggle('active', value);
     disarm();
     $('sovon-consent').classList.add('hidden');
+    window.OwlPlaylist?.visitPersonal(value);
     if (!value) {
-      window.PersonalPlayer?.close();
-      window.OwlPlaylist?.closePersonal();
       if (!chat?.pending) clearTimeout(retryTimer);
       feed.replaceChildren();
       return;
@@ -233,6 +234,8 @@ window.SovonChat = (() => {
     requestAnimationFrame(() => { if (state.sovonOpen) { paint(); input.focus(); } });
   }
   function reset() {
+    window.PersonalPlayer?.close();
+    window.OwlPlaylist?.closePersonal();
     clearTimeout(retryTimer);
     chat?.request?.abort();
     chat = null;
@@ -291,7 +294,7 @@ window.SovonChat = (() => {
       const history = session.lines;
       const last = history.at(-1);
       const previous = !last?.mine && (last?.topic || (last?.text==='Я Совон' ? 'identity' : ''));
-      const response = playlist ? {answer:!(playlist.service || playlist.vkVideo || playlist.music || playlist.film || window.MusicLinks.publicPage(playlist.url))?'Сохранил ссылку в нашей переписке.':'Сохранил ссылку в нашей переписке. Чтобы открыть плеер в своей голосовой комнате, нажми «В голосовую».'} : await Api.post('/sovon', { text, cloud: cloud.checked, context, ...(previous ? { previous } : {}) }, controller.signal);
+      const response = playlist ? {answer:savedLinkReply} : await Api.post('/sovon', { text, cloud: cloud.checked, context, ...(previous ? { previous } : {}) }, controller.signal);
       if (chat !== session || session.key !== scope()) return;
       if (response.source==='offline' || response.source==='dialog' || response.topic==='quota') {
         session.basic = response.source==='offline';

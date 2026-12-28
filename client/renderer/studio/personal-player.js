@@ -10,6 +10,9 @@ window.PersonalPlayer = (() => {
     el('span',{className:'muted small',textContent:'Слышишь только ты'}),
     copy('volume'),copy('files'),copy('pick'),copy('tracks')),copy('queue'));
   part('pick').before(smallButton('Онлайн по ссылке','personal-link',()=>window.OwlPlaylist.personalLink()));
+  if (window.desktop?.musicLibrary) part('pick').before(smallButton('Мои плейлисты','personal-lists',()=>window.MusicLists.open()));
+  const float=smallButton('Плавающее окно','local-float',()=>window.OwlPlaylist.floatLocal(true));
+  part('tracks').after(float);
   part('volume').title='Громкость';
   part('volume').setAttribute('aria-label','Громкость');
   part('pick').classList.remove('hidden');
@@ -17,6 +20,8 @@ window.PersonalPlayer = (() => {
   let audio, url, tracks=[], index=-1;
   function refresh() {
     panel.classList.toggle('playing',!!audio);
+    float.classList.toggle('hidden',!audio || !document.body.moveBefore);
+    if (!audio && !tracks.length) window.OwlPlaylist?.floatLocal(false);
     part('deck').classList.toggle('hidden',!audio);
     window.OwlDeck.queue('personal',tracks,index,play);
     if (!audio) return;
@@ -44,7 +49,7 @@ window.PersonalPlayer = (() => {
     index=i;
     const a=audio=new Audio();
     a.onpause=a.onplaying=refresh;
-    a.onended=()=>tracks[i+1]?play(i+1):stop();
+    a.onended=()=>tracks[i+1]?play(i+1):part('stop').click();
     const failed=()=>{
       if (audio===a) { stop(); toast('Не удалось воспроизвести файл.'); }
     };
@@ -58,7 +63,7 @@ window.PersonalPlayer = (() => {
   part('prev').onclick=()=>play(index-1);
   part('next').onclick=()=>play(index+1);
   part('pause').onclick=()=>audio.paused?audio.play().catch(()=>toast('Не удалось продолжить.')):audio.pause();
-  part('stop').onclick=stop;
+  part('stop').onclick=()=>{stop();window.OwlPlaylist.floatLocal(false);};
   const files=part('files');
   part('pick').onclick=()=>files.click();
   files.onchange=()=>{
