@@ -198,10 +198,34 @@ runTest(async () => {
     row.querySelector('.owl-connection').textContent==='Подключено' &&
     row.querySelector('.owl-connect').hidden && !row.querySelector('.owl-forget').hidden &&
     row.querySelector('.owl-forget').textContent==='Выйти')`),'Same confirmed login badge for all services');
+  await sleep(600);
   await screenshot(win,'services-confirmed');
   ipcMain.removeHandler('music-page:connect');
   await run("closeSettings();true");
   ipcMain.removeHandler('music-page:status');
+  assert.ok(await run(`(async()=>{
+    const host=document.createElement('div');
+    document.body.append(host);
+    const calls=[],queue=Array.from({length:5},(_,i)=>({id:String(i+1),title:'Запись '+(i+1),duration:197000}));
+    const api=window.OwlSurface.mount(host,crypto.randomUUID(),{url:'https://music.yandex.ru/album/10974683',catalogue:true,
+      control:async(action,details)=>{calls.push([action,details.track]);return {changed:true}}});
+    const clock=Date.now;
+    try{
+      const data={track:'5',position:0,playing:false,queue,linked:true,duration:197000};
+      api.update(data);
+      host.querySelector('.owl-deck .owl-toggle').click();
+      await Promise.resolve();
+      Date.now=()=>clock()+10000;
+      api.update(data);
+      const message=host.querySelector('.owl-feedback');
+      if(!message.textContent.includes('Повторить') || message.textContent.includes('доступ'))return false;
+      host.querySelector('.owl-deck .owl-retry').click();
+      await Promise.resolve();
+      api.update({...data,playing:true,position:1200});
+      return calls.length===2 && calls.every(([action,id])=>action==='resume' && id==='5') &&
+        host.querySelector('.owl-retry').hidden && !message.textContent;
+    }finally{Date.now=clock;api.remove();host.remove()}
+  })()`),'Retry a paused album selection without reloading or blaming login');
   let personalID,rect,returned=false,challenge=false,failed=false,auth=false;
   ipcMain.handle('music-page:open',(_event,url,config)=>{
     assert.equal(url,'https://vk.ru/music/playlist/-500_12_personal');

@@ -85,7 +85,14 @@ window.OwlSurface=(()=>{
     const retry=smallButton('Повторить','owl-retry',async()=>{
       notice='';pending=null;emptySince=Date.now();
       retry.disabled=true;
-      try {await reload();} catch {toast('Не удалось повторить загрузку.');}
+      try {
+        const previous=lastAttempt;
+        if(album && !viewer && !sample.failed && !sample.auth && !sample.challenge && previous?.playing &&
+            previous.track && sample.queue?.some(r=>r.id===previous.track)){
+          const index=sample.queue[previous.index]?.id===previous.track?previous.index:sample.queue.findIndex(r=>r.id===previous.track);
+          if(!sample.playing || sample.track!==previous.track)await send(sample.track===previous.track?'resume':'pick',{track:previous.track,index});
+        }else await reload();
+      } catch {toast('Не удалось повторить загрузку.');}
       finally {retry.disabled=false;}
     });
     retry.hidden=true;
@@ -117,7 +124,7 @@ window.OwlSurface=(()=>{
     async function send(action,details={}) {
       if ((viewer && (!sample.linked || action!=='pick')) || (pending && action!=='pick')) return;
       notice='';
-      const request={action,track:details.track,previous:sample.track,playing:action!=='toggle' || !sample.playing,at:Date.now()};
+      const request={action,track:details.track,index:details.index,previous:sample.track,playing:action!=='toggle' || !sample.playing,at:Date.now()};
       if (action!=='seek') {
         pending=request;
         lastAttempt=request;
@@ -206,7 +213,7 @@ window.OwlSurface=(()=>{
       if (pending) {
         const match=pending.track && sample.track===pending.track;
         if (gate || sample.failed || confirmed(pending)) pending=null;
-        else if (!viewer && album && match && pending.action==='pick' && sample.playing===false &&
+        else if (!viewer && album && match && pending.action==='pick' && !sample.waiting && sample.playing===false &&
             !pending.retried && now-pending.at>1500) {
           // A selection may update the album bar without starting playback.
           // Recheck the exact ID in the service before sending a single Play.
@@ -215,7 +222,8 @@ window.OwlSurface=(()=>{
         } else if (now-pending.at>(album?9000:5500)) {
           notice=!pending.playing?'Не удалось поставить на паузу.':
             sample.playing?'Сервис оставил предыдущий трек. Выбери другой в очереди.':
-            'Сервис не запустил трек. Проверь доступ к записи в настройках музыкальных сервисов.';
+            album?'Яндекс Музыка не начала воспроизведение. Нажми «Повторить», чтобы запустить выбранный трек снова.':
+            'Воспроизведение не началось. Попробуй ещё раз.';
           pending=null;
         }
       }

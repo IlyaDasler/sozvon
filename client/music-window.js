@@ -815,7 +815,8 @@ function profileVisible() {
   if (location.hostname.startsWith('music.yandex.') &&
       visible('[class*="UserProfile_root"] button,[class*="UserProfile_avatar"],[class*="UserProfile_userAvatar"],[data-test-id="USER_PROFILE_BUTTON"],button[aria-label="Меню пользователя"],button[aria-label="Мой профиль"]')) return true;
   if (['vk.ru','vk.com','www.vk.ru','www.vk.com'].includes(location.hostname) &&
-      visible('#top_profile_link,.TopNavBtn__profileLink,.TopNavBtn__profileImg,[data-testid="top_profile_button"],[data-testid="top_profile_avatar"],[data-testid="top_profile_menu"],[data-testid="top_profile_link"]')) return true;
+      ((visible('#l_pr a[href]') && visible('#page_header a:has(img),#page_header [aria-label^="Настройки профиля"],#page_header [aria-label="Уведомления"]')) ||
+      visible('#top_profile_link,.TopNavBtn__profileLink,.TopNavBtn__profileImg,[data-testid="top_profile_button"],[data-testid="top_profile_avatar"],[data-testid="top_profile_menu"],[data-testid="top_profile_link"]'))) return true;
   return visible('#top_profile_link,[data-testid="top_profile_link"],[data-testid="user-widget-link"],[data-test-id="USER_PROFILE"],[data-testid="profile-button"],header [aria-label="Мой профиль"],[aria-label="Выйти"],[data-testid="user-widget-avatar"],[data-test-id="USER_AVATAR"],[data-testid="HeaderProfileButton"],button[aria-label="Профиль пользователя"]');
 }
 
@@ -1070,10 +1071,13 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
   }
   function selectControl(b) {
     // Bring virtualized album rows into view and issue a single activation.
-    if (service==='ya' || vk) {
-      b.scrollIntoView({block:'nearest'});
-      b.click();
-    } else press(b);
+    if (service==='ya' || vk) b.scrollIntoView({block:'nearest'});
+    if (vk) b.click();
+    else if(service==='ya' && location.pathname.startsWith('/album/')){
+      const rect=b.getBoundingClientRect();
+      press(b,{clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2,button:0,detail:1,isPrimary:true});
+    } else if(service==='ya')b.click();
+    else press(b);
   }
   if (action) {
     let b=action==='pick'?button(wanted,target.index):move(action);
@@ -1138,6 +1142,18 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
   // A provider can play a detached Audio object. Only trust the provider's
   // current track and transport, never infer success from a click alone.
   if (wanted && id===wanted && globalThis.lastSelection?.id===wanted && nativePlaying) globalThis.lastSelection=null;
+  // A paused preloaded Audio can belong to the previous track. On an album,
+  // use the provider's control for the selected row before touching that Audio.
+  if (albumView && target?.resumeId===id && id && !nativePlaying && (!media || media.paused)) {
+    const row=rows().get(id);
+    const inBar=player.filter(n=>inside(n)===id);
+    const start=inBar.map(n=>control(n,play)).find(Boolean) || button(id);
+    const pausing=inBar.some(n=>control(n,pauseSelector)) || control(row,pauseSelector);
+    if(start && !pausing){
+      selectControl(start);
+      return {track:id,queue,waiting:true,selecting:true};
+    }
+  }
   if (!media && id && (!wanted || id===wanted)) {
     const find=selector=>player.map(b=>control(b,selector)).find(Boolean);
     const selectedRow=rows().get(id);
@@ -1159,12 +1175,18 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
       const scale=normalized?listed/max:max>86400 || listed && Math.abs(max-listed)<1000 ? 1 : 1000;
       const range=max>0 && (max!==1 && max!==100 || normalized || timeline?.ariaLabel?.includes('таймкод')) ? max*scale : 0;
       const duration=vk && listed ? listed : range || listed;
-      const playing=!!(pause && (range || nativePlaying || vk && elapsedLabel) || nativePlaying && (service!=='ya' || !resume || navigator.mediaSession?.playbackState==='playing'));
       const value=Number(timeline?.value ?? progress?.getAttribute('aria-valuenow'));
+      // Some Yandex album layouts keep the static label "Воспроизведение"
+      // while playing. Use an advancing provider clock when no Audio is exposed.
+      const moving=albumView && range && state?.id===id && Number.isFinite(value) &&
+        value*scale>state.time && value*scale-state.time<=now-state.at+400 && target?.seek==null;
+      const advancedAt=moving?now:state?.id===id?state.advancedAt:undefined;
+      const playing=!!(pause && (range || nativePlaying || vk && elapsedLabel) ||
+        nativePlaying && (service!=='ya' || !resume || (albumView && now-advancedAt<1400) || navigator.mediaSession?.playbackState==='playing'));
       const measured=range && Number.isFinite(value) ? value*scale :
         elapsedLabel && Math.abs(elapsedLabel-elapsed)>1100 ? elapsedLabel : elapsed;
       const time=Math.min(duration || Infinity,measured);
-      globalThis.sovonBar={id,time,playing,at:now};
+      globalThis.sovonBar={id,time,playing,at:now,advancedAt};
       const pos=target?.seek ?? target?.position;
       if (range && pos>=0 && pos<=duration && Math.abs(time-pos)>(target?.seek!=null ? 40 : target?.playing ? 650 : 120)) {
         if (timeline) change(timeline,pos/scale);

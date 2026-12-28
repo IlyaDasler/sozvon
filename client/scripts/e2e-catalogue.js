@@ -19,7 +19,8 @@ runTest(async()=>{
   const run=s=>js(win,s);
   const wait=expr=>waitFor(win,expr,'Интерфейс плеера '+expr,12000);
   await wait('state.me && e2eeReady()');
-  let login,latest;
+  let login,latest,albumView;
+  const albumOnly=process.env.E2E_LOGIN_ONLY==='album';
   const profiles=new Map();
   const player=createMusicPage({session:{fromPartition(id,options){
     if (profiles.has(id)) return profiles.get(id);
@@ -35,7 +36,7 @@ runTest(async()=>{
     });
     profiles.set(id,s);
     return s;
-  }},WebContentsView,
+  }},WebContentsView:class extends WebContentsView{constructor(opts){super(opts);if(albumOnly)albumView=this;}},
   BrowserWindow:class extends BrowserWindow{constructor(opts){
     super({...opts,show:false});login=this;
     this.webContents.on('did-fail-load',(_e,code,_desc,url,main)=>{
@@ -57,7 +58,7 @@ runTest(async()=>{
   await run("showFriendsTab('all');$('sovon-nav').click();true");
   await wait('state.sovonOpen');
   const problems=[];
-  for(const area of process.env.E2E_LOGIN_ONLY==='cold'?[]:process.env.E2E_LOGIN_ONLY?['personal-online']:['personal-online','owl-listen']){
+  for(const area of process.env.E2E_LOGIN_ONLY==='cold'?[]:(process.env.E2E_LOGIN_ONLY && !albumOnly)?['personal-online']:['personal-online','owl-listen']){
     if(area==='owl-listen'){
       await run("openHub("+hub.id+");openRoomChat("+room.id+");openHubSettings("+hub.id+",'sovon');true");
       await wait("document.querySelector('.owl-role button')");
@@ -73,7 +74,7 @@ runTest(async()=>{
       await wait('state.room.owlInvited');
     }
     for(const [code,url] of Object.entries(links)){
-      if(process.env.E2E_LOGIN_ONLY && code!=='zv')continue;
+      if(process.env.E2E_LOGIN_ONLY && code!==(albumOnly?'ya':'zv'))continue;
       assert(['ya','vk','zv'].includes(code));
       assert.equal(new URL(url).hostname,{ya:'music.yandex.ru',vk:'vk.ru',zv:'zvuk.com'}[code]);
       console.log('Opening',area,code);
@@ -93,6 +94,15 @@ runTest(async()=>{
         if(latest?.failed || latest?.challenge || latest?.denied || (j>=8 && latest?.queue?.length))break;
       }
       const report=await run("(()=>{const d="+root+".querySelector('.owl-deck'),q=d.querySelector('.owl-tracks'),b=d.querySelector('.owl-list-toggle');if(!b.disabled&&q.hidden)b.click();q.scrollTop=q.scrollHeight;const rows=[...q.querySelectorAll('button')];return {ids:rows.map(n=>n.dataset.track),count:rows.length,distinct:new Set(rows.map(n=>n.dataset.track)).size,visible:!!q.offsetWidth,overflow:d.scrollWidth>d.clientWidth+1,missing:rows.filter(n=>!n.querySelector('b').textContent).length,disabled:d.querySelector('.owl-toggle').disabled,feedback:!!d.querySelector('.owl-feedback').textContent}})()");
+      if(albumOnly){
+        const controls=await albumView.webContents.executeJavaScriptInIsolatedWorld(997,[{code:`(()=>{
+          const rows=new Set(Array.from(document.querySelectorAll('a[href*="/track/"]'),link=>
+            link.closest('li,[class*="HorizontalCardContainer"],[class*="TrackCard"],[role=row]')).filter(Boolean));
+          return [...rows].filter(row=>row.querySelector('button[aria-label^="Воспроизведение"]:not(:disabled)')?.offsetWidth).length;
+        })()`}]);
+        console.log('Album row controls',controls);
+        if(controls<report.count)problems.push(area+' missing album Play buttons');
+      }
       const inOrder=report.ids.every((id,i)=>latest?.queue?.[i]?.id===id);
       delete report.ids;
       const stats={inOrder,lengths:latest?.queue?.filter(r=>r.duration>0).length,firstLength:latest?.queue?.[0]?.duration};
@@ -108,6 +118,7 @@ runTest(async()=>{
       await sleep(550);
     }
   }
+  if(albumOnly){player.reset();assert.deepEqual(problems,[]);return;}
   if(process.env.E2E_LOGIN_ONLY==='probe'){
     player.reset();
     player.account('https://example.org','catalogue');

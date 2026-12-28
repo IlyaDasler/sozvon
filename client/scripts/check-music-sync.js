@@ -351,7 +351,7 @@ async function verifyAccount(parent) {
   assert.equal((await instance.status()).sp,'offline');
   const providers=[
     ['ya','https://music.yandex.ru/','Session_id','<button aria-label="Меню пользователя">●</button>'],
-    ['vk','https://vk.ru/music','remixsid','<a class="TopNavBtn__profileLink">●</a>'],
+    ['vk','https://vk.ru/music','remixsid','<ul id="page_header"><li><a aria-label="Настройки профиля"><img alt="●"></a></li></ul><nav><li id="l_pr"><a href="/id1">Профиль</a></li></nav>'],
     ['sp','https://open.spotify.com/','sp_dc','<button data-testid="user-widget-link">●</button>']
   ];
   for(const [code,url,name,html] of providers){
@@ -579,6 +579,30 @@ app.whenReady().then(async()=>{
   await album.clock({action:'resume',track:'1'});
   assert.equal(await album.run('window.clicks'),1);
   album.close();
+  // A paused, preloaded audio element must not steal Play from the album.
+  const preloaded=await create(parent,'ya:album/10974683',false,false);
+  await preloaded.run(`document.querySelector('ul').innerHTML=Array.from({length:5},(_,i)=>
+    '<li data-track-id="'+(i+1)+'"><button aria-label="Воспроизведение">▶</button></li>').join('');
+    window.starts=[];
+    for(const row of document.querySelectorAll('li')){
+      const b=row.querySelector('button');
+      b.onpointerdown=e=>{if(e.isPrimary && e.clientX>0) b.dataset.ready='1'};
+      b.onclick=()=>{
+        document.querySelector('[data-active]')?.removeAttribute('data-active');
+        row.dataset.active='true';
+        if(b.dataset.ready)starts.push(row.dataset.trackId);
+        delete b.dataset.ready;
+      };
+    }
+    true`);
+  for(const [index,track] of [[0,'1'],[4,'5'],[2,'3']]){
+    assert.ok((await preloaded.clock({action:'pick',track,index})).changed);
+    assert.equal((await preloaded.clock({})).track,track);
+    await preloaded.clock({action:'resume',track});
+    assert.ok(await preloaded.run('a.paused'),'no stale media playback');
+  }
+  assert.deepEqual(await preloaded.run('starts'),['1','1','5','5','3','3']);
+  preloaded.close();
   console.log('service bar + VK rows OK');
   await verifyVideo(parent);
   const clip='7716bd3e665725c3c008ae7ab4ff02e2';
