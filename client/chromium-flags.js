@@ -5,7 +5,11 @@
 function applyChromiumFlags(app) {
   app.commandLine.appendSwitch('disable-accelerated-video-encode');
   // Классические скроллбары вместо системных оверлейных: их можно оформлять и укорачивать
-  app.commandLine.appendSwitch('disable-features', 'OverlayScrollbar');
+  // On Windows a covered WebContentsView can remain on the VK poster
+  // without painting frames or receiving input even with backgroundThrottling off.
+  const disabled = ['OverlayScrollbar'];
+  if (process.platform === 'win32') disabled.push('CalculateNativeWinOcclusion');
+  app.commandLine.appendSwitch('disable-features', disabled.join(','));
 }
 
 module.exports = { applyChromiumFlags };

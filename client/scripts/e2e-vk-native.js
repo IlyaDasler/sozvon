@@ -10,6 +10,7 @@ runTest(async()=>{
   assert(!app.commandLine.hasSwitch('no-sandbox'));
   const link=process.env.SOZVON_QA_VK_VIDEO;
   if (!link) return console.log('Live VK scenario requires SOZVON_QA_VK_VIDEO');
+  assert.equal(process.env.E2E_SHOW,'1','Live VK requires visible windows');
   const item=require(path.join(base,'renderer/music-links')).parse(link);
   assert.ok(item?.vkVideo && app.commandLine.hasSwitch('mute-audio'));
   const account=await register('videoowner','Анна'),guest=await register('videoguest','Борис');
@@ -26,8 +27,7 @@ runTest(async()=>{
     class View extends WebContentsView {constructor(opts){super(opts);ctx.view=this;}}
     ctx.page=createMusicPage({session,WebContentsView:View});
     players.set(w.webContents.id,ctx);
-    w.setBounds({width:1260,height:910,x:w===a?0:1040,y:0});
-    w.showInactive();
+    w.setBounds({width:1370,height:1030,x:w===a?0:955,y:0});
     await wait(w,'state.me && e2eeReady()');
     await js(w,"$('owl-tour').close();openHub("+hub.id+");openRoomChat("+room.id+");true");
   }
@@ -68,7 +68,9 @@ runTest(async()=>{
       await sleep(180);
       if(test()){console.log(label,host.sample?.position,viewer.sample?.position);return;}
     }
-    throw Error(label+' '+JSON.stringify([host.sample,viewer.sample]));
+    throw Error(label+' '+JSON.stringify([host,viewer].map(({sample})=>({
+      playing:sample?.playing,position:sample?.position,waiting:sample?.waiting
+    }))));
   };
   const both=playing=>host.sample?.playing===playing && viewer.sample?.playing===playing;
   await check(()=>host.view?.getVisible() && viewer.view?.getVisible(),'Initial connection');
@@ -76,16 +78,19 @@ runTest(async()=>{
   for(const w of [a,b])assert.ok(await js(w,"!document.querySelector('.owl-web-controls :is(.owl-toggle,.owl-room-toggle)')"));
   const click=async ctx=>{
     const wc=ctx.view.webContents;
-    console.log('surface',ctx.view.getVisible(),ctx.view.getBounds());
+    ctx.w.focus();
+    wc.focus();
+    await sleep(250);
     const {height}=ctx.view.getBounds();
     wc.sendInputEvent({type:'mouseMove',x:125,y:105});
     await sleep(110);
     wc.sendInputEvent({type:'mouseMove',x:30,y:height-27});
     await sleep(300);
     const inspect=()=>wc.executeJavaScriptInIsolatedWorld(997,[{code:`(()=>{
-      const root=globalThis.videoRoots.roots.find(r=>r.querySelector('video.player-media'));
-      if (!root) return {missing:true,roots:globalThis.videoRoots?.roots.length,title:document.title.slice(0,20)};
-      const label=root.querySelector('video.player-media').paused?'Смотреть':'Приостановить';
+      const roots=globalThis.videoRoots?.roots || [];
+      const root=roots.find(r=>r.querySelector('video.player-media')) || roots.find(r=>r.querySelector('[aria-label="Смотреть"]'));
+      if (!root) return {missing:true,roots:globalThis.videoRoots?.roots.map(r=>r.host.nodeName),videos:document.querySelectorAll('video').length,loaded:document.readyState};
+      const label=root.querySelector('video.player-media')?.paused!==false?'Смотреть':'Приостановить';
       for(const btn of root.querySelectorAll('button,[role=button]')){
         if(btn.getAttribute('aria-label')!==label)continue;
         const r=btn.getBoundingClientRect();
@@ -98,7 +103,11 @@ runTest(async()=>{
       return {missing:true,label,btn:[...root.querySelectorAll('button,[role=button]')].slice(0,3).map(n=>[n.getAttribute('aria-label'),n.clientWidth,n.clientHeight])};
     })()`}]);
     let pos=await inspect();
-    for(let i=0;pos.missing && i<15;i++){await sleep(330);pos=await inspect();}
+    for(let i=0;pos.missing && i<48;i++){
+      await sleep(350);
+      if(i%4===3) wc.sendInputEvent({type:'mouseMove',x:26+i%3,y:ctx.view.getBounds().height-24});
+      pos=await inspect();
+    }
     if(pos.close){
       for(const type of ['mouseMove','mouseDown','mouseUp'])wc.sendInputEvent({type,x:pos.x,y:pos.y,button:'left',clickCount:1});
       await sleep(600);
@@ -107,7 +116,10 @@ runTest(async()=>{
       pos=await inspect();
     }
     assert.ok(!pos.close && !pos.missing,'VK control visible '+JSON.stringify(pos));
-    for(const type of ['mouseMove','mouseDown','mouseUp'])wc.sendInputEvent({type,...pos,button:'left',clickCount:1});
+    for(const type of ['mouseMove','mouseDown','mouseUp']){
+      wc.sendInputEvent({type,...pos,button:'left',clickCount:1});
+      await sleep(100);
+    }
   };
   await click(host);
   await check(()=>both(true) && viewer.sample.position>2000,'VK playback');
