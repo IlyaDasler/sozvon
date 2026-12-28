@@ -108,6 +108,21 @@ runTest(async()=>{
       await sleep(550);
     }
   }
+  if(process.env.E2E_LOGIN_ONLY==='probe'){
+    player.reset();
+    player.account('https://example.org','catalogue');
+    let state=(await player.status()).zv;
+    for(let i=0;i<42 && state==='checking';i++){
+      await sleep(500);
+      state=(await player.status()).zv;
+    }
+    console.log('Restored anonymous Zvuk profile',state);
+    player.reset();
+    assert.ok(['guest','verifyZvuk'].includes(state),'Expected a guest profile or an explicit challenge');
+    if(state==='verifyZvuk')throw new Error('Zvuk requires a manual check, guest verification is incomplete');
+    assert.deepEqual(problems,[]);
+    return;
+  }
   await run("openSettings('services');true");
   await wait("document.querySelectorAll('.owl-connect').length>=3");
   await run("document.querySelectorAll('.owl-connect')[2].click();true");

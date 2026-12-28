@@ -52,7 +52,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
   // account control on the service origin confirms a live connection.
   function checkZvuk(bucket) {
     if (bucket.probe || bucket.login || bucket.state || clearing.has(bucket.name)) return;
-    const view=new WebContentsView({webPreferences:{session:bucket.session,sandbox:true,
+    const view=new WebContentsView({webPreferences:{session:bucket.session,sandbox:true,backgroundThrottling:false,
       contextIsolation:true,nodeIntegration:false,webSecurity:true,webviewTag:false,devTools:false}});
     const wc=view.webContents;
     const home=homes.get('zv');
@@ -64,6 +64,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       bucket.probe=bucket.probeView=bucket.stopProbe=null;
       if(state && !bucket.login && !bucket.state){
         bucket.state=state;
+        if(state==='unknown')bucket.retryAt=Date.now()+60000;
         if(state==='connected')zvukHint(bucket.session,true);
       }
       if(!wc.isDestroyed())wc.close();
@@ -99,6 +100,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     wc.on('render-process-gone',()=>finish('unknown'));
     timer=setInterval(check,600);
     deadline=setTimeout(()=>finish('unknown'),18000);
+    bucket.session.preconnect?.({url:'https://cdn-new.zvuk.com/',numSockets:2});
     wc.loadURL(home).catch(e=>{if(e.code!=='ERR_ABORTED')finish('unknown');});
   }
   async function status() {
@@ -109,6 +111,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       const bucket=sessions.get(name);
       if (clearing.has(name)) return [code,'checking'];
       if (bucket?.login) return [code,bucket.loginStatus || 'checking'];
+      if (code==='zv' && bucket?.state==='unknown' && Date.now()>=bucket.retryAt) bucket.state=undefined;
       if (bucket?.state && bucket.state!=='saved') return [code,bucket.state];
       if (bucket?.probe) return [code,'checking'];
       try {
@@ -788,8 +791,12 @@ function profileVisible() {
         getComputedStyle(n).visibility!=='hidden' && /^войти$/i.test(n.innerText?.trim()))) return false;
     const button=nav+' :is(button,[role="button"])';
     if (visible(button+':is([aria-label="Профиль"],[title="Профиль"],:has(img[alt="Аватар пользователя"]),:has([aria-label="Аватар пользователя"]))')) return true;
-    if (visible(nav+' a[href="/notifications"]') && Array.from(document.querySelectorAll(button)).some(n=>
-      n.getClientRects().length && n.innerText?.trim()==='Профиль'))return true;
+    // Compact layouts can render the avatar and the button in separate containers.
+    // Require the account-only notification link as a second independent signal.
+    const notifications=visible('a:is([href="/notifications"],[href="/notifications/"],[href="https://zvuk.com/notifications"])');
+    if (notifications && (visible('[alt="Аватар пользователя"],[aria-label="Аватар пользователя"],[aria-label="Профиль"],[title="Профиль"]') ||
+        Array.from(document.querySelectorAll('button,[role="button"]')).some(n=>n.getClientRects().length &&
+          getComputedStyle(n).visibility!=='hidden' && n.innerText?.trim()==='Профиль'))) return true;
   }
   return visible('#top_profile_link,[data-testid="top_profile_link"],[data-testid="user-widget-link"],[data-test-id="USER_PROFILE"],[data-testid="profile-button"],header [aria-label="Мой профиль"],[aria-label="Выйти"],[data-testid="user-widget-avatar"],[data-test-id="USER_AVATAR"],[data-testid="HeaderProfileButton"],button[aria-label="Профиль пользователя"]');
 }

@@ -311,7 +311,8 @@ async function verifyAccount(parent) {
   assert.equal((await instance.status()).zv,'connected');
   // Restore a confirmed web profile without relying on a particular cookie name.
   instance.reset();
-  zvukPage=profile;
+  zvukPage='<div><button><span role="img" aria-label="Аватар пользователя">●</span></button></div>'+
+    '<nav><a href="https://zvuk.com/notifications">Уведомления</a></nav>';
   instance.account(base,14);
   assert.equal((await instance.status()).zv,'checking');
   for(let i=0;i<60 && (await instance.status()).zv==='checking';i++) await delay(50);
