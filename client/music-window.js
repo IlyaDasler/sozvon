@@ -13,7 +13,7 @@ const services=new Map([['Яндекс Музыка','ya'],['VK Музыка','v
 const homes=new Map([['ya','https://music.yandex.ru/'],['vk','https://vk.ru/music'],['zv','https://zvuk.com/'],['sp','https://open.spotify.com/']]);
 function createMusicPage({ WebContentsView, session, BrowserWindow }) {
   const sessions=new Map();
-  let player,owner;
+  let player,owner,standby;
   let lists;
   function library(change) {
     lists ??= require('./music-lists').createLibrary(()=>owner,
@@ -327,6 +327,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     clearing.add(name);
     try {
       if (player?.bucket.name===name || (player?.ephemeral && player.catalogueResource?.startsWith(code+':'))) close();
+      if (standby?.bucket.name===name) discardStandby();
       sessions.get(name)?.stopProbe?.();
       sessions.get(name)?.login?.destroy();
       const storage=session.fromPartition(name,{cache:code==='zv'});
@@ -357,9 +358,24 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     }
     bucket.session.closeAllConnections?.().catch(()=>{});
   }
-  function close(id) {
+  function discardStandby() {
+    const next=standby;
+    if (!next) return;
+    standby=null;
+    clearTimeout(next.expiry);
+    next.parent.removeListener('closed',next.discard);
+    if (!next.parent.isDestroyed()) next.parent.contentView.removeChildView(next.view);
+    if (!next.wc.isDestroyed()) next.wc.close({waitForBeforeUnload:false});
+  }
+  function close(id,handoff=false) {
     const p=player;
-    if (!p || (typeof id==='string' && id!==p.id)) return;
+    if (typeof id==='string' && id!==p?.id) return;
+    if (handoff===true && standby && p) {
+      // Only the immediately following open may claim the prepared view.
+      clearTimeout(standby.expiry);
+      standby.expiry=setTimeout(discardStandby,1500);
+    } else discardStandby();
+    if (!p) return;
     player=null;
     if (p.bucket.state==='auth') p.bucket.state=undefined;
     p.parent.removeListener('closed',p.dispose);
@@ -467,14 +483,16 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     isolated.setPermissionRequestHandler((wc,perm,callback,details)=>callback(fullscreen(wc,perm,details?.requestingUrl,details)));
     isolated.on('will-download',bucket.preventDownload);
     if (service==='zv') isolated.webRequest.onErrorOccurred?.(request=>{
-      if (player?.bucket===bucket && request.resourceType==='script' && request.error!=='net::ERR_ABORTED' &&
+      if (player?.bucket===bucket && request.webContentsId===player.wc.id && request.resourceType==='script' && request.error!=='net::ERR_ABORTED' &&
           request.url.startsWith('https://cdn-new.zvuk.com/')) player.cdnError=true;
     });
     isolated.webRequest.onBeforeRequest((request,done)=>{
       let target;
       try {target=new URL(request.url);} catch {return done({cancel:true});}
-      if (bucket.probe && request.webContentsId===bucket.probe.id &&
-          (request.resourceType==='media' || (request.resourceType==='mainFrame' && !origins.has(target.origin)) ||
+      const preparing=standby?.bucket===bucket && request.webContentsId===standby.wc.id;
+      if ((preparing || bucket.probe && request.webContentsId===bucket.probe.id) &&
+          (request.resourceType==='media' || (request.resourceType==='mainFrame' && !origins.has(target.origin) &&
+             !(preparing && service==='zv' && auth.has(target.origin))) ||
            /\.(?:m3u8|aac|ogg|mp3|wav|mp4|flac|m4a|ts|opus|m4s|mpd|webm)$|audio_stream|playback-token|\/stream\/|playback-info|audio-cdn|\/streaming\/|\/get-mp3\/|musicstorage|music-stor|audio\.vk|useraudio/i.test(target.hostname+target.pathname))) return done({cancel:true});
       if (info.website && request.resourceType!=='mainFrame' && (target.protocol==='data:' ||
           (target.protocol==='blob:' && target.origin===origin))) return done({cancel:false});
@@ -500,6 +518,58 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     if (group && !temporary) sessions.set(key,bucket);
     return bucket;
   }
+  function pagePreferences(bucket) {
+    return {session:bucket.session,nodeIntegration:false,sandbox:true,contextIsolation:true,
+      webSecurity:true,webviewTag:false,devTools:false,backgroundThrottling:false};
+  }
+  function makeView(bucket,music) {
+    const webPreferences=pagePreferences(bucket);
+    if (music) webPreferences.preload=require('node:path').join(__dirname,'preload-catalogue.js');
+    return new WebContentsView({webPreferences});
+  }
+  // One catalogue ahead, in the same profile. No media, login popups or
+  // playback commands until the view is promoted to the active player.
+  function prepare(p,raw) {
+    if (!p.catalogueResource || p.viewer || p.profile!==owner || !musicPageUrl(raw)) return false;
+    if (standby?.url===raw) {
+      standby.expiry.refresh();
+      return true;
+    }
+    const info=musicLinks.parse(raw);
+    if (!p.config.personal && !(info.resource || info.publicCopy)) return false;
+    const bucket=bucketFor(info,raw);
+    if (!bucket || bucket.login) return false;
+    discardStandby();
+    const view=makeView(bucket,true),wc=view.webContents;
+    const next=standby={url:raw,parent:p.parent,profile:owner,bucket,view,wc,
+      discard:()=>{if (standby===next) discardStandby();}};
+    wc.setAudioMuted(true);
+    view.setVisible(false);
+    view.setBounds(catalogueBounds(info.resource || info.publicCopy || services.get(info.service)+':'));
+    p.parent.contentView.addChildView(view);
+    wc.setWindowOpenHandler(()=>({action:'deny'}));
+    p.parent.once('closed',next.discard);
+    wc.once('render-process-gone',next.discard);
+    wc.once('destroyed',next.discard);
+    // Animated covers and silent initialization clips also fire this event.
+    // The muted page cannot fetch media. Never promote an active transport.
+    next.start=()=>{next.playing=true;};
+    next.pause=()=>{next.playing=false;};
+    wc.on('media-started-playing',next.start);
+    wc.on('media-paused',next.pause);
+    next.expiry=setTimeout(next.discard,120000);
+    next.navigate=(event,d)=>{
+      if ((d?.isMainFrame ?? event.isMainFrame) && !(d?.isSameDocument ?? event.isSameDocument)) next.ready=false;
+    };
+    next.loaded=()=>{next.ready=true;};
+    next.failed=(_e,code,_desc,_url,main)=>{if (main && code!==-3) next.discard();};
+    wc.on('did-start-navigation',next.navigate);
+    wc.on('dom-ready',next.loaded);
+    wc.on('did-fail-load',next.failed);
+    if (info.service==='Звук') bucket.session.preconnect?.({url:'https://cdn-new.zvuk.com/',numSockets:2});
+    wc.loadURL(raw).catch(e=>{if(e.code!=='ERR_ABORTED') next.discard();});
+    return true;
+  }
   async function open(raw,parent,config,temporary=false) {
     const info=musicLinks.parse(raw) || musicLinks.publicPage(raw);
     const id=config?.id;
@@ -511,14 +581,26 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     const spotify=info.resource?.startsWith('sp:') && raw===info.url;
     const url=spotify || info.vkVideo ? info.embed : info.website && info.url===raw ? (info.playerUrl || info.url) : musicPageUrl(raw);
     if (!url) return false;
+    const next=standby;
+    const reuse=next && !temporary && !config.viewer && next.url===url && next.profile===owner &&
+      next.parent===parent && !next.playing && !next.wc.isDestroyed() &&
+      (!next.wc.getURL() || next.wc.getURL()===url);
+    if (reuse) {
+      clearTimeout(next.expiry);
+      parent.removeListener('closed',next.discard);
+      for (const event of ['render-process-gone','destroyed']) next.wc.removeListener(event,next.discard);
+      next.wc.removeListener('media-started-playing',next.start);
+      next.wc.removeListener('media-paused',next.pause);
+      next.wc.removeListener('did-start-navigation',next.navigate);
+      next.wc.removeListener('dom-ready',next.loaded);
+      next.wc.removeListener('did-fail-load',next.failed);
+      standby=null;
+    }
     close();
-    const bucket=bucketFor(info,url,temporary);
+    const bucket=reuse ? next.bucket : bucketFor(info,url,temporary);
     if (!bucket) return false;
-    const webPreferences={session:bucket.session,nodeIntegration:false,sandbox:true,contextIsolation:true,
-      webSecurity:true,webviewTag:false,devTools:false,backgroundThrottling:false};
-    const view=new WebContentsView({webPreferences:info.service ? {
-      ...webPreferences,preload:require('node:path').join(__dirname,'preload-catalogue.js')
-    } : webPreferences});
+    const webPreferences=pagePreferences(bucket);
+    const view=reuse ? next.view : makeView(bucket,info.service);
     const wc=view.webContents;
     const catalogueResource=info.service ? info.resource || info.publicCopy ||
       ({'VK Музыка':'vk:','Яндекс Музыка':'ya:','Звук':'zv:'})[info.service] : null;
@@ -542,7 +624,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     }
     view.setVisible(false);
     view.setBorderRadius?.(12);
-    parent.contentView.addChildView(view);
+    if (!reuse) parent.contentView.addChildView(view);
     p.wasFull=!!parent.isFullScreen?.();
     p.resize=()=>{if (p.full && p===player) place(id,p.rect);};
     parent.on('resize',p.resize);
@@ -633,11 +715,13 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     wc.once('render-process-gone',p.dispose);
     wc.once('destroyed',p.dispose);
     if (catalogueResource) {
-      if (catalogueResource.startsWith('zv:')) bucket.session.preconnect?.({url:'https://cdn-new.zvuk.com/',numSockets:2});
+      if (!reuse && catalogueResource.startsWith('zv:')) bucket.session.preconnect?.({url:'https://cdn-new.zvuk.com/',numSockets:2});
       // Return the deck immediately. An auth redirect or stalled CDN must not
       // block the renderer's polling loop or make retry inaccessible.
       startLoading(p);
-      wc.loadURL(url).catch(err=>{if (err.code!=='ERR_ABORTED') p.failed=true;});
+      if (reuse) {
+        if (next.ready || (wc.getURL() && !wc.isLoadingMainFrame())) p.loadingSince=0;
+      } else wc.loadURL(url).catch(err=>{if (err.code!=='ERR_ABORTED') p.failed=true;});
       return true;
     }
     const timer=setTimeout(()=>{if (p===player && !wc.getURL()) close(id);},25000);
@@ -657,6 +741,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     try {
       const resource=p.catalogueResource;
       const follow=resource && p.viewer;
+      if (command?.action==='prepare') return {prepared:prepare(p,command.url)};
       if (resource && !follow && command?.action && command.action!=='level') {
         p.interruption=null;
         p.userCommand=true;
@@ -1055,11 +1140,11 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
       // The service restores its previous player independently of the album.
       // Play must start the opened queue when that previous song isn't in it.
       if (media.paused && queue?.length) {
-        if (track && !queue.some(row=>row.id===track)) return {connection,queue,waiting:true};
+        if (track && !queue.some(row=>row.id===track)) return {connection,queue,ended,waiting:true};
         // A short priming element can appear before the real song is loaded.
         // Show the album's duration and prevent seeking into the primer.
         if (media.duration<0.5 && (listed || !track)) {
-          return {connection,queue,track,position:0,duration:listed || 0,playing:false,seekable:false};
+          return {connection,queue,ended,track,position:0,duration:listed || 0,playing:false,seekable:false};
         }
       }
       // Metadata can switch before the element has loaded the new source.
@@ -1067,7 +1152,7 @@ function pageClock(target,service,identify,level,profile,nativePlaying) {
       const last=globalThis.albumSample, now=performance.now();
       if (last && last.track!==track && media===last.media && now-last.at<2000 &&
           media.currentTime>1 && media.currentTime>=last.time-0.2 && media.duration===last.duration) {
-        return {connection,queue,waiting:true,selecting:true};
+        return {connection,queue,ended,waiting:true,selecting:true};
       }
       if (track) globalThis.albumSample={track,media,at:now,time:media.currentTime,duration:media.duration};
     }

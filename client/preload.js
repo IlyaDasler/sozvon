@@ -69,7 +69,7 @@ contextBridge.exposeInMainWorld('desktop', {
   forgetMusicService: code => ipcRenderer.invoke('music-page:forget', code),
   openMusicPage: (url,sync) => ipcRenderer.invoke('music-page:open', url,sync),
   positionMusicPage: (id,rect) => ipcRenderer.send('music-page:bounds',id,rect),
-  closeMusicPage: id => ipcRenderer.send('music-page:close',id),
+  closeMusicPage: (id,handoff) => ipcRenderer.send('music-page:close',id,handoff),
   musicPageClock: (id,state) => ipcRenderer.invoke('music-page:clock',id,state),
   openExternal: (url) => ipcRenderer.invoke('open-external', String(url)),
   // Открыть Telegram: установленное приложение, иначе веб-версия

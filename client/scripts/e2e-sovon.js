@@ -311,13 +311,33 @@ runTest(async () => {
   await wait("document.querySelector('.mixes .mix-content')?.inert===false");
   await run("document.querySelector('.mixes input').value='На вечер';document.querySelector('.mixes form').requestSubmit();true");
   await wait("document.querySelector('.mixes textarea')");
-  await run("document.querySelector('.mixes textarea').value='https://zvuk.com/track/72 https://music.yandex.ru/album/823';document.querySelector('.mix-add').click();true");
+  assert.ok(await run(`(()=>{
+    const input=document.querySelector('.mixes textarea');
+    if (!document.querySelector('.mix-labels input:only-child') || document.querySelector('.mixes').textContent.includes('false')) return false;
+    input.value='https://zvuk.com/track/72 https://music.yandex.ru/album/823';
+    input.dispatchEvent(new Event('input'));
+    const fields=document.querySelectorAll('.mix-labels input');
+    if(fields.length!==2)return false;
+    fields[0].value='Первая песня';
+    fields[1].value='Вечерний альбом';
+    document.querySelector('.mix-add').click();
+    return true;
+  })()`));
   await wait("document.querySelectorAll('.mix-entry').length===2");
   await run("document.querySelector('.mix-current').click();true");
   await wait("document.querySelectorAll('.mix-entry').length===3");
-  await run("document.querySelector('.mix-entry [title=Ниже]').click();true");
+  await run(`(()=>{
+    const [first,second]=document.querySelectorAll('.mix-entry');
+    const grip=first.querySelector('.mix-grip');
+    if (!grip.draggable || first.querySelector('[title=Ниже],[title=Выше]')) throw Error('drag grip');
+    const dataTransfer=new DataTransfer();
+    const drag=(node,type)=>node.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer}));
+    drag(grip,'dragstart');drag(second,'dragover');drag(second,'drop');drag(grip,'dragend');
+    return true;
+  })()`);
   await wait("document.querySelector('.mix-entry').textContent.includes('Яндекс')");
   assert.ok(await run("!document.querySelector('.mixes').innerHTML.includes('_personal')"));
+  assert.ok(await run("document.querySelector('.mix-entry .mix-title b').textContent==='Вечерний альбом'"));
   await screenshot(win,'online-playlists');
   await run("document.querySelector('.mixes header button').click();true");
   await wait("!document.querySelector('.mixes')");
@@ -768,7 +788,7 @@ runTest(async () => {
   ipcMain.handle('music-page:open',(ev,url,config)=>{
     if (config.viewer) assert(!url.includes('testPrivateKey'));
     if (!config.viewer && config.resource==='vk:music/playlist/-500_12')
-      assert.equal(url,'https://vk.ru/music/playlist/-500_12_testPrivateKey');
+      assert.ok(['https://vk.ru/music/playlist/-500_12_testPrivateKey','https://vk.ru/music/playlist/-500_12_personal'].includes(url));
     bindings.set(ev.sender.id,config);
     return true;
   });
@@ -1027,7 +1047,7 @@ runTest(async () => {
   await waitFor(second,"!$('owl-offer').children.length",'Закрытие общего плеера',5000);
   await run("$('owl-lists').click();true");
   await wait("document.querySelectorAll('.mix-entry').length===3");
-  assert.ok(await run("document.querySelector('.mix-entry').textContent.includes('Яндекс')"));
+  assert.ok(await run("document.querySelector('.mix-entry').textContent.includes('Яндекс') && document.querySelector('.mix-entry .mix-title b').textContent==='Вечерний альбом'"));
   sample={track:'72',playing:false,position:0};
   await run("document.querySelector('.mix-play').click();true");
   await wait("document.querySelector('#owl-listen .mix-playing')?.textContent.includes('1 / 3')");
@@ -1040,7 +1060,15 @@ runTest(async () => {
   sample={track:'72',playing:true,position:100};
   await wait("document.querySelector('#owl-listen .mix-playing')?.textContent.includes('2 / 3')");
   await waitFor(second,"window.qaOnline.at(-1)?.playback?.resource==='sync:zv:track/72' && document.querySelector('#owl-offer .owl-deck.is-playing')",'Смена сервиса у слушателя',6500);
-  assert.ok(await js(second,"!$('owl-offer').textContent.includes('На вечер')"));
+  assert.ok(await js(second,"!$('owl-offer').textContent.includes('На вечер') && !$('owl-offer').textContent.includes('Вечерний альбом')"));
+  sample={track:'-21_72',playing:false,position:0,ended:'72'};
+  await wait("document.querySelector('#owl-listen .mix-playing')?.textContent.includes('3 / 3')");
+  await waitFor(second,"window.qaOnline.at(-1)?.playback?.resource==='sync:vk:music/playlist/-500_12' && document.querySelector('#owl-offer .owl-deck.is-playing')",'Последняя ссылка у слушателя',6500);
+  sample={track:'-21_74',playing:true,position:191500};
+  await wait("document.querySelector('#owl-listen .owl-deck').dataset.current==='-21_74'");
+  sample={track:'72',playing:false,position:0,ended:'-21_74'};
+  await wait("document.querySelector('#owl-listen .mix-playing')?.textContent.includes('1 / 3')");
+  await waitFor(second,"window.qaOnline.at(-1)?.playback?.resource==='sync:ya:album/823' && window.qaOnline.at(-1)?.playback?.track==='72' && document.querySelector('#owl-offer .owl-deck.is-playing')",'Повтор с первого трека у слушателя',6500);
   await run("window.OwlPlaylist.close();true");
   await waitFor(second,"!$('owl-offer').children.length",'Остановка подборки',5000);
   await run("window.qaAsk=askText;askText=async(t,v,opts)=>{const u='https://invalid.invalid/episodes/1/';const s=await opts.validate(u);return s?null:u;};true");

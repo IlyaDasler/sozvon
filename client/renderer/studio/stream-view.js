@@ -45,6 +45,7 @@ window.OwlSurface=(()=>{
     dock:'M5 17h14', screen:'M3 4h18v13H3zM8 21h8M12 17v4M9 10l3-3 3 3M12 7v7',
     lists:'M3 5h13M3 10h8m-8 5h5m7 3V10l6-1.5V12M15 18a3 2.5 0 1 1-6 0 3 2.5 0 1 1 6 0Z',
     external:'M14 4h6v6M20 4 10 14M10 5H4v15h15v-6',
+    grip:'M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01',
     busy:'M20 12a8 8 0 1 1-8-8'
   });
   function action(node,name,label) {
@@ -178,6 +179,7 @@ window.OwlSurface=(()=>{
     updateLevel();
     async function send(action,details={}) {
       if ((viewer && (!sample.linked || action!=='pick')) || (pending && action!=='pick')) return;
+      follow?.manual();
       notice='';
       const request={action,track:details.track,index:details.index,previous:sample.track,wasPlaying:sample.playing===true,position:sample.position,playing:action!=='toggle' || !sample.playing,at:Date.now()};
       if (action!=='seek') {
@@ -200,6 +202,11 @@ window.OwlSurface=(()=>{
     const activeRow=rows=>rows.find(r=>r.id===sample.track && r.current) || rows.find(r=>r.id===sample.track);
     const pick=(id,index)=>viewer && id===sample.track ? options.roomToggle() : id===sample.track && !sample.waiting && (index==null || sample.queue[index]===activeRow(sample.queue)) ?
       (album && !sample.playing ? send('resume',{track:id}) : send('toggle')) : send('pick',{track:id,index});
+    async function restart(track,index) {
+      const initial=sample;
+      if (initial.seekable!==false) await send('seek',{position:0});
+      if (root.isConnected && sample.track===track && !sample.playing && !pending) pick(track,index);
+    }
     slider.oninput=()=>{dragging=true;paintRange(slider);clock.textContent=time(+slider.value)+' / '+lengthText(+slider.max);};
     slider.onchange=()=>{dragging=false;send('seek',{position:+slider.value});};
     slider.onpointercancel=slider.onblur=()=>{dragging=false;};
@@ -249,14 +256,16 @@ window.OwlSurface=(()=>{
         el('div',{className:'owl-progress'},slider,clock),
         el('label',{className:'owl-level',title:'Громкость только у тебя'},icon('volume'),volume,percent),list),
       queue,message,retry);
+    const prepare=url=>window.desktop.musicPageClock(id,{action:'prepare',url}).catch(()=>{});
     return {root,get volume(){return +volume.value/100;},
+    get nearEnd(){return follow?.nearEnd();},
     selectTrack(id) {
       if (!viewer && !pending && !sample.waiting && id!==sample.track &&
           sample.queue?.some(r=>r.id===id)) pick(id);
     },
     update(value) {
       sample=value || {};
-      if (follow?.(sample,pick)) return true;
+      if (follow?.(sample,pick,restart,prepare)) return true;
       const rows=sample.queue || [];
       const selectable=!viewer || sample.linked===true;
       const active=activeRow(rows);
@@ -468,6 +477,8 @@ window.OwlSurface=(()=>{
     }
     const api=current={
       get volume(){return deck?.volume;},
+      get nearEnd(){return deck?.nearEnd;},
+      get handoff(){return options.sequence?.handoff===true;},
       selectTrack(id){deck?.selectTrack(id);},
       update(sample) {
         if (sample?.returned) modal.close();

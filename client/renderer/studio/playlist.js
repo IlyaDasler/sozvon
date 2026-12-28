@@ -318,9 +318,9 @@ window.OwlPlaylist = (() => {
         if (personalView) action(play,'busy','Открываю…');
         else play.textContent='Открываю…';
         const stop=closeEmbed=()=>{
-          clearInterval(timer);
+          clearTimeout(timer);
           surface.remove();
-          window.desktop.closeMusicPage(id);
+          window.desktop.closeMusicPage(id,surface.handoff);
           closeEmbed=null;
           play.disabled=false;
           if (personalView) action(play,'play','Открыть в плеере');
@@ -348,8 +348,11 @@ window.OwlPlaylist = (() => {
           if (surface.update(sample)) return;
           hint.textContent=sample.failed?'Страница не загрузилась. Нажми «Повторить».':sample.restoring?'Возвращаю запись…':item.service && sample.waiting ? (sample.auth?'Войди через настройки «Музыкальные сервисы».':sample.challenge?'Пройди проверку сервиса.':sample.queue?.length?'Выбери трек в очереди.':sample.loading?'Загружаю сервис…':sample.denied?'VK ограничил доступ к плейлисту.':'Проверяю доступ к трекам.') : sample.challenge?'Пройди проверку здесь или выбери «Окно проверки».':sample.auth?'Заверши вход у сервиса.':sample.waiting?'Выбери запись на странице. Если сервис запросит вход, войди у него.':'Личный плеер · Слышишь только ты';
         }
-        timer=setInterval(tick,600);
-        tick();
+        async function poll() {
+          try {await tick();}
+          finally {if (closeEmbed===stop) timer=setTimeout(poll,surface.nearEnd?100:600);}
+        }
+        poll();
       });
       box.append(play);
     }
@@ -567,12 +570,8 @@ window.OwlPlaylist = (() => {
     }
   }
   function playListItem(item,voice) {
-    if (!voice) {
-      item.sequence.finish=()=>{closePersonal();toast('Плейлист завершён.');};
-      return personalLink(item);
-    }
+    if (!voice) return personalLink(item);
     if (watching || state.room!==voice || !voice.owlInvited || !window.ChannelOwl.allowed(voice,'playlists')) return;
-    item.sequence.finish=()=>{close();toast('Плейлист завершён.');};
     show(voice,item);
     panel.querySelector('.owl-sync')?.click();
   }

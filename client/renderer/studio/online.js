@@ -44,8 +44,9 @@ window.OwlOnline = (() => {
     if (!p) return;
     shared=null;
     clearInterval(p.timer);
+    clearTimeout(p.edge);
     p.surface?.remove();
-    window.desktop.closeMusicPage(p.id);
+    window.desktop.closeMusicPage(p.id,p.surface?.handoff);
     if (p.viewer) p.button.parentElement?.querySelector('.owl-close')?.removeAttribute('hidden');
     else window.OwlSurface.broadcasting(p.button,false);
     window.OwlSurface.action(p.button,'play',p.label);
@@ -184,8 +185,14 @@ window.OwlOnline = (() => {
       socket?.send({type:'room:online',roomId:voice.roomId,hub:roomById(voice.roomId)?.hubId,
         resource:p.resource,video:'',track,before,after,position:p.position,playing:p.playing});
     }
-    p.timer=setInterval(tick,420);
-    tick();
+    async function poll() {
+      if (p.busy) return tick();
+      clearTimeout(p.edge);
+      await tick();
+      if (shared===p && p.surface.nearEnd) p.edge=setTimeout(poll,100);
+    }
+    p.timer=setInterval(poll,420);
+    poll();
   }
   function receiveShared(voice,next) {
     const item=window.MusicLinks.fromResource(next.resource.slice(5));

@@ -58,7 +58,7 @@ test('Only canonical public MusicPage resources can open a player', () => {
 });
 
 test('MusicPage uses a separate sandbox, denies permissions and cleans up on close', async () => {
-  let win, filter, check, request, cleared = false;
+  let win, filter, check, request, cleared = false,serial=0;
   const isolated = Object.assign(new EventEmitter(), {
     setPermissionCheckHandler(cb){ check=cb; },
     setPermissionRequestHandler(cb){ request=cb; },
@@ -71,8 +71,8 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
       win=this;
       this.prefs=options.webPreferences;
       this.webContents=Object.assign(new EventEmitter(),{
-        getURL:()=>this.url,
-        setAudioMuted:()=>{},
+        id:++serial,getURL:()=>this.url,
+        setAudioMuted:value=>{this.muted=value;},
         loadURL:async url=>{ this.url=url; },
         setWindowOpenHandler:cb=>{this.popups=cb;},
         isDestroyed:()=>!!this.gone,close:()=>{this.gone=true;},
@@ -89,6 +89,32 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
   assert.equal(win,undefined);
   assert.ok(await player.open('https://music.yandex.ru/album/7320869',parent,config));
   assert.ok(win.rect.height>=1600);
+  const original=win;
+  const nextURL='https://music.yandex.ru/album/10974683';
+  const prepare=url=>player.clock(config.id,{action:'prepare',url});
+  assert.equal((await prepare('https://evil.invalid/track/1')).prepared,false);
+  assert.equal((await prepare(nextURL)).prepared,true);
+  const prepared=win;
+  assert.equal((await prepare(nextURL)).prepared,true);
+  assert.equal(win,prepared);
+  assert.notEqual(win,original);
+  assert.ok(!original.gone && prepared.muted && !prepared.visible);
+  assert.equal(prepared.popups({url:'https://passport.yandex.ru/'}).action,'deny');
+  for(const [resourceType,url,cancel] of [
+    ['media','https://music.yandex.ru/a',true],['xhr','https://music.yandex.ru/a.mp3',true],
+    ['mainFrame','https://passport.yandex.ru/',true],['script','https://music.yandex.ru/a.js',false]
+  ]) filter({url,resourceType,webContentsId:prepared.webContents.id},result=>assert.equal(result.cancel,cancel));
+  prepared.webContents.emit('dom-ready');
+  player.close(config.id,true);
+  assert.ok(original.gone && !prepared.gone);
+  assert.ok(await player.open(nextURL,parent,config));
+  assert.equal(win,prepared);
+  filter({url:'https://music.yandex.ru/a',resourceType:'media',webContentsId:prepared.webContents.id},r=>assert.equal(r.cancel,false));
+  assert.ok((await prepare(nextURL)).prepared);
+  const cancelled=win;
+  player.close(config.id);
+  assert.ok(cancelled.gone && prepared.gone);
+  assert.ok(await player.open('https://music.yandex.ru/album/7320869',parent,config));
   win.webContents.emit('dom-ready');
   win.webContents.executeJavaScriptInIsolatedWorld=async()=>null;
   assert.ok((await player.clock(config.id,{})).loading);

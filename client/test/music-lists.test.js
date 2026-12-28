@@ -42,7 +42,7 @@ test('playlist handles selected track within a queue, stall, pause, end and dupl
   const window={};
   require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../renderer/studio/music-lists.js'),'utf8'),{window});
   const visited=[],played=[];
-  const sequence={list:{entries:[1,2]},index:0,go:i=>visited.push(i),finish:()=>visited.push('done')};
+  const sequence={list:{entries:[1,2]},index:0,go:i=>visited.push(i)};
   const queue=['99','75','42'].map(id=>({id}));
   const sample={queue,track:'75',duration:10000,playing:true,position:9990};
   const follow=window.MusicLists.follow({url:'https://music.yandex.ru/album/999/track/75',sequence});
@@ -63,5 +63,37 @@ test('playlist handles selected track within a queue, stall, pause, end and dupl
   album({...sample,track:'42'});
   assert.deepEqual(visited,[1]);
   album({waiting:true,ended:'42'});
-  assert.deepEqual(visited,[1,'done']);
+  assert.deepEqual(visited,[1,0]);
+});
+
+test('loop primes one next catalogue, rolls over once and respects seek and pause',()=>{
+  const window={};
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../renderer/studio/music-lists.js'),'utf8'),{window});
+  for (const count of [1,2,7,501]) {
+    const list={entries:Array.from({length:count},(_,i)=>({url:'https://zvuk.com/playlist/'+(i+1)}))};
+    const visited=[],prepared=[],restarted=[];
+    const queue=[{id:'92'},{id:'10'},{id:'92',current:true}];
+    const sequence={list,index:count-1,go:i=>visited.push(i)};
+    const follow=window.MusicLists.follow({url:list.entries.at(-1).url,sequence});
+    const tick=s=>follow({track:'92',playing:true,duration:95000,queue,...s},assert.fail,
+      id=>restarted.push(id),url=>prepared.push(url));
+    tick({position:41000,playing:false});
+    assert.deepEqual(restarted,['92']);
+    tick({position:0});
+    assert.deepEqual(prepared,[]);
+    tick({position:70000});
+    tick({position:94800});
+    assert.deepEqual(prepared,[list.entries[0].url]);
+    assert.ok(follow.nearEnd());
+    follow.manual();
+    tick({position:0,playing:false});
+    tick({position:94900});
+    tick({waiting:true});
+    tick({position:94900,playing:false});
+    assert.deepEqual(visited,[]);
+    tick({position:94990});
+    tick({position:110});
+    tick({ended:'92'});
+    assert.deepEqual(visited,[0]);
+  }
 });

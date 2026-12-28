@@ -508,6 +508,15 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .mixes h2 {margin:0;font-size:21px}
 .mixes input,.mixes textarea {min-width:0;background:var(--bg-3);color:inherit;border:1px solid var(--line);border-radius:12px;padding:10px 12px;font:inherit}
 .mixes input {flex:1 1 180px}
+.mix-fields {display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);align-items:start;gap:8px}
+.mix-labels {display:grid;gap:6px;max-height:140px;overflow:auto;min-width:0}
+.mix-labels input:only-child {min-height:62px}
+.mix-fields:has(.mix-labels input:nth-child(2)) textarea {min-height:86px}
+.mix-labels input:focus-visible {outline-offset:-2px}
+@media (max-width:620px) {
+  .mix-fields {grid-template-columns:minmax(0,1fr)}
+  .mix-labels input:only-child {min-height:40px}
+}
 .mixes textarea {resize:vertical;width:100%;max-height:140px}
 .mixes :is(section,.mix-content) {display:grid;gap:12px;min-width:0}
 .mixes .mix-tabs {max-height:100px;overflow:auto}
@@ -517,7 +526,12 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .mixes .mix-note {color:var(--accent);font-size:13px}
 .mixes :is(.mix-note,.mix-tabs,.mix-rows):empty {display:none}
 .mix-rows {overflow:auto;max-height:34vh;min-width:0}
-.mix-entry {display:grid;grid-template-columns:26px minmax(0,1fr) repeat(4,32px);align-items:center;gap:5px;border-top:1px solid var(--line);padding:6px;cursor:grab}
+.mix-entry {display:grid;grid-template-columns:26px minmax(0,1fr) repeat(3,32px);align-items:center;gap:5px;border-top:1px solid var(--line);padding:6px}
+.mix-entry .btn.mix-grip {display:grid;place-items:center;cursor:grab;background:transparent;color:var(--muted);touch-action:none}
+.mix-entry .mix-grip svg {stroke-width:3.5}
+.mix-entry .mix-grip:is(:focus-visible,:hover) {color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.mix-entry.moving {opacity:.55;cursor:grabbing}
+.mix-entry.drop-target {outline:1px solid var(--accent);outline-offset:-1px;border-radius:10px}
 .mix-entry .btn {padding:4px;min-width:0;font-size:16px;min-height:32px}
 .mix-entry .mix-title {display:flex;align-items:center;gap:10px;text-align:left;justify-content:flex-start;background:none;font-size:14px}
 .mix-entry .mix-title span {min-width:0}
@@ -529,7 +543,7 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .mix-playing :disabled,.mix-entry :disabled {opacity:.35}
 @media (max-width:540px) {
   .mixes .modal-card {padding:14px}
-  .mix-entry {grid-template-columns:18px minmax(0,1fr) repeat(4,28px);gap:3px}
+  .mix-entry {grid-template-columns:18px minmax(0,1fr) repeat(3,28px);gap:3px}
   .mix-entry .owl-brand {display:none}
 }
 

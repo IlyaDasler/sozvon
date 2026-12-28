@@ -41,7 +41,7 @@ mainIpc.handle('music-page:status', () => musicPage.status());
 mainIpc.handle('music-page:forget', (_event, code) => musicPage.forget(code));
 mainIpc.on('music-page:bounds', (_event,id,rect) => musicPage.place(id,rect));
 mainIpc.handle('music-page:open', (_event, url, sync) => musicPage.open(url, win, sync));
-mainIpc.on('music-page:close', (_event, id) => musicPage.close(id));
+mainIpc.on('music-page:close', (_event, id, handoff) => musicPage.close(id, handoff));
 mainIpc.handle('music-page:clock', (_event,id,state) => musicPage.clock(id,state));
 // Бета живёт в отдельном профиле и не мешает установленной версии: их можно держать открытыми
 // одновременно, настройки и сессии не пересекаются
