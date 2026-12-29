@@ -37,7 +37,7 @@ window.RoomVideoCapture=(()=>{
       unsubscribe?.();
       stopSource();
     }
-    function cancel() {end('video-cancelled');}
+    function cancel(reason) {end(reason==='video-timeout'?reason:'video-cancelled');}
     function ended() {end('video-source');}
     function end(code) {
       if (closed) return;

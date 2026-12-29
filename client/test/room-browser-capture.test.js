@@ -134,6 +134,14 @@ test('close or cancellation during local ICE gathering cannot start IPC later',a
     assert.equal(f.calls.length,0);assert.equal(f.ended,0);f.clean();
   }
 });
+test('an expired pairing is distinct from cancelling before the receiver deadline',async()=>{
+  const f=fixture(),pending=f.open();
+  await flush();
+  f.subscriptions.get('1')('video-timeout');
+  f.request.resolve(null);
+  await assert.rejects(pending,{code:'video-timeout'});
+  f.clean();
+});
 test('timeout or revoke during IPC closes peer immediately and rejects a late answer',async()=>{
   for(const timeout of [false,true]){
     const f=fixture(),pending=f.open();

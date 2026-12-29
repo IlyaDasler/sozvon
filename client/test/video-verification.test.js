@@ -178,6 +178,21 @@ test('manual browser handoff during a 403 mutes the embedded page and revokes on
   assert.ok(page.visible && (await clock()).challenge);
   assert.equal(page.loads,1);
 });
+test('only the expired tab reports a timeout, without leaking any stop details to the next attempt',async t=>{
+  const {video,place,id,start,calls,events}=tabHost(t);
+  await video();
+  for (const reason of ['video-timeout',new Error('private')]) {
+    const key=randomUUID();
+    const opening=start(key);
+    const current=calls.at(-1);
+    current.launch();
+    await new Promise(resolve=>setImmediate(resolve));
+    current.args[1](reason);
+    assert.equal(await opening,null);
+    assert.deepEqual(events.pop(),['music-page:browser-ended',id,key,...(typeof reason==='string'?[reason]:[])]);
+    place();
+  }
+});
 test('tab refusal permits a retry without a page reload or revocation by the old callback',async t=>{
   const {video,place,id,start,cancel,calls,events}=tabHost(t);
   const page=await video(),first=randomUUID(),second=randomUUID();

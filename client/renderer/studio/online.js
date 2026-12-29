@@ -233,7 +233,9 @@ window.OwlOnline = (() => {
       p.revision++;
       resetCapture(p);
     } catch (error) {
-      if (p===shared && error?.code!=='video-cancelled') toast('Не удалось подключить вкладку. Проверь разрешение на показ вкладки со звуком.');
+      if (p===shared && error?.code!=='video-cancelled') toast(error?.code==='video-timeout'
+        ? 'Время подключения истекло. Нажми «Показать вкладку» ещё раз.'
+        : 'Не удалось подключить вкладку. Проверь разрешение на показ вкладки со звуком.');
     } finally {
       if (!capture || p.capture!==capture) {
         if (monitor) {monitor.pause();monitor.srcObject=null;}

@@ -1,5 +1,6 @@
 // Проверка геометрии интерфейса: ничего не съезжает, не налезает и не вылезает.
 // Запуск (сервер должен работать): node_modules/electron/dist/electron.exe scripts/e2e-layout.js
+const { ipcMain } = require('electron');
 const { api, register, js, waitFor, sleep, openClient, showE2EWindow, runTest } = require('./e2e-lib');
 
 const near = (a, b, tolerance = 1.5) => Math.abs(a - b) <= tolerance;
@@ -11,6 +12,16 @@ runTest(async () => {
   const hub = await api('POST', '/hubs', { name: 'Эридан' }, a.token);
   const room = await api('POST', '/rooms', { name: 'Основной', kind: 'voice', hubId: hub.id }, a.token);
 
+  // This isolated renderer has no main.js. Exercise settings without opening user profiles.
+  let statusRequests = 0, browserRequests = 0;
+  ipcMain.handle('music-page:status', () => {
+    statusRequests++;
+    return { ya: 'guest', vk: 'guest', zv: 'guest', sp: 'guest' };
+  });
+  ipcMain.handle('music-page:browsers', () => {
+    browserRequests++;
+    return { engine: 'edge', available: ['edge'] };
+  });
   const win = await openClient('laya', a);
   await sleep(1300);
   showE2EWindow(win);
@@ -96,13 +107,14 @@ runTest(async () => {
   await js(win, `openSettings('profile'); true`);
   await sleep(600);
   for (const [width, height] of [[820, 540], [1100, 720]]) {
+    const beforeStatus = statusRequests, beforeBrowsers = browserRequests;
     win.setContentSize(width, height);
     await waitFor(win, `innerWidth === ${width} && innerHeight === ${height}`, 'размер окна настроек');
     const errors = await js(win, `(async () => {
       const failures = [];
       const form = document.getElementById('settings-form');
       const tabs = [...form.querySelectorAll('#set-nav [data-tab]')].filter(tab => tab.getClientRects().length);
-      for (const required of ['profile', 'look', 'sound', 'notify', 'account', 'privacy', 'about']) {
+      for (const required of ['profile', 'look', 'sound', 'notify', 'account', 'privacy', 'services', 'about']) {
         if (!tabs.some(tab => tab.dataset.tab === required)) failures.push('Нет раздела ' + required);
       }
       for (const tab of tabs) {
@@ -112,6 +124,14 @@ runTest(async () => {
         // Layout reads below force reflow; allow async tab contents to arrive first.
         await new Promise(resolve => setTimeout(resolve, 160));
         const name = tab.dataset.tab;
+        if (name === 'services') {
+          const labels = [...document.querySelectorAll('#music-services-list .owl-connection')];
+          if (labels.length !== 4 || labels.some(label => label.dataset.status !== 'guest'))
+            failures.push('Нет подтверждения гостевого доступа к четырём сервисам');
+          const browser = document.getElementById('media-browser');
+          if (!browser?.getClientRects().length || browser.value !== 'edge')
+            failures.push('Не отобразился выбранный Edge');
+        }
         const pane = form.querySelector('.set-pane:not(.hidden)');
         if (pane?.dataset.pane !== name || !pane.clientHeight) failures.push(name + ': раздел не открылся');
         const rect = form.getBoundingClientRect();
@@ -134,6 +154,9 @@ runTest(async () => {
       return failures;
     })()`);
     if (errors.length) throw Error(width + '×' + height + ': ' + errors.join(', '));
+    if (statusRequests === beforeStatus || browserRequests === beforeBrowsers)
+      throw Error(width + '×' + height + ': настройки сервисов не запросили свежие данные');
+    console.log('✔ ' + width + '×' + height + ' — гостевой доступ и выбранный браузер отображаются');
   }
   console.log('✔ вкладки настроек, закрытие и нижние кнопки доступны при 820×540 и 1100×720');
 

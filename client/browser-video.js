@@ -36,10 +36,10 @@ async function start({ offer, stop, url, owner, engine, root }, driver) {
     }
     return closed;
   }
-  function ended() {
+  function ended(reason) {
     if (revoked) return;
     close();
-    stop?.();
+    stop?.(reason==='video-timeout'?reason:undefined);
   }
 
   // Never authorize while the source is on an identity provider, or while

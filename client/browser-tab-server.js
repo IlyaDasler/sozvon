@@ -74,10 +74,11 @@ async function start(offer,openExternal,onStop,{managed=false,allowOffer,capture
     if (lifetime && !lifetime.destroyed) lifetime.end('{}');
     server.closeAllConnections();
   }
-  function stop() {
+  function stop(reason) {
     if (closed) return;
     close();
-    onStop?.();
+    // Socket and launch failures may carry private data. Forward only expiry.
+    onStop?.(reason==='video-timeout'?reason:undefined);
   }
   async function handle(req,res) {
     const deny=(status=403)=>res.writeHead(status).end();
@@ -153,7 +154,7 @@ async function start(offer,openExternal,onStop,{managed=false,allowOffer,capture
   server.on('error',stop);
   host='127.0.0.1:'+server.address().port;
   origin='http://'+host;
-  timer=setTimeout(stop,120000);
+  timer=setTimeout(()=>stop('video-timeout'),120000);
   try {
     // Return close() as soon as the port is live. The OS may never acknowledge
     // opening the browser. A late failure cannot revoke an accepted answer.

@@ -34,7 +34,7 @@ async function fixture(t, options, delay) {
     if (delay) await delay;
     return context;
   } };
-  f.service = await start({ ...config, ...options, stop: () => { f.stops++; } }, driver);
+  f.service = await start({ ...config, ...options, stop: reason => { f.stops++; f.reason=reason; } }, driver);
   t.after(f.service.close);
   await tick();
   return f;
@@ -69,6 +69,24 @@ function offerFrom(picker) {
     Authorization: 'Bearer ' + hash.slice(1), Origin: origin, 'Content-Type': 'application/json'
   } });
 }
+
+test('a verification redirect keeps the same source, and expiry reports a timeout rather than user cancellation',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const f=await fixture(t);
+  const source=f.pages[1];
+  await source.goto('https://mover.uz/login');
+  source.emit('framenavigated',source);
+  await source.goto(url);
+  source.emit('framenavigated',source);
+  t.mock.timers.tick(119999);
+  assert.equal(f.stops,0);
+  assert.equal(f.pages[1],source);
+  t.mock.timers.tick(1);
+  await f.service.closed;
+  assert.equal(await f.service.answer,null);
+  assert.equal(f.stops,1);
+  assert.equal(f.reason,'video-timeout');
+});
 
 test('a verification page, login popup, or other origin never gets a pairing grant', async t => {
   for (const destination of ['https://mover.uz/login', 'https://other.example.org/video',

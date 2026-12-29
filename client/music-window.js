@@ -2081,16 +2081,17 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
       !p.failed && !p.restoring && !p.popup && p.wc.getURL()===p.url &&
       p.bucket.origins.has(new URL(p.url).origin);
   }
-  function revokeBrowser(p) {
+  function revokeBrowser(p,reason) {
     const tab=p.browserTab;
     if (!tab) return;
     p.browserTab=null;
     tab.server?.close();
-    if (!tab.requester.isDestroyed()) tab.requester.send('music-page:browser-ended',p.id,tab.key);
+    if (!tab.requester.isDestroyed()) tab.requester.send('music-page:browser-ended',p.id,tab.key,
+      ...(reason==='video-timeout'?[reason]:[]));
   }
-  function stopBrowser(id,requester,key) {
+  function stopBrowser(id,requester,key,reason) {
     if (player?.id===id && player.browserTab?.key===key && player.browserTab?.requester===requester)
-      revokeBrowser(player);
+      revokeBrowser(player,reason);
   }
   async function browserPlaying(id,requester,key,playing) {
     const p=player, tab=p?.browserTab;
@@ -2118,7 +2119,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
       p.view.setVisible(false);
       const {engine}=browserProfiles();
       const start=()=>p.browserTab===tab && p.profile===owner ?
-        startBrowserTab(offer,()=>stopBrowser(id,requester,key),...(engine==='builtin'?[]:[vk?p.vkVideo:p.originalLink,p.profile,engine])) : null;
+        startBrowserTab(offer,reason=>stopBrowser(id,requester,key,reason),...(engine==='builtin'?[]:[vk?p.vkVideo:p.originalLink,p.profile,engine])) : null;
       const server=await (vk?browser.reserveVideo(start):start());
       if (!server) throw Error('Profile in use');
       if (p.browserTab!==tab) {server.close();return null;}

@@ -609,6 +609,12 @@ test('a failed direct capture still offers a browser tab, cancellation only resu
   assert.equal(guest.nodes.filter(n=>n.tag==='video').length,0);
   assert.equal(attempts.length,1);
   assert.ok(!tracks.roomVideo && !tracks.roomMusic);
+  assert.equal(host.notices.length,0);
+  const retry=button.click();
+  decline({code:'video-timeout'});
+  await retry;
+  assert.match(host.notices.at(-1),/Время.*Показать вкладку/);
+  assert.ok(!button.disabled && !tracks.roomVideo && !tracks.roomMusic);
   detach();
 });
 test('a stale same-URL page echo must not publish the host browser tab before its own acknowledgement',async()=>{

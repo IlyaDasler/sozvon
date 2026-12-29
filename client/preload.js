@@ -101,7 +101,7 @@ contextBridge.exposeInMainWorld('desktop', {
   browserTabPlaying: (id,key,playing) => ipcRenderer.invoke('music-page:browser-playing',id,key,playing),
   stopBrowserTab: (id,key) => ipcRenderer.send('music-page:stop-browser',id,key),
   onBrowserTabEnded: (id,key,callback) => {
-    const ended=(_event,source,session)=>{if (source===id && key===session) callback();};
+    const ended=(_event,source,session,reason)=>{if (source===id && key===session) callback(reason);};
     ipcRenderer.on('music-page:browser-ended',ended);
     return ()=>ipcRenderer.removeListener('music-page:browser-ended',ended);
   },
