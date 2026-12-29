@@ -561,6 +561,54 @@ for(const phase of ['delayed','reloading','before range','delayed again','expire
     assert.equal(deck.bufferingTrack,undefined);
   });
 }
+for(const bar of ['3','4'])test('guest Play after pausing a cold album owns a fresh deadline, bar '+bar,async t=>{
+  const calls=[];
+  const {tick,deck,element}=makeDeck(t,(action,opts)=>calls.push([action,opts.track,opts.index]));
+  const idle={streamTimeout:false,buffering:false};
+  const receiving={streamTimeout:false,receiving:true,receivingTrack:'3'};
+  tick(42,receiving);
+  deck.cancelStart();
+  tick(1656,{...idle,track:bar});
+  tick(4828,{...idle,track:bar});
+  assert.equal(deck.retryTrack('missing'),false);
+  assert.equal(deck.retryTrack('3'),true);
+  assert.equal(deck.retryTrack('3'),false);
+  assert.equal(deck.bufferingTrack,'3');
+  assert.deepEqual(calls,[['pick','3',1],['pick','3',1]]);
+  tick(7406,receiving);
+  tick(11235,{...receiving,streamDelayed:true});
+  assert.equal(element('owl-retry').hidden,false);
+  tick(32487,{canResume:false});
+  assert.equal(calls.at(-1)[0],'reload');
+  tick(33500,{...idle,returned:true,track:'4'});
+  assert.deepEqual(calls.at(-1),['pick','3',1]);
+  tick(35000,receiving);
+  tick(41800);
+  assert.equal(deck.startFailed,true);
+  assert.equal(deck.bufferingTrack,undefined);
+  assert.equal(element('owl-toggle').dataset.icon,'play');
+  const retry=element('owl-deck').children.at(-1);
+  assert.equal(retry.hidden,false);
+  await retry.onclick();
+  assert.equal(calls.at(-1)[0],'reload');
+  tick(44000,{...idle,returned:true,track:'4'});
+  assert.deepEqual(calls.at(-1),['pick','3',1]);
+});
+test('a guest pause still cancels a restarted selection before a late album timeout',t=>{
+  const {tick,deck,element,commands}=makeDeck(t);
+  tick(42,{streamTimeout:false,receiving:true,receivingTrack:'3'});
+  deck.cancelStart();
+  tick(4828,{streamTimeout:false,buffering:false});
+  assert.equal(deck.retryTrack('3'),true);
+  tick(7406,{streamTimeout:false,receiving:true,receivingTrack:'3'});
+  deck.cancelStart();
+  tick(32600);
+  tick(41800);
+  assert.equal(deck.bufferingTrack,undefined);
+  assert.equal(deck.startFailed,false);
+  assert.equal(element('owl-retry').hidden,true);
+  assert.deepEqual(commands.map(x=>x[0]),['pick','pick']);
+});
 test('the host can pause a pending album row without restarting it',async t=>{
   const calls=[];
   const {tick,element}=makeDeck(t,(action,opts)=>calls.push([action,opts.track,opts.playing]));

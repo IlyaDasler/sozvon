@@ -460,6 +460,17 @@ window.OwlSurface=(()=>{
     resumeRecovery(){
       if (albumRestore && !pending) restoreChoice(albumRestore.request.track,albumRestore.request.index);
     },
+    retryTrack(track) {
+      // Guest Play after a pause at zero is a new selection. The provider
+      // may still display the previous song, so resolve the held ID in the
+      // queue and reuse the host's pending/timeout handling, never toggle.
+      if (!yandex || viewer || !track || pending || albumRestore || sample.auth || sample.challenge ||
+          sample.denied || sample.failed || sample.waiting || sample.loading || sample.restoring || !sample.queue?.length) return false;
+      const index=sample.queue.indexOf(sample.track===track ? activeRow(sample.queue) : sample.queue.find(r=>r.id===track));
+      if (index<0) return false;
+      send('pick',{track,index});
+      return true;
+    },
     selectTrack(id,index) {
       if (viewer || !sample.queue?.length || !albumRestore && (pending && (!pending.playing || pending.reloading) || sample.waiting)) return;
       const row=index==null ? sample.queue.find(r=>r.id===id) : sample.queue[index];
@@ -999,6 +1010,7 @@ window.OwlSurface=(()=>{
       get bufferingTrack(){return deck?.bufferingTrack;},
       get recovery(){return deck?.recovery;},
       resumeRecovery(){deck?.resumeRecovery();},
+      retryTrack(track){return deck?.retryTrack(track) ?? false;},
       get handoff(){return options.sequence?.handoff===true;},
       cancelStart(){deck?.cancelStart();},
       selectTrack(id,index){deck?.selectTrack(id,index);},

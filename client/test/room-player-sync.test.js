@@ -142,9 +142,9 @@ for (const loading of [{buffering:true},{receivingTrack:'2'}]) {
 }
 
 test('pause during transfer stops a late provider start until a fresh play', async () => {
-  const {host,listener,commands,tick,track}=await room();
+  const {host,listener,commands,tick,track}=await room('ya:album/1',makeDeck());
   await tick(first);
-  await host.controls.control('pick',{track:'2',index:1});
+  host.deck.selectTrack('2',1);
   const loading={...first,track:'2',playing:false,position:0,receivingTrack:'2',buffering:true};
   await tick(loading);
   assert.equal(listener.last.roomPlaying,true);
@@ -153,7 +153,7 @@ test('pause during transfer stops a late provider start until a fresh play', asy
   assert.equal(commands.length,1);
   listener.controls.roomToggle();
   assert.equal(commands.at(-1).playing,false);
-  assert.equal(host.cancelled,true);
+  assert.equal(host.deck.bufferingTrack,undefined);
   await tick(loading);
   assert.equal(listener.last.roomPlaying,false);
   assert.equal(listener.hint.textContent,'На паузе');
@@ -163,7 +163,9 @@ test('pause during transfer stops a late provider start until a fresh play', asy
   assert.equal(track.enabled,false);
   assert.equal(listener.last.position,0);
   listener.controls.roomToggle();
-  assert.equal(commands.at(-1).playing,true);
+  assert.equal(commands.at(-1).action,'pick');
+  assert.equal(commands.at(-1).track,'2');
+  assert.equal(host.deck.bufferingTrack,'2');
   await tick({...first,track:'2'});
   assert.equal(track.enabled,true);
 });
@@ -510,6 +512,81 @@ for(const side of ['guest','host'])test('pause survives the gap before the first
   assert.equal(listener.last.roomPlaying,false);
   assert.equal(track.enabled,false,'late audio escaped the requested pause');
   assert.equal(commands.at(-1).playing,false);
+});
+
+for(const [reason,unavailable] of Object.entries({
+  'empty queue':{queue:[],track:undefined},
+  'missing row':{queue:[queue[0]],track:'1'},
+  authorization:{auth:true},
+  challenge:{challenge:true},
+  loading:{waiting:true},
+}))test('guest cold replay cannot bypass an unavailable album: '+reason,async()=>{
+  const {host,listener,commands,tick,track}=await room('ya:album/1',makeDeck());
+  await tick(first);
+  host.deck.selectTrack('2',1);
+  const idle={...first,track:'2',position:0,playing:false};
+  await tick({...idle,receivingTrack:'2',buffering:true});
+  listener.controls.roomToggle();
+  await tick(idle);
+  assert.equal(listener.last.roomPlaying,false);
+  await tick({...idle,...unavailable});
+  const count=commands.length;
+  listener.controls.roomToggle();
+  assert.equal(commands.length,count,'neither transport nor pick may escape');
+  assert.equal(track.enabled,false);
+  await tick(idle);
+  assert.equal(commands.length,count,'recovery does not grant consent to restart');
+  listener.controls.roomToggle();
+  assert.equal(commands.at(-1).action,'pick');
+  assert.equal(commands.at(-1).track,'2');
+});
+
+test('a guest resumes a mid-track album pause without restarting the row',async()=>{
+  const {listener,commands,tick}=await room('ya:album/1',makeDeck());
+  const song={...first,position:14500};
+  await tick({...song,playing:false,buffering:true});
+  listener.controls.roomToggle();
+  await tick({...song,playing:false});
+  assert.equal(listener.last.position,14500);
+  listener.controls.roomToggle();
+  assert.deepEqual(commands.map(c=>[c.action,c.track,c.playing]),[
+    ['transport','1',false],['transport','1',true],
+  ]);
+});
+
+test('guest replay after a paused cold start retains album recovery and publishes the timeout',async()=>{
+  let time=1000;
+  const {host,listener,commands,tick,track}=await room('ya:album/1',makeDeck({now:()=>time}));
+  await tick(first);
+  host.deck.selectTrack('2',1);
+  const idle={...first,track:'2',position:0,playing:false};
+  await tick({...idle,receivingTrack:'2',buffering:true});
+  listener.controls.roomToggle();
+  await tick(idle);
+  assert.equal(listener.last.roomPlaying,false);
+  listener.controls.roomToggle();
+  assert.equal(commands.at(-1).action,'pick');
+  assert.equal(commands.at(-1).track,'2');
+  time+=2500;
+  await tick({...idle,streamTimeout:true},2500);
+  assert.equal(commands.at(-1).action,'reload');
+  time+=2400;
+  await tick({...idle,returned:true},2400);
+  assert.equal(commands.at(-1).action,'pick');
+  time+=500;
+  await tick({...idle,buffering:true,receiving:true,receivingTrack:'2'},500);
+  assert.equal(listener.last.roomPlaying,true);
+  for(let i=0;i<7;i++){
+    time+=4000;
+    await tick({...idle,buffering:true,receiving:true,receivingTrack:'2'},4000);
+  }
+  time+=4000;
+  await tick({...idle,buffering:true,streamTimeout:true},4000);
+  assert.equal(listener.last.track,'2');
+  assert.equal(listener.last.roomPlaying,false);
+  assert.equal(track.enabled,false);
+  const retry=host.deck.root.children.find(child=>child.className==='owl-retry');
+  assert.equal(retry.hidden,false);
 });
 
 test('a failed post-reload transfer never publishes a different paused album row',async()=>{

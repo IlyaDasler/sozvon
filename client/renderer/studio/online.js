@@ -341,6 +341,15 @@ window.OwlOnline = (() => {
         else p.surface.cancelStart();
         return;
       }
+      // Play after a guest paused a cold start is a selection, not a
+      // provider toggle. Route through the host deck so both participants
+      // see the same recovery, timeout and retry controls.
+      if (msg.playing && track && p.hold?.track===track && !p.position && p.resource.startsWith('sync:ya:')) {
+        // A missing row or a sign-in prompt must never turn a rejected pick
+        // into Play on the provider's current (possibly unrelated) song.
+        p.surface.retryTrack?.(track);
+        return;
+      }
       const revision=++p.revision;
       const reselect=msg.playing && p.hold?.reselect;
       if (msg.playing) {
@@ -551,7 +560,13 @@ window.OwlOnline = (() => {
       // request. Gate the actual room track before publishing any clock.
       if (p.hold && !sample.waiting) {
         const hold=p.hold;
-        if (sample.auth || sample.challenge || sample.failed) p.hold=null;
+        if (p.resource.startsWith('sync:ya:') && !p.position &&
+            (sample.auth || sample.challenge || sample.failed ||
+             sample.track!==hold.track && !sample.queue?.some(r=>r.id===hold.track))) {
+          // Keep the accepted pause through transient queue or login gaps.
+          sample={...sample,track:hold.track,position:0,playing:false,buffering:false,receiving:false,receivingTrack:undefined};
+        }
+        else if (sample.auth || sample.challenge || sample.failed) p.hold=null;
         else if (sample.track!==hold.track) {
           // A pause can restore the old bar. Keep the chosen row available
           // for Play, but never send a transport command to the old song.
