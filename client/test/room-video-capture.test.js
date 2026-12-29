@@ -47,12 +47,22 @@ function setup(t) {
   class Peer {
     constructor(cfg) {assert.equal(cfg.iceServers.length,0);this.iceGatheringState='complete';}
     async setRemoteDescription(offer) {this.offer=offer;}
-    addTrack() {}
+    addTrack(...args) {(state.tracks??=[]).push(args);}
     async createAnswer() {return {type:'answer',sdp:'v=0\r\nsynthetic'};}
     async setLocalDescription(answer) {this.localDescription=answer;}
     close() {state.closed=true;}
   }
-  const world=vm.createContext({document:doc,performance,window:new EventTarget(),AbortController,
+  class Clock {
+    constructor(cfg) {state.sink=cfg.sinkId.type;}
+    async resume() {if(state.clockBlocked) throw Error('audio clock unavailable');}
+    createMediaStreamSource(stream) {
+      state.input=stream;
+      return {connect:node=>{state.output=node.stream;},disconnect:()=>{state.disconnected=true;}};
+    }
+    createMediaStreamDestination() {return {stream:new Stream([new Track('audio')])};}
+    async close(){state.clockClosed=true;}
+  }
+  const world=vm.createContext({document:doc,performance,window:new EventTarget(),AbortController,AudioContext:Clock,
     getComputedStyle:()=>({visibility:'visible'}),RTCPeerConnection:Peer,setInterval,clearInterval,
     setTimeout,clearTimeout});
   class View {
@@ -161,9 +171,25 @@ test('only the room host with a fresh visible player clock can capture',async t=
   assert.equal(s.probes,0);
   assert.ok(await s.source());
   assert.equal(s.stream.getTracks().length,2);
+  assert.equal(s.sink,'none');
+  assert.equal(s.input,s.stream);
+  assert.deepEqual(s.tracks,[[s.stream.getVideoTracks()[0]],[s.output.getAudioTracks()[0]]]);
+  assert.notEqual(s.output.getAudioTracks()[0],s.stream.getAudioTracks()[0]);
   s.api.place(s.id,null);
   assert.ok(s.stream.getTracks().every(t=>t.readyState==='ended'));
+  assert.equal(s.output.getAudioTracks()[0].readyState,'ended');
+  assert.ok(s.clockClosed&&s.disconnected);
   assert.equal(await s.source(),null);
+});
+test('a failed audio clock closes the peer and releases the two original tracks',async t=>{
+  const s=setup(t);
+  await s.open();
+  await s.clock();
+  s.clockBlocked=true;
+  assert.equal(await s.source(),null);
+  assert.ok(s.closed && s.clockClosed);
+  assert.ok(s.stream.getTracks().every(t=>t.readyState==='ended'));
+  assert.equal(s.tracks,undefined);
 });
 test('no sharing authentication, challenge, invisible, protected, foreign page or device video',async t=>{
   const s=setup(t);

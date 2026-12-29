@@ -56,13 +56,16 @@ async function bridge(key,offer,expected,frames,eligible) {
   // The browser enforces CORS and protected media checks. Refuse sources
   // without both captured tracks, with no screen or speaker fallback.
   const stream=video.captureStream();
-  let pc,watch,expiry;
+  let pc,watch,expiry,context,input,output;
   const events=new AbortController();
   const close=()=>{
     events.abort();
     clearInterval(watch);
     clearTimeout(expiry);
     pc?.close();
+    input?.disconnect();
+    output?.stream.getTracks().forEach(t=>t.stop());
+    if (context && context.state!=='closed') context.close().catch(()=>{});
     stream.getTracks().forEach(t=>t.stop());
     if (globalThis.roomVideoPeer?.key===key) globalThis.roomVideoPeer=null;
   };
@@ -89,7 +92,18 @@ async function bridge(key,offer,expected,frames,eligible) {
       if (['failed','closed','disconnected'].includes(pc.connectionState)) close();
     };
     await pc.setRemoteDescription({type:'offer',sdp:offer});
-    for (const t of stream.getTracks()) pc.addTrack(t,stream);
+    if (!live()) throw Error();
+    // A muted page can push audio faster than real time. Clock a fresh
+    // audio track silently, including pauses, to keep the local WebRTC
+    // receiver from buffering seconds of sound and holding back video.
+    context=new AudioContext({sampleRate:48000,sinkId:{type:'none'}});
+    await context.resume();
+    if (!live()) throw Error();
+    input=context.createMediaStreamSource(stream);
+    output=context.createMediaStreamDestination();
+    input.connect(output);
+    pc.addTrack(stream.getVideoTracks()[0]);
+    pc.addTrack(output.stream.getAudioTracks()[0]);
     await pc.setLocalDescription(await pc.createAnswer());
     if (pc.iceGatheringState!=='complete') await new Promise(resolve=>{
       const timer=setTimeout(resolve,1200);
