@@ -56,7 +56,10 @@ async function check(browser, width, height, voice) {
       ...(voice?{voice:{roomId:1},chooseWindow(){}}:{})});
     let time=100;
     Date.now=()=>time;
-    window.advance=ms=>{time+=ms;surface.update({challenge:true,waiting:true});};
+    window.advance=(ms,challengeRepeated=false)=>{
+      time+=ms;
+      surface.update({challenge:true,waiting:true,challengeRepeated});
+    };
     surface.update({waiting:true});
     await document.fonts.ready;
   }, voice);
@@ -69,14 +72,36 @@ async function check(browser, width, height, voice) {
     return page.evaluate(()=>{
       const screen=document.querySelector('.owl-screen');
       const r=screen.getBoundingClientRect();
+      const bar=document.querySelector('.owl-web-controls');
+      const b=bar.getBoundingClientRect();
+      const clipped=[...bar.children].filter(el=>{
+        const c=el.getBoundingClientRect();
+        return c.height>0 && (c.left<b.left-1 || c.right>b.right+1 || c.top<b.top-1 || c.bottom>b.bottom+1 ||
+          el.scrollHeight>el.clientHeight+1);
+      }).map(el=>el.className || el.tagName);
+      const note=bar.querySelector('.owl-check-note');
       return { w:r.width, h:r.height, y:r.top, visible:!!window.bounds &&
         window.bounds.height===r.height && window.bounds.y===r.top,
-        browser:document.querySelector('.owl-check-browser')?.offsetWidth>0 };
+        clipped, note:note.offsetHeight>0 ? note.textContent : '',
+        picker:bar.querySelector('.owl-choose-window')?.offsetWidth>0,
+        retry:bar.querySelector('.owl-retry')?.offsetWidth>0,
+        browser:bar.querySelector('.owl-check-browser')?.offsetWidth>0 };
     });
   };
   const initial=await measure();
   await page.evaluate(()=>advance(0));
   const before=await measure();
+  // Show the alternatives immediately on a repeated prompt, well before
+  // the normal eight-second fallback, without moving the challenge.
+  await page.evaluate(()=>advance(10,true));
+  const repeated=await measure();
+  await page.locator('.owl-verify').click({timeout:2000});
+  const repeatedModal=await measure();
+  await page.locator('.owl-check-back').click({timeout:2000});
+  await page.evaluate(()=>advance(10,true));
+  const repeatedInline=await measure();
+  await page.evaluate(()=>advance(10));
+  const restored=await measure();
   await page.evaluate(()=>advance(8100));
   const after=await measure();
   await page.locator('.owl-verify').click({timeout:2000});
@@ -87,13 +112,26 @@ async function check(browser, width, height, voice) {
   await page.close();
   const context=width+'×'+height+(voice?' room':' private');
   assert.deepEqual(errors,[]);
-  assert.ok(!before.browser && after.browser);
-  for (const [phase,rect] of Object.entries({initial,before,after,modal,returned}))
+  assert.ok(!before.browser && !restored.browser && restored.retry && after.browser && after.retry);
+  const roomNote='Выбери окно браузера. Звук ПК включается отдельно. Паузой управляет ведущий.';
+  assert.notEqual(after.note,roomNote);
+  const repeats={repeated,repeatedModal,repeatedInline};
+  for (const [phase,rect] of Object.entries(repeats)) {
+    const label=context+' '+phase;
+    assert.ok(rect.browser && rect.note && !rect.retry,label);
+    assert.equal(rect.picker,voice,label);
+    assert.deepEqual(rect.clipped,[],label);
+    if (voice) assert.equal(rect.note,roomNote,label);
+    else assert.doesNotMatch(rect.note,/Звук ПК|ведущий/,label);
+  }
+  for (const [phase,rect] of Object.entries({initial,before,...repeats,restored,after,modal,returned}))
     assert.ok(rect.visible && rect.w>120 && rect.h>72,context+' '+phase+': '+JSON.stringify(rect));
-  assert.equal(after.h,before.h);
-  assert.equal(after.y,before.y);
-  assert.equal(returned.h,before.h);
-  assert.equal(returned.y,before.y);
+  for (const rect of [repeated,repeatedInline,restored,after,returned]) {
+    assert.equal(rect.h,before.h,context);
+    assert.equal(rect.y,before.y,context);
+  }
+  assert.equal(repeatedModal.h,modal.h,context);
+  assert.equal(repeatedModal.y,modal.y,context);
   console.log(context,'OK',Math.round(after.h),'px inline,',Math.round(modal.h),'px expanded');
 }
 

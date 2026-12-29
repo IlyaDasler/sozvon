@@ -1123,11 +1123,17 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         if (committed===url || committed===url.replace(/\/$/,'')) p.url=committed;
       }
       if (p.website) {
+        p.challengeLoading=p.challengeRepeated=false;
         // Only a new main document at the exact public URL counts. An
         // anti-bot widget's own HTTP 200 response is not a navigation.
         const original=destination===p.url && wc.getURL()===p.url;
         p.siteReturn=!!(original && status===200 && p.siteDenied && p.challenge);
         p.siteDenied=original && status===403;
+        // A widget can submit several successful XHRs while the top-level
+        // document is still an error page. Only a new successful commit
+        // clears that error, even if a same-site redirect changed the URL.
+        if (status>=400) p.siteBlocked=true;
+        else if (status>=200 && status<300) p.siteBlocked=false;
       }
       if (!bucket.name && !catalogueResource) return;
       const current=new URL(wc.getURL());
@@ -1486,6 +1492,13 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
           value=await Promise.race([wc.executeJavaScriptInIsolatedWorld(997,[{code:clockCode()}]),cancelled]);
           if (player!==p) return null;
           if (!value || wc.isLoadingMainFrame() || current.href!==wc.getURL()) return loading();
+          // Keep the manual prompt actionable, but never treat a video or
+          // fullscreen iframe on a denied page as a verified player.
+          if (p.siteBlocked) {
+            if (value.checkLoading && p.challenge) p.challengeLoading=true;
+            if (value.challenge && p.challengeLoading) p.challengeRepeated=true;
+            if (!value.challenge) value={waiting:true};
+          }
         } finally {
           clearTimeout(timer);
           if (p.cancelRead===cancel) p.cancelRead=null;
@@ -1562,7 +1575,13 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
       p.waiting=!!value?.waiting;
       if (value?.challenge) {
         p.challenge=true;
-        if (p.website) p.lastChallenge=Date.now();
+        if (p.website) {
+          p.lastChallenge=Date.now();
+          // A new challenge can invalidate a previously verified site.
+          // Keep this window's storage through redirects, but don't reuse
+          // it after closing an unfinished check on a denied document.
+          if (p.siteBlocked && p.bucket===verifiedSite) forgetSite();
+        }
       }
       if (value?.auth) p.signingIn=true;
       // A server-rendered queue can appear even if the player scripts timed
@@ -1680,7 +1699,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
           .map(r=>({id:r.id,...(r.current?{current:true}:{}),...(Number.isSafeInteger(r.duration) && r.duration>0 && r.duration<=86400000?{duration:r.duration}:{}),title:label(r.title),artist:label(r.artist),album:label(r.album)})):[],
         ...(value?.seekable===false?{seekable:false}:{}),
         duration:Number.isSafeInteger(value?.duration) && value.duration>0 && value.duration<=86400000?value.duration:0
-      } : {returned};
+      } : {returned,...(p.website && p.challengeRepeated ? {challengeRepeated:true} : {})};
       if (p.roomVideo && presenting!==p.presentation) return {superseded:true};
       if (p.videoLevel!=null) {
         // The monitor owns local volume during a presentation. A late page
@@ -2083,7 +2102,11 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
     n.getClientRects().length && n.offsetWidth>0 && n.offsetHeight>0 && getComputedStyle(n).visibility==='visible') :
     !candidates.length && (service ? visible(checkSelector) : Array.from(document.querySelectorAll(checkSelector)).some(visibleCheck));
   const checkPrompt=/я не робот|подтвердите,? что вы человек|verify you are human|пройдите проверку, чтобы получить доступ|разверните картинку горизонтально/i;
-  if (checkVisible || (!candidates.length && checkPrompt.test(document.body?.innerText?.slice(0,1200)))) {
+  const promptText=!candidates.length && document.body?.innerText?.slice(0,1200);
+  // Only surface a state change. Never submit the site's form or send its text to the renderer.
+  if (verifying && promptText && /^\s*(?:ид[её]т загрузка|loading)(?:\.{3}|…)/i.test(promptText))
+    return {waiting:true,checkLoading:true};
+  if (checkVisible || (promptText && checkPrompt.test(promptText))) {
     return {waiting:true,challenge:true};
   }
   let connection;

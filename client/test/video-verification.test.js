@@ -25,7 +25,7 @@ function scenario(t){
         get offsetWidth(){return state.collapsed?0:250;},get offsetHeight(){return state.collapsed?0:100;}};
       const puzzle={parentElement:challenge};
       const document={
-        body:{get innerText(){return challenge.innerText;}},addEventListener(){},
+        body:{get innerText(){return state.prompt ?? challenge.innerText;}},addEventListener(){},
         elementFromPoint:()=>state.challenge && !state.unrelated?(state.textOnly?puzzle:challenge):video,
         querySelectorAll(s){
           if (s.includes('captcha') && state.challenge && !state.textOnly)return [challenge];
@@ -48,7 +48,7 @@ function scenario(t){
       };
       world=vm.createContext({document,performance,getComputedStyle:()=>({visibility:'visible'})});
       this.webContents=wc=Object.assign(new EventEmitter(),{
-        partition:p.session.id,getURL:()=>this.url,
+        partition:p.session.id,session:p.session,getURL:()=>this.url,
         loadURL:async url=>{state.loads=(state.loads||0)+1;this.url=url;world.location=new URL(url);},
         isDestroyed:()=>false,isLoadingMainFrame:()=>state.loading,
         async executeJavaScriptInIsolatedWorld(_, [{code}]){state.reads++;return state.pending || vm.runInContext(code,world);},
@@ -74,9 +74,18 @@ function scenario(t){
   return {api,cleared,id,clock:()=>api.clock(id,{}),async open(url=link,viewer=false,waitForViewport=false){
     assert.ok(await api.open(url,parent,{id,viewer,resource:'web:'+url,waitForViewport}));
     const contents=wc;
-    return Object.assign(state,{id:contents.partition,
+    return Object.assign(state,{id:contents.partition,storage:contents.session,
+      allowsNavigation:href=>{
+        let allowed=true;
+        contents.emit('will-navigate',{url:href,preventDefault(){allowed=false;}},href);
+        return allowed;
+      },
       navigate:()=>contents.emit('did-start-navigation',{},{isMainFrame:true}),
-      commit:(status,href=url)=>contents.emit('did-navigate',{},href,status)});
+      commit:(status,href=url)=>{
+        contents.getURL=()=>href;
+        world.location=new URL(href);
+        contents.emit('did-navigate',{},href,status);
+      }});
   }};
 }
 function surface(env,options={}) {
@@ -260,6 +269,125 @@ test('closing a verified page still loading its player honours manual cache clea
   env.api.close();
   assert.ok(env.cleared.includes(page.id));
   assert.notEqual((await env.open()).id,page.id);
+});
+test('a denied document returning from loading to the same human check signals a loop until navigation',async t=>{
+  const env=scenario(t);
+  const page=await env.open();
+  page.commit(403);
+  page.challenge=false;
+  const prompt='Подтвердите, что вы человек: Я не робот';
+  page.prompt=prompt;
+  assert.ok((await env.clock()).challenge);
+  assert.ok(!(await env.clock()).challengeRepeated);
+  page.prompt='Идёт загрузка...';
+  assert.ok(!(await env.clock()).returned);
+  page.prompt=prompt;
+  const again=await env.clock();
+  assert.ok(again.challengeRepeated && again.challenge && !again.returned && !again.videoReady);
+  assert.ok((await env.clock()).challengeRepeated);
+  assert.equal(page.loads,1);
+  page.navigate();page.commit(200);
+  assert.ok(!(await env.clock()).challengeRepeated);
+  page.prompt='';page.video=true;
+  assert.ok((await env.clock()).returned);
+});
+test('a redraw without a loading step does not signal a repeated check',async t=>{
+  const env=scenario(t);
+  const page=await env.open();
+  page.commit(403);
+  await env.clock();
+  page.challenge=false;
+  await env.clock();
+  page.challenge=true;
+  assert.ok(!(await env.clock()).challengeRepeated);
+});
+test('a visible iframe or loaded video on a denied main document cannot complete the manual check',async t=>{
+  const env=scenario(t);
+  for (const [status,url,video] of [[403,link,false],[403,link,true],[403,link+'?check=1',true],[503,link,true]]) {
+    const page=await env.open();
+    page.commit(403);
+    const {ui,verify,modal}=surface(env,{website:true});
+    ui.update(await env.clock());
+    await verify.click();
+    page.navigate();
+    page.commit(status,url);
+    page.challenge=false;
+    page.video=video;
+    page.fullscreenFrame={tagName:'IFRAME',clientWidth:960,clientHeight:540,checkVisibility:()=>true};
+    const blocked=await env.clock();
+    ui.update(blocked);
+    env.api.close();
+    assert.deepEqual({waiting:!!blocked.waiting,returned:blocked.returned,open:modal.open,cleared:env.cleared.includes(page.id)},
+      {waiting:true,returned:false,open:true,cleared:true},status+' '+url+' video='+video);
+  }
+});
+test('after a 403 with a visible iframe only a successful player navigation closes the dialog and retains the session',async t=>{
+  const env=scenario(t);
+  const page=await env.open();
+  page.commit(403);
+  const {ui,verify,modal}=surface(env,{website:true});
+  ui.update(await env.clock());
+  await verify.click();
+  page.challenge=false;
+  page.fullscreenFrame={tagName:'IFRAME',clientWidth:960,clientHeight:540,checkVisibility:()=>true};
+  ui.update(await env.clock());
+  assert.equal(modal.open,true);
+  page.navigate();
+  page.commit(200);
+  const ready=await env.clock();
+  ui.update(ready);
+  assert.ok(ready.returned && !ready.videoReady && !modal.open);
+  assert.equal(page.loads,1);
+  assert.equal((await env.open(link+'-next')).storage,page.storage);
+});
+test('a new check invalidates a previous verification without clearing storage mid-redirect',async t=>{
+  const env=scenario(t);
+  const first=await env.open();
+  first.commit(403);
+  assert.ok((await env.clock()).challenge);
+  first.navigate();
+  first.commit(200);
+  first.challenge=false;
+  first.video=true;
+  assert.ok((await env.clock()).returned);
+  const next=await env.open(link+'-next');
+  assert.equal(first.storage,next.storage);
+  assert.ok(next.allowsNavigation(link+'-next?check=1'));
+  assert.ok(!next.allowsNavigation('https://other.example.org/video'));
+  next.commit(403);
+  assert.ok((await env.clock()).challenge);
+  next.navigate();
+  next.commit(403,link+'-next?check=1');
+  assert.ok((await env.clock()).challenge);
+  assert.ok(!env.cleared.includes(next.id));
+  env.api.close();
+  assert.ok(env.cleared.includes(next.id));
+  assert.notEqual((await env.open()).storage,next.storage);
+});
+test('a same-site recheck can reuse the original session after a successful redirect back to the player',async t=>{
+  const env=scenario(t);
+  const first=await env.open();
+  first.commit(403);
+  assert.ok((await env.clock()).challenge);
+  first.navigate();
+  first.commit(200);
+  first.challenge=false;
+  first.video=true;
+  assert.ok((await env.clock()).returned);
+  const next=await env.open(link+'-next');
+  assert.equal(first.storage,next.storage);
+  next.commit(403);
+  assert.ok((await env.clock()).challenge);
+  next.navigate();
+  next.commit(200,link+'-next?check=1');
+  assert.ok((await env.clock()).challenge);
+  next.navigate();
+  next.commit(200);
+  next.challenge=false;
+  next.video=true;
+  assert.ok((await env.clock()).returned);
+  assert.equal((await env.open()).storage,first.storage);
+  assert.ok(!env.cleared.includes(first.id));
 });
 test('a verification widget redraw does not reset the prompt, timeout or site session',async t=>{
   const env=scenario(t);
@@ -484,4 +612,56 @@ test('an unrelated footer check does not stop accessible video',async t=>{
   const sample=await env.clock();
   assert.equal(sample.playing,false);
   assert.ok(!sample.challenge && !sample.waiting && !sample.returned);
+});
+test('a repeated challenge immediately offers a manual browser-window choice without closing the check',async t=>{
+  const env=scenario(t);
+  let picks=0;
+  const {ui,nodes,verify,modal,screen}=surface(env,{website:true,voice:{},chooseWindow:()=>picks++});
+  const retry=nodes['owl-retry'],picker=nodes['owl-choose-window'],browser=nodes['btn owl-check-browser'];
+  const note=nodes['owl-check-note'];
+  const initial={waiting:true,challenge:true};
+  const repeated={...initial,challengeRepeated:true};
+  ui.update(initial);
+  assert.ok(picker.hidden && browser.hidden && !retry.hidden && !verify.hidden);
+  await verify.click();
+  ui.update(repeated);
+  ui.showVideoRetry(true,true);
+  assert.ok(ui.repeatedCheck && retry.hidden && !browser.hidden && !picker.hidden && !note.hidden);
+  assert.ok(modal.open && screen.parent===modal);
+  assert.equal(browser.href,link);
+  assert.equal(picker.textContent,'Выбрать окно');
+  assert.equal(note.textContent,'Выбери окно браузера. Звук ПК включается отдельно. Паузой управляет ведущий.');
+  assert.equal(picks,0);
+  for (const phase of ['loading','auth','failed','returned']) {
+    ui.update({...repeated,[phase]:true});
+    assert.ok(!ui.repeatedCheck && picker.hidden && browser.hidden && note.hidden,phase);
+    await picker.click();
+    assert.equal(picks,0);
+    ui.update(initial);
+    assert.ok(!ui.repeatedCheck && !retry.hidden && picker.hidden && browser.hidden);
+    assert.equal(verify.textContent,'Окно проверки');
+    assert.equal(browser.textContent,'Открыть в браузере');
+    assert.equal(picker.textContent,'Выбрать окно для показа');
+    ui.update(repeated);
+  }
+  assert.ok(!verify.hidden);
+  await picker.click();
+  assert.equal(picks,1);
+});
+test('repeated personal checks offer only the original public page and preserve URL and viewer restrictions',t=>{
+  const env=scenario(t);
+  const repeated={waiting:true,challenge:true,challengeRepeated:true};
+  const {ui,nodes,verify}=surface(env,{website:true});
+  ui.update(repeated);
+  assert.ok(!verify.hidden && nodes['owl-retry'].hidden && !nodes['btn owl-check-browser'].hidden);
+  assert.equal(nodes['owl-choose-window'],undefined);
+  assert.match(nodes['owl-check-note'].textContent,/отдельно/);
+  ui.update({waiting:true,challengeRepeated:true});
+  assert.ok(!ui.repeatedCheck && nodes['btn owl-check-browser'].hidden);
+  for (const options of [{viewer:true},{url:link+'?auth=private'}]) {
+    const other=surface(env,{website:true,...options});
+    other.ui.update(repeated);
+    assert.ok(!other.ui.repeatedCheck && !other.nodes['owl-retry'].hidden);
+    assert.equal(other.nodes['btn owl-check-browser'],undefined);
+  }
 });

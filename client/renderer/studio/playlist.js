@@ -359,6 +359,10 @@ window.OwlPlaylist = (() => {
             window.SovonCompanion?.media(id,playing?(item.service || spotify?'soundtrack':'cinema'):null);
           }
           if (surface.update(sample)) return;
+          if (surface.repeatedCheck) {
+            hint.textContent='Сайт снова просит проверку. Можно открыть видео в браузере.';
+            return;
+          }
           hint.textContent=sample.failed?'Страница не загрузилась. Нажми «Повторить».':sample.restoring?'Возвращаю запись…':item.service && sample.waiting ? (sample.auth?'Войди через настройки «Музыкальные сервисы».':sample.challenge?'Пройди проверку сервиса.':sample.queue?.length?'Выбери трек в очереди.':sample.loading?'Загружаю сервис…':sample.denied?'VK ограничил доступ к плейлисту.':'Проверяю доступ к трекам.') : sample.challenge?'Пройди проверку здесь или выбери «Окно проверки».':sample.auth?'Заверши вход у сервиса.':sample.waiting?'Выбери запись на странице. Если сервис запросит вход, войди у него.':'Личный плеер · Слышишь только ты';
         }
         clock=window.OwlSurface.watchClock(id,tick,()=>surface.nearEnd,600,stop);

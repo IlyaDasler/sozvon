@@ -135,6 +135,36 @@ app.whenReady().then(async () => {
       stereo.channelCount = 2;
       src.connect(stereo);
       const chain = await denoiseTrack(stereo.stream.getAudioTracks()[0], 3);
+      // Measure complete PCM frames on the tracks, before another AudioContext
+      // resamples them. Polling two AnalyserNodes every 50 ms samples only
+      // 42.7 ms at a time and may duplicate or miss blocks on a busy runner.
+      async function energy(track) {
+        const reader = new MediaStreamTrackProcessor({track, maxBufferSize: 64}).readable.getReader();
+        const timeout = setTimeout(() => reader.cancel(), 15000);
+        const warmup = rate * 2;
+        const end = warmup + rate * 3;
+        let frames = 0, sum = 0;
+        try {
+          while (frames < end) {
+            const { value: block } = await reader.read();
+            if (!block) throw Error('Нет непрерывной записи тестового шума');
+            try {
+              if (block.sampleRate !== rate) throw Error('Неверная частота тестового потока: ' + block.sampleRate);
+              if (frames + block.numberOfFrames > warmup) {
+                const pcm = new Float32Array(block.numberOfFrames);
+                block.copyTo(pcm, { planeIndex: 0, format: 'f32-planar' });
+                for (let i = Math.max(0, warmup - frames); i < pcm.length && frames + i < end; i++)
+                  sum += pcm[i] * pcm[i];
+              }
+              frames += block.numberOfFrames;
+            } finally { block.close(); }
+          }
+          return sum;
+        } finally {
+          clearTimeout(timeout);
+          await reader.cancel();
+        }
+      }
       // Как собеседник: дорожку играют в стерео
       const out = new AudioContext({ sampleRate: rate });
       const split = out.createChannelSplitter(2);
@@ -142,21 +172,9 @@ app.whenReady().then(async () => {
       const meters = [0, 1].map((ch) => { const a = out.createAnalyser(); split.connect(a, ch); return a; });
       await Promise.all([ctx.resume(), out.resume()]);
       src.start();
+      const [unfiltered, noise] = await Promise.all([energy(chain.sourceTrack), energy(chain.track)]);
       const sum = [0, 0];
       const data = new Float32Array(2048);
-      // Only start speech after measurement, even when timers are throttled.
-      await new Promise(r => setTimeout(r, 1500));
-      const raw = ctx.createAnalyser();
-      src.connect(raw);
-      let noise = 0, unfiltered = 0;
-      for (let i = 0; i < 20; i++) {
-        await new Promise(r => setTimeout(r, 50));
-        meters[0].getFloatTimeDomainData(data);
-        const energy = data.reduce((s, v) => s + v * v, 0);
-        noise += energy;
-        raw.getFloatTimeDomainData(data);
-        unfiltered += data.reduce((s, v) => s + v * v, 0);
-      }
       src.stop();
       const talk = ctx.createBufferSource();
       talk.buffer = speechBuffer;

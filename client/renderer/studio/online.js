@@ -620,6 +620,8 @@ window.OwlOnline = (() => {
       // Keep the host's queue and publish a paused row until real playback.
       const recovery=p.stream && !viewer && p.surface.recovery;
       if (recovery) sample=recovery;
+      const checkHint=p.surface.repeatedCheck ? 'Сайт снова просит проверку. Можно открыть видео в браузере.' :
+        'Пройди проверку здесь или выбери «Окно проверки».';
       if (p.videoMode) {
         if (!p.monitor && Number.isFinite(sample.videoLevel)) window.OwlDeck.rememberLevel(sample.videoLevel*100,p.volumeProfile,'video');
         const safe=!sample.auth && !sample.challenge && !sample.failed;
@@ -643,7 +645,7 @@ window.OwlOnline = (() => {
           resetCapture(p);
           p.companion?.play(false);
           hint.textContent=sample.failed?'Страница не загрузилась. Нажми «Повторить».':
-            sample.auth?'Заверши вход на странице сервиса.':'Пройди проверку здесь или выбери «Окно проверки».';
+            sample.auth?'Заверши вход на странице сервиса.':checkHint;
           return;
         }
         if (!p.stream && !p.videoError && (sample.startPoster || sample.waiting || !sample.playing)) {
@@ -702,7 +704,7 @@ window.OwlOnline = (() => {
         }
       } else p.gap=null;
       if (sample.waiting) {
-        hint.textContent=sample.failed?'Страница не загрузилась. Нажми «Повторить».':sample.restoring?'Возвращаю запись…':catalogue ? (sample.auth?'Войди через настройки «Музыкальные сервисы».':sample.challenge?'Пройди проверку сервиса.':sample.queue?.length?'Выбери трек в очереди.':sample.loading?'Загружаю сервис…':sample.denied?'VK ограничил доступ к плейлисту.':'Проверяю доступ к трекам.') : sample.challenge?'Пройди проверку здесь или выбери «Окно проверки».':sample.auth?'Заверши вход на странице сервиса.':'Запусти видео на странице. Общий просмотр начнётся после подключения потока.';
+        hint.textContent=sample.failed?'Страница не загрузилась. Нажми «Повторить».':sample.restoring?'Возвращаю запись…':catalogue ? (sample.auth?'Войди через настройки «Музыкальные сервисы».':sample.challenge?'Пройди проверку сервиса.':sample.queue?.length?'Выбери трек в очереди.':sample.loading?'Загружаю сервис…':sample.denied?'VK ограничил доступ к плейлисту.':'Проверяю доступ к трекам.') : sample.challenge?checkHint:sample.auth?'Заверши вход на странице сервиса.':'Запусти видео на странице. Общий просмотр начнётся после подключения потока.';
         if (p.sent && !viewer) {
           socket?.send({type:'room:online',roomId:voice.roomId,stop:true});
           p.sent=p.ack=p.last=0;

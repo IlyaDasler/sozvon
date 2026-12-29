@@ -847,12 +847,19 @@ window.OwlSurface=(()=>{
     const publicPage=options.website && !options.viewer && !options.catalogue &&
       window.MusicLinks?.publicPage(options.url);
     let alternative,explanation,checkingSince,chooseWindow,presentTab,monitorLevel,presentStatus,stopTab;
+    let repeatedCheck=false;
     function showAlternative(visible,restricted=false,canPresent=false) {
       if (!alternative) return;
       alternative.hidden=explanation.hidden=!visible;
       if (presentTab) presentTab.hidden=!visible || !restricted || !canPresent;
       if (chooseWindow) chooseWindow.hidden=!visible;
       if (!visible) return;
+      if (repeatedCheck && !restricted) {
+        explanation.textContent=chooseWindow?
+          'Выбери окно браузера. Звук ПК включается отдельно. Паузой управляет ведущий.':
+          'Нажми «Открыть в браузере». Видео откроется отдельно, проверка в браузере действует только там.';
+        return;
+      }
       const reason=restricted?'В комнате нет видео.':'Проверка в браузере действует только там.';
       explanation.textContent=restricted && presentTab && canPresent ?
         'Показ вкладки передаёт изображение и звук Mover в комнату. Участники могут ставить на паузу, громкость у каждого своя.' : reason+(chooseWindow?
@@ -958,6 +965,7 @@ window.OwlSurface=(()=>{
       if (key!==last) {last=key;window.desktop.positionMusicPage(id,rect);}
     }
     const api=current={
+      get repeatedCheck(){return repeatedCheck;},
       get volume(){return deck?.volume;},
       get nearEnd(){return deck?.nearEnd;},
       get startFailed(){return deck?.startFailed;},
@@ -977,6 +985,7 @@ window.OwlSurface=(()=>{
         }
       },
       showVideoRetry(restricted,canPresent){
+        if (repeatedCheck) return;
         retry.hidden=false;
         if (restricted) showAlternative(true,true,canPresent);
       },
@@ -986,7 +995,16 @@ window.OwlSurface=(()=>{
           if (sample?.challenge && !sample.loading && !sample.auth && !sample.failed && !sample.returned)
             checkingSince??=Date.now();
           else checkingSince=undefined;
-          showAlternative(checkingSince!=null && Date.now()-checkingSince>=8000);
+          const repeated=checkingSince!=null && sample.challengeRepeated===true;
+          if (repeated!==repeatedCheck && chooseWindow) {
+            // Reserve enough room for both actions and their explanation
+            // without moving the verification widget in narrow voice rooms.
+            verify.textContent=repeated?'Проверка':'Окно проверки';
+            alternative.textContent=repeated?'В браузере':'Открыть в браузере';
+            chooseWindow.textContent=repeated?'Выбрать окно':'Выбрать окно для показа';
+          }
+          repeatedCheck=repeated;
+          showAlternative(repeatedCheck || checkingSince!=null && Date.now()-checkingSince>=8000);
         }
         if (deck && sample?.challenge && !manual) showService(true);
         if (deck && manual && (sample?.returned || sample?.auth || sample?.failed)) {
@@ -997,7 +1015,7 @@ window.OwlSurface=(()=>{
         verify.hidden=modal.open || !(sample?.challenge || sample?.auth || (sample?.waiting && manual));
         slot.classList.toggle('owl-verifying',!!(sample?.challenge || sample?.auth));
         if (screen.textContent) screen.textContent='';
-        retry.hidden=!sample?.waiting || !!sample?.restoring;
+        retry.hidden=repeatedCheck || !sample?.waiting || !!sample?.restoring;
       },
       remove() {
         if (current!==api) return;

@@ -19,7 +19,16 @@ class AlbumTransfers {
     this.firstAt=null;
     this.duplicate=null;
     this.resetAt=null;
-    if (!retry) this.deadline=track ? now+MAX_WAIT_MS : 0;
+    if (!retry) {
+      // Only a preload from the immediately preceding selection can
+      // corroborate a duplicate. An older request can outlive an entire
+      // intervening song. Keep observing it, but never let it force a reload.
+      if (track) {
+        this.preloadSince=this.selectedAt;
+        this.selectedAt=now;
+      }
+      this.deadline=track ? now+MAX_WAIT_MS : 0;
+    }
   }
 
   sent(request,range,transfer,pick,now) {
@@ -32,7 +41,7 @@ class AlbumTransfers {
       let preload;
       for (const [key,item] of this.pending) {
         if (now-item.at>HEADERS_MS) this.pending.delete(key);
-        else if (item.digest===digest && item.at<pick?.at && key!==id) preload=item;
+        else if (item.digest===digest && item.at>=(this.preloadSince ?? 0) && item.at<pick?.at && key!==id) preload=item;
       }
       if (this.pending.size>=32) this.pending.delete(this.pending.keys().next().value);
       const first={id,at:now,digest};
