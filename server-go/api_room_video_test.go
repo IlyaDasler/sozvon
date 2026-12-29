@@ -76,6 +76,74 @@ func TestRoomVideoRelay(t *testing.T) {
 	if err := st.SetAssistant(hub.ID, host.ID, true, store.AssistantRole{AssistantRules: store.AssistantRules{Playlists: true}}); err != nil {
 		t.Fatal(err)
 	}
+	// Shared audio reports loading independently of pause. The flag must
+	// never stick to a later snapshot or cross over to a video relay.
+	{
+		music := map[string]any{"roomId": float64(room.ID), "hub": float64(hub.ID), "video": "",
+			"resource": "sync:ya:album/1", "track": "12", "position": 0.0, "playing": false, "roomAudio": true, "buffering": true}
+		a.controlOnline(g, guest, music)
+		read(gWS, "room:online:denied")
+		check := func(buffering bool) {
+			t.Helper()
+			for _, socket := range []*websocket.Conn{hWS, gWS, oldWS} {
+				data := read(socket, "room:online")["playback"].(map[string]any)
+				flag, present := data["buffering"]
+				if present != buffering || present && flag != true || data["playing"] != music["playing"] || data["track"] != music["track"] {
+					t.Fatalf("unexpected music state: %v", data)
+				}
+			}
+		}
+		a.controlOnline(h, host, music)
+		check(true)
+		v.sendOnline(room.ID) // The same snapshot is sent to late joiners.
+		check(true)
+		control := map[string]any{"roomId": float64(room.ID), "host": float64(host.ID),
+			"resource": music["resource"], "video": "", "track": "11", "playing": false}
+		a.requestTransport(g, guest, control) // A late pause for the previous row.
+		control["track"], control["playing"] = "12", true
+		a.requestTransport(g, guest, control) // A second Play must not restart a pending transfer.
+		control["playing"] = false
+		a.requestTransport(g, guest, control)
+		if got := read(hWS, "room:transport"); got["playing"] != false || got["track"] != "12" {
+			t.Fatalf("expected a pause only for the loading track: %v", got)
+		}
+		// Until the host acknowledges the pause, buffering remains authoritative.
+		control["next"] = "13"
+		a.requestTrack(g, guest, control)
+		if got := read(hWS, "room:pick"); got["next"] != "13" || got["track"] != "12" {
+			t.Fatalf("cannot switch tracks while loading: %v", got)
+		}
+		music["buffering"] = false
+		a.controlOnline(h, host, music)
+		check(false)
+		a.requestTransport(g, guest, control) // Now a duplicate pause.
+		control["playing"] = true
+		a.requestTransport(g, guest, control)
+		if got := read(hWS, "room:transport"); got["playing"] != true || got["track"] != "12" {
+			t.Fatalf("expected resume after confirmed pause: %v", got)
+		}
+		music["buffering"] = true
+		music["playing"] = true
+		a.controlOnline(h, host, music)
+		check(false)
+		music["playing"] = false
+		for _, flag := range []any{false, "true", 1.0, true} {
+			music["buffering"] = flag
+			a.controlOnline(h, host, music)
+			check(flag == true)
+		}
+		delete(music, "buffering")
+		a.controlOnline(h, host, music)
+		check(false)
+		music["roomAudio"], music["buffering"] = false, true
+		a.controlOnline(h, host, music)
+		check(false)
+		a.controlOnline(h, host, map[string]any{"roomId": float64(room.ID), "stop": true})
+		for _, socket := range []*websocket.Conn{hWS, gWS, oldWS} {
+			read(socket, "room:online")
+		}
+	}
+	msg["buffering"] = true
 	for _, src := range []string{"sync:ya:album/1", "sync:zv:artist/1/tracks", "sync:vk:music/playlist/-1_2"} {
 		msg["video"], msg["resource"] = "", src
 		a.controlOnline(h, host, msg)
@@ -93,7 +161,7 @@ func TestRoomVideoRelay(t *testing.T) {
 		a.controlOnline(h, host, msg)
 		read(hWS, "room:online")
 		data := read(gWS, "room:online")["playback"].(map[string]any)
-		if data["roomVideo"] != true || data["roomAudio"] != true || data["duration"] != 30000.0 || data["video"] != video || data["position"] != 500.0 {
+		if data["roomVideo"] != true || data["roomAudio"] != true || data["buffering"] != nil || data["duration"] != 30000.0 || data["video"] != video || data["position"] != 500.0 {
 			t.Fatal("snapshot", data)
 		}
 		if read(oldWS, "room:online")["playback"] != nil {

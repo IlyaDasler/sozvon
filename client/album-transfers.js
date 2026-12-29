@@ -56,6 +56,11 @@ class AlbumTransfers {
       this.resetAt=now;
   }
 
+  phaseAge(r,now) {
+    // Retries share the initial header clock. Receiving headers starts a new body clock.
+    return now-(r.sent && !r.headers ? this.firstAt ?? r.at : r.at);
+  }
+
   inFlight(player,now) {
     const {requestedTrack,streamRequests,lastRangeResponse}=player;
     if (!requestedTrack || now>=this.deadline) return false;
@@ -72,7 +77,7 @@ class AlbumTransfers {
     if (lastRangeResponse && now-lastRangeResponse<DECODE_MS) return true;
     for (const r of streamRequests.values()) {
       if (r.track!==requestedTrack) continue;
-      if (r.headers ? now-r.at<BODY_MS : now-(r.sent ? this.firstAt : r.at)<HEADERS_MS) return true;
+      if (this.phaseAge(r,now)<(r.headers ? BODY_MS : HEADERS_MS)) return true;
     }
     return false;
   }

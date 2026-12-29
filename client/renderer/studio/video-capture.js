@@ -74,5 +74,67 @@ window.RoomVideoCapture=(()=>{
       throw typeof error?.code==='string' && error.code.startsWith('video-') ? error : failure('video-negotiation');
     }
   }
-  return {start};
+  // Only from the host's explicit presentation action. This is never a
+  // fallback in start(): the main process must confirm this specific tab.
+  async function present(id,onEnded=()=>{}) {
+    const key=crypto.randomUUID();
+    let stream,unsubscribe,timer,rejectStartup,closed=false,started=false;
+    function close() {
+      if (closed) return;
+      closed=true;
+      clearTimeout(timer);
+      unsubscribe?.();
+      stream?.getTracks().forEach(t=>t.stop());
+      window.desktop.stopRoomVideo(id,key);
+    }
+    function ended() {
+      if (closed) return;
+      close();
+      if (started) onEnded();
+      else rejectStartup(failure('video-cancelled'));
+    }
+    async function acquire() {
+      let token;
+      try {token=await window.desktop.presentRoomVideo(id,key);}
+      catch {throw failure('video-cancelled');}
+      if (closed) {
+        // A grant can arrive after the host has left the room.
+        if (token) window.desktop.stopRoomVideo(id,key);
+        return;
+      }
+      if (typeof token!=='string' || !token.trim()) throw failure('video-cancelled');
+      // The confirmation dialog belongs to the user, not the media timeout.
+      timer=setTimeout(()=>{
+        close();
+        rejectStartup(failure('video-timeout'));
+      },8000);
+      const tab=()=>({mandatory:{chromeMediaSource:'tab',chromeMediaSourceId:token}});
+      const picture=tab();
+      // Do not request the desktop resolution for a small player surface.
+      Object.assign(picture.mandatory,{maxWidth:1280,maxHeight:720,maxFrameRate:30});
+      const granted=await navigator.mediaDevices.getUserMedia({video:picture,audio:tab()});
+      if (closed) return granted.getTracks().forEach(t=>t.stop());
+      stream=granted;
+      if (!stream.getVideoTracks().length) throw failure('video-missing-picture');
+      if (!stream.getAudioTracks().length) throw failure('video-missing-audio');
+      if (stream.getTracks().length!==2) throw failure('video-tracks');
+      for (const track of stream.getTracks()) track.addEventListener('ended',ended,{once:true});
+    }
+    try {
+      const cancelled=new Promise((_,reject)=>{rejectStartup=reject;});
+      unsubscribe=window.desktop.onRoomVideoEnded(id,key,ended);
+      await Promise.race([acquire(),cancelled]);
+      clearTimeout(timer);
+      if (closed || stream.getTracks().some(t=>t.readyState!=='live')) throw failure('video-cancelled');
+      started=true;
+      return {stream,close};
+    } catch (error) {
+      close();
+      if (typeof error?.code==='string' && error.code.startsWith('video-')) throw error;
+      if (['NotAllowedError','PermissionDeniedError','AbortError','SecurityError'].includes(error?.name))
+        throw failure('video-cancelled');
+      throw failure('video-source');
+    }
+  }
+  return {start,present};
 })();

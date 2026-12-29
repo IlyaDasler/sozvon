@@ -13,12 +13,15 @@ function permittedFrames(wc) {
 
 // These routines execute only in world 997 of the provider WebContents.
 // No site-provided functions, postMessage, device selection or tab capture.
-function eligible(video,expected,frames) {
+function eligible(video,expected,frames,presentationKey) {
   const doc=video?.ownerDocument;
   // A backwards seek can temporarily drop to HAVE_METADATA. Keep the existing
-  // peer only for the same source while seeking, never start capture this way.
+  // peer or approved tab only for the same source, never start this way.
   const peer=globalThis.roomVideoPeer;
-  const continuing=video && peer?.video===video && peer.src===video.currentSrc;
+  const tab=globalThis.roomVideoPresentation;
+  if (presentationKey && (!video || tab?.key!==presentationKey || tab.expected!==expected ||
+      tab.video.deref()!==video || tab.src!==video.currentSrc)) return false;
+  const continuing=presentationKey || (video && peer?.video===video && peer.src===video.currentSrc);
   const seeking=video?.readyState===1 && video.seeking && continuing;
   if (!doc || location.href!==expected || !video.isConnected || video.tagName!=='VIDEO' ||
       video.srcObject || video.mediaKeys || globalThis.roomProtectedVideo===video || video.error || video.ended ||
@@ -48,6 +51,7 @@ function eligible(video,expected,frames) {
 
 async function bridge(key,offer,expected,frames,eligible) {
   if (!offer) {
+    if (globalThis.roomVideoPresentation?.key===key) globalThis.roomVideoPresentation=null;
     if (globalThis.roomVideoPeer?.key===key) globalThis.roomVideoPeer.close();
     return null;
   }
@@ -165,4 +169,36 @@ function captureCode(key,offer,url,frames) {
   return '('+bridge.toString()+')('+[key,offer,url,frames].map(v=>JSON.stringify(v)).join(',')+
     ',('+eligible.toString()+'))';
 }
-module.exports={permittedFrames,eligible,captureCode};
+function presentationSafe(video,expected,eligible) {
+  return eligible(video,expected,[]) && video.ownerDocument===document &&
+    document.querySelectorAll('video').length===1 &&
+    !document.querySelector('audio,input[type="password"],input[autocomplete="one-time-code"],[contenteditable="true"]') &&
+    Array.from(document.querySelectorAll('iframe')).every(frame=>{
+      // The public Mover embed keeps a blank sizing frame after the advert.
+      const doc=frame.contentDocument;
+      return !frame.hasAttribute?.('src') && !frame.hasAttribute?.('srcdoc') &&
+        doc?.URL==='about:blank' && doc.body?.childElementCount===0 &&
+        !doc.body.textContent.trim() && !doc.head?.childElementCount;
+    });
+}
+// Only the main process supplies an active key to the clock. An inspection
+// before or after consent must always pass the stricter initial checks.
+function eligibleCode(key) {
+  const check='('+eligible.toString()+')';
+  return key?'((v,url,frames)=>'+check+'(v,url,frames,'+JSON.stringify(key)+'))':check;
+}
+function inspectPresentation(key,expected,eligible,safe) {
+  const video=globalThis.roomVideoElement;
+  if (!video || video.paused || video.seeking || video.readyState<2 || !safe(video,expected,eligible))
+    return false;
+  const tab=globalThis.roomVideoPresentation;
+  if (tab?.key===key)
+    return tab.expected===expected && tab.video.deref()===video && tab.src===video.currentSrc;
+  globalThis.roomVideoPresentation={key,expected,video:new WeakRef(video),src:video.currentSrc};
+  return true;
+}
+function presentationCode(key,url) {
+  return '('+inspectPresentation.toString()+')('+JSON.stringify(key)+','+JSON.stringify(url)+','+
+    eligibleCode()+',('+presentationSafe.toString()+'))';
+}
+module.exports={permittedFrames,eligible,captureCode,presentationSafe,eligibleCode,presentationCode};

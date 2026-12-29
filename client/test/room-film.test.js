@@ -64,6 +64,7 @@ function fixture(embedded=false) {
     const cancel = fn => timers.delete(fn);
     vm.runInNewContext((embedded?surfaceCode+'\n':'')+code,{
       window,el,$:()=>el('div'),document:{body:{},createElementNS:(_,tag)=>el(tag)},MediaStream:Stream,
+      Audio:class {play(){} pause(){}},paintRange(){},
       URL,requestAnimationFrame(){},cancelAnimationFrame(){},
       smallButton:(textContent,className,onclick)=>el('button',{className,onclick,textContent}),
       state:{me:{id},room:voice,selectedRoomId:7},socket:{send:m=>sent.push(m)},
@@ -261,6 +262,7 @@ async function vkRoom(item) {
   const vk=item || MusicLinks.fromResource('vkv:video-1_2');
   window.desktop={
     screen:true,
+    presentRoomVideo:assert.fail,
     async openMusicPage(url,options) {
       assert.equal(url,vk.url);
       assert.equal(options.roomVideo,true);
@@ -276,7 +278,7 @@ async function vkRoom(item) {
     },
     positionMusicPage(){},closeMusicPage(){},
   };
-  window.RoomVideoCapture={async start(key) {
+  window.RoomVideoCapture={present:assert.fail,async start(key) {
     assert.equal(key,id);
     attempts.push(key);
     if (failures.length) throw Object.assign(new Error(),{code:failures.shift()});
@@ -519,6 +521,30 @@ test('a refused public embed offers an explicit window picker without starting c
   assert.equal(host.pickers.length,2);
 });
 
+test('only a ready Mover tab offers sharing and its host can explicitly stop both tracks',async()=>{
+  const {host,guest,poll,echo,failures,tracks,picture,sound}=await vkRoom(MusicLinks.publicPage('https://mover.uz/watch/SMmJDVGa'));
+  const tab=host.button('owl-present-tab'),stop=host.button('owl-stop-tab');
+  failures.push('video-restricted');
+  await poll(live);
+  assert.ok(tab.hidden && stop.hidden);
+  await tab.click();
+  await poll({...live,canPresent:true});
+  assert.ok(!tab.hidden && stop.hidden);
+  assert.ok(!guest.button('owl-present-tab'));
+  host.window.RoomVideoCapture.present=async()=>({stream:new Stream([picture,sound]),close(){}});
+  await tab.click();
+  assert.ok(tab.hidden && !stop.hidden);
+  const [start]=await poll(live);
+  echo(start);
+  assert.equal(tracks.roomVideo,picture);
+  assert.equal(tracks.roomMusic,sound);
+  await stop.click();
+  assert.equal(host.sent.at(-1).stop,true);
+  assert.ok(!tracks.roomVideo && !tracks.roomMusic);
+  assert.equal(picture.readyState,'ended');
+  assert.equal(sound.readyState,'ended');
+});
+
 test('VK restricted video stops retries until the host clicks the actual retry button',async()=>{
   const {host,guest,poll,echo,failures,attempts,hint,commands,tracks,picture,detach}=await vkRoom();
   failures.push('video-restricted');
@@ -546,4 +572,58 @@ test('VK restricted video stops retries until the host clicks the actual retry b
   echo(fresh);
   assert.equal(tracks.roomVideo,picture);
   detach();
+});
+
+test('a hidden Mover tab stays silent through reconnect, pause and resume until reopened locally',()=>{
+  const {host,guest,picture,play,detach}=fixture();
+  const snapshot={...play(),resource:'sync:web:https://mover.uz/watch/Example1'};
+  host.snapshot({...snapshot,resource});
+  guest.snapshot(snapshot);
+  guest.button('owl-close').click();
+  assert.equal(guest.session.musicHost,null);
+  const levels=[];
+  const listen=guest.session.listenMusic.bind(guest.session);
+  guest.session.listenMusic=(id,level)=>{levels.push(level);listen(id,level);};
+  guest.voice.reconnecting=true;
+  guest.online.reset();
+  guest.voice.reconnecting=false;
+  guest.voice.joined=false;
+  guest.snapshot(snapshot);
+  guest.voice.joined=true;
+  guest.online.resume(guest.voice);
+  guest.snapshot({...snapshot,playing:false});
+  guest.snapshot(snapshot);
+  assert.deepEqual(levels,[],'no transient audio before the first tick');
+  const video=guest.nodes.filter(n=>n.tag==='video').at(-1);
+  assert.ok(!video.srcObject);
+  const reopen=guest.nodes.filter(n=>n.className==='room-film-reopen').at(-1);
+  assert.equal(reopen.hidden,false);
+  reopen.click();
+  assert.equal(video.srcObject.getVideoTracks()[0],picture);
+  assert.equal(guest.session.level,.29);
+  assert.equal(guest.sent.length,0);
+  guest.online.reset();
+  detach();
+});
+
+test('a reconnect does not hide a new broadcast, another host, or a previously open tab',()=>{
+  for (const change of ['source','host','stop','open']) {
+    const {host,guest,play,detach}=fixture();
+    const snapshot=play();
+    host.snapshot(snapshot);
+    guest.snapshot(snapshot);
+    if (change!=='open') guest.button('owl-close').click();
+    guest.voice.reconnecting=true;
+    guest.online.reset();
+    guest.voice.reconnecting=false;
+    if (change==='stop') guest.snapshot(null);
+    const next={...snapshot};
+    if (change==='host') next.host=3;
+    if (change==='source') next.resource='sync:web:https://mover.uz/watch/Example2';
+    guest.snapshot(next);
+    assert.equal(guest.session.musicHost,next.host,change);
+    assert.equal(guest.session.level,.29,change);
+    guest.online.reset();
+    detach();
+  }
 });

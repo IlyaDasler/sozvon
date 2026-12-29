@@ -19,12 +19,14 @@ function scenario(t){
         classList:{contains:()=>false},clientWidth:960,clientHeight:540,
         getBoundingClientRect:()=>({left:0,top:0,width:960,height:540})};
       const challenge={getClientRects:()=>[{}],contains:node=>node===challenge,closest:()=>null,
+        get innerText(){return state.challenge && state.textOnly?'Разверните картинку горизонтально':'';},
         get offsetWidth(){return state.collapsed?0:250;},get offsetHeight(){return state.collapsed?0:100;}};
+      const puzzle={parentElement:challenge};
       const document={
-        body:{innerText:''},addEventListener(){},
-        elementFromPoint:()=>state.challenge && !state.unrelated?challenge:video,
+        body:{get innerText(){return challenge.innerText;}},addEventListener(){},
+        elementFromPoint:()=>state.challenge && !state.unrelated?(state.textOnly?puzzle:challenge):video,
         querySelectorAll(s){
-          if (s.includes('captcha') && state.challenge)return [challenge];
+          if (s.includes('captcha') && state.challenge && !state.textOnly)return [challenge];
           if (s==='iframe[allow*="fullscreen" i]' && state.fullscreenFrame)return [state.fullscreenFrame];
           if(s==='audio,video' && state.video)return [video];
           return [];
@@ -362,6 +364,44 @@ test('a visible blocking check also works if video metadata loads first',async t
   assert.equal((await env.clock()).challenge,true);
   assert.notEqual((await env.open()).id,first.id);
   assert.ok(env.cleared.includes(first.id));
+});
+test('a plain verification prompt covering video survives metadata and only closes after manual completion',async t=>{
+  const env=scenario(t);
+  const first=await env.open();
+  first.textOnly=true;
+  const {ui,verify,modal}=surface(env);
+  ui.update(await env.clock());
+  await verify.click();
+  assert.equal(modal.open,true);
+  first.video=true;
+  const blocked=await env.clock();
+  ui.update(blocked);
+  assert.equal(modal.open,true,'video metadata must not dismiss a plain text check');
+  assert.ok(blocked.waiting && blocked.challenge && !blocked.returned);
+  assert.equal(blocked.playing,undefined);
+  first.challenge=false;
+  const ready=await env.clock();
+  ui.update(ready);
+  assert.equal(ready.returned,true);
+  assert.equal(modal.open,false);
+  assert.equal(first.loads,1);
+  assert.equal((await env.open()).id,first.id);
+});
+test('a plain prompt already covering a loaded video cannot mark its session verified',async t=>{
+  const env=scenario(t);
+  const first=await env.open();
+  first.video=first.textOnly=true;
+  assert.equal((await env.clock()).challenge,true);
+  assert.notEqual((await env.open()).id,first.id);
+  assert.ok(env.cleared.includes(first.id));
+});
+test('verification wording elsewhere on the page does not block the player',async t=>{
+  const env=scenario(t);
+  const first=await env.open();
+  first.video=first.unrelated=first.textOnly=true;
+  const sample=await env.clock();
+  assert.equal(sample.playing,false);
+  assert.ok(!sample.challenge && !sample.waiting && !sample.returned);
 });
 test('an unrelated footer check does not stop accessible video',async t=>{
   const env=scenario(t);

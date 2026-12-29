@@ -479,6 +479,8 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .owl-web-controls .btn[hidden] {display:none}
 .owl-web-controls .owl-check-note {flex-basis:100%;line-height:1.4;color:var(--text-secondary,inherit)}
 .owl-web-controls .owl-check-browser {text-decoration:none}
+.owl-present-status:not([hidden]) {display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-secondary,inherit)}
+.owl-present-status input {width:112px}
 .owl-service-row {display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:14px 0;border-bottom:1px solid var(--line)}
 .owl-service-actions {display:flex;gap:8px;align-items:center;margin-left:auto;flex-wrap:wrap}
 .owl-brand {display:block;flex:none;width:38px;height:38px;border-radius:10px;object-fit:contain}
@@ -752,7 +754,7 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 #owl-offer:has(.player-tools) > span {flex:1 1 80px;min-width:0}
 #owl-listen:not(.owl-floating) .owl-playlist:has(iframe,video) .owl-meta {display:grid}
 #owl-listen:not(.owl-floating) .owl-playlist:has(iframe,video) .player-tools .btn {padding:0;flex:none}
-:is(#owl-listen,#personal-online,#owl-offer,.player-pop) .owl-web-controls:not(:has(button:not([hidden]))) {display:none}
+:is(#owl-listen,#personal-online,#owl-offer,.player-pop) .owl-web-controls:not(:has(:is(button,.owl-present-status):not([hidden]))) {display:none}
 .owl-surface:fullscreen .owl-web-controls .owl-theater {display:inline-grid}
 :is(#owl-listen:not(.owl-floating),#sovon-dialog #personal-online,#owl-offer) .owl-surface:not(.owl-music,.owl-verifying) {min-height:258px}
 #personal-online,#owl-offer {container-type:inline-size}

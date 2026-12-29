@@ -55,7 +55,11 @@ async function room(resource = 'ya:album/1', hostDeck) {
       },
     };
     vm.runInNewContext(online, {
-      window, $: node, el: node, smallButton: node, crypto: { randomUUID },
+      window, $: node, smallButton: node, crypto: { randomUUID },
+      el(_tag, props, ...children) {
+        if (props?.className==='owl-meta') c.hint=children.at(-1);
+        return Object.assign(node(), props);
+      },
       state: { room: voice, me: { id }, selectedRoomId: 5 }, roomById: () => ({ hubId: 2 }),
       performance: { now: () => now }, socket: { send(msg) { c.send(msg); } },
       setTimeout(fn,ms) { if (ms===16) timers.push(fn); }, clearTimeout() {}, setInterval() {}, clearInterval() {},
@@ -100,6 +104,114 @@ const queue = [
   { id: '2', title: 'Two', artist: 'B', album: 'Y', duration: 45000 },
 ];
 const first = { queue, playing: true, track: '1', duration: 60000, position: 100, thumbnail: '/9j/AAAA' };
+
+for (const loading of [{buffering:true},{receivingTrack:'2'}]) {
+  test('Yandex listener distinguishes zero-clock loading ('+Object.keys(loading)[0]+') from a real pause',async()=>{
+    const {listener,changes,tick,track}=await room();
+    listener.voice.session.peers.set(1,{audio:{roomMusic:{srcObject:{getAudioTracks:()=>[{muted:false}]}}}});
+    await tick(first);
+    assert.equal(listener.hint.textContent,'Идёт эфир');
+    const paused={queue,track:'2',position:0,playing:false,duration:45000};
+    await tick({...paused,...loading});
+    assert.equal(changes.at(-1).type,'room:online');
+    assert.equal(changes.at(-1).roomAudio,true);
+    assert.equal(changes.at(-1).playing,false);
+    assert.equal(changes.at(-1).buffering,true);
+    assert.ok(!('receivingTrack' in changes.at(-1)),'the local transfer ID stays on the host');
+    assert.equal(listener.hint.textContent,'Загружаю музыку…');
+    assert.equal(listener.last.track,'2');
+    assert.equal(listener.last.position,0);
+    assert.equal(listener.last.playing,false);
+    assert.equal(track.enabled,false);
+
+    // Nothing changes but the buffering flag. Neither update should wait
+    // for the periodic room heartbeat.
+    await tick({...paused,receivingTrack:'1'});
+    assert.ok(!changes.at(-1).buffering);
+    assert.equal(listener.hint.textContent,'На паузе');
+    await tick({...paused,...loading});
+    assert.equal(listener.hint.textContent,'Загружаю музыку…');
+    await tick({...paused,playing:true,position:225,receivingTrack:'2'});
+    assert.ok(!changes.at(-1).buffering);
+    assert.equal(listener.hint.textContent,'Идёт эфир');
+    assert.equal(track.enabled,true);
+    await tick({...paused,position:500});
+    assert.equal(listener.hint.textContent,'На паузе');
+    assert.equal(track.enabled,false);
+  });
+}
+
+test('pause during transfer stops a late provider start until a fresh play', async () => {
+  const {host,listener,commands,tick,track}=await room();
+  await tick(first);
+  await host.controls.control('pick',{track:'2',index:1});
+  const loading={...first,track:'2',playing:false,position:0,receivingTrack:'2',buffering:true};
+  await tick(loading);
+  assert.equal(listener.last.roomPlaying,true);
+  assert.equal(listener.last.playing,false);
+  host.receive({type:'room:transport',playing:true,resource:'sync:ya:album/1',track:'2'});
+  assert.equal(commands.length,1);
+  listener.controls.roomToggle();
+  assert.equal(commands.at(-1).playing,false);
+  assert.equal(host.cancelled,true);
+  await tick(loading);
+  assert.equal(listener.last.roomPlaying,false);
+  assert.equal(listener.hint.textContent,'На паузе');
+  await tick({...first,track:'2'},1000);
+  assert.equal(commands.length,3);
+  assert.equal(commands.at(-1).playing,false);
+  assert.equal(track.enabled,false);
+  assert.equal(listener.last.position,0);
+  listener.controls.roomToggle();
+  assert.equal(commands.at(-1).playing,true);
+  await tick({...first,track:'2'});
+  assert.equal(track.enabled,true);
+});
+
+for (const fromGuest of [false,true]) {
+  test('a Yandex pause survives the old bar and resumes the intended row from the '+(fromGuest?'guest':'host'), async () => {
+    const {host,listener,commands,tick,track}=await room('ya:album/1',makeDeck());
+    await tick(first);
+    host.deck.selectTrack('2',1);
+    await Promise.resolve();
+    const old={...first,playing:false,receivingTrack:'2',position:27000};
+    // The host can see the loading row before the service updates its bar.
+    await tick(fromGuest ? {...old,track:'2',position:0} : old);
+    const toggle=host.deck.root.firstChild.children[1].children[1];
+    if (fromGuest) listener.controls.roomToggle();
+    else await toggle.onclick();
+    assert.equal(commands.at(-1).playing,false);
+    await tick(old);
+    assert.equal(listener.last.track,'2');
+    assert.equal(listener.last.roomPlaying,false);
+    assert.equal(listener.last.position,0);
+    assert.equal(listener.last.duration,45000);
+    assert.equal(track.enabled,false);
+    assert.equal(host.deck.root.dataset.current,'2');
+    if (fromGuest) listener.controls.roomToggle();
+    else await toggle.onclick();
+    assert.equal(commands.at(-1).action,'pick');
+    assert.equal(commands.at(-1).track,'2');
+    await tick({...first,track:'2',duration:45000});
+    assert.equal(listener.last.playing,true);
+    assert.equal(track.enabled,true);
+  });
+}
+
+test('a guest can choose a different row after pausing a delayed Yandex start',async()=>{
+  const {host,listener,commands,tick,track}=await room('ya:album/1',makeDeck());
+  await tick(first);
+  host.deck.selectTrack('2',1);
+  await tick({...first,track:'2',position:0,playing:false,receivingTrack:'2'});
+  listener.controls.roomToggle();
+  await tick({...first,playing:false});
+  await listener.controls.control('pick',{track:'1',index:0});
+  assert.equal(commands.at(-1).action,'pick');
+  assert.equal(commands.at(-1).track,'1');
+  await tick(first);
+  assert.equal(track.enabled,true);
+  assert.equal(listener.last.track,'1');
+});
 
 test('a listener gets the host row duration and fresh card without remote artwork', async () => {
   const { listener, commands, changes, track, tick } = await room();
@@ -355,7 +467,9 @@ test('a guest can replace a pending row throughout a cold reload without losing 
     time+=4000;
     await tick({waiting:true,loading:true,queue:[]},4000);
     assert.equal(listener.last.track,'2');
-    assert.equal(listener.last.roomPlaying,false);
+    assert.equal(listener.last.playing,false);
+    assert.equal(listener.last.roomPlaying,true,'Pause is available while restoring the queued choice');
+    assert.equal(listener.hint.textContent,'Загружаю музыку…');
     assert.equal(listener.last.queue.length,2);
     assert.equal(track.enabled,false);
   }

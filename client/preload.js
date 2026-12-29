@@ -93,6 +93,7 @@ contextBridge.exposeInMainWorld('desktop', {
   },
   roomMusicSource: id => ipcRenderer.invoke('music-page:audio',id),
   roomVideoSource: (id,session,offer) => ipcRenderer.invoke('music-page:video',id,session,offer),
+  presentRoomVideo: (id,key) => ipcRenderer.invoke('music-page:present',id,key),
   stopRoomVideo: (id,session) => ipcRenderer.send('music-page:stop-video',id,session),
   onRoomVideoEnded: (id,session,callback) => {
     const ended=(_event,source,key)=>{if (source===id && key===session) callback();};

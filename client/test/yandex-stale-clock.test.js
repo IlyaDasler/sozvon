@@ -121,9 +121,27 @@ test('a later speculative range cannot hide a delayed start or reset the header 
   await tick(19300,0,false);
   fail({webContentsId:1,id:11,error:'net::ERR_CONNECTION_RESET'});
   sent(13,'provider-retry');
+  const retry=await tick(19350,0,false);
+  assert.ok(retry.receiving && retry.streamDelayed);
+  assert.ok((await clock({action:'reload',ifIdle:'12'})).superseded);
   const blocked=await tick(25300,0,false);
   assert.ok(blocked.streamTimeout && !blocked.receiving);
   assert.ok((await clock({action:'reload',ifIdle:'12'})).waiting);
+});
+test('a provider retry keeps the original delay clock until the response body starts',async t=>{
+  const {tick,sent,headers,fail}=await fixture(t);
+  fail({webContentsId:1,id:10,error:'net::ERR_ABORTED'});
+  sent(11,'current');
+  await tick(2990,0,false);
+  fail({webContentsId:1,id:11,error:'net::ERR_CONNECTION_RESET'});
+  sent(12,'retry');
+  assert.ok(!(await tick(3999,0,false)).streamDelayed);
+  assert.ok((await tick(4000,0,false)).streamDelayed);
+  headers({webContentsId:1,id:12,statusCode:206});
+  const body=await tick(7999,0,false);
+  assert.ok(body.receiving && !body.streamDelayed);
+  const slow=await tick(8000,0,false);
+  assert.ok(slow.receiving && slow.streamDelayed);
 });
 test('a retry with headers is protected during the body even after the initial header budget',async t=>{
   const {tick,sent,headers,fail,clock}=await fixture(t);

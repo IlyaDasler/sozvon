@@ -171,7 +171,8 @@ window.OwlSurface=(()=>{
     function restoreSnapshot() {
       const {rows,request:{track,index}}=albumRestore;
       const selected=restoredIndex(rows,track,index);
-      return {queue:rows,track,position:0,playing:false,seekable:false,index:selected};
+      return {queue:rows,track,position:0,playing:false,seekable:false,index:selected,
+        ...(pending?.playing?{buffering:true}:{})};
     }
     function restoreChoice(track,index) {
       const state=albumRestore,request=state.request;
@@ -352,9 +353,16 @@ window.OwlSurface=(()=>{
     slider.oninput=()=>{dragging=true;paintRange(slider);clock.textContent=time(+slider.value)+' / '+lengthText(+slider.max);};
     slider.onchange=()=>{dragging=false;send('seek',{position:+slider.value});};
     slider.onpointercancel=slider.onblur=()=>{dragging=false;};
+    const canInterrupt=()=>!viewer && (yandex || zvuk) && !albumRestore && !sample.playing &&
+      !!sample.track && pending?.playing && pending.track===sample.track && !pending.reloading &&
+      (sample.buffering || sample.receivingTrack===sample.track);
     const toggle=smallButton('',viewer?'owl-room-toggle':'owl-toggle',()=>{
       if (viewer) return options.roomToggle();
       if (albumRestore && pending) return cancelStart();
+      if (canInterrupt()) {
+        cancelStart();
+        return options.control('transport',{track:sample.track,playing:false}).catch(()=>{}).finally(()=>options.refreshClock?.());
+      }
       if (sample.track) return pick(sample.track);
       if (sample.playing) return send('toggle');
       if (sample.queue?.length) pick(sample.queue[0].id);
@@ -686,7 +694,8 @@ window.OwlSurface=(()=>{
       albumName.textContent=shown?.album || '';
       for (const n of [status,subtitle,albumName]) n.title=n.textContent;
       root.classList.toggle('is-playing',!!sample.playing);
-      const playing=viewer?sample.roomPlaying:albumRestore?!!pending:sample.playing;
+      const interrupt=canInterrupt();
+      const playing=viewer?sample.roomPlaying:albumRestore?!!pending:sample.playing || interrupt;
       const action=playing?'pause':'play';
       if (toggle.dataset.icon!==action) {
         toggle.replaceChildren(icon(action));
@@ -697,7 +706,7 @@ window.OwlSurface=(()=>{
       const lockStep=!albumRestore && !!pending && !((zvuk || yandex) && !viewer && !pending.reloading && pending.playing && pending.track===sample.track);
       previous.disabled=lockStep || !sample.track || (viewer ? !sample.before : !!rows.length && index<=0);
       next.disabled=lockStep || !sample.track || (viewer ? !sample.after : !!rows.length && (index<0 || index===rows.length-1));
-      toggle.disabled=viewer ? typeof sample.roomPlaying!=='boolean' : !albumRestore && (!!pending || (!sample.playing && !sample.track && !rows.length));
+      toggle.disabled=viewer ? typeof sample.roomPlaying!=='boolean' : !albumRestore && !interrupt && (!!pending || (!sample.playing && !sample.track && !rows.length));
       queue.inert=!albumRestore && !!pending && pending.action!=='pick' && !((zvuk || yandex) && pending.playing && !pending.reloading);
       slider.disabled=!!pending || !!viewer || sample.seekable===false || !sample.duration || !sample.track;
       if (!dragging) {
@@ -788,18 +797,36 @@ window.OwlSurface=(()=>{
     // login or a redirect may carry private verification parameters.
     const publicPage=options.website && !options.viewer && !options.catalogue &&
       window.MusicLinks?.publicPage(options.url);
-    let alternative,explanation,checkingSince,chooseWindow;
-    function showAlternative(visible,restricted=false) {
+    let alternative,explanation,checkingSince,chooseWindow,presentTab,monitorLevel,presentStatus,stopTab;
+    function showAlternative(visible,restricted=false,canPresent=false) {
       if (!alternative) return;
       alternative.hidden=explanation.hidden=!visible;
+      if (presentTab) presentTab.hidden=!visible || !restricted || !canPresent;
       if (chooseWindow) chooseWindow.hidden=!visible;
       if (!visible) return;
       const reason=restricted?'В комнате нет видео.':'Проверка в браузере действует только там.';
-      explanation.textContent=reason+(chooseWindow?
+      explanation.textContent=restricted && presentTab && canPresent ?
+        'Показ вкладки передаёт изображение и звук Mover в комнату. Участники могут ставить на паузу, громкость у каждого своя.' : reason+(chooseWindow?
         ' Открой разрешённое видео в отдельном окне. Показ окна заменит эфир. Паузой управляет ведущий.':
         ' Видео откроется отдельно от Созвона.');
     }
     if (publicPage) {
+      if (options.presentTab) {
+        presentTab=smallButton('Показать вкладку Mover','owl-present-tab',async()=>{
+          if (current!==api || presentTab.hidden || presentTab.disabled) return;
+          presentTab.disabled=true;
+          try {await options.presentTab();} finally {presentTab.disabled=false;}
+        });
+        presentTab.hidden=true;
+        monitorLevel=el('input',{type:'range',min:0,max:100,ariaLabel:'Моя громкость видео'});
+        monitorLevel.oninput=()=>{paintRange(monitorLevel);options.changeTabLevel(+monitorLevel.value);};
+        presentStatus=el('label',{className:'owl-present-status',hidden:true},'Вкладка в эфире · Моя громкость ',monitorLevel);
+        stopTab=smallButton('Остановить показ','owl-stop-tab',()=>{
+          if (current===api && !stopTab.hidden) options.stop();
+        });
+        stopTab.hidden=true;
+        controls.append(presentTab,presentStatus,stopTab);
+      }
       alternative=el('a',{className:'btn owl-check-browser',hidden:true,href:publicPage.url,
         target:'_blank',rel:'noopener noreferrer',textContent:'Открыть в браузере'});
       controls.append(alternative);
@@ -890,9 +917,19 @@ window.OwlSurface=(()=>{
       get handoff(){return options.sequence?.handoff===true;},
       cancelStart(){deck?.cancelStart();},
       selectTrack(id,index){deck?.selectTrack(id,index);},
-      showVideoRetry(restricted){
+      presenting(active){
+        if (!presentStatus) return;
+        presentStatus.hidden=stopTab.hidden=!active;
+        if (active) {
+          showAlternative(false);
+          retry.hidden=true;
+          monitorLevel.value=window.OwlDeck.savedLevel('video');
+          paintRange(monitorLevel);
+        }
+      },
+      showVideoRetry(restricted,canPresent){
         retry.hidden=false;
-        if (restricted) showAlternative(true,true);
+        if (restricted) showAlternative(true,true,canPresent);
       },
       update(sample) {
         if (sample?.returned) modal.close();

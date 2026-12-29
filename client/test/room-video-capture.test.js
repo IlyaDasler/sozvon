@@ -21,7 +21,7 @@ class Stream extends EventTarget {
   getAudioTracks() {return this.tracks.filter(t=>t.kind==='audio');}
   getVideoTracks() {return this.tracks.filter(t=>t.kind==='video');}
 }
-function setup(t) {
+function setup(t,confirmPresentation) {
   const state={id:randomUUID(),video:true,probes:0,mutes:[],events:{}};
   const video=Object.assign(new EventTarget(),{tagName:'VIDEO',paused:false,readyState:4,muted:false,volume:1,
     currentSrc:'blob:https://media.example.org/synthetic',duration:90,currentTime:1,
@@ -38,11 +38,16 @@ function setup(t) {
   const blocker={getClientRects:()=>[{}],checkVisibility:()=>true,contains:()=>true};
   const doc={defaultView:{innerWidth:1000,innerHeight:560},body:{innerText:''},
     addEventListener(type,listener){state.events[type]=listener;},
-    elementFromPoint:()=>blocker,querySelector(){},
+    elementFromPoint:()=>blocker,querySelector(s){return this.querySelectorAll(s)[0] || null;},
     querySelectorAll(s) {
       if(s.includes('password') && state.login)return [blocker];
       if(s.includes('captcha') && state.challenge)return [blocker];
-      if(s==='audio,video' && state.video)return [video];
+      const tags=s.split(',').map(tag=>tag.trim());
+      if(state.otp && s.includes('one-time-code'))return [blocker];
+      if(state.editing && s.includes('contenteditable'))return [blocker];
+      if(state.extraAudio && tags.includes('audio'))return [blocker];
+      if(state.embed && tags.includes('iframe'))return [blocker];
+      if(tags.includes('video') && state.video)return state.extraVideo?[video,state.extraVideo]:[video];
       return [];
     }};
   video.ownerDocument=doc;
@@ -77,6 +82,10 @@ function setup(t) {
           state.wc.mainFrame={origin:world.location.origin,frames:[]};
         },
         isDestroyed:()=>false,isLoadingMainFrame:()=>false,
+        getMediaSourceId(requester){
+          (state.mediaRequests??=[]).push(requester);
+          return 'synthetic-tab-source';
+        },
         async executeJavaScriptInIsolatedWorld(id,[{code}]){
           assert.equal(id,997);
           return vm.runInContext(code,world);
@@ -96,16 +105,17 @@ function setup(t) {
       onHeadersReceived(fn){state.received=fn;},
       onBeforeSendHeaders(fn){state.headers=fn;}
     },clearCache(){},
-      setPermissionCheckHandler(){},setPermissionRequestHandler(){},async clearStorageData(){}});
+      setPermissionCheckHandler(){},setPermissionRequestHandler(fn){state.permission=fn;},async clearStorageData(){}});
   }};
-  const api=createMusicPage({session,WebContentsView:View});
+  const api=createMusicPage({session,WebContentsView:View,confirmPresentation});
   const requester={isDestroyed:()=>false,getZoomFactor:()=>1};
-  const parent=Object.assign(new EventEmitter(),{isDestroyed:()=>false,getContentSize:()=>[1200,860],
+  const parent=Object.assign(new EventEmitter(),{isDestroyed:()=>false,isVisible:()=>true,getContentSize:()=>[1200,860],
     webContents:requester,contentView:{addChildView(){},removeChildView(){}}});
   api.account('https://example.org',1);
   t.after(()=>api.shutdown());
   const id=state.id;
-  return Object.assign(state,{api,requester,world,element:video,
+  return Object.assign(state,{api,requester,parent,world,element:video,
+    present:(key=randomUUID())=>api.presentVideo(id,requester,key),
     clock:(command={})=>api.clock(id,command),source:(key=randomUUID())=>api.videoSource(id,requester,key,offer),
     async open(options={},url=link) {
       const result=await api.open(url,parent,{id,viewer:false,resource:'web:'+url,roomVideo:true,...options});
@@ -391,6 +401,244 @@ test('Mover accepts only the same public embed ID after trailing slash canonical
   assert.equal((await navigate(canonical)).videoReady,true);
   s.cors=true;
   assert.deepEqual(await s.source(),{error:'video-restricted'});
+});
+const mover='https://mover.uz/watch/synthetic01';
+async function moverHost(t,confirm) {
+  const s=setup(t,confirm);
+  s.element.currentSrc='blob:https://mover.uz/synthetic';
+  assert.deepEqual(await s.open({},mover),{roomVideo:true});
+  const sample=await s.clock();
+  assert.ok(sample.playing && sample.videoReady);
+  return s;
+}
+function delayClock(s) {
+  const execute=s.wc.executeJavaScriptInIsolatedWorld;
+  let release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  s.wc.executeJavaScriptInIsolatedWorld=async function(...args) {
+    s.wc.executeJavaScriptInIsolatedWorld=execute;
+    const snapshot=await execute.apply(this,args);
+    await gate;
+    return snapshot;
+  };
+  const result=s.clock();
+  return ()=>{release();return result;};
+}
+test('a late Mover clock cannot overwrite a monitor adjustment or interrupt presentation',async t=>{
+  for (const volume of [0,.13]) {
+    const s=setup(t,async()=>true),key=randomUUID();
+    s.element.currentSrc='blob:https://mover.uz/synthetic';
+    await s.open({videoLevel:.72},mover);
+    await s.clock();
+    assert.ok(await s.present(key));
+    const finish=delayClock(s);
+    assert.ok((await s.clock({action:'monitorLevel',volume})).changed);
+    const sample=await finish();
+    assert.ok(sample.videoReady);
+    assert.equal(sample.videoLevel,undefined);
+    assert.equal(s.element.volume,1);
+    assert.ok(s.mutes.at(-1).muted);
+    s.api.stopVideo(s.id,s.requester,key);
+    assert.equal(await s.clock({action:'monitorLevel',volume:.9}),null);
+    await s.clock();
+    assert.equal(s.mutes.at(-1).muted,volume===0);
+    if (volume) assert.equal(s.element.volume,volume);
+    else assert.ok(s.element.muted);
+  }
+});
+test('a Mover tab grant and revocation invalidate a pending local clock, including repeated grants',async t=>{
+  const s=setup(t,async()=>true);
+  s.element.currentSrc='blob:https://mover.uz/synthetic';
+  await s.open({videoLevel:.72},mover);
+  await s.clock();
+  for (let attempt=0;attempt<2;attempt++) {
+    const key=randomUUID();
+    const finish=delayClock(s);
+    assert.ok(await s.present(key));
+    s.api.stopVideo(s.id,s.requester,key);
+    await finish();
+    assert.ok(s.mutes.at(-1).muted,'must wait for a fresh local clock after revocation');
+    assert.ok((await s.clock()).videoReady);
+    assert.deepEqual(s.mutes.at(-1),{muted:false,level:.72});
+  }
+});
+test('revoking before the first presentation clock restores the latest local volume',async t=>{
+  for (const videoLevel of [.72,0]) {
+    const s=setup(t,async()=>true),key=randomUUID();
+    await s.open({videoLevel},mover);
+    await s.clock();
+    assert.ok(await s.present(key));
+    assert.ok((await s.clock({action:'monitorLevel',volume:.13})).changed);
+    s.api.stopVideo(s.id,s.requester,key);
+    await s.clock();
+    assert.deepEqual(s.mutes.at(-1),{muted:false,level:.13});
+    assert.equal(s.element.muted,false);
+  }
+});
+test('a rejected automatic capture never prompts or starts a Mover tab presentation',async t=>{
+  const prompts=[];
+  const s=await moverHost(t,async parent=>{prompts.push(parent);return true;});
+  s.cors=true;
+  assert.deepEqual(await s.source(),{error:'video-restricted'});
+  assert.equal(prompts.length,0);
+  assert.equal(s.mediaRequests,undefined);
+  assert.equal(s.probes,1);
+});
+test('explicit presentation grants only the current Mover tab to the requesting host after consent',async t=>{
+  for (const suffix of ['/','']) {
+    const prompts=[];
+    const s=await moverHost(t,async parent=>{prompts.push(parent);return true;});
+    if (!suffix) {
+      const url=s.wc.getURL().slice(0,-1);
+      s.wc.emit('did-start-navigation',{},{isMainFrame:true,isSameDocument:false});
+      await s.wc.loadURL(url);
+      s.wc.emit('did-navigate',{},url);
+      assert.ok((await s.clock()).videoReady);
+    }
+    const key=randomUUID();
+    assert.equal(await s.present(key),'synthetic-tab-source');
+    assert.equal(prompts.length,1);
+    assert.equal(prompts[0],s.parent);
+    assert.equal(s.mediaRequests.length,1);
+    assert.equal(s.mediaRequests[0],s.requester);
+    assert.equal(s.probes,0);
+    s.api.stopVideo(s.id,s.requester,key);
+  }
+});
+test('presentation requires affirmative native consent, including when the dialog fails',async t=>{
+  for(const confirm of [undefined,async()=>false,async()=>{throw Error('closed');}]) {
+    const s=await moverHost(t,confirm);
+    assert.notEqual(typeof await s.present(),'string');
+    assert.equal(s.mediaRequests,undefined);
+  }
+});
+test('cancelling while the Mover dialog is open invalidates a late approval',async t=>{
+  let release,shown;
+  const prompt=new Promise(resolve=>{shown=resolve;});
+  const approval=new Promise(resolve=>{release=resolve;});
+  const s=await moverHost(t,async()=>{shown(true);return approval;});
+  const key=randomUUID();
+  const pending=s.present(key);
+  assert.equal(await Promise.race([prompt,pending]),true);
+  assert.notEqual(typeof await s.present(),'string');
+  s.api.stopVideo(s.id,s.requester,key);
+  release(true);
+  assert.notEqual(typeof await pending,'string');
+  assert.equal(s.mediaRequests,undefined);
+  assert.ok((await s.clock()).videoReady);
+  const retry=randomUUID();
+  assert.equal(await s.present(retry),'synthetic-tab-source');
+  s.api.stopVideo(s.id,s.requester,retry);
+});
+test('a Mover tab grant is single-use and restricted to the host app, the selected tab and both tracks',async t=>{
+  let now=10000;
+  t.mock.method(Date,'now',()=>now);
+  const s=await moverHost(t,async()=>true);
+  const request=(overrides={},wc=s.wc,permission='display-capture')=>new Promise(resolve=>s.permission(wc,permission,resolve,{
+    isMainFrame:true,securityOrigin:'file:///',requestingUrl:s.wc.getURL(),mediaTypes:['video','audio'],...overrides}));
+  assert.equal(await request(),false);
+  const key=randomUUID();
+  assert.ok(await s.present(key));
+  s.api.stopVideo(s.id,{},key);
+  s.api.stopVideo(s.id,s.requester,randomUUID());
+  assert.equal(await request({},s.wc,'media'),false);
+  assert.equal(await request({},{}),false);
+  for(const detail of [{securityOrigin:'https://mover.uz/'},{isMainFrame:false},{requestingUrl:mover},
+    {mediaTypes:['video']},{mediaTypes:['audio']},{mediaTypes:['audio','audio']}])
+    assert.equal(await request(detail),false);
+  assert.equal(await request(),true);
+  assert.equal(await request(),false);
+  assert.notEqual(typeof await s.present(),'string');
+  s.api.stopVideo(s.id,s.requester,key);
+  assert.ok((await s.clock()).videoReady);
+  const expired=randomUUID();
+  assert.ok(await s.present(expired));
+  now+=10000;
+  assert.equal(await request(),false);
+  s.api.stopVideo(s.id,s.requester,expired);
+  assert.ok((await s.clock()).videoReady);
+  assert.ok(await s.present());
+  s.api.place(s.id,null);
+  assert.equal(await request(),false);
+});
+test('an unredeemed Mover grant expires if the clock goes stale or an unexpected frame appears',async t=>{
+  let now=10000;
+  t.mock.method(Date,'now',()=>now);
+  for (const change of [()=>{now+=3000;},s=>{s.wc.mainFrame.frames=[{url:'https://mover.uz/banner'}];}]) {
+    const s=await moverHost(t,async()=>true);
+    const request=()=>new Promise(resolve=>s.permission(s.wc,'display-capture',resolve,{
+      isMainFrame:true,securityOrigin:'file:///',requestingUrl:s.wc.getURL(),mediaTypes:['audio','video']}));
+    assert.ok(await s.present());
+    change(s);
+    assert.equal(await request(),false);
+    s.wc.mainFrame.frames=[];
+    await s.clock();
+    assert.equal(await request(),false,'a revoked grant cannot be reused');
+  }
+});
+test('a later Mover login or embedded frame ends a presentation, but pausing does not',async t=>{
+  for (const change of [s=>{s.login=true;},s=>{s.wc.mainFrame.frames=[{origin:'https://mover.uz'}];}]) {
+    const s=await moverHost(t,async()=>true);
+    const key=randomUUID(),events=[];
+    s.requester.send=(...args)=>events.push(args);
+    assert.equal(await s.present(key),'synthetic-tab-source');
+    s.element.paused=true;
+    await s.clock();
+    assert.deepEqual(events,[]);
+    change(s);
+    await s.clock();
+    assert.deepEqual(events,[['music-page:video-ended',s.id,key]]);
+  }
+});
+test('only the current visible Mover host can request presentation with a fresh clock',async t=>{
+  let now=10000,prompts=0;
+  t.mock.method(Date,'now',()=>now);
+  const s=setup(t,async()=>{prompts++;return true;});
+  await s.open();
+  assert.ok((await s.clock()).videoReady);
+  assert.notEqual(typeof await s.present(),'string');
+  await s.open({},mover);
+  s.element.currentSrc='blob:https://mover.uz/synthetic';
+  assert.notEqual(typeof await s.present(),'string');
+  assert.ok((await s.clock()).videoReady);
+  assert.notEqual(typeof await s.api.presentVideo(randomUUID(),s.requester,randomUUID()),'string');
+  assert.notEqual(typeof await s.api.presentVideo(s.id,{...s.requester},randomUUID()),'string');
+  assert.notEqual(typeof await s.present('invalid'),'string');
+  s.parent.isVisible=()=>false;
+  assert.notEqual(typeof await s.present(),'string');
+  s.parent.isVisible=()=>true;
+  now+=10000;
+  assert.notEqual(typeof await s.present(),'string');
+  assert.ok((await s.clock()).videoReady);
+  s.api.place(s.id,null);
+  assert.notEqual(typeof await s.present(),'string');
+  assert.equal(prompts,0);
+  assert.equal(s.mediaRequests,undefined);
+});
+test('a fresh clock cannot authorize sharing a blocked, paused or ambiguous Mover tab',async t=>{
+  const s=await moverHost(t,async()=>true);
+  for (const [object,key,value] of [
+    [s,'hidden',true],[s,'login',true],[s,'challenge',true],[s,'embed',true],[s,'otp',true],
+    [s,'editing',true],[s,'extraAudio',true],[s.wc.mainFrame,'frames',[{origin:'https://mover.uz',url:s.wc.getURL()}]],
+    [s,'extraVideo',{...s.element}],[s.element,'mediaKeys',{}],[s.element,'paused',true],
+    [s.element,'isConnected',false],[s.world,'location',new URL(mover+'/login')]
+  ]) {
+    assert.ok((await s.clock()).videoReady,key);
+    const before=object[key];
+    object[key]=value;
+    assert.notEqual(typeof await s.present(),'string',key);
+    assert.equal(s.mediaRequests,undefined,key);
+    object[key]=before;
+  }
+});
+test('presentation revalidates the visible Mover tab after the native dialog closes',async t=>{
+  for (const change of [s=>s.api.place(s.id,null),s=>{s.login=true;},s=>s.wc.loadURL(mover+'/login')]) {
+    let prompted=false;
+    const s=await moverHost(t,async()=>{prompted=true;await change(s);return true;});
+    assert.notEqual(typeof await s.present(),'string');
+    assert.equal(prompted,true);
+    assert.equal(s.mediaRequests,undefined);
+  }
 });
 test('Mover starts once when the browser attaches audio after the first video frame',async t=>{
   const s=setup(t);

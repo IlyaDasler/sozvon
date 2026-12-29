@@ -24,6 +24,7 @@ type onlinePlayback struct {
 	After       string     `json:"after,omitempty"`
 	Position    int64      `json:"position"`
 	Playing     bool       `json:"playing"`
+	Buffering   bool       `json:"buffering,omitempty"`
 	Audio       bool       `json:"roomAudio,omitempty"`
 	RoomVideo   bool       `json:"roomVideo,omitempty"`
 	Duration    int64      `json:"duration,omitempty"`
@@ -160,7 +161,13 @@ func (a *server) requestTrack(c *realtime.Conn, u *store.User, m map[string]any)
 func (r *voiceRoom) allowPick(user, host int64, c *realtime.Conn, resource, track, next string) bool {
 	p := r.online
 	return user != host && p != nil && track != "" && next != "" && (next != track || p.ActiveIndex != nil) &&
-		validOnlineTrack(resource, next) && r.allowTransport(user, host, c, !p.Playing, false, resource, "", track)
+		validOnlineTrack(resource, next) && r.allowTransport(user, host, c, !p.canPause(), false, resource, "", track)
+}
+
+// A loading song has a pending Play, but its clock must not advance until
+// the publisher confirms playback. Only Pause can cancel that pending Play.
+func (p *onlinePlayback) canPause() bool {
+	return p.Playing || p.Buffering
 }
 
 // A listener can ask the current publisher to pause/resume or seek. The
@@ -233,7 +240,7 @@ func (r *voiceRoom) allowTransport(user, host int64, c *realtime.Conn, play, loc
 		return resource == "" && video == "" && track == "" && !to.muted && to.music && play == to.musicPaused
 	}
 	p := r.online
-	return p != nil && time.Since(p.updated) < 18*time.Second && p.Host == host && p.Playing != play &&
+	return p != nil && time.Since(p.updated) < 18*time.Second && p.Host == host && p.canPause() != play &&
 		(!p.RoomVideo || (from.roomVideo && to.roomVideo && to.perms&4 != 0)) &&
 		p.Resource == resource && p.Video == video && p.Track == track &&
 		(video != "" || strings.HasPrefix(resource, "film:") || strings.HasPrefix(resource, "sync:"))
@@ -286,6 +293,9 @@ func (a *server) controlOnline(c *realtime.Conn, u *store.User, m map[string]any
 			}
 		} else if track != "" {
 			next.Audio, _ = m["roomAudio"].(bool)
+			if next.Audio && !playing {
+				next.Buffering, _ = m["buffering"].(bool)
+			}
 			if idx, ok := queueNumber(m["activeIndex"]); ok && idx < queueLimit && next.Audio {
 				next.ActiveIndex = &idx
 			}

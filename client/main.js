@@ -34,7 +34,16 @@ const startupErrorEntry = path.join(__dirname, 'renderer', 'startup-error.html')
 const pipEntry = path.join(__dirname, 'renderer', 'pip.html');
 const isTrustedMainIpc = (event) => isTrustedIpcEvent(event, getLiveWebContents(win), rendererEntry);
 const mainIpc = trustedIpcMain(ipcMain, isTrustedMainIpc);
-const musicPage = require('./music-window').createMusicPage({ WebContentsView, session, BrowserWindow });
+const musicPage = require('./music-window').createMusicPage({ WebContentsView, session, BrowserWindow,
+  async confirmPresentation(parent) {
+    const result=await dialog.showMessageBox(parent,{
+      type:'question',title:'Показ вкладки Mover',buttons:['Отмена','Начать показ'],defaultId:0,cancelId:0,
+      message:'Показать вкладку Mover со звуком участникам голосовой комнаты?',
+      detail:'Участники увидят всё внутри этой вкладки, включая меню и уведомления сайта. Рабочий стол и звук других приложений останутся приватными. Показывай только материалы, которыми можно делиться.'
+    });
+    return result.response===1;
+  }
+});
 mainIpc.handle('music-page:connect', (_event, code) => musicPage.connect(code, win));
 mainIpc.handle('music-page:last', () => musicPage.lastPlaylist());
 mainIpc.handle('music-page:library', (_event, change) => musicPage.library(change));
@@ -47,6 +56,7 @@ mainIpc.on('music-page:close', (_event, id, handoff) => musicPage.close(id, hand
 mainIpc.handle('music-page:clock', (_event,id,state) => musicPage.clock(id,state));
 mainIpc.handle('music-page:audio', (event,id) => musicPage.audioSource(id,event.sender));
 mainIpc.handle('music-page:video', (event,id,session,offer) => musicPage.videoSource(id,event.sender,session,offer));
+mainIpc.handle('music-page:present', (event,id,key) => musicPage.presentVideo(id,event.sender,key));
 mainIpc.on('music-page:stop-video', (event,id,session) => musicPage.stopVideo(id,event.sender,session));
 mainIpc.handle('music-page:linked', (_event,code) => musicPage.linked(code));
 // Бета живёт в отдельном профиле и не мешает установленной версии: их можно держать открытыми

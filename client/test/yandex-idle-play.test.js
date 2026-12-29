@@ -299,6 +299,27 @@ for (const changed of [true,false]) test('album correction checks the live regio
   assert.equal(state.clicks,changed?0:1);
   assert.ok(changed?result.superseded:result.changed);
 });
+test('the host can pause a pending album row without restarting it',async t=>{
+  const calls=[];
+  const {tick,element}=makeDeck(t,(action,opts)=>calls.push([action,opts.track,opts.playing]));
+  tick(710,{streamTimeout:false,receivingTrack:'3'});
+  const button=element('owl-toggle');
+  assert.equal(button.disabled,false);
+  assert.equal(button.dataset.icon,'pause');
+  await button.onclick();
+  tick(9500);
+  assert.deepEqual(calls.at(-1),['transport','3',false]);
+  assert.equal(button.dataset.icon,'play');
+});
+test('a zero-clock pause only operates the matching provider Pause control',async t=>{
+  const {state,clock}=await fixture(t);
+  state.pausing=true;
+  state.label='Пауза';
+  await clock({action:'transport',track:'4',playing:false});
+  assert.equal(state.clicks,0);
+  await clock({action:'transport',track:'3',playing:false});
+  assert.equal(state.clicks,1);
+});
 test('real isolated clock rechecks ID and Play after timeout',async t=>{
   const {state,clock,resume}=await fixture(t);
   const stuck=await clock();

@@ -103,7 +103,7 @@ function bindCatalogueClock(wc,bucket) {
     });
   };
 }
-function createMusicPage({ WebContentsView, session, BrowserWindow }) {
+function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPresentation }) {
   const sessions=new Map();
   const caches=new Map(),pendingClears=new Map();
   function musicSession(name,code) {
@@ -729,6 +729,19 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         player.audioUntil=0;
         return callback(true);
       }
+      const p=player;
+      if (perm==='display-capture' && p?.bucket===bucket && p.wc===wc && p.presentation &&
+          p.presentUntil>Date.now() && details?.isMainFrame===true && details.securityOrigin==='file:///' &&
+          details.requestingUrl===p.url &&
+          details.mediaTypes?.length===2 && details.mediaTypes.includes('audio') && details.mediaTypes.includes('video')) {
+        if (!(p.videoReadyUntil>Date.now()) || !videoAllowed(p,p.parent.webContents) ||
+            !p.parent.isVisible() || !presentationFrames(wc)) {
+          revokeVideo(p);
+          return callback(false);
+        }
+        p.presentUntil=0;
+        return callback(true);
+      }
       callback(fullscreen(wc,perm,details?.requestingUrl,details));
     });
     isolated.on('will-download',bucket.preventDownload);
@@ -1094,7 +1107,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         p.levelReady=false;
         wc.setAudioMuted(true);
       }
-      if (p.roomVideo && (details?.isMainFrame ?? _event.isMainFrame)) revokeVideo(p);
+      if (p.roomVideo && (p.presentation || p.prompt || (details?.isMainFrame ?? _event.isMainFrame))) revokeVideo(p);
       if (p.website && (details?.isMainFrame ?? _event.isMainFrame) && !(details?.isSameDocument ?? _event.isSameDocument))
         p.cancelRead?.();
       if (p.catalogueResource && (details?.isMainFrame ?? _event.isMainFrame) && !(details?.isSameDocument ?? _event.isSameDocument))
@@ -1225,6 +1238,13 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         return {waiting:true,failed:true};
       }
       const follow=resource && p.viewer;
+      if (command?.action==='monitorLevel') {
+        if (!p.presentation || !Number.isFinite(command.volume) || command.volume<0 || command.volume>1) return null;
+        p.levelRevision=(p.levelRevision || 0)+1;
+        p.restoreMonitor=true;
+        p.videoLevel=command.volume;
+        return {changed:true};
+      }
       if (command?.action==='pick' && command.ifCurrent!=null &&
           (follow || !resource?.startsWith('ya:') || !p.playing || p.lastTrack!==command.ifCurrent ||
            !musicLinks.validTrack(resource,command.ifCurrent) || command.track===command.ifCurrent ||
@@ -1364,10 +1384,12 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         else p.albumPick={track:target.track,at:Date.now()};
       }
       else if (p.albumPick && target && target.resumeId!==p.albumPick.track) p.albumPick=null;
+      const presenting=p.presentation;
       const clockCode=()=>'('+pageClock.toString()+')('+JSON.stringify(target)+','+
         (resource ? JSON.stringify(resource.slice(0,2))+',('+catalogue.toString()+')' : 'null,null')+','+JSON.stringify(p.videoLevel??p.volume??null)+','+(resource?'('+profileVisible.toString()+'),'+Boolean(p.nativePlaying):'null,false')+
-        (p.roomVideo ? ',('+videoBridge.eligible.toString()+'),'+JSON.stringify(p.url)+','+
-          JSON.stringify(videoBridge.permittedFrames(wc)) : '')+')';
+        (p.roomVideo ? ','+videoBridge.eligibleCode(presenting)+','+JSON.stringify(p.url)+','+
+          JSON.stringify(videoBridge.permittedFrames(wc))+','+(p.url.startsWith('https://mover.uz/video/embed/')?
+            '('+videoBridge.presentationSafe.toString()+')':'null')+','+!!presenting+','+Boolean(p.restoreMonitor && !presenting) : '')+')';
       const observedKey=p.videoActive;
       let value;
       if (resource) {
@@ -1610,7 +1632,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       const inFlight=album && p.albumTransfers.inFlight(p,now);
       // Speculative loads for the next song must not hide a stalled request.
       const delayed=inFlight && !value?.playing && !value?.position &&
-        [...p.streamRequests.values()].some(r=>now-r.at>=4000);
+        [...p.streamRequests.values()].some(r=>r.track===p.requestedTrack && p.albumTransfers.phaseAge(r,now)>=4000);
       if (delayed) warmTransport(bucket,'ya');
       let awaiting=false,late=false;
       if (album && value?.track===p.requestedTrack && !value.playing) {
@@ -1650,19 +1672,28 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         ...(value?.seekable===false?{seekable:false}:{}),
         duration:Number.isSafeInteger(value?.duration) && value.duration>0 && value.duration<=86400000?value.duration:0
       } : {returned};
+      if (p.roomVideo && presenting!==p.presentation) return {superseded:true};
       if (p.videoLevel!=null) {
-        if (levelRevision!==p.levelRevision) return {waiting:true,loading:true};
+        // The monitor owns local volume during a presentation. A late page
+        // sample is still required for safety checks, but cannot move the fader.
+        if (!presenting && levelRevision!==p.levelRevision) return {waiting:true,loading:true};
         const applied=Number.isFinite(value?.videoLevel) && value.videoLevel>=0 && value.videoLevel<=1;
-        if (applied && p.videoLevel!==value.videoLevel) details.videoLevel=p.videoLevel=value.videoLevel;
+        if (applied && !presenting) {
+          p.restoreMonitor=false;
+          if (p.videoLevel!==value.videoLevel) details.videoLevel=p.videoLevel=value.videoLevel;
+        }
         // A personal cross-origin player owns its own slider. A click inside
         // that player is required before using its audio. Never relay it.
         p.levelReady=applied || (!!p.config.personal && !p.roomVideo && value?.nativeFrame===true);
-        wc.setAudioMuted(!p.levelReady || p.levelDeafened || p.videoLevel===0);
+        wc.setAudioMuted(!!presenting || !p.levelReady || p.levelDeafened || p.videoLevel===0);
       }
       if (p.roomVideo) {
         if (value?.startPoster===true) details.startPoster=true;
         details.videoReady=!!(value?.videoReady && !value.waiting && videoAllowed(p,p.parent.webContents));
-        if (!details.videoReady || (observedKey && observedKey===p.videoKey && value.videoActive!==observedKey)) revokeVideo(p);
+        if (details.videoReady && value.playing && value.presentationSafe && !presenting && presentationFrames(wc))
+          details.canPresent=true;
+        if (!details.videoReady || (presenting && (!value?.presentationSafe || !presentationFrames(wc))) ||
+            (!presenting && observedKey && observedKey===p.videoKey && value.videoActive!==observedKey)) revokeVideo(p);
         if (details.videoReady) p.videoReadyUntil=Date.now()+2500;
         if (Number.isSafeInteger(value?.duration) && value.duration>0 && value.duration<=86400000)
           details.duration=value.duration;
@@ -1772,6 +1803,15 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
   }
   function revokeVideo(p,notify=true) {
     p.videoReadyUntil=0;
+    p.presentUntil=0;
+    p.prompt=null;
+    if (p.presentation) {
+      p.presentation=null;
+      clearInterval(p.presentationWatch);
+      // Invalidate even a pre-grant clock that resolves after revocation.
+      p.levelRevision=(p.levelRevision || 0)+1;
+      p.levelReady=false;
+    }
     const key=p.videoKey;
     p.videoActive=p.videoKey=null;
     if (notify && key && !p.parent.isDestroyed() && !p.parent.webContents.isDestroyed())
@@ -1780,8 +1820,47 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       p.wc.executeJavaScriptInIsolatedWorld(997,[{code:videoBridge.captureCode(key,null,p.url,[])}]).catch(()=>{});
   }
   function stopVideo(id,requester,key) {
+    if (player?.id===id && player.prompt===key && player.parent.webContents===requester) player.prompt=null;
     if (player?.id===id && player?.videoKey===key && player?.parent.webContents===requester)
       revokeVideo(player);
+  }
+  function presentationFrames(wc) {
+    const root=wc.mainFrame;
+    return root?.origin==='https://mover.uz' && root.frames.length<=1 &&
+      root.frames.every(frame=>!frame.detached && frame.url==='about:blank' &&
+        frame.origin===root.origin && frame.processId===root.processId && frame.frames.length===0);
+  }
+  // Presentation is a separate, explicitly approved tab share. Never issue
+  // a tab token from videoSource or from an untrusted provider document.
+  async function presentVideo(id,requester,key) {
+    const p=player;
+    const valid=()=>p && p.id===id && videoAllowed(p,requester) && p.videoReadyUntil>Date.now() &&
+      p.parent.isVisible() && presentationFrames(p.wc) &&
+      !p.videoKey && /^https:\/\/mover\.uz\/video\/embed\/[\w-]{4,64}\/?$/.test(p.url);
+    if (!valid() || p.prompt || typeof confirmPresentation!=='function' ||
+        typeof key!=='string' || !/^[a-f0-9-]{36}$/.test(key)) return null;
+    const inspect=()=>p.wc.executeJavaScriptInIsolatedWorld(997,[{code:videoBridge.presentationCode(key,p.url)}]);
+    p.prompt=key;
+    try {
+      if (!await inspect() || !valid() || p.prompt!==key ||
+          await confirmPresentation(p.parent)!==true || !valid() || p.prompt!==key ||
+          !await inspect() || !valid() || p.prompt!==key) return null;
+      const token=p.wc.getMediaSourceId(requester);
+      if (!token) return null;
+      p.wc.setAudioMuted(true);
+      p.presentation=p.videoKey=key;
+      p.presentUntil=Date.now()+5000;
+      p.presentationWatch=setInterval(()=>{
+        if (p.presentation===key && (!videoAllowed(p,requester) || Date.now()>p.videoReadyUntil))
+          revokeVideo(p);
+      },350);
+      return token;
+    } catch {return null;}
+    finally {
+      if (p.prompt===key) p.prompt=null;
+      if (p.presentation!==key && !p.wc.isDestroyed())
+        p.wc.executeJavaScriptInIsolatedWorld(997,[{code:videoBridge.captureCode(key,null,p.url,[])}]).catch(()=>{});
+    }
   }
   async function videoSource(id,requester,key,offer) {
     const p=player;
@@ -1813,7 +1892,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
   function linked(code) {
     return !!owner && typeof code==='string' && sessions.get(partition(code))?.state==='connected';
   }
-  return {open,close,reset,shutdown,clearCache,clock,place,account,forget,status,connect,lastPlaylist,library,audioSource,videoSource,stopVideo,linked};
+  return {open,close,reset,shutdown,clearCache,clock,place,account,forget,status,connect,lastPlaylist,library,audioSource,videoSource,presentVideo,stopVideo,linked};
 }
 
 function serviceLoginState(profile) {
@@ -1897,7 +1976,7 @@ function applyLevel(level) {
 }
 
 // Only explicit music transport clicks receive activation. Polls and followers never do.
-function pageClock(target,service,identify,level,profile,nativePlaying,eligible,expected,frames) {
+function pageClock(target,service,identify,level,profile,nativePlaying,eligible,expected,frames,canShare,presenting,restoreMonitor) {
   if (service==='ya' && target?.transportSerial) {
     if (target.transportSerial<=globalThis.lastTransportSerial ||
         (target.expiresAt && Date.now()>=target.expiresAt)) return {changed:false};
@@ -1985,8 +2064,8 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
   const checkVisible=service==='zv' ? Array.from(document.querySelectorAll(candidates.length?'iframe[src*="captcha"]':checkSelector)).some(n=>
     n.getClientRects().length && n.offsetWidth>0 && n.offsetHeight>0 && getComputedStyle(n).visibility==='visible') :
     !candidates.length && (service ? visible(checkSelector) : Array.from(document.querySelectorAll(checkSelector)).some(visibleCheck));
-  if (checkVisible || (!candidates.length &&
-      /я не робот|подтвердите,? что вы человек|verify you are human|пройдите проверку, чтобы получить доступ|разверните картинку горизонтально/i.test(document.body?.innerText?.slice(0,1200)))) {
+  const checkPrompt=/я не робот|подтвердите,? что вы человек|verify you are human|пройдите проверку, чтобы получить доступ|разверните картинку горизонтально/i;
+  if (checkVisible || (!candidates.length && checkPrompt.test(document.body?.innerText?.slice(0,1200)))) {
     return {waiting:true,challenge:true};
   }
   let connection;
@@ -2012,12 +2091,21 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
   // widget elsewhere on the site should not interrupt an accessible film.
   if (!service && candidates.length) {
     const checks=Array.from(document.querySelectorAll(checkSelector)).filter(visibleCheck);
-    if (checks.length) {
-      if (!primary) return {waiting:true,challenge:true};
-      const {left,top,width,height}=primary.getBoundingClientRect();
+    if (!primary) {
+      if (checks.length || checkPrompt.test(document.body?.innerText?.slice(0,1200)))
+        return {waiting:true,challenge:true};
+    } else if (document.elementFromPoint && primary.getBoundingClientRect) {
+      const surface=primary.ownerDocument?.defaultView?.frameElement || primary.getRootNode?.().host || primary;
+      const {left,top,width,height}=surface.getBoundingClientRect();
       const center=document.elementFromPoint(left+width/2,top+height/2);
       if (checks.some(n=>n.contains(center) || n.closest('dialog[open],[aria-modal="true"]')?.contains(center)))
         return {waiting:true,challenge:true};
+      // Some challenges render a canvas and instructions without captcha
+      // classes. Only inspect the overlay, never the whole page around it.
+      for (let n=center;n && n!==document.body && n!==document.documentElement &&
+          n!==surface && !n.contains?.(surface);n=n.parentElement) {
+        if (checkPrompt.test(n.innerText?.slice(0,1200))) return {waiting:true,challenge:true};
+      }
     }
   }
   const media=primary || available.find(m=>!m.paused && !m.ended) || available.find(m=>!m.ended);
@@ -2167,15 +2255,21 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
   // Only persist changes made in this user's player. Do not copy the site's
   // default volume, mute on autoplay, or the voice session's deafen state.
   let videoLevel;
-  if (!service && typeof level==='number' && (primary===media || !eligible)) {
+  if (presenting && eligible && globalThis.roomVideoElement===media) {
+    // The muted tab feeds the room. The local monitor owns the host volume.
+    media.volume=1;
+    media.muted=false;
+    globalThis.levelVideo=null;
+    videoLevel=level;
+  } else if (!service && typeof level==='number' && (primary===media || !eligible)) {
     const changed=media.volume!==globalThis.lastVideoVolume || media.muted!==globalThis.lastVideoMuted;
-    if (globalThis.levelVideo!==media || globalThis.levelSource!==media.currentSrc) {
+    if (restoreMonitor || globalThis.levelVideo!==media || globalThis.levelSource!==media.currentSrc) {
       globalThis.levelVideo=media;
       globalThis.levelSource=media.currentSrc;
       globalThis.levelGesture=undefined;
       // Muting AND setting the slider to zero makes a native unmute silent.
       // Keep a useful previous level underneath the mute, just like local files.
-      if (level===0) media.muted=true;
+      if (restoreMonitor || level===0) media.muted=level===0;
       media.volume=level || globalThis.lastNonzeroLevel || .28;
     } else if (changed && performance.now()-globalThis.levelGesture<1600) {
       globalThis.levelGesture=undefined;
@@ -2265,6 +2359,7 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
     globalThis.videoFollow.actual=!media.paused && !media.ended;
   return {track,queue,ended,connection,duration,position:Number.isFinite(media.currentTime)?Math.round(media.currentTime*1000):0,
     ...(videoLevel!=null?{videoLevel}:{}),
+    ...(canShare?{presentationSafe:canShare(globalThis.roomVideoElement,expected,eligible)}:{}),
     ...(eligible?{videoReady:!!globalThis.roomVideoElement,videoActive:globalThis.roomVideoPeer?.key}:{}),
     playing:!media.paused && !media.ended && (!service || media.readyState>=3),blocked,
     ...(service?{seekable:media.seekable.length>0 || Number.isFinite(media.duration) && media.duration>0}:{})};
@@ -2684,7 +2779,11 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
       }
       if (target?.resumeId===id && resume && !pause && !playing) selectControl(resume);
       const desired=target?.expected===id?target?.desired:target?.playing;
-      if (target?.toggle || (typeof desired==='boolean' && desired!==playing)) {
+      // The provider can expose Pause while the first range is pending.
+      // Only an explicit pause for this exact row can stop that request.
+      if (service==='ya' && stalled && target?.expected===id && target.desired===false) {
+        selectControl(pause);
+      } else if (target?.toggle || (typeof desired==='boolean' && desired!==playing)) {
         const b=playing ? pause || (service!=='ya' && button(id)) || (albumView && nativePlaying && resume) : !pause && resume;
         if (b && (target.toggle || target.desired!=null || !globalThis.barPress || now-globalThis.barPress>1400)) {
           globalThis.barPress=now;

@@ -13,11 +13,11 @@ window.RoomFilm=(()=>{
     if (key.startsWith('sync:')) return window.MusicLinks.fromResource(key.slice(5))?.site || 'Совместный просмотр';
     return 'Совместный просмотр';
   }
-  function mount(slot,voice,initial) {
+  function mount(slot,voice,initial,hidden=false) {
     const {action}=window.OwlSurface;
     const {host}=initial;
     const volumeProfile=window.OwlDeck.volumeProfile;
-    let source,received,session,disposed=false,hidden=false,here,dragging=false,previous=0,seekUntil=0;
+    let source,received,session,disposed=false,here,dragging=false,previous=0,seekUntil=0;
     const button=(cls,name,label,click)=>action(smallButton('',cls,click),name,label);
     const hint=el('span');
     const meta=el('div',{className:'owl-meta'},el('b',{textContent:title(initial)}),hint);
@@ -193,7 +193,7 @@ window.RoomFilm=(()=>{
     layout();
     update(initial);
     const timer=setInterval(tick,200);
-    return {update,refresh,dispose};
+    return {update,refresh,dispose,get hidden(){return hidden;}};
   }
   return {mount};
 })();
