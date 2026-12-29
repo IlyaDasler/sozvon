@@ -247,11 +247,17 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     const zv=service==='zv';
     const unavailable=saved && !zv?'saved':'unknown';
     let timer,deadline,guestSince,busy=false;
+    // Let Chromium finish loading the site's JS in the same partition.
+    // Keep the status actionable while waiting for the real profile UI.
+    const pendingScripts=zv?new Set():null;
+    bucket.probeScripts=pendingScripts;
     const finish=state=>{
       if(bucket.probe!==wc)return;
       clearTimeout(deadline);
       clearInterval(timer);
       bucket.probe=bucket.probeView=bucket.stopProbe=null;
+      bucket.probeScripts=null;
+      bucket.slowProbe=false;
       if(state && !bucket.login && !bucket.state){
         bucket.state=state;
         if(state==='unknown' || state==='saved')bucket.retryAt=Date.now()+60000;
@@ -289,7 +295,12 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     wc.on('did-finish-load',check);
     wc.on('render-process-gone',()=>finish(unavailable));
     timer=setInterval(check,600);
-    deadline=setTimeout(()=>finish(unavailable),18000);
+    deadline=setTimeout(()=>{
+      if (bucket.probe!==wc) return;
+      if (!pendingScripts?.size) return finish(unavailable);
+      bucket.slowProbe=true;
+      deadline=setTimeout(()=>finish(unavailable),24000);
+    },18000);
     warmMusic(bucket,service);
     wc.loadURL(home).catch(e=>{if(e.code!=='ERR_ABORTED')finish(unavailable);});
   }
@@ -303,7 +314,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       if (bucket?.login) return [code,bucket.loginStatus || 'checking'];
       if (bucket?.retryAt && Date.now()>=bucket.retryAt && ['unknown','saved'].includes(bucket.state)) bucket.state=undefined;
       if (bucket?.state) return [code,bucket.state];
-      if (bucket?.probe) return [code,'checking'];
+      if (bucket?.probe) return [code,bucket.slowProbe?'unknown':'checking'];
       try {
         const storage=bucket?.session || musicSession(name,code);
         const saved=await savedLogin(storage,code);
@@ -640,6 +651,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     p.restoring=true;
     p.restoreReady=true;
     if (p.catalogueResource) startLoading(p);
+    if (p.catalogueResource?.startsWith('zv:')) warmMusic(p.bucket,'zv');
     p.wc.loadURL(p.url).catch(err=>{if (!p.catalogueResource || err.code!=='ERR_ABORTED') p.failed=true;}).finally(()=>{p.restoring=false;});
   }
   function bucketFor(info,url,temporary=false) {
@@ -747,7 +759,10 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     };
     if (service==='ya' || service==='zv') {
       isolated.webRequest.onResponseStarted?.(r=>streamDone(r,false,false,true));
-      isolated.webRequest.onCompleted?.(r=>streamDone(r));
+      isolated.webRequest.onCompleted?.(r=>{
+        bucket.probeScripts?.delete(r.id);
+        streamDone(r);
+      });
       // Yandex also measures CDN latency with small, unrelated GETs.
       // Only a byte-range transfer is evidence of this album buffering.
       if (service==='ya') isolated.webRequest.onBeforeSendHeaders?.((r,done)=>{
@@ -756,10 +771,12 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       });
     }
     if (service==='zv' || service==='ya') isolated.webRequest.onErrorOccurred?.(request=>{
+      bucket.probeScripts?.delete(request.id);
       streamDone(request,/^net::ERR_(?:CONNECTION_(?:TIMED_OUT|RESET|CLOSED|FAILED)|TIMED_OUT|NETWORK_CHANGED|NAME_NOT_RESOLVED|INTERNET_DISCONNECTED)$/.test(request.error));
       if (service!=='zv' || request.resourceType!=='script' || request.error==='net::ERR_ABORTED' ||
           !request.url.startsWith('https://cdn-new.zvuk.com/')) return;
       const timeout=/^net::ERR_(?:CONNECTION_TIMED_OUT|TIMED_OUT)$/.test(request.error);
+      if (timeout) bucket.warmedAt=0;
       if (standby?.bucket===bucket && request.webContentsId===standby.wc.id) {
         if (timeout) standby.scriptFailure();
         return;
@@ -784,6 +801,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
           !/(^|\.)(?:youtube-nocookie\.com|youtube\.com|ytimg\.com|googlevideo\.com|ggpht\.com|gstatic\.com|google\.com|googleapis\.com|doubleclick\.net|googlesyndication\.com)$/.test(target.hostname)});
       }
       const preparing=standby?.bucket===bucket && request.webContentsId===standby.wc.id;
+      if (bucket.probeScripts && bucket.probe?.id===request.webContentsId &&
+          request.resourceType==='script' && target.origin==='https://cdn-new.zvuk.com' &&
+          bucket.probeScripts.size<256) bucket.probeScripts.add(request.id);
       if ((preparing || bucket.probe && request.webContentsId===bucket.probe.id) &&
           (request.resourceType==='media' || /^cdn(?:-hls-slicer|\d+)\.zvuk\.com$/.test(target.hostname) ||
            /^(?:[a-z0-9-]+\.)+strm\.yandex\.net$/.test(target.hostname) ||
@@ -856,7 +876,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     if (!p.config.personal && !(info.resource || info.publicCopy)) return false;
     const bucket=bucketFor(info,raw,temporary);
     if (!bucket || bucket.login) return false;
-    bucket.stopProbe?.();
+    if (!bucket.probeScripts?.size) bucket.stopProbe?.();
     discardStandby();
     const view=makeView(bucket,true),wc=view.webContents;
     const next=standby={url:raw,parent:p.parent,profile:owner,bucket,view,wc,temporary,
@@ -954,7 +974,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     close();
     const bucket=reuse ? next.bucket : bucketFor(info,url,temporary || !!info.youtube);
     if (!bucket) return false;
-    bucket.stopProbe?.();
+    if (!bucket.probeScripts?.size) bucket.stopProbe?.();
     const webPreferences=pagePreferences(bucket);
     const view=reuse ? next.view : makeView(bucket,info.service);
     const wc=view.webContents;
@@ -1184,7 +1204,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         const zv=resource.startsWith('zv:');
         const scriptsLost=zv && p.scriptTimeouts>=2 && wc.getURL()===p.url &&
           !p.nativePlaying && !p.playing && !p.signingIn && !p.challenge && !p.popup && !p.userCommand;
-        if (Date.now()-p.loadingSince<(scriptsLost?2000:zv?30000:18000)) return {waiting:true,loading:true};
+        // Chromium reports a connect timeout around 31 s. Let the script
+        // errors reach the retry guard before declaring a cold start failed.
+        if (Date.now()-p.loadingSince<(scriptsLost?2000:zv?34000:18000)) return {waiting:true,loading:true};
         if (resource.startsWith('ya:') && wc.getURL()===p.url) p.loadInterrupted=true;
         p.failed=true;
         p.restoring=false;
@@ -1380,11 +1402,15 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       p.waiting=!!value?.waiting;
       if (value?.challenge) p.challenge=true;
       if (value?.auth) p.signingIn=true;
-      // DOM ready alone doesn't prove the delayed application scripts mounted.
-      // Never replace a working catalogue, a login flow or an active player.
-      if (resource?.startsWith('zv:') && p.scriptTimeouts>=2 && !p.retried && current.href===p.url &&
+      // A server-rendered queue can appear even if the player scripts timed
+      // out. Do not let the list consume its first autoplay on an inert page.
+      if (resource?.startsWith('zv:') && p.scriptTimeouts>=2 && current.href===p.url &&
           !target && !p.viewer && !p.popup && !p.challenge && !p.signingIn && !p.nativePlaying &&
-          !p.playing && !p.lastTrack && !p.requestedTrack && !value?.track && !value?.queue?.length) {
+          !p.playing && !p.lastTrack && !p.requestedTrack && !p.remembered && !p.userCommand &&
+          !value?.track && !value?.position && !value?.buffering && !value?.selecting &&
+          !value?.denied && !p.streamRequests?.size &&
+          (!value?.queue?.length || (value.waiting && !value.hasPlayer))) {
+        if (p.retried) return {waiting:true,failed:true,cdnError:true};
         p.retried=true;
         returnToItem(p);
         return {waiting:true,loading:true};

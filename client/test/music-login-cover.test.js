@@ -53,6 +53,58 @@ function fixture(t) {
   return { login, views, status: async () => (await page.status()).zv };
 }
 
+test('slow Zvuk application scripts warm the cache without authorizing playback or delaying cleanup',async t=>{
+  t.mock.timers.enable({apis:['setInterval','setTimeout']});
+  let probe,request,complete,next=0;
+  const storage=Object.assign(new EventEmitter(),{
+    setPermissionRequestHandler(){},setPermissionCheckHandler(){},
+    cookies:{async get({name}){return name==='zvuk_session_id'?[{domain:'zvuk.com'}]:[];},async flushStore(){}},
+    webRequest:{onBeforeRequest(fn){request=fn;},onCompleted(fn){complete=fn;}},
+    async clearCache(){},flushStorageData(){}
+  });
+  class Probe {
+    constructor(){
+      probe=this.webContents=Object.assign(new EventEmitter(),{
+        id:++next,getURL:()=>home,loadURL:async()=>{},setWindowOpenHandler(){},
+        setAudioMuted(value){assert.equal(value,true);},closed:false,
+        close(){this.closed=true;},isDestroyed(){return this.closed;},
+        executeJavaScriptInIsolatedWorld:async()=>probe.state
+      });
+    }
+    setVisible(value){assert.equal(value,false);}
+    setBounds(){}
+  }
+  const stores=new Map();
+  const p=createMusicPage({session:{fromPartition:name=>{
+    if (!stores.has(name)) stores.set(name,Object.assign(new EventEmitter(),storage));
+    return stores.get(name);
+  }},WebContentsView:Probe});
+  t.after(()=>p.shutdown());
+  for (const id of [1,2,3,4]) {
+    p.account('https://app.example.org',id);
+    await settle();
+    assert.equal(probe.id,id);
+    const url='https://cdn-new.zvuk.com/app.js';
+    request({webContentsId:probe.id,id,url,resourceType:'script'},r=>assert.equal(r.cancel,false));
+    request({webContentsId:probe.id,id:44,url:home+'sound.mp3',resourceType:'media'},r=>assert.equal(r.cancel,true));
+    if (id===1) complete({id,webContentsId:probe.id});
+    t.mock.timers.tick(18001);
+    await settle();
+    assert.equal((await p.status()).zv,'unknown');
+    assert.equal(probe.closed,id===1);
+    if (id===2) {
+      complete({id,webContentsId:probe.id});
+      probe.state='connected';
+      probe.emit('dom-ready');
+      await settle();
+      assert.equal((await p.status()).zv,'connected');
+    }
+    if (id===3) t.mock.timers.tick(24001);
+    if (id===4) await p.clearCache();
+    assert.equal(probe.closed,true);
+  }
+});
+
 test('Zvuk ignores a completed hidden check only after confirming the profile', async t => {
   const { login, status } = fixture(t);
   const frame = { offsetWidth: 320, offsetHeight: 160, getClientRects: () => [{}] };

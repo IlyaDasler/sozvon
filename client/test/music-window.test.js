@@ -361,6 +361,36 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
   player.place(config.id,null);
   assert.ok(!win.visible && win.rect.height>=1600);
   assert.ok(await player.open('https://zvuk.com/track/12',parent,config));
+  // Two missing scripts after the stylesheet timeout leave the list
+  // visible but inert. Reload only once, before the initial selection.
+  const cold=win.webContents;
+  const shell={waiting:true,queue:Array.from({length:50},(_,i)=>({id:String(i+1)}))};
+  cold.isLoadingMainFrame=()=>false;
+  cold.executeJavaScriptInIsolatedWorld=async()=>shell;
+  let loads=0;
+  cold.loadURL=async url=>{assert.equal(url,'https://zvuk.com/track/12');loads++;};
+  const lost=(id,resourceType='script')=>networkError({id,webContentsId:cold.id,
+    url:'https://cdn-new.zvuk.com/'+id+'.js',resourceType,error:'net::ERR_CONNECTION_TIMED_OUT'});
+  const readCold=()=>player.clock(config.id,{});
+  cold.emit('dom-ready');
+  lost(1,'stylesheet');lost(2);
+  assert.equal((await readCold()).queue.length,50);
+  assert.equal(loads,0);
+  lost(3);
+  cold.executeJavaScriptInIsolatedWorld=async()=>({...shell,hasPlayer:true});
+  assert.equal((await readCold()).queue.length,50);
+  assert.equal(loads,0);
+  cold.executeJavaScriptInIsolatedWorld=async()=>shell;
+  assert.deepEqual(await readCold(),{waiting:true,loading:true});
+  assert.equal(loads,1);
+  lost(4);lost(5);
+  cold.emit('dom-ready');
+  assert.deepEqual(await readCold(),{waiting:true,failed:true,cdnError:true});
+  assert.equal(loads,1);
+  cold.executeJavaScriptInIsolatedWorld=async()=>({...shell,playing:true,position:230,track:'12',waiting:false});
+  assert.equal((await readCold()).playing,true);
+  assert.equal(loads,1);
+  assert.ok(await player.open('https://zvuk.com/track/12',parent,config));
   assert.ok(connections.includes('https://cdn-hls-slicer.zvuk.com/'));
   assert.ok(connections.every(url=>!new URL(url).search && !url.includes('/track/')));
   assert.equal(win.visible,false);
@@ -370,6 +400,8 @@ test('MusicPage uses a separate sandbox, denies permissions and cleans up on clo
     Date.now=()=>now()+19000;
     assert.ok((await player.clock(config.id,{})).loading);
     Date.now=()=>now()+31000;
+    assert.ok((await player.clock(config.id,{})).loading);
+    Date.now=()=>now()+35000;
     assert.ok((await player.clock(config.id,{})).failed);
     await player.clock(config.id,{action:'reload'});
     assert.ok((await player.clock(config.id,{})).loading);

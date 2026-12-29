@@ -432,9 +432,9 @@ window.OwlSurface=(()=>{
               send('pick',{track,index:row},true);
             }
           }
-          // Zvuk permits a 30 s page load. Allow the renderer to deliver its
+          // Zvuk permits a 34 s page load. Allow the renderer to deliver its
           // first fresh sample before retiring the saved selection.
-          if (pending?.reloading && now-pending.at>(zvuk?32000:20000)) {
+          if (pending?.reloading && now-pending.at>(zvuk?36000:20000)) {
             pending=null;
             notice='Не удалось восстановить выбранный трек. Нажми «Повторить».';
           }
