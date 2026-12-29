@@ -1,5 +1,6 @@
 'use strict';
 
+const {AlbumTransfers}=require('./album-transfers');
 const musicLinks = require('./renderer/music-links');
 const videoBridge = require('./room-video-bridge');
 
@@ -646,17 +647,6 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
   function catalogueBounds(resource) {
     return {x:0,y:0,width:1100,height:resource.startsWith('ya:album/')?1820:700};
   }
-  // A range can spend ~19 s waiting for headers, then more time reading
-  // a partial response. Neither an earlier failed parallel request nor a
-  // temporary stale player label makes it safe to restart that transfer.
-  // Cap the whole selection too, so background retries cannot extend it forever.
-  function albumInFlight(p,now,phaseMs=25000) {
-    if (!p.requestedTrack || now>=p.albumDeadline) return false;
-    if (p.lastRangeResponse && now-p.lastRangeResponse<4000) return true;
-    for (const r of p.streamRequests.values())
-      if (r.track===p.requestedTrack && now-r.at<phaseMs) return true;
-    return false;
-  }
   function startLoading(p) {
     p.profileChecked=false;
     p.failed=false;
@@ -669,8 +659,8 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     p.scriptTimeouts=0;
     p.streamTimeout=false;
     p.streamRequests=new Map();
+    p.albumTransfers=new AlbumTransfers();
     p.lastRangeResponse=0;
-    p.albumDeadline=0;
     p.requestedTrack=null;
     p.albumPick=null;
     p.nativePlaying=false;
@@ -768,6 +758,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     const streamDone=(request,failed=false,ignore=false,headersOnly=false)=>{
       if (player?.bucket!==bucket || request.webContentsId!==player.wc.id) return;
       const transfer=player.streamRequests?.get(request.id);
+      if (service==='ya') player.albumTransfers?.response(request,transfer,Date.now());
       if (!transfer) return;
       if (service==='ya' && request.statusCode>=400) failed=true;
       // Electron can populate the error field even on a completed range.
@@ -776,6 +767,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       if (service==='ya' && headersOnly && success) {
         // onResponseStarted means headers, not completion of the body.
         // Keep this request until onCompleted or onErrorOccurred.
+        transfer.headers=true;
         transfer.at=Date.now();
       } else player.streamRequests.delete(request.id);
       // Zvuk cancels its own XHR after ten seconds without headers. A quick
@@ -802,7 +794,12 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       // Yandex also measures CDN latency with small, unrelated GETs.
       // Only a byte-range transfer is evidence of this album buffering.
       if (service==='ya') isolated.webRequest.onBeforeSendHeaders?.((r,done)=>{
-        if (!Object.keys(r.requestHeaders || {}).some(k=>k.toLowerCase()==='range')) streamDone(r,false,true);
+        const key=Object.keys(r.requestHeaders || {}).find(k=>k.toLowerCase()==='range');
+        if (!key) streamDone(r,false,true);
+        else if (player?.bucket===bucket && r.webContentsId===player.wc.id) {
+          const transfer=player.streamRequests?.get(r.id);
+          player.albumTransfers?.sent(r,r.requestHeaders[key],transfer,player.albumPick,Date.now());
+        }
         done({cancel:false});
       });
     }
@@ -1105,7 +1102,14 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       if (p.viewer && p.catalogueResource && details?.isMainFrame!==false) wc.setAudioMuted(true);
     });
     wc.on('did-navigate',()=>{
-      if (p!==player || (!bucket.name && !catalogueResource)) return;
+      if (p!==player) return;
+      // Mover embeds use both forms. Only accept this exact public ID after
+      // the main-frame commit. Keep the room resource and host unchanged.
+      if (p.roomVideo && info.playerUrl?.startsWith('https://mover.uz/video/embed/')) {
+        const committed=wc.getURL();
+        if (committed===url || committed===url.replace(/\/$/,'')) p.url=committed;
+      }
+      if (!bucket.name && !catalogueResource) return;
       const current=new URL(wc.getURL());
       if (bucket.auth.has(current.origin)) p.signingIn=true;
       else if (p.catalogueResource?.startsWith('zv:') && current.href===p.url) p.signingIn=false;
@@ -1219,7 +1223,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       if (resource?.startsWith('ya:') && command?.ifIdle &&
           (command.action==='reload' || command.action==='resume')) {
         if (p.requestedTrack!==command.ifIdle || p.playing) return {superseded:true};
-        if (albumInFlight(p,Date.now())) return {superseded:true,receivingTrack:p.requestedTrack};
+        if (p.albumTransfers.inFlight(p,Date.now())) return {superseded:true,receivingTrack:p.requestedTrack};
       }
       if (command?.action==='prepare') return {prepared:prepare(p,command.url)};
       if (resource && !follow && command?.action && command.action!=='level') {
@@ -1318,7 +1322,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         target={resumeId:command.track};
         if (command.silentStart===true) {
           const now=Date.now();
-          if (!p.streamTimeout || p.requestedTrack!==command.track || p.playing || albumInFlight(p,now))
+          if (!p.streamTimeout || p.requestedTrack!==command.track || p.playing || p.albumTransfers.inFlight(p,now))
             return {superseded:true};
           target.silentStart=true;
           target.expiresAt=now+800;
@@ -1334,8 +1338,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         p.streamTimeout=false;
         p.lastRangeResponse=0;
         p.requestedTrack=target.track || target.resumeId || (target.desired && target.expected) || null;
-        if (resource.startsWith('ya:') && !command?.ifIdle)
-          p.albumDeadline=p.requestedTrack ? Date.now()+36000 : 0;
+        if (resource.startsWith('ya:')) p.albumTransfers.select(p.requestedTrack,Date.now(),!!command?.ifIdle);
         if (target.move || target.seek!=null) p.albumClock=null;
       }
       if (resource?.startsWith('zv:') && (target?.move || target?.desired)) {
@@ -1477,6 +1480,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
           if (!p.requestedTrack || p.requestedTrack===value.track) p.streamTimeout=false;
           if (p.requestedTrack===value.track) {
             p.requestedTrack=null;
+            p.albumTransfers.select(null,Date.now());
             p.streamRequests?.clear();
           }
         }
@@ -1505,7 +1509,10 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       else if (resource && bucket.state==='auth' && !value?.auth) bucket.state=undefined;
       if (target?.move) return {changed:value?.changed===true,auth:!!value?.auth,challenge:!!value?.challenge};
       p.waiting=!!value?.waiting;
-      if (value?.challenge) p.challenge=true;
+      if (value?.challenge) {
+        p.challenge=true;
+        if (p.website) p.lastChallenge=Date.now();
+      }
       if (value?.auth) p.signingIn=true;
       // A server-rendered queue can appear even if the player scripts timed
       // out. Do not let the list consume its first autoplay on an inert page.
@@ -1575,10 +1582,10 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         ? s.replace(/\s+/g,' ').trim().slice(0,96) : '';
       const now=Date.now();
       const album=resource?.startsWith('ya:') && !follow && p.requestedTrack && !value?.auth && !value?.challenge;
-      const inFlight=album && albumInFlight(p,now);
-      // Warn and warm an extra connection at four seconds, without cancelling
-      // a live range. A fresh parallel request or new headers clear the hint.
-      const delayed=inFlight && !albumInFlight(p,now,4000) && !value?.playing && !value?.position;
+      const inFlight=album && p.albumTransfers.inFlight(p,now);
+      // Speculative loads for the next song must not hide a stalled request.
+      const delayed=inFlight && !value?.playing && !value?.position &&
+        [...p.streamRequests.values()].some(r=>now-r.at>=4000);
       if (delayed) warmTransport(bucket,'ya');
       let awaiting=false,late=false;
       if (album && value?.track===p.requestedTrack && !value.playing) {
@@ -1652,7 +1659,13 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         delete details.receiving;
         delete details.streamTimeout;
       }
-      if (value?.waiting) return {...details,waiting:true,challenge:!!value.challenge,selecting:!!value.selecting,unmatched:!!value.unmatched};
+      if (value?.waiting) {
+        // A widget can briefly disappear while the next challenge renders.
+        // Keep the manual prompt stable, but don't label a missing player
+        // as a challenge indefinitely or extend the session on this basis.
+        const redraw=p.website && p.challenge && !value.auth && Date.now()-p.lastChallenge<1500;
+        return {...details,waiting:true,challenge:!!(value.challenge || redraw),selecting:!!value.selecting,unmatched:!!value.unmatched};
+      }
       if (!value || typeof value.playing!=='boolean' || !Number.isSafeInteger(value.position) ||
           value.position<0 || value.position>86400000) return {waiting:true};
       let track=resource && musicLinks.validTrack(resource,value.track) ? value.track : '';
@@ -2116,8 +2129,13 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
         globalThis.nativeFrame=active;
       nativeFrame=embedded(globalThis.nativeFrame);
     }
-    return {waiting:true,track,queue,ended,connection,nativeFrame,
-      hasPlayer:!!document.querySelector('video,audio,iframe[allowfullscreen]')};
+    // Modern embeds often use the fullscreen permissions policy instead of
+    // allowfullscreen. A visible player ends the prompt, never grants capture.
+    const hasPlayer=!!document.querySelector('video,audio,iframe[allowfullscreen]') ||
+      (!service && Array.from(document.querySelectorAll('iframe[allow*="fullscreen" i]')).some(frame=>
+        frame.clientWidth>=200 && frame.clientHeight>=100 &&
+        frame.checkVisibility({opacityProperty:true,visibilityProperty:true})));
+    return {waiting:true,track,queue,ended,connection,nativeFrame,hasPlayer};
   }
   // Only persist changes made in this user's player. Do not copy the site's
   // default volume, mute on autoplay, or the voice session's deafen state.

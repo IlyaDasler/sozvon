@@ -8,7 +8,7 @@ const online = readFileSync(require.resolve('../renderer/studio/online'), 'utf8'
 
 // Two independent renderers. Only the host owns a synthetic catalogue and
 // capture. A missing roomAudio flag would make the listener open the service.
-async function room(resource = 'ya:album/1') {
+async function room(resource = 'ya:album/1', hostDeck) {
   const item = MusicLinks.fromResource(resource);
   const track = { readyState: 'live', stop() {} };
   const changes = [], commands = [], chunks = [], timers = [], picks = [];
@@ -42,6 +42,11 @@ async function room(resource = 'ya:album/1') {
         action() {}, broadcasting() {}, toolbar() {}, serviceBrand: node,
         mount(_node, _id, options) {
           c.controls = options;
+          if (id===1 && hostDeck) {
+            c.deck=hostDeck(options);
+            c.deck.root.isConnected=true;
+            return c.deck;
+          }
           return { volume: 0.1, update(s) { c.last = s; return c.onUpdate?.(s); },
             selectTrack(track,index) { picks.push([track,index]); },
             remove() { c.last = null; }, cancelStart() { c.cancelled = true; } };
@@ -318,7 +323,7 @@ test('auto-loop selection during a clock update never publishes the old final pa
   assert.equal(listener.last.queue[0].title, 'One');
 });
 
-function makeDeck() {
+function makeDeck(clock = Date) {
   const source = readFileSync(require.resolve('../renderer/studio/stream-view'), 'utf8');
   const lists = readFileSync(require.resolve('../renderer/studio/music-lists'), 'utf8');
   const el = (_tag, properties, ...children) => ({
@@ -330,12 +335,44 @@ function makeDeck() {
   const window = { OwlDeck: { savedLevel: () => 10 }, desktop: { musicPageClock: async () => {} } };
   vm.runInNewContext(lists, { window });
   const context = {
-    window, el, smallButton: (_label,className,onclick) => el('button',{className,onclick}), icon() {}, paintRange() {}, crypto: { randomUUID },
+    window, el, Date:clock, smallButton: (_label,className,onclick) => el('button',{className,onclick}), icon() {}, paintRange() {}, crypto: { randomUUID },
     document: { createDocumentFragment() { return { fragment: [], append(i) { this.fragment.push(i); } }; } },
   };
   vm.runInNewContext(source.slice(source.indexOf('function musicDeck('), source.indexOf('function watchClock(')), context);
   return context.musicDeck;
 }
+
+test('a guest can replace a pending row throughout a cold reload without losing the broadcast', async () => {
+  let time=1000;
+  const {host,listener,commands,tick,changes,track}=await room('ya:album/1',makeDeck({now:()=>time}));
+  await tick(first);
+  host.deck.selectTrack('2',1);
+  await Promise.resolve();
+  time+=36000;
+  await tick({...first,track:'2',position:0,playing:false,streamTimeout:true},1800);
+  assert.equal(commands.at(-1).action,'reload');
+  for(let i=0;i<4;i++) {
+    time+=4000;
+    await tick({waiting:true,loading:true,queue:[]},4000);
+    assert.equal(listener.last.track,'2');
+    assert.equal(listener.last.roomPlaying,false);
+    assert.equal(listener.last.queue.length,2);
+    assert.equal(track.enabled,false);
+  }
+  assert.ok(changes.every(m=>!m.stop));
+  await listener.controls.control('pick',{track:'1',index:0});
+  await tick({waiting:true,restoring:true});
+  assert.equal(listener.last.track,'1');
+  assert.equal(commands.length,2,'no transport on an unavailable document');
+  await tick({...first,track:'2',playing:false,position:0,returned:true,queue:[queue[1],queue[0]]});
+  assert.deepEqual(commands.map(c=>[c.action,c.track,c.index]),[
+    ['pick','2',1],['reload',undefined,undefined],['pick','1',1],
+  ]);
+  await tick({...first,queue:[queue[1],queue[0]]});
+  assert.equal(track.enabled,true);
+  assert.equal(listener.last.playing,true);
+  assert.equal(listener.last.track,'1');
+});
 
 test('a rejected seek for a previous Yandex row must not interrupt a new queue pick', async () => {
   const old=Promise.withResolvers();

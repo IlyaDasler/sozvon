@@ -6,7 +6,7 @@ const {EventEmitter}=require('node:events');
 const {createMusicPage}=require('../music-window');
 const url='https://music.yandex.ru/album/42';
 async function fixture(t){
-  let now=10000,wc,before,headers,complete,fail;
+  let now=10000,wc,before,send,headers,complete,fail;
   t.mock.method(Date,'now',()=>now);
   const queue=[{id:'2',duration:236000},{id:'12',duration:181000}];
   const sample={track:'2',position:27000,playing:true,duration:236000,queue};
@@ -21,7 +21,7 @@ async function fixture(t){
   }
   const storage=Object.assign(new EventEmitter(),{
     setPermissionCheckHandler(){},setPermissionRequestHandler(){},async clearStorageData(){},
-    webRequest:{onBeforeRequest(fn){before=fn;},onBeforeSendHeaders(){},onResponseStarted(fn){headers=fn;},
+    webRequest:{onBeforeRequest(fn){before=fn;},onBeforeSendHeaders(fn){send=fn;},onResponseStarted(fn){headers=fn;},
       onCompleted(fn){complete=fn;},onErrorOccurred(fn){fail=fn;}}
   });
   const api=createMusicPage({session:{fromPartition:()=>storage},WebContentsView:View});
@@ -38,8 +38,70 @@ async function fixture(t){
   sample.track='12';
   const range=id=>before({url:'https://media.strm.yandex.net/example',resourceType:'xhr',method:'GET',id,webContentsId:1},()=>{});
   range(10);
-  return {sample,clock,tick,range,headers,complete,fail};
+  const sent=(id,path,offset=0)=>{
+    const url='https://media.strm.yandex.net/'+path;
+    const r={url,resourceType:'xhr',method:'GET',id,webContentsId:1};
+    before(r,()=>{});
+    send({...r,requestHeaders:{Range:'bytes='+offset+'-'}},()=>{});
+  };
+  return {sample,clock,tick,range,sent,headers,complete,fail};
 }
+test('a duplicate of an unanswered preload can recover early when a different song is buffering',async t=>{
+  const {tick,sent,clock,complete}=await fixture(t);
+  await tick(200,121,true);
+  sent(11,'stuck?temporary=one');
+  await tick(2250,2170,true);
+  await clock({action:'pick',track:'12',index:1});
+  sent(12,'stuck?temporary=two');
+  await tick(3150,0,false);
+  sent(13,'next');
+  complete({webContentsId:1,id:13,statusCode:206,error:'net::OK'});
+  assert.ok((await tick(3350,0,false)).receiving);
+  const duplicate=await tick(4650,0,false);
+  assert.ok(duplicate.streamTimeout && !duplicate.receiving);
+  assert.ok((await clock({action:'reload',ifIdle:'12'})).waiting);
+});
+test('a late response to the duplicate protects playback, even when the preload is still open',async t=>{
+  const {tick,sent,clock,headers,complete}=await fixture(t);
+  await tick(200,121,true);
+  sent(11,'stuck');
+  await tick(2250,2170,true);
+  await clock({action:'pick',track:'12',index:1});
+  sent(12,'stuck');
+  sent(13,'next');
+  complete({webContentsId:1,id:13,statusCode:206,error:'net::OK'});
+  await tick(4350,0,false);
+  headers({webContentsId:1,id:12,statusCode:206});
+  assert.ok((await tick(4650,0,false)).receiving);
+  assert.ok((await clock({action:'reload',ifIdle:'12'})).superseded);
+});
+test('a later speculative range cannot hide a delayed start or reset the header budget',async t=>{
+  const {tick,sent,complete,fail,clock}=await fixture(t);
+  fail({webContentsId:1,id:10,error:'net::ERR_ABORTED'});
+  sent(11,'current');
+  await tick(3800,0,false);
+  sent(12,'prefetch');
+  complete({webContentsId:1,id:12,statusCode:206,error:'net::OK'});
+  assert.ok((await tick(4100,0,false)).streamDelayed);
+  await tick(19300,0,false);
+  fail({webContentsId:1,id:11,error:'net::ERR_CONNECTION_RESET'});
+  sent(13,'provider-retry');
+  const blocked=await tick(25300,0,false);
+  assert.ok(blocked.streamTimeout && !blocked.receiving);
+  assert.ok((await clock({action:'reload',ifIdle:'12'})).waiting);
+});
+test('a retry with headers is protected during the body even after the initial header budget',async t=>{
+  const {tick,sent,headers,fail,clock}=await fixture(t);
+  fail({webContentsId:1,id:10,error:'net::ERR_ABORTED'});
+  sent(11,'current');
+  await tick(19300,0,false);
+  fail({webContentsId:1,id:11,error:'net::ERR_CONNECTION_RESET'});
+  sent(12,'retry');
+  await tick(21000,0,false);
+  headers({webContentsId:1,id:12,statusCode:206});
+  assert.ok((await tick(26000,0,false)).receiving);
+  assert.ok((await clock({action:'reload',ifIdle:'12'})).superseded);
+});
 test('delayed headers, 206 body, then completion protect the same row until real playback',async t=>{
   const {tick,clock,headers,complete}=await fixture(t);
   const response={webContentsId:1,id:10,statusCode:206};
@@ -150,3 +212,35 @@ test('real paused and playing clocks remain available after start',async t=>{
   assert.equal((await tick(28200,28000,false)).position,28000);
   assert.equal((await tick(29200,28600,true)).position,28600);
 });
+
+test('reset of another request confirms a blocked pair only while both starts are unanswered',async t=>{
+  const {tick,sent,clock,fail,headers}=await fixture(t);
+  await tick(200,121,true);
+  sent(11,'blocked');
+  await tick(2250,2170,true);
+  await clock({action:'pick',track:'12',index:1});
+  sent(12,'blocked');
+  await tick(3150,0,false);
+  sent(13,'next');
+  assert.ok((await tick(4650,0,false)).receiving);
+  fail({webContentsId:1,id:13,error:'net::ERR_CONNECTION_RESET'});
+  assert.ok(!(await tick(4800,0,false)).receiving);
+  headers({webContentsId:1,id:11,statusCode:206});
+  assert.ok((await clock({action:'reload',ifIdle:'12'})).superseded);
+});
+
+for (const [path,offset] of [['other',0],['current',2048]]) {
+  test('unrelated preload cannot shorten a live transfer '+path+' '+offset,async t=>{
+    const {tick,sent,clock,complete}=await fixture(t);
+    await tick(200,121,true);
+    sent(11,'current');
+    await tick(2250,2170,true);
+    await clock({action:'pick',track:'12',index:1});
+    sent(12,path,offset);
+    await tick(3150,0,false);
+    sent(13,'next');
+    complete({webContentsId:1,id:13,statusCode:206,error:'net::OK'});
+    assert.ok((await tick(4650,0,false)).receiving);
+    assert.ok((await clock({action:'reload',ifIdle:'12'})).superseded);
+  });
+}

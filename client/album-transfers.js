@@ -1,0 +1,77 @@
+'use strict';
+
+const {createHash}=require('node:crypto');
+
+const HEADERS_MS=25000;
+const BODY_MS=25000;
+const MAX_WAIT_MS=36000;
+const DECODE_MS=4000;
+
+// One observer per album document. The provider may load neighbouring tracks
+// even while paused. A byte range is evidence of transport, never of playback.
+// Keep the identities of outstanding initial ranges across picks, but reset
+// the selection budget only on a user command, never on a background retry.
+class AlbumTransfers {
+  pending=new Map();
+  deadline=0;
+
+  select(track,now,retry) {
+    this.firstAt=null;
+    this.duplicate=null;
+    this.resetAt=null;
+    if (!retry) this.deadline=track ? now+MAX_WAIT_MS : 0;
+  }
+
+  sent(request,range,transfer,pick,now) {
+    const {id,url,resourceType,method}=request;
+    if (method==='GET' && ['xhr','media'].includes(resourceType) &&
+        /^bytes=0-/i.test(range) && /^https:\/\/(?:[a-z0-9-]+\.)*strm\.yandex\.(?:net|ru)\//i.test(url)) {
+      // Do not store signed URLs, query strings, headers or audio.
+      const u=new URL(url);
+      const digest=createHash('sha256').update(u.origin+u.pathname).digest('hex');
+      let preload;
+      for (const [key,item] of this.pending) {
+        if (now-item.at>HEADERS_MS) this.pending.delete(key);
+        else if (item.digest===digest && item.at<pick?.at && key!==id) preload=item;
+      }
+      if (this.pending.size>=32) this.pending.delete(this.pending.keys().next().value);
+      const first={id,at:now,digest};
+      this.pending.set(id,first);
+      if (preload && transfer && this.firstAt==null && pick?.track===transfer.track)
+        this.duplicate={first,preload};
+    }
+    if (transfer) {
+      transfer.sent=true;
+      this.firstAt ??= transfer.at;
+    }
+  }
+
+  response(request,transfer,now) {
+    this.pending.delete(request.id);
+    if (transfer?.sent && !transfer.headers && request.error==='net::ERR_CONNECTION_RESET')
+      this.resetAt=now;
+  }
+
+  inFlight(player,now) {
+    const {requestedTrack,streamRequests,lastRangeResponse}=player;
+    if (!requestedTrack || now>=this.deadline) return false;
+    if (this.duplicate && !player.playing && !player.nativePlaying) {
+      const {first,preload}=this.duplicate;
+      // Two unanswered identical starts straddling a click, plus evidence
+      // that another request has already succeeded or reset. Do not interrupt
+      // an active response or a decoder just because its UI still says zero.
+      if (now-first.at>=2200 && now-preload.at>=4000 &&
+          (lastRangeResponse>first.at || this.resetAt>first.at) &&
+          this.pending.get(preload.id)===preload && this.pending.get(first.id)===first &&
+          ![...streamRequests.values()].some(r=>r.headers)) return false;
+    }
+    if (lastRangeResponse && now-lastRangeResponse<DECODE_MS) return true;
+    for (const r of streamRequests.values()) {
+      if (r.track!==requestedTrack) continue;
+      if (r.headers ? now-r.at<BODY_MS : now-(r.sent ? this.firstAt : r.at)<HEADERS_MS) return true;
+    }
+    return false;
+  }
+}
+
+module.exports={AlbumTransfers};

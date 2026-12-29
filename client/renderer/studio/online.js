@@ -284,6 +284,15 @@ window.OwlOnline = (() => {
       // command for the previous snapshot cannot cancel an active transfer.
       const track=p.selection?.track || p.track || '';
       if (msg.track && msg.track!==track) return;
+      const recovery=p.surface.recovery;
+      if (recovery) {
+        // A provider navigation has no media element to control. Route a
+        // room command to the queued choice, never the restored mini-player.
+        if (recovery.track!==track) return;
+        if (msg.playing) p.surface.resumeRecovery();
+        else p.surface.cancelStart();
+        return;
+      }
       const revision=++p.revision;
       if (!msg.playing) p.surface.cancelStart?.();
       const pause=p.videoMode && p.resource.startsWith('sync:vkv:') && !msg.playing && p.stream
@@ -493,6 +502,10 @@ window.OwlOnline = (() => {
       // collection during update. The old end sample cannot pause that row.
       if (p.surface.update(viewer ? {...sample,linked:p.linked,roomPlaying:incoming.playing,before:incoming.before,after:incoming.after} : sample) ||
           p!==shared || revision!==p.revision) return;
+      // An empty clock during a cold album reload does not end a broadcast.
+      // Keep the host's queue and publish a paused row until real playback.
+      const recovery=p.stream && !viewer && p.surface.recovery;
+      if (recovery) sample=recovery;
       if (p.videoMode) {
         if (Number.isFinite(sample.videoLevel)) window.OwlDeck.rememberLevel(sample.videoLevel*100,p.volumeProfile,'video');
         const safe=!sample.auth && !sample.challenge && !sample.failed;
@@ -596,7 +609,7 @@ window.OwlOnline = (() => {
           activeIndex:p.activeIndex,before:p.before,after:p.after});
         return;
       }
-      let index=track ? sample.queue?.findIndex(row=>row.id===track && row.current) ?? -1 : -1;
+      let index=recovery ? recovery.index : track ? sample.queue?.findIndex(row=>row.id===track && row.current) ?? -1 : -1;
       if (track && index<0) index=sample.queue?.findIndex(row=>row.id===track) ?? -1;
       const before=index>0 ? sample.queue[index-1].id : '';
       const after=index>=0 ? sample.queue[index+1]?.id || '' : '';

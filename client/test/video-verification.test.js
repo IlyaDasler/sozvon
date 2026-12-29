@@ -25,6 +25,7 @@ function scenario(t){
         elementFromPoint:()=>state.challenge && !state.unrelated?challenge:video,
         querySelectorAll(s){
           if (s.includes('captcha') && state.challenge)return [challenge];
+          if (s==='iframe[allow*="fullscreen" i]' && state.fullscreenFrame)return [state.fullscreenFrame];
           if(s==='audio,video' && state.video)return [video];
           return [];
         },
@@ -150,6 +151,47 @@ test('closing a pending challenge clears the unverified session',async t=>{
   assert.equal((await env.clock()).challenge,true);
   assert.notEqual((await env.open()).id,first.id);
   assert.ok(env.cleared.includes(first.id));
+});
+test('a verification widget redraw does not reset the prompt, timeout or site session',async t=>{
+  const env=scenario(t);
+  const page=await env.open();
+  const {ui,nodes,verify}=surface(env,{website:true});
+  const started=Date.now();
+  t.mock.method(Date,'now',()=>started);
+  ui.update(await env.clock());
+  Date.now.mock.mockImplementation(()=>started+7700);
+  ui.update(await env.clock());
+  page.challenge=false;
+  const blank=await env.clock();
+  assert.ok(blank.waiting && blank.challenge && !blank.returned);
+  ui.update(blank);
+  assert.equal(verify.hidden,false);
+  Date.now.mock.mockImplementation(()=>started+8100);
+  page.challenge=true;
+  ui.update(await env.clock());
+  assert.equal(nodes['btn owl-check-browser'].hidden,false);
+  assert.equal(page.loads,1);
+  page.challenge=false;
+  Date.now.mock.mockImplementation(()=>started+10500);
+  const idle=await env.clock();
+  assert.ok(idle.waiting && !idle.challenge && !idle.returned);
+  page.video=true;
+  const ready=await env.clock();
+  assert.ok(ready.returned && !ready.challenge);
+  ui.update(ready);
+  assert.equal(nodes['btn owl-check-browser'].hidden,true);
+});
+test('a fullscreen permission iframe after verification returns from modal without granting capture',async t=>{
+  const env=scenario(t);
+  const page=await env.open();
+  assert.equal((await env.clock()).challenge,true);
+  page.challenge=false;
+  page.fullscreenFrame={clientWidth:960,clientHeight:540,checkVisibility:()=>false};
+  assert.ok(!(await env.clock()).returned);
+  page.fullscreenFrame.checkVisibility=()=>true;
+  const ready=await env.clock();
+  assert.ok(ready.returned && ready.waiting && !ready.challenge && !ready.videoReady);
+  assert.equal((await env.open()).id,page.id);
 });
 test('a placeholder player after manual verification returns from modal',async t=>{
   const env=scenario(t);

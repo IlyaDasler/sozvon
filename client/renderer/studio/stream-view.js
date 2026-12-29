@@ -156,7 +156,39 @@ window.OwlSurface=(()=>{
     const yandex=/^https:\/\/music\.yandex\.[a-z]+\//.test(options.url);
     const zvuk=options.url.startsWith('https://zvuk.com/');
     let sample={},renderedRows=[],renderedSelectable,dragging=false,pending,notice='',emptySince,lastAttempt,stall,recoveredZero;
-    let zvukPaused=false,commandRevision=0;
+    let zvukPaused=false,commandRevision=0,albumRestore;
+    // The old rows remain usable for choosing a target, never for driving
+    // the new document. Only the provider's returned rows can resolve a pick.
+    function restoredIndex(rows,track,index) {
+      if (rows===albumRestore.rows && rows[index]?.id===track) return index;
+      // When IDs repeat, wait for the requested occurrence to arrive.
+      const old=albumRestore.rows;
+      let occurrence=0;
+      if (old[index]?.id===track) for (let i=0;i<index;i++) if (old[i].id===track) occurrence++;
+      for (let i=0;i<rows.length;i++) if (rows[i].id===track && occurrence--===0) return i;
+      return -1;
+    }
+    function restoreSnapshot() {
+      const {rows,request:{track,index}}=albumRestore;
+      const selected=restoredIndex(rows,track,index);
+      return {queue:rows,track,position:0,playing:false,seekable:false,index:selected};
+    }
+    function restoreChoice(track,index) {
+      const state=albumRestore,request=state.request;
+      const fresh=state.ready && state.source?.queue;
+      const row=fresh?.length ? restoredIndex(fresh,track,index) : -1;
+      if (row!==-1) {
+        albumRestore=pending=null;
+        return send('pick',{track,index:row},true);
+      }
+      if (state.failed) return recoverQueue({action:'pick',track,index,playing:true});
+      request.track=track;
+      request.index=index;
+      sample=restoreSnapshot();
+      lastAttempt=pending=request;
+      notice='';
+      options.refreshClock?.();
+    }
     // Keep the requested row across a single cold reload. Never restart an
     // already moving player or replay a request after a different selection.
     async function recoverQueue(request,automatic=false) {
@@ -164,14 +196,25 @@ window.OwlSurface=(()=>{
       follow?.manual();
       stall=null;
       const current=pending=lastAttempt={...request,reloading:true,recovered:true,ready:false,at:Date.now()};
+      if (yandex && !viewer && request.track && renderedRows.some(row=>row.id===request.track))
+        albumRestore={request:current,rows:renderedRows};
       notice=message.textContent='';
       retry.hidden=true;
       const guarded=yandex && automatic && request.track;
       const result=await options.control('reload',guarded?{ifIdle:request.track}:{}).catch(()=>null);
+      if (guarded && albumRestore?.request===current && result?.superseded) {
+        albumRestore=null;
+        if (pending!==current) return;
+        if (current.track!==request.track || current.index!==request.index) {
+          pending=null;
+          return send('pick',{track:current.track,index:current.index});
+        }
+      }
       if (guarded && pending===current && result?.superseded) {
         pending=lastAttempt=result.receivingTrack===request.track ? request : null;
         return;
       }
+      if (albumRestore?.request===current && (!result || result.failed)) albumRestore.failed=true;
       if (pending===current && (!result || result.failed)) {
         pending=null;
         notice='Не удалось заново открыть подборку. Нажми «Повторить».';
@@ -291,9 +334,11 @@ window.OwlSurface=(()=>{
         options.refreshClock?.();
       } else if (!viewer) options.refreshClock?.();
     }
-    const activeRow=rows=>rows.find(r=>r.id===sample.track && r.current) || rows.find(r=>r.id===sample.track);
+    const activeRow=rows=>albumRestore && rows[sample.index]?.id===sample.track
+      ? rows[sample.index] : rows.find(r=>r.id===sample.track && r.current) || rows.find(r=>r.id===sample.track);
     function pick(id,index) {
       if (viewer && id===sample.track && (index==null || sample.queue[index]===activeRow(sample.queue))) return options.roomToggle();
+      if (albumRestore) return restoreChoice(id,index);
       if ((yandex || zvuk) && pending?.playing && pending.track===id && (index==null || pending.index==null || index===pending.index)) return;
       if (!pending && id===sample.track && !sample.waiting && (index==null || sample.queue[index]===activeRow(sample.queue)))
         return yandex && !sample.playing ? send('resume',{track:id,index}) : send('toggle');
@@ -309,6 +354,7 @@ window.OwlSurface=(()=>{
     slider.onpointercancel=slider.onblur=()=>{dragging=false;};
     const toggle=smallButton('',viewer?'owl-room-toggle':'owl-toggle',()=>{
       if (viewer) return options.roomToggle();
+      if (albumRestore && pending) return cancelStart();
       if (sample.track) return pick(sample.track);
       if (sample.playing) return send('toggle');
       if (sample.queue?.length) pick(sample.queue[0].id);
@@ -356,10 +402,7 @@ window.OwlSurface=(()=>{
         el('label',{className:'owl-level',title:'Громкость только у тебя'},icon('volume'),volume,percent),list),
       queue,message,retry);
     const prepare=url=>window.desktop.musicPageClock(id,{action:'prepare',url}).catch(()=>{});
-    return {root,get volume(){return +volume.value/100;},
-    get startFailed(){return !!notice && !pending && !sample.playing;},
-    get nearEnd(){return (pending?.playing && !viewer && Date.now()-pending.at<2000) || follow?.nearEnd();},
-    cancelStart(){
+    function cancelStart(){
       commandRevision++;
       // A room pause at the very end is still a manual action. Discard the
       // previous boundary before the provider reports a stopped clock.
@@ -371,14 +414,57 @@ window.OwlSurface=(()=>{
         stall=null;
       } else if (!yandex || !pending?.playing) return;
       pending=lastAttempt=null;
+      if (albumRestore) options.refreshClock?.();
+    }
+    return {root,get volume(){return +volume.value/100;},
+    get startFailed(){return !!notice && !pending && !sample.playing;},
+    get nearEnd(){return (pending?.playing && !viewer && Date.now()-pending.at<2000) || follow?.nearEnd();},
+    cancelStart,
+    get recovery(){return albumRestore && restoreSnapshot();},
+    resumeRecovery(){
+      if (albumRestore && !pending) restoreChoice(albumRestore.request.track,albumRestore.request.index);
     },
     selectTrack(id,index) {
-      if (viewer || pending && (!pending.playing || pending.reloading) || sample.waiting || !sample.queue?.length) return;
+      if (viewer || !sample.queue?.length || !albumRestore && (pending && (!pending.playing || pending.reloading) || sample.waiting)) return;
       const row=index==null ? sample.queue.find(r=>r.id===id) : sample.queue[index];
       if (row?.id===id && row!==activeRow(sample.queue)) pick(id,index);
     },
     update(value) {
       sample=value || {};
+      if (albumRestore && (sample.auth || sample.challenge || sample.denied)) {
+        albumRestore=pending=lastAttempt=null;
+        notice='';
+      }
+      if (albumRestore) {
+        const state=albumRestore,{request}=state;
+        if (sample.returned) state.ready=true;
+        state.source=!sample.loading && !sample.restoring && !sample.selecting && !sample.failed ? sample : null;
+        if (sample.failed || Date.now()-request.at>20000) {
+          state.failed=true;
+          if (pending) {
+            pending=null;
+            notice='Не удалось восстановить выбранный трек. Нажми «Повторить».';
+          }
+        }
+        if (pending && state.ready && state.source?.queue?.length &&
+            restoredIndex(state.source.queue,request.track,request.index)!==-1) {
+          if (sample.track===request.track && sample.playing && !sample.waiting) albumRestore=null;
+          else {
+            restoreChoice(request.track,request.index);
+            return true;
+          }
+        }
+        if (albumRestore) {
+          // A restored provider may resume its own previous row. Silence it
+          // once if a pause or the absence of the requested ID forbids play.
+          if (!sample.playing) state.pausing=null;
+          else if (sample.track && state.pausing!==sample.track) {
+            state.pausing=sample.track;
+            options.control('transport',{track:sample.track,playing:false}).catch(()=>{});
+          }
+          sample=restoreSnapshot();
+        }
+      }
       if (yandex && !viewer && !sample.auth && !sample.challenge && !sample.failed) {
         // A pause addresses the outgoing track only. Retire its response and
         // Retry state if the provider advanced while the command was in flight.
@@ -400,7 +486,7 @@ window.OwlSurface=(()=>{
         sample={...sample,track:undefined,position:0,duration:0,seekable:false,...(zvuk?{buffering:false,streamTimeout:false}:{})};
       }
       if (zvukPaused && sample.playing && sample.position>0) zvukPaused=false;
-      if (!zvukPaused && !((yandex || zvuk) && pending?.playing) && follow?.(sample,pick,restart,prepare)) return true;
+      if (!albumRestore && !zvukPaused && !((yandex || zvuk) && pending?.playing) && follow?.(sample,pick,restart,prepare)) return true;
       const rows=sample.queue || [];
       const selectable=!viewer || options.relay || sample.linked===true;
       const active=activeRow(rows);
@@ -445,7 +531,7 @@ window.OwlSurface=(()=>{
       const unchanged=req=>req?.wasPlaying && req.track && req.previous && req.track!==req.previous &&
         sample.track===req.previous && !sample.waiting && sample.playing===true &&
         (!Number.isFinite(req.position) || sample.position>=req.position-500);
-      if (pending) {
+      if (pending && !albumRestore) {
         const match=pending.track && sample.track===pending.track;
         if (gate || sample.failed || confirmed(pending)) pending=null;
         else if (pending.reloading) {
@@ -502,7 +588,8 @@ window.OwlSurface=(()=>{
       const interrupted=(yandex || zvuk) && pending?.recovered && !receiving && !sample.receiving && !sample.selecting &&
         pending.playing && !pending.reloading && sample.streamTimeout &&
         pending.track===sample.track && !sample.playing && !gate;
-      message.textContent=notice || (delayed?'Яндекс Музыка загружает трек дольше обычного. Можно подождать или выбрать другой трек.':
+      message.textContent=notice || (albumRestore && pending?'Восстанавливаю подборку. Можно выбрать другой трек.':
+        delayed?'Яндекс Музыка загружает трек дольше обычного. Можно подождать или выбрать другой трек.':
         interrupted?'Соединение с потоком прервалось. Можно повторить запуск или выбрать другой трек.':
         albumLoading && pending && now-pending.at>1200?
           (sample.streamTimeout?'Яндекс Музыка повторно загружает трек…':'Яндекс Музыка загружает трек…'):
@@ -576,7 +663,7 @@ window.OwlSurface=(()=>{
       albumName.textContent=shown?.album || '';
       for (const n of [status,subtitle,albumName]) n.title=n.textContent;
       root.classList.toggle('is-playing',!!sample.playing);
-      const playing=viewer?sample.roomPlaying:sample.playing;
+      const playing=viewer?sample.roomPlaying:albumRestore?!!pending:sample.playing;
       const action=playing?'pause':'play';
       if (toggle.dataset.icon!==action) {
         toggle.replaceChildren(icon(action));
@@ -584,11 +671,11 @@ window.OwlSurface=(()=>{
       }
       toggle.title=toggle.ariaLabel=(playing?'Пауза':'Воспроизвести')+(options.roomToggle?' для всех':'');
       if (viewer && selectable!==!!next.parentNode) transport.replaceChildren(selectable ? previous : toggle,...(selectable?[toggle,next]:[]));
-      const lockStep=!!pending && !((zvuk || yandex) && !viewer && !pending.reloading && pending.playing && pending.track===sample.track);
+      const lockStep=!albumRestore && !!pending && !((zvuk || yandex) && !viewer && !pending.reloading && pending.playing && pending.track===sample.track);
       previous.disabled=lockStep || !sample.track || (viewer ? !sample.before : !!rows.length && index<=0);
       next.disabled=lockStep || !sample.track || (viewer ? !sample.after : !!rows.length && (index<0 || index===rows.length-1));
-      toggle.disabled=viewer ? typeof sample.roomPlaying!=='boolean' : !!pending || (!sample.playing && !sample.track && !rows.length);
-      queue.inert=!!pending && pending.action!=='pick' && !((zvuk || yandex) && pending.playing && !pending.reloading);
+      toggle.disabled=viewer ? typeof sample.roomPlaying!=='boolean' : !albumRestore && (!!pending || (!sample.playing && !sample.track && !rows.length));
+      queue.inert=!albumRestore && !!pending && pending.action!=='pick' && !((zvuk || yandex) && pending.playing && !pending.reloading);
       slider.disabled=!!pending || !!viewer || sample.seekable===false || !sample.duration || !sample.track;
       if (!dragging) {
         const duration=sample.duration>=500 ? sample.duration : shown?.duration || 0;
@@ -756,6 +843,8 @@ window.OwlSurface=(()=>{
       get volume(){return deck?.volume;},
       get nearEnd(){return deck?.nearEnd;},
       get startFailed(){return deck?.startFailed;},
+      get recovery(){return deck?.recovery;},
+      resumeRecovery(){deck?.resumeRecovery();},
       get handoff(){return options.sequence?.handoff===true;},
       cancelStart(){deck?.cancelStart();},
       selectTrack(id,index){deck?.selectTrack(id,index);},

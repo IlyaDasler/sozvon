@@ -370,6 +370,28 @@ test('iframe allowlist is scoped to the current origin and canonical embed URL',
     {origin,url,detached:true},{origin:'https://mover.uz',url:'https://mover.uz/video/embed/1234/'}];
   assert.deepEqual(permittedFrames({getURL:()=>url,mainFrame:{origin,frames}}),[url]);
 });
+test('Mover accepts only the same public embed ID after trailing slash canonicalization',async t=>{
+  const s=setup(t),raw='https://mover.uz/watch/synthetic01';
+  await s.open({},raw);
+  const canonical='https://mover.uz/video/embed/synthetic01/';
+  const navigate=async url=>{
+    s.wc.emit('did-start-navigation',{},{isMainFrame:true,isSameDocument:false});
+    await s.wc.loadURL(url);
+    s.wc.emit('did-navigate',{},url);
+    return s.clock();
+  };
+  assert.equal(s.wc.getURL(),canonical);
+  assert.equal((await navigate(canonical.slice(0,-1))).videoReady,true);
+  assert.equal(await s.source(),'v=0\r\nsynthetic');
+  for (const bad of [canonical+'?auth=private',canonical+'#changed',canonical.replace('01','02'),raw]) {
+    assert.ok(!(await navigate(bad)).videoReady);
+    assert.ok(s.stream.getTracks().every(track=>track.readyState==='ended'));
+    assert.equal(await s.source(),null);
+  }
+  assert.equal((await navigate(canonical)).videoReady,true);
+  s.cors=true;
+  assert.deepEqual(await s.source(),{error:'video-restricted'});
+});
 test('Mover starts once when the browser attaches audio after the first video frame',async t=>{
   const s=setup(t);
   await s.open({},'https://mover.uz/watch/synthetic01');
