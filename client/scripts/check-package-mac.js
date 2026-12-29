@@ -34,7 +34,7 @@ async function checkApp(app, arch, dir) {
   }
   const packed = new Set(asar.listPackage(archive).map((f) => f.replace(/\\/g, '/').replace(/^\//, '')));
 
-  const required = new Set(['main.js', 'package.json', 'assets/tray-mac@2x.png']);
+  const required = new Set(['main.js', 'package.json', 'preload-login.js', 'assets/tray-mac@2x.png']);
   for (const file of ['main.js', 'preload.js', ...fs.readdirSync(root).filter((f) => f.endsWith('.js'))]) {
     required.add(file);
     const source = fs.readFileSync(path.join(root, file), 'utf8');

@@ -10,7 +10,7 @@ const unpackedApp = path.join(dist, 'win-unpacked');
 const archive = path.join(unpackedApp, 'resources', 'app.asar');
 const packed = new Set(asar.listPackage(archive).map((f) => f.replace(/\\/g, '/').replace(/^\//, '')));
 
-const required = new Set(['main.js', 'package.json']);
+const required = new Set(['main.js', 'package.json', 'preload-login.js']);
 // Все локальные require из файлов главного процесса
 for (const file of ['main.js', 'preload.js', ...fs.readdirSync(root).filter((f) => f.endsWith('.js'))]) {
   required.add(file);

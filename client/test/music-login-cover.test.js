@@ -7,7 +7,7 @@ const { createMusicPage } = require('../music-window');
 const home = 'https://zvuk.com/';
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-function fixture(t,code='zv') {
+function fixture(t,code='zv',ports=false) {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   let login;
   const views = new Set();
@@ -29,6 +29,8 @@ function fixture(t,code='zv') {
   class Login extends View {
     constructor({ webPreferences }) {
       super();
+      this.preferences=webPreferences;
+      if (ports) this.webContents.postMessage=()=>{};
       this.storage = webPreferences.session;
       login = this;
       this.contentView = { addChildView: view => views.add(view), removeChildView: view => views.delete(view) };
@@ -60,6 +62,45 @@ function fixture(t,code='zv') {
     reopen, current:()=>login };
 }
 
+test('only the main Zvuk catalogue document accepts private profile probes',async t=>{
+  const {login}=fixture(t);
+  const {preload,sandbox,contextIsolation,nodeIntegration}=login.preferences;
+  assert.ok(preload.endsWith('preload-login.js') && sandbox && contextIsolation && !nodeIntegration);
+  const code=require('node:fs').readFileSync(preload,'utf8');
+  for (const [url,main,allowed] of [[home,true,true],[home,false,false],['https://id.zvuk.com/',true,false],
+      ['https://zvuk.com.invalid/',true,false],['http://zvuk.com/',true,false],['https://zvuk.com:8443/',true,false]]) {
+    const ipcRenderer=new EventEmitter();
+    const webFrame={executeJavaScriptInIsolatedWorld:async(world,[script],gesture)=>{
+      assert.equal(world,997);assert.equal(gesture,false);assert.equal(script.code,'probe');
+      return 'connected';
+    }};
+    vm.runInNewContext(code,{process:{isMainFrame:main},location:new URL(url),
+      require(name){assert.equal(name,'electron');return {ipcRenderer,webFrame};}});
+    assert.equal(ipcRenderer.listenerCount('login:profile'),Number(allowed));
+    if(!allowed)continue;
+    let response;
+    const port={postMessage(data){response=data;}};
+    ipcRenderer.emit('login:profile',{ports:[port]});
+    assert.equal(ipcRenderer.listenerCount('login:profile'),0);
+    await port.onmessage({data:{id:5,code:'probe'}});
+    assert.equal(response.id,5);
+    assert.equal(response.value,'connected');
+  }
+});
+test('a login poll before DOM readiness never queues a script behind a slow resource',async t=>{
+  const {login}=fixture(t,'zv',true);
+  const wc=login.webContents;
+  wc.isLoadingMainFrame=()=>true;
+  login.state='connected';
+  wc.emit('did-navigate',{},home,200);
+  t.mock.timers.tick(500);
+  await settle();
+  assert.equal(login.isDestroyed(),false);
+  wc.isLoadingMainFrame=()=>false;
+  wc.emit('did-finish-load');
+  await settle();
+  assert.equal(login.isDestroyed(),true);
+});
 for(const code of ['ya','zv']) {
   test(code+' rechecks the same page after saving and closes only after the current profile is confirmed', async t=>{
     const {login,status,messages}=fixture(t,code);

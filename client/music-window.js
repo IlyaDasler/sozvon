@@ -62,7 +62,7 @@ function warmTransport(bucket,service) {
 // WebContents defers script evaluation until load, including unrelated
 // images, ads and subframes. During that gap talk to this document's
 // sandboxed preload over a private port. No renderer-facing IPC handler.
-function bindCatalogueClock(wc,bucket) {
+function bindCatalogueClock(wc,bucket,channel='catalogue:clock') {
   if (!wc.postMessage) return;
   let port,serial=0;
   const pending=new Map();
@@ -88,10 +88,13 @@ function bindCatalogueClock(wc,bucket) {
     });
     port1.once('close',()=>{if (port===port1) reset();});
     port1.start();
-    try {wc.postMessage('catalogue:clock',null,[port2]);}
+    try {wc.postMessage(channel,null,[port2]);}
     catch {reset();}
   });
   return (code,gesture)=>{
+    // A login poll can run before dom-ready. Don't occupy the single check
+    // slot with a WebContents call that would wait for all subresources.
+    if (!port && channel==='login:profile' && wc.isLoadingMainFrame()) return Promise.resolve(null);
     if (!port || !wc.isLoadingMainFrame()) return wc.executeJavaScriptInIsolatedWorld(997,[{code}],gesture);
     const id=++serial;
     return new Promise(resolve=>{
@@ -362,11 +365,15 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     }
     const webPreferences={session:bucket.session,nodeIntegration:false,sandbox:true,contextIsolation:true,
       webSecurity:true,webviewTag:false,devTools:false};
-    const login=bucket.login=new BrowserWindow({parent,width:900,height:720,autoHideMenuBar:true,title:service,webPreferences});
+    const zv=code==='zv';
+    const login=bucket.login=new BrowserWindow({parent,width:900,height:720,autoHideMenuBar:true,title:service,
+      webPreferences:zv?{...webPreferences,preload:require('node:path').join(__dirname,'preload-login.js')}:webPreferences});
     const wc=login.webContents;
+    // Login popups use the unmodified preferences. Don't let an unrelated
+    // image hold a ready profile behind the window's load event.
+    const readProfile=zv && bindCatalogueClock(wc,bucket,'login:profile');
     bucket.loginStatus='checking';
     let popup,busy=false,cover,deadline,attempt=0,documentId=0;
-    const zv=code==='zv';
     // Keep an empty navigation behind a local, script-free loading card. The
     // real provider (including its manual check) always runs in the same session.
     const resize=()=>{
@@ -468,7 +475,8 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
           (code!=='ya' || (!popup && !wc.isLoadingMainFrame()));
         const probe='('+(zv?zvukLoginState:serviceLoginState).toString()+')(('+profileVisible.toString()+'))';
         const confirmed=async()=>{
-          const state=await wc.executeJavaScriptInIsolatedWorld(997,[{code:probe}]);
+          const state=readProfile ? await readProfile(probe,false) :
+            await wc.executeJavaScriptInIsolatedWorld(997,[{code:probe}]);
           if (!current()) return false;
           if (state==='connected') return true;
           bucket.loginStatus=zv ? state || 'signingIn' : state==='challenge'?'verifyService':'signingIn';
