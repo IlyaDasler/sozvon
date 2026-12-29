@@ -660,6 +660,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     p.streamTimeout=false;
     p.streamRequests=new Map();
     p.albumTransfers=new AlbumTransfers();
+    p.pausedAlbumTrack=null;
     p.lastRangeResponse=0;
     p.requestedTrack=null;
     p.albumPick=null;
@@ -1383,7 +1384,16 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
       if (albumPick && command.retryAfterReload===true && p.albumRetry?.track===target.track &&
           Date.now()>=p.albumRetry.deadline) return {superseded:true,expired:true};
       if (!target?.silentStart && !correcting && /^(ya|zv):/.test(resource) && (target?.move || target?.resumeId || target?.desired!=null || target?.seek!=null)) {
-        p.streamRequests?.clear();
+        // A pause before the first byte can leave the provider's original
+        // request running. The next click may reuse it without a new GET.
+        // Keep watching that request, never treating a pause as buffering.
+        const pauseAtZero=resource.startsWith('ya:') && target.desired===false &&
+          target.expected===p.requestedTrack && p.albumPick?.track===target.expected && !p.playing;
+        const samePick=albumPick && target.track===p.pausedAlbumTrack;
+        if (pauseAtZero || samePick) {
+          p.albumTransfers.retainActive(p.streamRequests,pauseAtZero?target.expected:target.track,Date.now());
+        } else p.streamRequests?.clear();
+        p.pausedAlbumTrack=pauseAtZero?target.expected:null;
         p.streamTimeout=false;
         p.lastRangeResponse=0;
         p.requestedTrack=target.track || target.resumeId || (target.desired && target.expected) || null;

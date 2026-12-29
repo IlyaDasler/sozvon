@@ -411,6 +411,13 @@ window.OwlOnline = (() => {
     if (!p.viewer && notify && p.sent && state.room===p.voice && p.voice.joined && !p.voice.reconnecting)
       socket?.send({type:'room:online',roomId:p.voice.roomId,stop:true});
   }
+  function windowHandoff(voice) {
+    const source=shared;
+    if (!source?.videoMode || source.voice!==voice) return;
+    return ()=>{
+      if (shared===source && state.room===voice) endShared();
+    };
+  }
   async function together(voice,item,button,hint,viewer=false) {
     if (shared?.button===button) return endShared();
     if (!item) return toast('Эта ссылка не подходит для общего плеера.');
@@ -463,9 +470,7 @@ window.OwlOnline = (() => {
             !voice.owlInvited || !window.ChannelOwl.allowed(voice,'playlists') ||
             !window.desktop?.screen || activeSession()!==voice.session || noVideoRight()) return;
         const change=!!voice.session.local.tracks.screen;
-        return openScreenPicker({change,initialTab:'window',onStarted:()=>{
-          if (p===shared && voice===state.room) endShared();
-        }});
+        return openScreenPicker({change,initialTab:'window',onStarted:windowHandoff(voice)});
       }:undefined,
       onDisc:disc=>{ p.companion=window.SovonCompanion?.room(disc,'soundtrack',{inside:true}); },
       localLevel:p.relay || p.broadcast ? level=>{
@@ -1252,5 +1257,5 @@ window.OwlOnline = (() => {
     if (active?.film) active.syncMute();
     else if (active) command(active,value?'mute':'unMute');
   }
-  return {sharing:()=>!!shared,together,endShared,attach,bindPersonalFilm,receive,reset,resume,deafen,refreshInvite,restoreOffer,stopVideo};
+  return {sharing:()=>!!shared,together,endShared,windowHandoff,attach,bindPersonalFilm,receive,reset,resume,deafen,refreshInvite,restoreOffer,stopVideo};
 })();

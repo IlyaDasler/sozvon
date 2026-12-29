@@ -968,6 +968,7 @@ async function startScreenShare() {
     store.set('screenText', text);
   }
   $('screen-start').disabled = true;
+  $('screen-error').textContent = '';
   try {
     const selected = await window.desktop.screen.choose(source, audio);
     if (request.signal.aborted) return;
@@ -976,8 +977,17 @@ async function startScreenShare() {
       $('screen-error').textContent = 'Источник больше недоступен. Обновите список и выберите окно или экран.';
       return;
     }
+    const previous = session.local.tracks.screen;
     await session.startScreen({ mode, text, audio, signal: request.signal });
     if (request.signal.aborted) return;
+    // Cancelling acquisition can resolve startScreen without installing a
+    // new track. Only a live replacement can take over from the player.
+    const screen = session.local.tracks.screen;
+    if (oneOffScreenChoice && (screen === previous || screen?.readyState !== 'live')) {
+      $('screen-error').textContent = 'Показ не начался. Выберите окно и повторите попытку.';
+      $('screen-start').disabled = false;
+      return;
+    }
     sharingSource = source;
     const started = screenPickerHandoff;
     closeScreenPicker();

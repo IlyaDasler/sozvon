@@ -74,6 +74,13 @@ class AlbumTransfers {
     return now-(r.sent && !r.headers ? this.firstAt ?? r.at : r.at);
   }
 
+  retainActive(requests,track,now) {
+    for (const [id,r] of requests) {
+      if (!r.sent || r.track!==track || this.phaseAge(r,now)>=(r.headers ? BODY_MS : HEADERS_MS))
+        requests.delete(id);
+    }
+  }
+
   inFlight(player,now) {
     const {requestedTrack,streamRequests,lastRangeResponse}=player;
     if (!requestedTrack || now>=this.deadline) return false;

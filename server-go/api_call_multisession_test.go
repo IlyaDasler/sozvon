@@ -125,6 +125,21 @@ func TestCallDeclineAllRecipientDevices(t *testing.T) {
 		t.Fatal("wrong call ended")
 	}
 	other.expect(t, "", "", "")
+	// До принятия hangup с устройства адресата не имеет права завершать
+	// чужой вызов. При отмене звонящим обе сессии обязаны замолчать.
+	cancelled := start()
+	cancel := map[string]any{"callId": cancelled}
+	a.callHangup(first.Conn, recipient, cancel)
+	for _, d := range []callDevice{from, first, second} {
+		d.expect(t, "", "", "")
+	}
+	a.callHangup(from.Conn, caller, cancel)
+	a.callAccept(second.Conn, recipient, cancel)
+	a.callDecline(first.Conn, recipient, cancel)
+	for _, d := range []callDevice{first, second} {
+		d.expect(t, "call:ended", cancelled, "hangup")
+	}
+	from.expect(t, "", "", "")
 	next := start()
 	a.callDecline(first.Conn, recipient, msg)
 	if a.calls.get(next) == nil {

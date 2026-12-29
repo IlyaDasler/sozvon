@@ -23,14 +23,17 @@ function picker(savedAudio) {
     sources:async()=>[{id:'window:1',name:'Test',screen:false}],
     choose:async(id,audio)=>{grants.push({id,audio});return true;}
   }};
-  const session={local:{tracks:{}},startScreen:async({audio})=>starts.push(audio)};
+  const session={local:{tracks:{}},startScreen:async({audio})=>{
+    starts.push(audio);
+    session.local.tracks.screen={readyState:'live'};
+  }};
   const voice={joined:true,session};
   const context=vm.createContext({
     $,window:{desktop,ChannelOwl:{allowed:()=>true}},state:{room:voice},
     document:{querySelectorAll:()=>[],querySelector:()=>null,createElement:el},
     store:{get:(key,fallback)=>saved.get(key)??fallback,set:(key,value)=>{writes.push(key);saved.set(key,value);}},
     screenMode:x=>x,DEFAULT_SCREEN_MODE:'1080p60',AbortController,
-    setTimeout(){},activeSession:()=>session,noVideoRight:()=>false,mediaErrorText:assert.fail,
+    setTimeout(){},activeSession:()=>session,noVideoRight:()=>false,mediaErrorText:err=>err.message,
   });
   const ui=source('voice-ui.js');
   vm.runInContext(ui.slice(ui.indexOf('let pickedSource ='),ui.indexOf('// ---------- Шумоподавление')),context);
@@ -40,6 +43,34 @@ function picker(savedAudio) {
     await context.startScreenShare();
   }};
 }
+
+for(const failure of ['cancel','denied','missing','ended','unchanged'])test('player keeps the old feed until a live replacement after '+failure,async()=>{
+  const {context,$,share,starts}=picker(true);
+  const session=context.activeSession();
+  const begin=session.startScreen;
+  let handoffs=0;
+  const open=()=>context.openScreenPicker({initialTab:'window',onStarted:()=>handoffs++});
+  await open();
+  if(failure==='unchanged') session.local.tracks.screen={readyState:'live'};
+  session.startScreen=async()=>{
+    if(failure==='denied') throw new Error('Показ отклонён');
+    if(failure==='ended') session.local.tracks.screen={readyState:'ended'};
+    if(failure==='cancel') context.closeScreenPicker();
+  };
+  await share();
+  assert.equal(handoffs,0);
+  if(failure==='cancel')await open();
+  else {
+    assert.ok($('screen-picker').open);
+    assert.ok($('screen-error').textContent);
+    assert.equal($('screen-start').disabled,false);
+  }
+  session.startScreen=begin;
+  await share();
+  assert.equal(handoffs,1);
+  assert.equal($('screen-picker').open,false);
+  assert.deepEqual(starts,[false]);
+});
 
 for (const savedAudio of [true,false]) test('player window sharing requires fresh audio consent and keeps saved preference '+savedAudio,async()=>{
   const {context,$,writes,grants,starts,saved,share}=picker(savedAudio);
@@ -69,15 +100,19 @@ test('playlist window action opts into a one-off display choice and the audio la
   const playlist=source('studio/playlist.js');
   const start=playlist.indexOf("smallButton('Выбрать окно для показа','owl-window'");
   const action=playlist.slice(start,playlist.indexOf('}));',start)+2);
-  let choice;
+  let choice,ended=0;
   const session={local:{tracks:{}}},voice={joined:true,session};
   const click=vm.runInNewContext(action,{
     session:voice,state:{room:voice},activeSession:()=>session,noVideoRight:()=>false,
-    window:{ChannelOwl:{allowed:()=>true}},smallButton:(_,cls,fn)=>fn,openScreenPicker:c=>choice=c
+    window:{ChannelOwl:{allowed:()=>true},OwlOnline:{windowHandoff:v=>v===voice?()=>ended++:null}},
+    smallButton:(_,cls,fn)=>fn,openScreenPicker:c=>choice=c
   });
   click();
   assert.equal(choice.initialTab,'window');
   assert.equal(choice.fromPlayer,true);
+  assert.equal(ended,0);
+  choice.onStarted();
+  assert.equal(ended,1);
   const html=source('index.html');
   assert.match(html,/id="screen-audio"[^>]*aria-describedby="screen-audio-note"/);
   assert.match(html,/id="screen-audio-note">[^<]*одного окна[^<]*другие приложения, вкладки и уведомления/);

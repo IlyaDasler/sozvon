@@ -1284,6 +1284,7 @@ async function enterMain(user, password = '', keyBackup, restored = false) {
       renderConnDot();
       // После разрыва событие об ответе на другом устройстве уже не придёт.
       if (!ok && state.incoming) hideIncoming();
+      if (!ok) socket.pendingInvite = null;
       if (ok) {
         // The backup notification may have been sent while this device was offline.
         pendingBackup?.onConnected();
@@ -2693,19 +2694,14 @@ function handleEvent(msg) {
     case 'call:incoming':
       return onIncoming(msg);
     case 'call:ringing':
-      if (state.call && !state.call.callId) state.call.callId = msg.callId;
-      // Звонок отменили раньше, чем сервер успел его создать
-      else socket.send({ type: 'call:hangup', callId: msg.callId });
-      return;
+    case 'call:unavailable':
+      return onInviteResult(msg);
     case 'call:accepted':
       if (state.call?.callId !== msg.callId) return;
       tone.stop();
       state.call.phase = 'connecting';
       state.call.session.addPeer(state.call.peerId, true);
       renderVoice();
-      return;
-    case 'call:unavailable':
-      if (state.call && !state.call.callId) finishCall(UNAVAILABLE_REASONS[msg.reason] || 'Не удалось позвонить');
       return;
     case 'call:ended':
       return onCallEnded(msg);
@@ -2778,9 +2774,32 @@ async function startCall() {
     return finishCall(mediaErrorText(err));
   }
   if (state.call !== call) return; // отменили, пока ждали микрофон
+  sendInvite(call);
+}
+
+function sendInvite(call) {
+  // В ответе call:unavailable нет номера. На одном сокете ждём только один
+  // ответ за раз, чтобы при быстром повторе сначала отменить предыдущий вызов.
+  call.waitingToInvite = Boolean(socket.pendingInvite);
+  if (call.waitingToInvite) return;
   // group: эта версия умеет групповые звонки — в такой звонок можно будет позвать ещё людей
-  if (!socket.send({ type: 'call:invite', to: peer.id, group: true })) return finishCall('Нет связи с сервером');
+  if (!socket.send({ type: 'call:invite', to: call.peerId, group: true })) return finishCall('Нет связи с сервером');
+  socket.pendingInvite = call;
   tone.loop('ringback');
+}
+
+function onInviteResult(msg) {
+  const pending = socket.pendingInvite;
+  socket.pendingInvite = null;
+  if (pending && state.call === pending) {
+    if (msg.type === 'call:ringing') pending.callId = msg.callId;
+    else finishCall(UNAVAILABLE_REASONS[msg.reason] || 'Не удалось позвонить');
+    return;
+  }
+  if (msg.type === 'call:ringing' && state.call?.callId !== msg.callId) {
+    socket.send({ type: 'call:hangup', callId: msg.callId });
+  }
+  if (state.call?.waitingToInvite) sendInvite(state.call);
 }
 
 function onIncoming({ callId, from, group = false, others = [] }) {
@@ -2833,6 +2852,7 @@ async function acceptIncoming() {
   const peer = state.contacts.get(inc.from.id) || inc.from;
   const call = newCall(peer, inc.callId, 'connecting');
   call.incoming = true;
+  call.awaitingMicrophone = true;
   for (const u of inc.others) call.people.set(u.id, state.contacts.get(u.id) || u);
   if (state.contacts.has(peer.id)) selectContact(peer.id);
   try {
@@ -2846,6 +2866,7 @@ async function acceptIncoming() {
   // В звонок на двоих предложение соединения пришлёт звонивший — ждём его.
   // В групповой — сервер скажет, с кем соединяться (call:joined), и предлагаем мы
   if (!inc.group) call.session.addPeer(peer.id, false);
+  call.awaitingMicrophone = false;
   socket.send({ type: 'call:accept', callId: inc.callId, group: true });
 }
 
@@ -2968,7 +2989,8 @@ function onCallEnded({ callId, reason }) {
 function hangup(message) {
   const c = state.call;
   if (!c) return;
-  if (c.callId) socket?.send({ type: 'call:hangup', callId: c.callId });
+  // До call:accept сервер ещё ждёт решения по приглашению на всех устройствах.
+  if (c.callId) socket?.send({ type: c.awaitingMicrophone ? 'call:decline' : 'call:hangup', callId: c.callId });
   finishCall(message);
 }
 

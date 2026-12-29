@@ -491,6 +491,21 @@ for (const flag of ['auth','challenge','failed']) {
   });
 }
 
+test('a late window handoff cannot stop a replacement room player',async()=>{
+  const page=MusicLinks.publicPage('https://example.org/watch/synthetic01');
+  const {host}=await vkRoom(page);
+  const old=host.online.windowHandoff(host.voice);
+  assert.equal(host.online.windowHandoff({}),undefined);
+  host.online.endShared();
+  const panel=host.el('div'),button=host.el('button');
+  button.closest=s=>s.includes('.owl-playlist')?panel:null;
+  await host.online.together(host.voice,page,button,host.el('span'));
+  old();
+  assert.equal(host.online.sharing(),true);
+  host.online.windowHandoff(host.voice)();
+  assert.equal(host.online.sharing(),false);
+});
+
 test('a refused public embed offers an explicit window picker without starting capture',async()=>{
   const page=MusicLinks.publicPage('https://mover.uz/watch/SMmJDVGa');
   const {host,guest,poll,failures,attempts,tracks}=await vkRoom(page);

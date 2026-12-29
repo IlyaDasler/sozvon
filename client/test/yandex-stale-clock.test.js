@@ -398,3 +398,34 @@ for (const [path,offset] of [['other',0],['current',2048]]) {
     assert.ok((await clock({action:'reload',ifIdle:'12'})).superseded);
   });
 }
+test('a guest pause at zero keeps the live request but does not publish buffering while held',async t=>{
+  const {tick,sent,clock,fail,headers,complete}=await fixture(t);
+  fail({webContentsId:1,id:10,error:'net::ERR_ABORTED'});
+  sent(11,'current');
+  await tick(1650,0,false);
+  await clock({action:'transport',track:'12',playing:false});
+  assert.equal((await tick(2800,0,false)).receivingTrack,undefined);
+  await clock({action:'pick',track:'12',index:1});
+  assert.equal((await tick(7400,0,false)).receivingTrack,'12');
+  assert.ok((await clock({action:'reload',ifIdle:'12'})).superseded);
+  headers({webContentsId:1,id:11,statusCode:206});
+  complete({webContentsId:1,id:11,statusCode:206,error:'net::OK'});
+  assert.equal((await tick(7700,0,false)).receivingTrack,'12');
+  assert.ok((await tick(8000,200,true)).playing);
+});
+for (const mode of ['cancelled','different','expired']) {
+  test('no stale protection after pausing a cold selection: '+mode,async t=>{
+    const {tick,sent,clock,fail,sample}=await fixture(t);
+    fail({webContentsId:1,id:10,error:'net::ERR_ABORTED'});
+    sent(11,'current');
+    await tick(1650,0,false);
+    await clock({action:'transport',track:'12',playing:false});
+    if (mode==='cancelled') fail({webContentsId:1,id:11,error:'net::ERR_ABORTED'});
+    const ms=mode==='expired'?27000:2800;
+    await tick(ms,0,false);
+    sample.track=mode==='different'?'2':'12';
+    await clock({action:'pick',track:sample.track,index:mode==='different'?0:1});
+    assert.equal((await tick(ms+200,0,false)).receivingTrack,undefined);
+    assert.ok((await clock({action:'reload',ifIdle:sample.track})).waiting);
+  });
+}
