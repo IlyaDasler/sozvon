@@ -61,6 +61,19 @@ test('delayed headers, 206 body, then completion protect the same row until real
   assert.ok(ok.playing && !ok.streamDelayed && !ok.receiving && !ok.streamTimeout);
   assert.ok((await clock({action:'reload',ifIdle:'12'})).superseded);
 });
+test('Electron net::OK on completion preserves decoder time after a parallel reset',async t=>{
+  const {tick,clock,range,headers,complete,fail}=await fixture(t);
+  const response={webContentsId:1,id:10,statusCode:206};
+  headers(response);
+  range(11);
+  await tick(4400,0,false);
+  fail({webContentsId:1,id:11,error:'net::ERR_CONNECTION_RESET'});
+  complete({...response,error:'net::OK'});
+  const waiting=await tick(4450,0,false);
+  assert.ok(waiting.receiving && !waiting.streamTimeout);
+  assert.ok((await clock({action:'reload',ifIdle:'12'})).superseded);
+  assert.equal((await tick(8500,0,false)).streamTimeout,true);
+});
 test('a range opened before the automatic reload wins the race, but cannot prolong a dead selection forever',async t=>{
   const {tick,clock,fail,range,headers}=await fixture(t);
   await tick(4400,0,false);

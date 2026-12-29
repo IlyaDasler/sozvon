@@ -770,7 +770,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       const transfer=player.streamRequests?.get(request.id);
       if (!transfer) return;
       if (service==='ya' && request.statusCode>=400) failed=true;
-      const success=!ignore && !failed && !request.error && (request.statusCode===200 || request.statusCode===206);
+      // Electron can populate the error field even on a completed range.
+      const success=!ignore && !failed && (!request.error || request.error==='net::OK') &&
+        (request.statusCode===200 || request.statusCode===206);
       if (service==='ya' && headersOnly && success) {
         // onResponseStarted means headers, not completion of the body.
         // Keep this request until onCompleted or onErrorOccurred.
