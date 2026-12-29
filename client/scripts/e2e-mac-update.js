@@ -161,6 +161,7 @@ function checkInstalledClient(app, legacyArchive) {
     'e2e-oauth',
     'e2e-update',
     'e2e-multidevice',
+    'e2e-hub-layout',
     'e2e-call-multi-device',
     'e2e-reconnect-access',
     'e2e-settings-media',

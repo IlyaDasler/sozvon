@@ -826,6 +826,40 @@ test('a guest sees only an actual start failure, not a rejected seek or a stale 
   assert.doesNotMatch(listener.hint.textContent,/Не удалось/);
 });
 
+test('a stale nonzero clock on the outgoing song cannot redirect guest retry after expiry',async()=>{
+  let time=1000;
+  const {host,listener,commands,tick,track,changes}=await room('ya:album/1',makeDeck({now:()=>time}));
+  const old={...first,position:17700};
+  await tick(old);
+  host.deck.selectTrack('2',1);
+  await Promise.resolve();
+  const selected={queue,track:'2',position:0,playing:false};
+  time+=2500;
+  await tick({...selected,streamTimeout:true},2500);
+  assert.equal(commands.at(-1).action,'reload');
+  time+=2500;
+  await tick({...selected,track:undefined,returned:true},2500);
+  time+=300;
+  await tick({...selected,buffering:true,receivingTrack:'2'},300);
+  const stale={...old,playing:false,streamTimeout:true};
+  for(let i=0;i<70;i++){
+    time+=400;
+    await tick({...stale,receivingTrack:'2'},400);
+  }
+  time+=3800;
+  await tick({...stale,expiredTrack:'2'},3800);
+  assert.equal(listener.last.track,'2');
+  assert.equal(listener.last.position,0);
+  assert.equal(changes.at(-1).startFailed,true);
+  assert.equal(track.enabled,false);
+  listener.controls.roomToggle();
+  assert.equal(commands.at(-1).action,'pick');
+  assert.equal(commands.at(-1).track,'2');
+  await tick({...selected,playing:true,position:200});
+  assert.equal(listener.last.playing,true);
+  assert.equal(track.enabled,true);
+});
+
 test('a failed post-reload transfer never publishes a different paused album row',async()=>{
   let time=1000;
   const {host,listener,commands,tick,track}=await room('ya:album/1',makeDeck({now:()=>time}));

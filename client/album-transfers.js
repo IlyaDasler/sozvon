@@ -7,6 +7,12 @@ const BODY_MS=25000;
 const MAX_WAIT_MS=36000;
 const DECODE_MS=4000;
 
+function resourceDigest(url) {
+  // Do not store signed URLs, query strings, headers or audio.
+  const u=new URL(url);
+  return createHash('sha256').update(u.origin+u.pathname).digest('hex');
+}
+
 // One observer per album document. The provider may load neighbouring tracks
 // even while paused. A byte range is evidence of transport, never of playback.
 // Keep the identities of outstanding initial ranges across picks, but reset
@@ -35,11 +41,10 @@ class AlbumTransfers {
 
   sent(request,range,transfer,pick,now) {
     const {id,url,resourceType,method}=request;
-    if (method==='GET' && ['xhr','media'].includes(resourceType) &&
-        /^bytes=0-/i.test(range) && /^https:\/\/(?:[a-z0-9-]+\.)*strm\.yandex\.(?:net|ru)\//i.test(url)) {
-      // Do not store signed URLs, query strings, headers or audio.
-      const u=new URL(url);
-      const digest=createHash('sha256').update(u.origin+u.pathname).digest('hex');
+    const stream=method==='GET' && ['xhr','media'].includes(resourceType) &&
+      /^https:\/\/(?:[a-z0-9-]+\.)*strm\.yandex\.(?:net|ru)\//i.test(url);
+    if (stream && /^bytes=0-/i.test(range)) {
+      const digest=resourceDigest(url);
       let preload;
       for (const [key,item] of this.pending) {
         if (now-item.at>HEADERS_MS) this.pending.delete(key);
@@ -54,6 +59,9 @@ class AlbumTransfers {
       if (transfer && this.duplicate?.first.digest===digest) this.duplicate=null;
       if (preload && transfer && this.firstAt==null && pick?.track===transfer.track)
         this.duplicate={first,preload};
+    } else if (stream && transfer && this.duplicate && /^bytes=[1-9]\d*-/i.test(range) &&
+               resourceDigest(url)===this.duplicate.first.digest) {
+      transfer.continuation=this.duplicate;
     }
     if (transfer) {
       transfer.sent=true;
@@ -61,8 +69,10 @@ class AlbumTransfers {
     }
   }
 
-  response(request,transfer,now) {
+  response(request,transfer,now,completed=false) {
     this.pending.delete(request.id);
+    if (completed && this.duplicate && transfer?.continuation===this.duplicate)
+      this.duplicate.completedAt=now;
     if (transfer?.sent && !transfer.headers && request.error==='net::ERR_CONNECTION_RESET')
       this.resetAt=now;
   }
@@ -85,7 +95,11 @@ class AlbumTransfers {
     const {requestedTrack,streamRequests,lastRangeResponse}=player;
     if (!requestedTrack || now>=this.deadline) return false;
     if (this.duplicate && !player.playing && !player.nativePlaying) {
-      const {first,preload}=this.duplicate;
+      const {first,preload,completedAt}=this.duplicate;
+      // A completed continuation of this same resource may be decoding
+      // even while its initial ranges remain open. A neighbour cannot
+      // extend that window.
+      if (completedAt!=null && now-completedAt<DECODE_MS) return true;
       // Two unanswered identical starts straddling a click, plus evidence
       // that another request has already succeeded or reset. Do not interrupt
       // an active response or a decoder just because its UI still says zero.

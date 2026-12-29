@@ -62,3 +62,30 @@ test('an immediately preceding preload still detects a blocked duplicate',()=>{
   complete(3,5213);
   assert.equal(waiting(6652),false);
 });
+
+for(const path of ['third','neighbour'])test('duplicate during a parallel 206 body and decode: '+path,async t=>{
+  const sample={track:'4',queue:[{id:'4'},{id:'3'}]};
+  const {tick,sent,clock,headers,complete}=await require('./yandex-clock-fixture')(t,sample);
+  await tick(200,121,true);
+  sent(11,'third?token=a');
+  await tick(2250,2170,true);
+  await clock({action:'pick',track:'3',index:1});
+  sample.track='3';
+  sent(12,'third?token=b');
+  await tick(3150,0,false);
+  sent(13,path+'?token=c',2048);
+  const response={webContentsId:1,id:13,statusCode:206};
+  headers(response);
+  assert.equal((await tick(4650,0,false)).receivingTrack,'3');
+  complete({...response,error:'net::OK'});
+  const observed=await tick(4651,0,false);
+  if(path==='third') {
+    assert.equal(observed.receivingTrack,'3','one millisecond after completing the selected body');
+    assert.equal((await tick(8649,0,false)).receivingTrack,'3');
+    assert.equal((await clock({action:'reload',ifIdle:'3'})).superseded,true);
+    sent(14,'background',4096);
+    complete({...response,id:14,error:'net::OK'});
+    assert.equal((await tick(8650,0,false)).streamTimeout,true);
+  } else assert.equal(observed.streamTimeout,true);
+  assert.equal((await clock({action:'reload',ifIdle:'3'})).waiting,true);
+});

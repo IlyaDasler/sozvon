@@ -525,7 +525,10 @@ window.OwlSurface=(()=>{
           (sample.expiredTrack===pending.track ||
            pending.recovered && pending.action==='pick' && pending.bufferedAt && sample.streamTimeout) &&
           !sample.receivingTrack && !sample.receiving && !sample.playing &&
-          !sample.position && !sample.selecting && !sample.waiting && !sample.loading &&
+          // A paused predecessor can keep its own nonzero clock after reload.
+          // Only the requested row's position can invalidate its start timeout.
+          (!sample.position || sample.expiredTrack===pending.track && sample.track && sample.track!==pending.track) &&
+          !sample.selecting && !sample.waiting && !sample.loading &&
           !sample.restoring && !sample.auth && !sample.challenge && !sample.denied &&
           !sample.failed && !sample.ended && sample.queue?.some(r=>r.id===pending.track);
       // Remember a stable idle rollback across the provider's own retry. After
