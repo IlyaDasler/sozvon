@@ -7,14 +7,50 @@ async function checkThreadSpacing(win) {
     await waitFor(win, `document.querySelector('#thread-list > .msg:last-child .msg-text')?.textContent.trim() === '${text}'`, 'короткий ответ');
   }
   await sleep(350);
-  let narrowWidth;
+  const [width, height] = win.getContentSize();
+  const zoom = win.webContents.getZoomFactor();
+  try {
+    // At <=1040px the panel fills the available chat even before expansion.
+    // Exercise that layout explicitly and restore the original client size.
+    win.setContentSize(1000, height);
+    await waitFor(win, 'innerWidth <= 1040', 'компактная ширина чата');
+    await checkThreadLayout(win);
+    win.setContentSize(Math.max(1140, width), height);
+    await sleep(280);
+    const actual = await js(win, 'innerWidth');
+    if (actual <= 1040) win.webContents.setZoomFactor(zoom * actual / 1140);
+    await waitFor(win, 'innerWidth > 1040', 'широкий чат');
+    await checkThreadLayout(win);
+  } finally {
+    win.webContents.setZoomFactor(zoom);
+    win.setContentSize(width, height);
+  }
+}
+
+async function settleThread(win) {
+  // Hidden Electron windows may not advance transitions until a frame is requested.
+  for (let i=0; i<30; i++) {
+    await win.webContents.capturePage(undefined, { stayHidden: true });
+    if (await js(win, `!$('thread-panel').getAnimations({subtree:true}).some(a =>
+      a.playState === 'running' && Number.isFinite(a.effect?.getTiming().iterations))`)) return;
+    await sleep(80);
+  }
+  throw Error('Анимация обсуждения не завершилась');
+}
+
+async function checkThreadLayout(win) {
+  let narrow;
   for (const mode of ['narrow', 'full']) {
     const measure = `(() => {
       // The last eight replies contain four from Boris and four from Anna.
       // Select by order: filtering by .cont would hide a broken author boundary.
       const list = document.getElementById('thread-list');
       const rows = [...list.querySelectorAll(':scope > .msg')].slice(-8);
-      return { width: list.clientWidth, rows: rows.map(row => {
+      const panel = document.getElementById('thread-panel');
+      const bounds = panel.getBoundingClientRect();
+      return { width: list.clientWidth, top: bounds.top, bottom: bounds.bottom,
+        compact: matchMedia('(max-width:1040px)').matches, full: panel.classList.contains('thread-full'),
+        rows: rows.map(row => {
         const bounds = row.getBoundingClientRect();
         const text = row.querySelector('.msg-text').getBoundingClientRect();
         const tools = row.querySelector('.msg-tools');
@@ -23,18 +59,22 @@ async function checkThreadSpacing(win) {
           actions: tools?.children.length, opacity: getComputedStyle(tools).opacity };
       }) };
     })()`;
+    await settleThread(win);
     const before = await js(win, measure);
     const at = await js(win, `(() => {
       const box = document.querySelector('#thread-list > .msg.cont:last-child').getBoundingClientRect();
-      return {x:Math.round(box.left + 50), y:Math.round(box.top + box.height / 2)};
+      return {x:box.left + 50, y:box.top + box.height / 2};
     })()`);
-    win.webContents.sendInputEvent({type:'mouseMove', ...at});
-    await win.webContents.capturePage(undefined, { stayHidden: true });
-    await sleep(280);
+    const scale = win.webContents.getZoomFactor();
+    win.webContents.sendInputEvent({type:'mouseMove', x:Math.round(at.x * scale), y:Math.round(at.y * scale)});
+    await settleThread(win);
     await screenshot(win, 'thread-' + mode);
     const after = await js(win, measure);
-    if (mode === 'narrow') narrowWidth = after.width;
-    if (!narrowWidth || (mode === 'full' && after.width <= narrowWidth) ||
+    if (mode === 'narrow') narrow = after;
+    if (!narrow.width || after.full !== (mode === 'full') || after.compact !== narrow.compact ||
+        (after.full && (after.compact
+          ? Math.abs(after.width - narrow.width) > 1 || after.top >= narrow.top - 1 || Math.abs(after.bottom - narrow.bottom) > 1
+          : after.width <= narrow.width)) ||
         before.rows.length !== 8 || after.rows.length !== 8 || after.rows.some((r, i, rows) => {
           const gap = i ? r.top - rows[i-1].top - rows[i-1].height : 0;
           if (!r.text || Math.abs(r.height - before.rows[i].height) > 1 ||
@@ -45,7 +85,7 @@ async function checkThreadSpacing(win) {
       throw new Error(mode + ' отступы обсуждения ' + JSON.stringify({before,after}));
     }
     const last = after.rows[7];
-    console.log(mode, 'ширина списка', after.width, 'высота реплики', last.height, 'действий', last.actions, 'видимость', last.opacity);
+    console.log(mode, 'ширина списка', after.width, 'верх панели', after.top, 'высота реплики', last.height, 'действий', last.actions, 'видимость', last.opacity);
     await js(win, "$('thread-expand').click();true");
     await sleep(280);
   }
