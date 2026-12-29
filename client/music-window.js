@@ -672,7 +672,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     p.streamTimeout=false;
     p.streamRequests=new Map();
     p.albumTransfers=new AlbumTransfers();
-    p.pausedAlbumTrack=null;
+    // A renderer reload is not a new selection. Personal pause belongs to
+    // this player, which open() replaces when another resource is chosen.
+    if (!p.config.personal) p.pausedAlbumTrack=null;
     p.lastRangeResponse=0;
     p.requestedTrack=null;
     p.albumPick=null;
@@ -1409,6 +1411,10 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
           (target.expected===p.pausedAlbumTrack ||
            target.expected===p.requestedTrack && p.albumPick?.track===target.expected && !p.playing);
         const requested=target.track || target.resumeId || (target.desired && target.expected) || null;
+        if (p.config.personal && requested && requested===p.pausedAlbumTrack && !target.move) {
+          target.heldResume=requested;
+          target.index=Number.isSafeInteger(command.index) && command.index>=0 ? command.index : null;
+        }
         // A repeated room pause is idempotent. Local Play, guest Play and a
         // row click can all reuse the body that began arriving during hold.
         if (pauseAtZero || requested && requested===p.pausedAlbumTrack) {
@@ -1445,7 +1451,19 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
           p.albumPick.rollbackTried=true;
         }
       }
+      else if (target?.heldResume) {
+        // The resumed request can still be paused before its first byte.
+        p.albumPick={track:target.heldResume,at:Date.now(),heldResume:true};
+      }
       else if (p.albumPick && target && target.resumeId!==p.albumPick.track) p.albumPick=null;
+      // Pause can precede both the first byte and the provider's Pause
+      // control. Silence the private tab immediately. A later clock may
+      // stop that same song, but must never click the provider's Play.
+      const heldAlbum=p.config.personal && p.pausedAlbumTrack;
+      if (heldAlbum) {
+        wc.setAudioMuted(true);
+        target={expected:heldAlbum,desired:false,held:true,repeat:!target};
+      }
       const presenting=p.presentation;
       const verifying=p.website && p.challenge;
       const clockCode=()=>'('+pageClock.toString()+')('+JSON.stringify(target)+','+
@@ -1582,7 +1600,15 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
           value.playing && value.position===0 &&
           (p.albumPick?.track===value.track || p.streamRequests.size || p.streamTimeout || p.lastRangeResponse))
         value={...value,playing:false};
-      if (resource && !p.roomAudio && !follow && !muted && p.volume!==0 && value && !value.auth && !value.challenge) wc.setAudioMuted(false);
+      // The old bar may still be playing after a reselect. Do not publish
+      // its clock or let it consume a second pause for the requested song.
+      const outgoing=pick?.heldResume && value?.track!==pick.track;
+      if (outgoing) wc.setAudioMuted(true);
+      const silentTrack=heldAlbum || outgoing && pick.track;
+      if (silentTrack && value && !value.waiting && !value.auth && !value.challenge) {
+        value={...value,track:silentTrack,playing:false,position:0,seekable:false,buffering:false,ended:undefined};
+      }
+      if (resource && !silentTrack && !p.roomAudio && !follow && !muted && p.volume!==0 && value && !value.auth && !value.challenge) wc.setAudioMuted(false);
       if (resource && typeof value?.playing==='boolean') {
         p.playing=value.playing;
         if (value.playing) {
@@ -2799,6 +2825,15 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
     if (start) selectControl(start);
     return {track:id,queue,waiting:true,selecting:!!start};
   }
+  // Pause may have arrived before the provider moved its bar to this row.
+  // Only an explicit Play for that held selection may reselect it here.
+  if (service==='ya' && target?.heldResume && target.heldResume!==id) {
+    const start=button(target.heldResume,target.index);
+    if (!start) return {waiting:true,changed:false,queue};
+    globalThis.chosenRow={id:target.heldResume,index:target.index,at:performance.now()};
+    selectControl(start);
+    return {waiting:true,selecting:true,queue};
+  }
   const resumeAlbum=target?.resumeId===id || target?.desired===true && target.expected===id && !target.restore &&
     (!media || media.duration<0.5 || !media.currentTime);
   if (service==='ya' && resumeAlbum && id && (!media || media.paused)) {
@@ -2885,7 +2920,13 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
       const desired=target?.expected===id?target?.desired:target?.playing;
       // The provider can expose Pause while the first range is pending.
       // Only an explicit pause for this exact row can stop that request.
-      if (service==='ya' && stalled && target?.expected===id && target.desired===false) {
+      if (service==='ya' && target?.held) {
+        if (target.expected===id && pause && (playing || stalled) &&
+            (!target.repeat || !globalThis.heldPauseAt || now-globalThis.heldPauseAt>=800)) {
+          globalThis.heldPauseAt=now;
+          selectControl(pause);
+        }
+      } else if (service==='ya' && stalled && target?.expected===id && target.desired===false) {
         selectControl(pause);
       } else if (target?.toggle || (typeof desired==='boolean' && desired!==playing)) {
         const b=playing ? pause || (service!=='ya' && button(id)) || (albumView && nativePlaying && resume) : !pause && resume;

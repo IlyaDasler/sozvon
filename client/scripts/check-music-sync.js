@@ -240,6 +240,8 @@ async function verifyAccount(parent) {
   const sessions=new Set();
   const profile='<nav><button aria-label="Профиль"><img alt="Аватар пользователя"></button><a href="/notifications">Уведомления</a></nav>';
   let zvukPage='',zvukLoads=0;
+  const slowImage='https://zvuk.com/login-decoration.gif';
+  let holdImage;
   const savedPages=new Map();
   let login;
   class LocalLogin extends BrowserWindow {constructor(opts){super({...opts,show:false});login=this;}}
@@ -250,6 +252,7 @@ async function verifyAccount(parent) {
     if (!sessions.has(s)) {
       sessions.add(s);
       s.protocol.handle('https',req=>{
+        if(req.url===slowImage && holdImage)return holdImage();
         if(savedPages.has(req.url))return new Response(savedPages.get(req.url),{headers:{'content-type':'text/html;charset=utf-8'}});
         if(req.url==='https://zvuk.com/' && zvukPage){
           zvukLoads++;
@@ -450,6 +453,38 @@ async function verifyAccount(parent) {
   assert.deepEqual(await waitForStatus(),{ya:'offline',vk:'offline',sp:'offline',zv:'offline'});
   instance.reset();
   console.log('Restored Yandex, VK and Spotify profiles, guest, challenge and logout OK');
+
+  // Keep the actual service document loading. A missing login preload in
+  // app.asar would defer the isolated profile check until did-finish-load.
+  instance.account(base,17);
+  const home='https://zvuk.com/';
+  savedPages.set(home,profile+'<img alt="" src="'+slowImage+'">');
+  let release,timeout,requested=false,loaded=false;
+  const gate=new Promise(resolve=>{release=resolve;});
+  holdImage=async()=>{
+    requested=true;
+    await gate;
+    const gif=Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==','base64');
+    return new Response(gif,{headers:{'content-type':'image/gif'}});
+  };
+  try {
+    assert.ok(instance.connect('zv',parent));
+    const active=login;
+    active.webContents.once('did-finish-load',()=>{loaded=true;});
+    await new Promise((resolve,reject)=>{
+      timeout=setTimeout(()=>reject(Error('Zvuk login blocked on decoration; check preload-login.js')),8000);
+      active.once('closed',resolve);
+    });
+    assert.ok(requested && !loaded,'profile must be confirmed while the decorative image is pending');
+    assert.equal((await instance.status()).zv,'connected');
+    console.log('Zvuk profile confirmed and login closed before image load OK');
+  } finally {
+    clearTimeout(timeout);
+    release();
+    holdImage=undefined;
+    savedPages.delete(home);
+    instance.reset();
+  }
 }
 async function verifyVKRows(parent) {
   const personal=await create(parent,'vk:music/playlist/-10_6',false,true);

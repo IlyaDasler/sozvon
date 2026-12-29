@@ -456,6 +456,64 @@ function makeDeck(clock = Date) {
   return context.musicDeck;
 }
 
+test('Yandex 4 → 3 → guest 1 at 5.5 s: delayed resets of 3 cannot interrupt or replay',async t=>{
+  const rows=['1','2','3','4'].map(id=>({id,title:'Row '+id,duration:181000}));
+  const sample={queue:rows,track:'4',playing:true,position:13000,duration:181000};
+  const page=await require('./yandex-clock-fixture')(t,sample);
+  const {host,listener,commands,tick,track,changes}=await room('ya:album/42',makeDeck());
+  let time=0,dispatch;
+  host.onCommand=command=>(dispatch=page.clock(command));
+  async function poll(ms,id,position=0) {
+    sample.track=id;
+    const observed=await page.tick(ms,position,position>0);
+    await tick(observed,ms-time);
+    time=ms;
+    return observed;
+  }
+  await poll(0,'4',13000);
+  assert.equal(listener.last.track,'4');
+  await host.deck.root.children[1].children[2].firstChild.onclick();
+  await dispatch;
+  page.sent(31,'third');
+  page.sent(32,'third-parallel');
+  await poll(200,'3');
+  const delayed=await poll(5500,'3');
+  assert.equal(delayed.receivingTrack,'3');
+  assert.equal(delayed.streamDelayed,true);
+  assert.equal(listener.last.track,'3');
+  assert.equal(listener.last.playing,false);
+  assert.equal(listener.last.roomPlaying,true);
+  const guest=makeDeck()(listener.controls);
+  guest.root.isConnected=true;
+  guest.update(listener.last);
+  assert.equal(guest.root.children[1].inert,false);
+  await guest.root.children[1].firstChild.firstChild.onclick();
+  await dispatch;
+  assert.equal(commands.at(-1).track,'1');
+  const boundary=changes.length;
+  page.sent(11,'first');
+  page.fail({webContentsId:1,id:31,error:'net::ERR_CONNECTION_RESET'});
+  const loading=await poll(5800,'1');
+  assert.equal(loading.receivingTrack,'1');
+  assert.ok(!loading.streamTimeout);
+  page.headers({webContentsId:1,id:11,statusCode:206});
+  await poll(6210,'1',120);
+  assert.equal(track.enabled,true);
+  page.fail({webContentsId:1,id:32,error:'net::ERR_CONNECTION_RESET'});
+  // Continue beyond the superseded selection's reload and expiry clocks.
+  for(let ms=6630;ms<=43000;ms+=420) {
+    const live=await poll(ms,'1',ms-6090);
+    assert.ok(!live.streamTimeout && !live.expiredTrack);
+    assert.equal(host.deck.root.dataset.current,'1');
+    assert.equal(host.deck.startFailed,false);
+    assert.equal(listener.last.track,'1');
+    assert.equal(listener.last.playing,true);
+    assert.equal(track.enabled,true);
+  }
+  assert.deepEqual(commands.map(c=>[c.action,c.track]),[['pick','3'],['pick','1']]);
+  assert.ok(changes.slice(boundary).every(m=>!m.stop && m.track==='1'));
+});
+
 test('a guest can replace a pending row throughout a cold reload without losing the broadcast', async () => {
   let time=1000;
   const {host,listener,commands,tick,changes,track}=await room('ya:album/1',makeDeck({now:()=>time}));

@@ -551,7 +551,8 @@ async function fixture(t){
     scrollIntoView(){},click(){state.clicks++;}};
   const timeline={...button,max:'190',get value(){return state.time;}};
   const rows=['4','3'].map(id=>({
-    play:id==='3'?button:{...button},
+    play:{...button,isConnected:true,getBoundingClientRect:()=>({left:0,top:0,width:20,height:20}),
+      dispatchEvent(e){if(e.type==='click'){state.clicks++;state.picked=id;}}},
     getAttribute:key=>key==='data-track-id'?id:null,closest(s){return s.includes('[data-track-id]')?this:null;},
     isConnected:true,matches:()=>false,querySelector(s){return this.querySelectorAll(s)[0];},
     querySelectorAll(s){return s.includes('audio_row_play_button')?[this.play]:[];}
@@ -564,8 +565,8 @@ async function fixture(t){
   let wc,before;
   class View {
     constructor(){
-      wc=this.webContents=Object.assign(new EventEmitter(),{id:1,getURL:()=>url,async loadURL(){},
-        isDestroyed:()=>false,isLoadingMainFrame:()=>false,setAudioMuted(){},setWindowOpenHandler(){},close(){},
+      wc=this.webContents=Object.assign(new EventEmitter(),{id:1,getURL:()=>world.location.href,async loadURL(){},
+        isDestroyed:()=>false,isLoadingMainFrame:()=>false,setAudioMuted(value){state.muted=value;},setWindowOpenHandler(){},close(){},
         async executeJavaScriptInIsolatedWorld(_, [{code}]){return vm.runInContext(code,world);}
       });
     }
@@ -578,7 +579,7 @@ async function fixture(t){
   const api=createMusicPage({session:{fromPartition:()=>storage},WebContentsView:View});
   const parent=Object.assign(new EventEmitter(),{isDestroyed:()=>false,getContentSize:()=>[1200,860],
     webContents:{getZoomFactor:()=>1},contentView:{addChildView(){},removeChildView(){}}});
-  const id=randomUUID();
+  let id=randomUUID();
   t.after(()=>api.shutdown());
   assert.ok(await api.open(url,parent,{id,personal:true}));
   wc.emit('dom-ready');
@@ -587,10 +588,100 @@ async function fixture(t){
   await clock();
   assert.ok((await clock({action:'pick',track:'3',index:1})).changed);
   state.clicks=0;
+  state.picked=null;
   range(10);
   now+=25200;
-  return {state,clock,range,wc,resume:()=>clock({action:'resume',silentStart:true,track:'3'})};
+  async function otherAlbum(){
+    world.location=new URL('/album/43',url);
+    id=randomUUID();
+    assert.ok(await api.open(world.location.href,parent,{id,personal:true}));
+    wc.emit('dom-ready');
+  }
+  return {state,clock,range,wc,otherAlbum,advance:ms=>{now+=ms;},resume:()=>clock({action:'resume',silentStart:true,track:'3'})};
 }
+test('a document reload keeps the personal pause, opening a different album releases it',async t=>{
+  const {state,clock,wc,otherAlbum}=await fixture(t);
+  await clock({action:'transport',track:'3',playing:false});
+  wc.emit('did-start-navigation',{}, {isMainFrame:true,isSameDocument:false,url});
+  wc.emit('dom-ready');
+  Object.assign(state,{label:'Пауза',pausing:true,time:'0.3'});
+  wc.emit('media-started-playing');
+  const late=await clock();
+  assert.equal(state.muted,true);
+  assert.equal(late.playing,false);
+  assert.equal(late.position,0);
+  await otherAlbum();
+  state.id='4';
+  const next=await clock();
+  assert.equal(next.track,'4');
+  assert.equal(next.playing,true);
+  assert.equal(state.muted,false);
+});
+test('Play after a personal pause reselects the held row when the provider still shows the outgoing one',async t=>{
+  const {state,clock}=await fixture(t);
+  state.id='4';
+  await clock({action:'transport',track:'3',playing:false});
+  const paused=await clock();
+  assert.equal(paused.track,'3');
+  assert.equal(state.clicks,0);
+  await clock({action:'resume',track:paused.track});
+  assert.equal(state.picked,'3');
+  assert.equal(state.clicks,1);
+  Object.assign(state,{label:'Пауза',pausing:true,time:'0.3'});
+  const outgoing=await clock();
+  assert.equal(outgoing.playing,false);
+  assert.equal(outgoing.track,'3');
+  assert.equal(state.muted,true);
+  state.id='3';
+  state.time='0.5';
+  assert.equal((await clock()).playing,true);
+  assert.equal(state.muted,false);
+});
+test('a second personal pause before the resumed song starts also silences late playback',async t=>{
+  const {state,clock,wc}=await fixture(t);
+  const pause=()=>clock({action:'transport',track:'3',playing:false});
+  await pause();
+  assert.ok((await clock({action:'resume',track:'3'})).selecting);
+  await pause();
+  assert.equal(state.muted,true);
+  Object.assign(state,{label:'Пауза',pausing:true,time:'0.3'});
+  wc.emit('media-started-playing');
+  assert.equal((await clock()).playing,false);
+  assert.equal(state.muted,true);
+});
+for(const next of ['3','4'])test('personal pause at zero silences a late album start until explicit Play on '+next,async t=>{
+  const {state,clock,advance,wc}=await fixture(t);
+  assert.equal((await clock()).track,'3');
+  await clock({action:'transport',track:'3',playing:false});
+  advance(12000);
+  await clock();
+  assert.equal(state.muted,true,'the tab must already be silent before the late media event');
+  state.pausing=true;
+  state.label='Пауза';
+  state.time='0.25';
+  wc.emit('media-started-playing');
+  const late=await clock();
+  assert.equal(late.playing,false);
+  assert.equal(late.position,0);
+  assert.equal(state.muted,true);
+  assert.equal(state.clicks,1,'stop only the matching late transport');
+  state.pausing=false;
+  state.label='Воспроизвести';
+  state.time='0';
+  wc.emit('media-paused');
+  await clock();
+  assert.equal(state.clicks,1,'never click Play during the hold');
+  const manual=await clock(next==='3'?{action:'resume',track:next}:{action:'pick',track:next,index:0});
+  assert.ok(next==='3'?manual.selecting:manual.changed);
+  state.id=next;
+  state.pausing=true;
+  state.label='Пауза';
+  state.time='0.5';
+  wc.emit('media-started-playing');
+  const live=await clock();
+  assert.equal(live.playing,true);
+  assert.equal(state.muted,false);
+});
 for(const mode of ['idle','moved','playing','switched'])test('paused rollback guard in the actual page, '+mode,async t=>{
   const {state,clock}=await fixture(t);
   state.id='4';
