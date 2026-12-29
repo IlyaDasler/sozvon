@@ -153,6 +153,24 @@ async function refreshRooms({ reconnect = false } = {}) {
 
 // ---------- Перетаскивание комнат: свой порядок внутри раздела ----------
 
+const compareRoomPositions = (a, b) => (a.position ?? a.id) - (b.position ?? b.id) || a.name.localeCompare(b.name, 'ru');
+
+// Сервер принимает все комнаты одного типа. Меняем только места своей
+// группы, сохраняя остальные комнаты и порядок предыдущих перетаскиваний.
+function roomDropOrder(rooms, source, target, after) {
+  const section = rooms.filter(x => x.kind === source.kind && x.hubId === source.hubId).sort(compareRoomPositions);
+  const sameGroup = x => (x.groupId || null) === (source.groupId || null);
+  const group = section.filter(sameGroup).map(x => x.id);
+  const start = group.indexOf(source.id);
+  if (start < 0) return null;
+  group.splice(start, 1);
+  const index = group.indexOf(target.id);
+  if (index < 0) return null;
+  group.splice(after ? index + 1 : index, 0, source.id);
+  let slot = 0;
+  return section.map(x => sameGroup(x) ? group[slot++] : x.id);
+}
+
 let roomDragId = null;
 let roomDragBound = false;
 
@@ -243,14 +261,8 @@ function ensureRoomDrag() {
       clearRoomDropMarks();
       return groupRoomByDrop(source, hit.room);
     }
-    const after = zone === 'drop-after';
-    const section = roomsOfHub(source.hubId).filter(
-      (x) => x.kind === source.kind && (x.groupId || null) === (source.groupId || null)
-    );
-    const order = section.map((x) => x.id).filter((id) => id !== source.id);
-    const index = order.indexOf(hit.room.id);
-    if (index < 0) return;
-    order.splice(after ? index + 1 : index, 0, source.id);
+    const order = roomDropOrder(roomsOfHub(source.hubId), source, hit.room, zone === 'drop-after');
+    if (!order) return;
     // Сначала показываем новый порядок, потом сохраняем
     order.forEach((id, i) => {
       const room = state.rooms.get(id);
@@ -276,9 +288,7 @@ function renderRooms() {
   // Порядок — как человек расставил перетаскиванием (новые комнаты в конце)
   const rooms = roomsOfHub(hub.id);
   const term = sidebarSearch(rooms.length);
-  const sorted = rooms.filter(r => !term || r.name.toLowerCase().includes(term)).sort(
-    (a, b) => (a.position ?? a.id) - (b.position ?? b.id) || a.name.localeCompare(b.name, 'ru')
-  );
+  const sorted = rooms.filter(r => !term || r.name.toLowerCase().includes(term)).sort(compareRoomPositions);
 
   if (term && !sorted.length) {
     const empty = document.createElement('li');

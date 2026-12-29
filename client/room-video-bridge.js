@@ -38,7 +38,8 @@ function eligible(video,expected,frames) {
   }
   for (const root of new Set([document,doc,video.getRootNode()])) {
     for (const node of root.querySelectorAll('input[type="password"],input[autocomplete="one-time-code"],form[action*="login"],iframe[src*="captcha"],[id*="captcha"],[class*="captcha"],[aria-modal="true"],dialog[open]')) {
-      if (node.getClientRects().length && node.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
+      if (node.getClientRects().length && node.offsetWidth!==0 && node.offsetHeight!==0 &&
+          node.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
     }
   }
   return true;
@@ -55,7 +56,11 @@ async function bridge(key,offer,expected,frames,eligible) {
   const src=video.currentSrc;
   // The browser enforces CORS and protected media checks. Refuse sources
   // without both captured tracks, with no screen or speaker fallback.
-  const stream=video.captureStream();
+  let stream;
+  try {stream=video.captureStream();}
+  catch (error) {
+    return {error:['SecurityError','NotAllowedError'].includes(error?.name)?'video-restricted':'video-source'};
+  }
   let pc,watch,expiry,context,input,output;
   const events=new AbortController();
   const close=()=>{
@@ -76,8 +81,13 @@ async function bridge(key,offer,expected,frames,eligible) {
         stream.getTracks().every(t=>t.readyState==='live');
     } catch {return false;}
   };
+  let failure='video-negotiation';
   try {
-    if (stream.getVideoTracks().length!==1 || stream.getAudioTracks().length!==1) throw Error();
+    const pictures=stream.getVideoTracks().length,sounds=stream.getAudioTracks().length;
+    if (pictures!==1 || sounds!==1) {
+      close();
+      return {error:!pictures?'video-missing-picture':!sounds?'video-missing-audio':'video-tracks'};
+    }
     pc=new RTCPeerConnection({iceServers:[],bundlePolicy:'max-bundle'});
     globalThis.roomVideoPeer={key,close,video,src};
     video.addEventListener('encrypted',()=>{globalThis.roomProtectedVideo=video;close();},{signal:events.signal});
@@ -92,16 +102,18 @@ async function bridge(key,offer,expected,frames,eligible) {
       if (['failed','closed','disconnected'].includes(pc.connectionState)) close();
     };
     await pc.setRemoteDescription({type:'offer',sdp:offer});
-    if (!live()) throw Error();
+    if (!live()) {close();return {error:'video-source'};}
     // A muted page can push audio faster than real time. Clock a fresh
     // audio track silently, including pauses, to keep the local WebRTC
     // receiver from buffering seconds of sound and holding back video.
+    failure='video-clock';
     context=new AudioContext({sampleRate:48000,sinkId:{type:'none'}});
     await context.resume();
-    if (!live()) throw Error();
+    if (!live()) {close();return {error:'video-source'};}
     input=context.createMediaStreamSource(stream);
     output=context.createMediaStreamDestination();
     input.connect(output);
+    failure='video-negotiation';
     pc.addTrack(stream.getVideoTracks()[0]);
     pc.addTrack(output.stream.getAudioTracks()[0]);
     await pc.setLocalDescription(await pc.createAnswer());
@@ -111,9 +123,9 @@ async function bridge(key,offer,expected,frames,eligible) {
         if (pc.iceGatheringState==='complete') {clearTimeout(timer);resolve();}
       };
     });
-    if (!live()) throw Error();
+    if (!live()) {close();return {error:'video-source'};}
     return pc.localDescription.sdp;
-  } catch {close();return null;}
+  } catch {close();return {error:failure};}
 }
 
 function captureCode(key,offer,url,frames) {

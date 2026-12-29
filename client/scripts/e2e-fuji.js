@@ -51,7 +51,7 @@ runTest(async () => {
   // Указатель рейла виден и в Фуджи, и в «Глубине»; раскрытая папка тоже
   // остаётся выделенным разделом, а не теряет подсветку.
   for (const id of ['fuji', 'sozvon']) {
-    await js(w, `setTheme('${id}'); store.set('rail:' + state.me.id, { items: [{ folder: 'f-test', name: 'Тест', hubs: [${hub.id}, ${hub2.id}], collapsed: false }] }); renderRail(); true`);
+    await js(w, `setTheme('${id}'); store.set(layoutKey(), { items: [{ folder: 'f-test', name: 'Тест', hubs: [${hub.id}, ${hub2.id}], collapsed: false }] }); renderRail(); true`);
     await sleep(500);
     const rail = await js(w, `(() => { const head=document.querySelector('.rail-item.folder-head.active'); const ind=document.querySelector('#rail > .glass-tab-indicator'); return JSON.stringify({head:Boolean(head), hidden:ind?.hidden !== false, width:ind?.style.width || ''}); })()`);
     const r = JSON.parse(rail);

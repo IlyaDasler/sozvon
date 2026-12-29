@@ -501,6 +501,8 @@ func (a *server) routes() http.Handler {
 			r.Delete("/blocks/{id}", a.unblockUser)
 
 			r.Get("/hubs", a.hubs)
+			r.Get("/me/hub-layout", a.hubLayout)
+			r.Put("/me/hub-layout", a.hubLayout)
 			r.Post("/hubs", a.createHub)
 			r.Patch("/hubs/{id}", a.patchHub)
 			r.Put("/hubs/{id}/icon", a.hubIcon)

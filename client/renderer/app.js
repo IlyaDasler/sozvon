@@ -1282,6 +1282,8 @@ async function enterMain(user, password = '', keyBackup, restored = false) {
     onStatus(ok) {
       net.socketOk = ok;
       renderConnDot();
+      // После разрыва событие об ответе на другом устройстве уже не придёт.
+      if (!ok && state.incoming) hideIncoming();
       if (ok) {
         // The backup notification may have been sent while this device was offline.
         pendingBackup?.onConnected();
@@ -1392,6 +1394,7 @@ function clearSessionViews() {
 function closeActiveProfile() {
   contactsLoading = null;
   hubRefresh = null;
+  activeRailSession = null;
   roomRefresh = null;
   window.closeThread?.();
   hideReactionWho();
@@ -1399,7 +1402,8 @@ function closeActiveProfile() {
   clearTyping();
   hangup();
   leaveRoomVoice();
-  if (state.incoming) declineIncoming();
+  // Выход из профиля на одном устройстве не отклоняет вызов на остальных.
+  if (state.incoming) hideIncoming();
   socket?.close();
   socket = null;
   net.socketOk = false;
@@ -2780,6 +2784,7 @@ async function startCall() {
 }
 
 function onIncoming({ callId, from, group = false, others = [] }) {
+  if (!callId || state.incoming?.callId === callId || state.call?.callId === callId) return;
   if (state.call || state.incoming) return socket.send({ type: 'call:decline', callId });
   state.incoming = { callId, from, group, others };
   const peer = state.contacts.get(from.id) || from;
@@ -2800,7 +2805,9 @@ function onIncoming({ callId, from, group = false, others = [] }) {
 }
 
 function hideIncoming() {
+  const confirmation = state.incoming?.confirmation;
   state.incoming = null;
+  if (confirmation && dialogDone === confirmation) closeDialog(false);
   $('incoming').classList.add('hidden');
   tone.stop();
   renderChatHeader();
@@ -2808,19 +2815,24 @@ function hideIncoming() {
 
 async function acceptIncoming() {
   const inc = state.incoming;
-  if (!inc) return;
+  if (!inc || inc.confirmation) return;
   // Звонящий может застать нас в голосовом канале: предлагаем выйти из него и принять
-  if (state.room) {
-    const ok = await ask('Вы в голосовом канале. Выйти из него и принять звонок?', {
+  const room = state.room;
+  if (room) {
+    const answer = ask('Вы в голосовом канале. Выйти из него и принять звонок?', {
       title: 'Принять звонок?',
       ok: 'Выйти и принять',
     });
-    if (!ok) return; // остаёмся в канале, звонок продолжает звонить
+    inc.confirmation = dialogDone;
+    const ok = await answer;
+    inc.confirmation = null;
+    if (!ok || state.incoming !== inc || state.room !== room) return;
     leaveRoomVoice();
   }
   hideIncoming();
   const peer = state.contacts.get(inc.from.id) || inc.from;
   const call = newCall(peer, inc.callId, 'connecting');
+  call.incoming = true;
   for (const u of inc.others) call.people.set(u.id, state.contacts.get(u.id) || u);
   if (state.contacts.has(peer.id)) selectContact(peer.id);
   try {
@@ -2931,17 +2943,26 @@ function declineIncoming() {
 }
 
 function onCallEnded({ callId, reason }) {
+  if (!callId) return;
+  const handled = reason === 'answered-elsewhere' || reason === 'declined';
   if (state.incoming?.callId === callId) {
     const { from } = state.incoming;
     const name = from.displayName;
     hideIncoming();
-    if (reason !== 'answered-elsewhere') {
+    if (!handled) {
       toast(`Пропущенный звонок от ${name}`);
       notify('Пропущенный звонок', name, { kind: 'missed', open: { contact: state.contacts.has(from.id) ? from.id : null } });
     }
     return;
   }
-  if (state.call?.callId === callId) finishCall(END_REASONS[reason] || 'Звонок завершён');
+  const call = state.call;
+  if (call?.callId !== callId) return;
+  // Решение о приглашении не завершает уже установленный разговор.
+  // Исключение — отказ сервера вернуть это устройство в звонок после обрыва.
+  if (handled && call.connectedAt && !(reason === 'answered-elsewhere' && call.resumeTimer)) return;
+  // На другом ПК успели ответить или отклонить, пока здесь открывался микрофон.
+  if (handled && call.incoming) return finishCall(null, { silent: true });
+  finishCall(END_REASONS[reason] || 'Звонок завершён');
 }
 
 function hangup(message) {
@@ -2963,7 +2984,7 @@ function resumeCall() {
   }, 25_000);
 }
 
-function finishCall(message) {
+function finishCall(message, { silent = false } = {}) {
   const c = state.call;
   if (!c) return;
   state.call = null;
@@ -2974,7 +2995,7 @@ function finishCall(message) {
   $('call-add-modal').classList.add('hidden');
   renderRail();
   tone.stop();
-  tone.blip('end');
+  if (!silent) tone.blip('end');
   renderVoice();
   renderChatHeader();
   renderContacts();

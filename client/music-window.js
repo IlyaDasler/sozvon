@@ -260,7 +260,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       bucket.slowProbe=false;
       if(state && !bucket.login && !bucket.state){
         bucket.state=state;
-        if(state==='unknown' || state==='saved')bucket.retryAt=Date.now()+60000;
+        if(state==='unknown' || state==='saved' || state==='verifyZvuk')bucket.retryAt=Date.now()+60000;
         if(zv && state==='connected')zvukHint(bucket.session,true);
       }
       if(!wc.isDestroyed())wc.close();
@@ -312,7 +312,14 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       const bucket=sessions.get(name);
       if (clearing.has(name)) return [code,'checking'];
       if (bucket?.login) return [code,bucket.loginStatus || 'checking'];
-      if (bucket?.retryAt && Date.now()>=bucket.retryAt && ['unknown','saved'].includes(bucket.state)) bucket.state=undefined;
+      if (bucket?.retryAt && Date.now()>=bucket.retryAt) {
+        // A challenge belongs to the document that displayed it. Don't keep
+        // claiming it is present or send repeated automatic challenge requests.
+        if (bucket.state==='verifyZvuk') {
+          bucket.state='unknown';
+          bucket.retryAt=0;
+        } else if (['unknown','saved'].includes(bucket.state)) bucket.state=undefined;
+      }
       if (bucket?.state) return [code,bucket.state];
       if (bucket?.probe) return [code,bucket.slowProbe?'unknown':'checking'];
       try {
@@ -343,7 +350,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       if (bucket.login.isMinimized?.()) bucket.login.restore();
       if (bucket.login.isVisible?.()===false) bucket.login.show();
       bucket.login.focus();
-      if (bucket.loginStatus==='loginFailed') bucket.retryLogin?.();
+      if (['loginFailed','zvukAssets'].includes(bucket.loginStatus)) bucket.retryLogin?.();
       return true;
     }
     const webPreferences={session:bucket.session,nodeIntegration:false,sandbox:true,contextIsolation:true,
@@ -432,8 +439,10 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       });
       wc.on('render-process-gone',()=>showLoading(true));
     }
+    // Login may finish in a child window while the main page has already
+    // switched to the profile. Check that page, never the identity provider.
     const check=async()=>{
-      if (busy || bucket.login!==login || popup || cover) return;
+      if (busy || bucket.login!==login || cover) return;
       busy=true;
       try {
         const here=wc.getURL();
@@ -446,23 +455,34 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
           return;
         }
         if (!bucket.origins.has(origin)) return;
+        const currentDocument=documentId;
+        const current=()=>bucket.login===login && !login.isDestroyed() && !cover &&
+          wc.getURL()===here && documentId===currentDocument;
         if (zv) {
-          const currentDocument=documentId;
           const state=await wc.executeJavaScriptInIsolatedWorld(997,[{code:'('+zvukLoginState.toString()+')(('+profileVisible.toString()+'))'}]);
-          if (bucket.login!==login || wc.getURL()!==here || popup || documentId!==currentDocument) return;
+          if (!current()) return;
           // A blank transition after a manual check is not proof of login or another challenge.
           bucket.loginStatus=state || 'signingIn';
           if (state!=='connected') return;
         }
-        const confirmed=zv || await wc.executeJavaScriptInIsolatedWorld(997,[{code:'('+profileVisible.toString()+')()'}]);
-        if (confirmed!==true || bucket.login!==login || popup || wc.getURL()!==here) return;
-        bucket.state='connected';
-        if(zv)zvukHint(bucket.session,true);
+        let confirmed=zv;
+        if (!zv) {
+          const state=await wc.executeJavaScriptInIsolatedWorld(997,[{code:'('+serviceLoginState.toString()+')(('+profileVisible.toString()+'))'}]);
+          // The guest header on Yandex also has a user menu. A profile
+          // selector alone must never close the window before sign-in.
+          confirmed=state==='connected' && (code!=='ya' || await savedLogin(bucket.session,code));
+          if (!confirmed && current())
+            bucket.loginStatus=state==='challenge'?'verifyService':'signingIn';
+        }
+        if (!confirmed || !current()) return;
         // Persist the provider's own session before disposing of the sign-in view.
         bucket.session.flushStorageData();
         await bucket.session.cookies.flushStore().catch(()=>{});
-        if (bucket.login!==login) return;
+        if (!current()) return;
+        bucket.state='connected';
+        if(zv)zvukHint(bucket.session,true);
         login.destroy();
+        if (!parent.isDestroyed() && !parent.webContents?.isDestroyed?.()) parent.webContents?.send?.('music-page:connected');
         if (player?.bucket===bucket && !player.playing) returnToItem(player);
       } catch {} finally {busy=false;}
     };
@@ -480,7 +500,12 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       child.webContents.setWindowOpenHandler(()=>({action:'deny'}));
       child.once('closed',()=>{popup=null;check();});
     });
-    const timer=setInterval(check,1100);
+    wc.on('did-start-navigation',(_e,d)=>{
+      if (d?.isMainFrame!==false && !d?.isSameDocument) documentId++;
+    });
+    if (!zv) wc.on('dom-ready',check);
+    wc.on('did-navigate-in-page',check);
+    const timer=setInterval(check,500);
     wc.on('did-finish-load',check);
     login.once('closed',()=>{
       clearInterval(timer);
@@ -601,6 +626,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       if (x>=0 && y>=28 && width>=120 && height>=72 && x+width<=maxW+1 && y+height<=maxH+1) {
         p.view.setBounds({x,y,width,height});
         p.view.setVisible(true);
+        p.startVisiblePage?.();
         return;
       }
     }
@@ -949,7 +975,8 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         !(info.youtube || /^(?:ya|zv|vk|vkv|web):/.test(config.resource)))) return false;
     if (info.website && /(^|\.)youtube-nocookie\.com$/.test(new URL(raw).hostname)) return false;
     const spotify=info.resource?.startsWith('sp:') && raw===info.url;
-    const url=spotify || info.vkVideo || info.youtube ? info.embed : info.website && info.url===raw ? (info.playerUrl || info.url) : musicPageUrl(raw);
+    const url=info.vkVideo && sync && config.roomVideo && !config.viewer ? info.embed+'&autoplay=1' :
+      spotify || info.vkVideo || info.youtube ? info.embed : info.website && info.url===raw ? (info.playerUrl || info.url) : musicPageUrl(raw);
     if (!url) return false;
     const roomVideo=!!(sync && config.viewer===false && owner && (info.website || info.vkVideo || info.youtube) &&
       config.roomVideo===true && !config.roomAudio && !temporary);
@@ -1001,6 +1028,12 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     const p=player={id,url,catalogueResource,originalLink:raw,profile:owner,parent,view,wc,bucket,config,viewer:!!config.viewer,ephemeral:temporary || !!info.website,website:!!info.website && !temporary,dispose:()=>{if(player===p)close(id);}};
     p.roomAudio=!!(sync && !p.viewer && catalogueResource && config.roomAudio===true);
     p.roomVideo=roomVideo;
+    if (!p.viewer && !catalogueResource && (roomVideo || info.vkVideo || info.website) &&
+        Number.isFinite(config.videoLevel) && config.videoLevel>=0 && config.videoLevel<=1) {
+      p.videoLevel=config.videoLevel;
+      p.levelRevision=0;
+      wc.setAudioMuted(true);
+    }
     if (info.youtube) {
       p.ephemeral=true;
       const block=event=>event.preventDefault();
@@ -1048,7 +1081,15 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       }
     });
     wc.on('did-start-navigation',(_event,details)=>{
+      if (p.videoLevel!=null && (details?.isMainFrame ?? _event.isMainFrame) &&
+          !(details?.isSameDocument ?? _event.isSameDocument)) {
+        p.levelRevision++;
+        p.levelReady=false;
+        wc.setAudioMuted(true);
+      }
       if (p.roomVideo && (details?.isMainFrame ?? _event.isMainFrame)) revokeVideo(p);
+      if (p.website && (details?.isMainFrame ?? _event.isMainFrame) && !(details?.isSameDocument ?? _event.isSameDocument))
+        p.cancelRead?.();
       if (p.catalogueResource && (details?.isMainFrame ?? _event.isMainFrame) && !(details?.isSameDocument ?? _event.isSameDocument))
         startLoading(p);
       if (p.viewer && p.catalogueResource && details?.isMainFrame!==false) wc.setAudioMuted(true);
@@ -1129,6 +1170,18 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       } else wc.loadURL(url).catch(err=>{if (err.code!=='ERR_ABORTED') p.failed=true;});
       return p.roomAudio ? {roomAudio:true} : true;
     }
+    // A site may lay out a verification widget in its very first script.
+    // Mount the real player before navigating, including when a dialog hides it.
+    if (p.website && config.waitForViewport===true) {
+      p.startVisiblePage=()=>{
+        p.startVisiblePage=null;
+        p.opening=true;
+        wc.loadURL(url).catch(err=>{
+          if (err.code!=='ERR_ABORTED' || !wc.getURL()) p.failed=true;
+        }).finally(()=>{p.opening=false;});
+      };
+      return roomVideo ? {roomVideo:true} : true;
+    }
     const timer=setTimeout(()=>{if (p===player && !wc.getURL()) close(id);},25000);
     try {
       // A slow analytics frame must not keep the controls locked after DOM ready.
@@ -1145,6 +1198,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     const {wc,bucket}=p;
     try {
       const resource=p.catalogueResource;
+      if (p.startVisiblePage || (p.opening && !wc.getURL())) return {waiting:true,loading:true};
       if (p.url.startsWith('https://www.youtube-nocookie.com/embed/') && wc.getURL()!==p.url) {
         revokeVideo(p);
         return {waiting:true,failed:true};
@@ -1186,14 +1240,20 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         return {changed:true};
       }
       const muted=command?.muted===true || (!!resource && p.volume===0);
-      if (follow || !resource) {
+      const levelRevision=p.levelRevision;
+      if (p.videoLevel!=null) {
+        // Never open the local output on a stale clock, before the isolated
+        // player has actually applied the level, or while the room is deafened.
+        p.levelDeafened=muted;
+        if (muted || !p.levelReady || p.videoLevel===0 || command?.action==='reload') wc.setAudioMuted(true);
+      } else if (follow || !resource) {
         if (!follow || muted || p.audible!==command?.track) wc.setAudioMuted(!!follow || muted);
       } else if (muted) wc.setAudioMuted(true);
       if (command?.action==='return') {
         returnToItem(p);
         return {waiting:true};
       }
-      if (command?.action==='reload' && (p.ephemeral || resource || p.waiting)) {
+      if (command?.action==='reload' && (p.ephemeral || resource || p.waiting || p.roomVideo)) {
         revokeVideo(p);
         p.failed=false;
         if (resource) returnToItem(p);
@@ -1277,7 +1337,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       if (albumPick) p.albumPick={track:target.track,at:Date.now()};
       else if (p.albumPick && target && target.resumeId!==p.albumPick.track) p.albumPick=null;
       const clockCode=()=>'('+pageClock.toString()+')('+JSON.stringify(target)+','+
-        (resource ? JSON.stringify(resource.slice(0,2))+',('+catalogue.toString()+')' : 'null,null')+','+JSON.stringify(p.volume??null)+','+(resource?'('+profileVisible.toString()+'),'+Boolean(p.nativePlaying):'null,false')+
+        (resource ? JSON.stringify(resource.slice(0,2))+',('+catalogue.toString()+')' : 'null,null')+','+JSON.stringify(p.videoLevel??p.volume??null)+','+(resource?'('+profileVisible.toString()+'),'+Boolean(p.nativePlaying):'null,false')+
         (p.roomVideo ? ',('+videoBridge.eligible.toString()+'),'+JSON.stringify(p.url)+','+
           JSON.stringify(videoBridge.permittedFrames(wc)) : '')+')';
       const observedKey=p.videoActive;
@@ -1350,6 +1410,27 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
           clearTimeout(delay);
           if (p.probe===probe) p.probe=p.cancelRead=null;
         }
+      } else if (p.website) {
+        // A verification redirect can hold executeJavaScript until the next
+        // document loads. Do not lose the active session to the 8 s deck
+        // watchdog, or accept a previous document's result after navigation.
+        const loading=()=>({waiting:true,loading:true,challenge:!!p.challenge});
+        if (wc.isLoadingMainFrame()) return loading();
+        p.cancelRead?.();
+        let cancel,timer;
+        const cancelled=new Promise(resolve=>{
+          cancel=()=>resolve(null);
+          timer=setTimeout(cancel,4000);
+        });
+        p.cancelRead=cancel;
+        try {
+          value=await Promise.race([wc.executeJavaScriptInIsolatedWorld(997,[{code:clockCode()}]),cancelled]);
+          if (player!==p) return null;
+          if (!value || wc.isLoadingMainFrame() || current.href!==wc.getURL()) return loading();
+        } finally {
+          clearTimeout(timer);
+          if (p.cancelRead===cancel) p.cancelRead=null;
+        }
       } else value=await wc.executeJavaScriptInIsolatedWorld(997,[{code:clockCode()}]);
       if (player!==p) return null;
       // The service can update the album label first, then expose the old
@@ -1395,7 +1476,18 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       if (resource && value?.connection) {
         if (resource.startsWith('zv:') && bucket.name && value.connection==='connected' && bucket.state!=='connected')
           zvukHint(bucket.session,true);
-        bucket.state=value.connection;
+        if (resource.startsWith('ya:') && value.connection==='connected' && bucket.state!=='connected') {
+          // Don't read cookies on every playback tick. A manual sign-in
+          // uses its own check and can still complete on the current page.
+          if (!p.profileChecked && !bucket.login && !p.viewer) {
+            p.profileChecked=true;
+            const state=bucket.state;
+            void savedLogin(bucket.session,'ya').then(saved=>{
+              if (p===player && !wc.isDestroyed() && !bucket.login && bucket.state===state &&
+                  !p.signingIn && !p.challenge && saved) bucket.state='connected';
+            }).catch(()=>{});
+          }
+        } else bucket.state=value.connection;
       }
       else if (resource && bucket.state==='auth' && !value?.auth) bucket.state=undefined;
       if (target?.move) return {changed:value?.changed===true,auth:!!value?.auth,challenge:!!value?.challenge};
@@ -1513,7 +1605,17 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         ...(value?.seekable===false?{seekable:false}:{}),
         duration:Number.isSafeInteger(value?.duration) && value.duration>0 && value.duration<=86400000?value.duration:0
       } : {returned};
+      if (p.videoLevel!=null) {
+        if (levelRevision!==p.levelRevision) return {waiting:true,loading:true};
+        const applied=Number.isFinite(value?.videoLevel) && value.videoLevel>=0 && value.videoLevel<=1;
+        if (applied && p.videoLevel!==value.videoLevel) details.videoLevel=p.videoLevel=value.videoLevel;
+        // A personal cross-origin player owns its own slider. A click inside
+        // that player is required before using its audio. Never relay it.
+        p.levelReady=applied || (!!p.config.personal && !p.roomVideo && value?.nativeFrame===true);
+        wc.setAudioMuted(!p.levelReady || p.levelDeafened || p.videoLevel===0);
+      }
       if (p.roomVideo) {
+        if (value?.startPoster===true) details.startPoster=true;
         details.videoReady=!!(value?.videoReady && !value.waiting && videoAllowed(p,p.parent.webContents));
         if (!details.videoReady || (observedKey && observedKey===p.videoKey && value.videoActive!==observedKey)) revokeVideo(p);
         if (details.videoReady) p.videoReadyUntil=Date.now()+2500;
@@ -1617,11 +1719,11 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       !p.failed && !p.restoring && !p.popup && p.wc.getURL()===p.url &&
       p.bucket.origins.has(new URL(p.url).origin);
   }
-  function revokeVideo(p) {
+  function revokeVideo(p,notify=true) {
     p.videoReadyUntil=0;
     const key=p.videoKey;
     p.videoActive=p.videoKey=null;
-    if (key && !p.parent.isDestroyed() && !p.parent.webContents.isDestroyed())
+    if (notify && key && !p.parent.isDestroyed() && !p.parent.webContents.isDestroyed())
       p.parent.webContents.send?.('music-page:video-ended',p.id,key);
     if (key && !p.wc.isDestroyed())
       p.wc.executeJavaScriptInIsolatedWorld(997,[{code:videoBridge.captureCode(key,null,p.url,[])}]).catch(()=>{});
@@ -1639,6 +1741,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         (offer.match(/^a=recvonly\r?$/gm)||[]).length!==2) return null;
     if (p.videoKey) revokeVideo(p);
     p.videoKey=key;
+    let error='video-source';
     try {
       const code=videoBridge.captureCode(key,offer,p.url,videoBridge.permittedFrames(p.wc));
       const answer=await p.wc.executeJavaScriptInIsolatedWorld(997,[{code}]);
@@ -1647,9 +1750,14 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         p.videoActive=key;
         return answer;
       }
+      if (p.videoKey===key && videoAllowed(p,requester) &&
+          ['video-restricted','video-missing-audio','video-missing-picture','video-tracks',
+           'video-clock','video-negotiation'].includes(answer?.error)) error=answer.error;
     } catch { /* No fallback to tab, desktop or microphone. */ }
-    if (p.videoKey===key) revokeVideo(p);
-    return null;
+    // The failed invoke itself ends startup. A second video-ended IPC here
+    // could arrive first and mask the reason with a generic disconnection.
+    if (p.videoKey===key) revokeVideo(p,false);
+    return {error};
   }
   function linked(code) {
     return !!owner && typeof code==='string' && sessions.get(partition(code))?.state==='connected';
@@ -1658,7 +1766,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
 }
 
 function serviceLoginState(profile) {
-  const visible=n=>n.getClientRects().length && getComputedStyle(n).visibility!=='hidden';
+  const visible=n=>n.getClientRects().length && n.offsetHeight!==0 && n.offsetWidth!==0 && getComputedStyle(n).visibility!=='hidden';
   const any=s=>Array.from(document.querySelectorAll(s)).some(visible);
   if (any('iframe[src*="captcha"],[data-testid="captcha"]') ||
       /подтвердите, что вы не робот|пройдите проверку|я не робот/i.test(document.body?.innerText?.slice(0,600))) return 'challenge';
@@ -1678,6 +1786,12 @@ function zvukLoginState(profile) {
         visible(n) && n.offsetHeight>0 && getComputedStyle(n).visibility==='visible')) return 'challenge';
   if (Array.from(document.querySelectorAll('button,a,[role=button]')).some(n=>visible(n) && getComputedStyle(n).visibility!=='hidden' && /^войти$/i.test(n.innerText?.trim()))) return 'zvukHome';
   if (profile()) return 'connected';
+  // A server-rendered placeholder is not necessarily interactive. Keep this
+  // window visible so a late script, sign-in or challenge can still take over.
+  if (document.readyState==='complete' &&
+      document.querySelectorAll('button[aria-label="Профиль"],button[title="Профиль"]').length &&
+      Array.from(document.querySelectorAll('link[rel~="stylesheet"][href^="https://cdn-new.zvuk.com/"]')).some(link=>!link.sheet))
+    return 'zvukAssets';
   if (Array.from(document.querySelectorAll('input,button,iframe[src*="sber"],canvas,header a')).some(visible)) return 'signingIn';
   return '';
 }
@@ -1690,16 +1804,19 @@ function profileVisible() {
     if (Array.from(document.querySelectorAll('button,a,[role=button]')).some(n=>n.getClientRects().length &&
         getComputedStyle(n).visibility!=='hidden' && /^войти$/i.test(n.innerText?.trim()))) return false;
     const button=nav+' :is(button,[role="button"])';
-    if (visible(button+':is([aria-label="Профиль"],[title="Профиль"],:has(img[alt="Аватар пользователя"]),:has([aria-label="Аватар пользователя"]))')) return true;
+    if (visible(button+':is(:has(img[alt="Аватар пользователя"]),:has([aria-label="Аватар пользователя"]))')) return true;
     // Compact layouts can render the avatar and the button in separate containers.
     // Require the account-only notification link as a second independent signal.
-    const notifications=visible('a:is([href="/notifications"],[href="/notifications/"],[href="https://zvuk.com/notifications"])');
+    const notifications=visible('a:is([href="/notifications"],[href="/notifications/"],[href="https://zvuk.com/notifications"]),:is(button,a,[role="button"]):is([aria-label="Уведомления"],[title="Уведомления"])');
+    // Compact home screen can put the avatar and bell outside the nav and
+    // render the picture as a CSS background rather than an image.
+    if (notifications && visible('button[aria-label="Профиль"],button[title="Профиль"],[role="button"][aria-label="Профиль"],[href="/profile"]')) return true;
     if (notifications && (visible('[alt="Аватар пользователя"],[aria-label="Аватар пользователя"],[aria-label="Профиль"],[title="Профиль"]') ||
         Array.from(document.querySelectorAll('button,[role="button"]')).some(n=>n.getClientRects().length &&
           getComputedStyle(n).visibility!=='hidden' && n.innerText?.trim()==='Профиль'))) return true;
   }
-  if (location.hostname.startsWith('music.yandex.') &&
-      visible('[class*="UserProfile_root"] button,[class*="UserProfile_avatar"],[class*="UserProfile_userAvatar"],[data-test-id="USER_PROFILE_BUTTON"],button[aria-label="Меню пользователя"],button[aria-label="Мой профиль"]')) return true;
+  if (location.hostname.startsWith('music.yandex.'))
+    return visible('[class*="UserProfile_avatar"],[class*="UserProfile_userAvatar"],[data-test-id="USER_PROFILE_BUTTON"],button[aria-label="Меню пользователя"],button[aria-label="Мой профиль"],[data-test-id="USER_PROFILE"],[data-test-id="USER_AVATAR"],[aria-label="Выйти"]');
   if (['vk.ru','vk.com','www.vk.ru','www.vk.com'].includes(location.hostname) &&
       ((visible('#l_pr a[href]') && visible('#page_header a:has(img),#page_header [aria-label^="Настройки профиля"],#page_header [aria-label="Уведомления"]')) ||
       visible('#top_profile_link,.TopNavBtn__profileLink,.TopNavBtn__profileImg,[data-testid="top_profile_button"],[data-testid="top_profile_avatar"],[data-testid="top_profile_menu"],[data-testid="top_profile_link"]'))) return true;
@@ -1746,16 +1863,25 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
       globalThis.videoRoots={roots,at:now};
     }
     documents.push(...globalThis.videoRoots.roots);
-    if (typeof target?.playing==='boolean') {
+    if (typeof target?.playing==='boolean' || typeof level==='number') {
       globalThis.videoInputs ??= new WeakSet();
       for (const root of documents) {
         if (globalThis.videoInputs.has(root)) continue;
         globalThis.videoInputs.add(root);
         const gesture=event=>{
-          if (!event.isTrusted || event.type==='keydown' && !['Space','KeyK','Enter','MediaPlayPause'].includes(event.code)) return;
+          if (!event.isTrusted) return;
+          // A Play click can prompt the site to apply its autoplay presets.
+          // Don't save those as the user's level. Native controls retarget
+          // their pointer events to the video itself.
+          const soundControl=event.composedPath?.().some(node=>node===globalThis.levelVideo && node.controls ||
+            node?.tagName && /volume|mute|громк|звук/i.test([node.id,node.className,node.title,node.ariaLabel,
+              node.getAttribute?.('data-testid')].join(' ')));
+          if (event.type==='keydown' ? ['ArrowUp','ArrowDown','KeyM','AudioVolumeMute'].includes(event.code) : soundControl)
+            globalThis.levelGesture=performance.now();
+          if (event.type==='keydown' && !['Space','KeyK','Enter','MediaPlayPause'].includes(event.code)) return;
           globalThis.videoInputTime=performance.now();
         };
-        for (const type of ['pointerdown','click','keydown']) root.addEventListener(type,gesture,true);
+        for (const type of ['pointerdown','click','keydown','wheel','pointerup']) root.addEventListener(type,gesture,true);
       }
     }
   }
@@ -1788,9 +1914,12 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
     candidates.unshift(detached);
   const visible=selector=>Array.from(document.querySelectorAll(selector)).some(n=>n.getClientRects().length && getComputedStyle(n).visibility!=='hidden');
   const checkSelector='iframe[src*="captcha"],[class*="captcha"],[id*="captcha"]';
+  // Completed widgets can leave a zero-area iframe with a nonempty client rect.
+  const visibleCheck=n=>n.getClientRects().length && n.offsetWidth!==0 && n.offsetHeight!==0 &&
+    getComputedStyle(n).visibility!=='hidden';
   const checkVisible=service==='zv' ? Array.from(document.querySelectorAll(candidates.length?'iframe[src*="captcha"]':checkSelector)).some(n=>
     n.getClientRects().length && n.offsetWidth>0 && n.offsetHeight>0 && getComputedStyle(n).visibility==='visible') :
-    !candidates.length && visible(checkSelector);
+    !candidates.length && (service ? visible(checkSelector) : Array.from(document.querySelectorAll(checkSelector)).some(visibleCheck));
   if (checkVisible || (!candidates.length &&
       /я не робот|подтвердите,? что вы человек|verify you are human|пройдите проверку, чтобы получить доступ|разверните картинку горизонтально/i.test(document.body?.innerText?.slice(0,1200)))) {
     return {waiting:true,challenge:true};
@@ -1822,8 +1951,7 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
   // Metadata may arrive under a manual verification overlay. A footer
   // widget elsewhere on the site should not interrupt an accessible film.
   if (!service && candidates.length) {
-    const checks=Array.from(document.querySelectorAll(checkSelector)).filter(n=>
-      n.getClientRects().length && getComputedStyle(n).visibility!=='hidden');
+    const checks=Array.from(document.querySelectorAll(checkSelector)).filter(visibleCheck);
     if (checks.length) {
       if (!primary) return {waiting:true,challenge:true};
       const {left,top,width,height}=primary.getBoundingClientRect();
@@ -1833,6 +1961,20 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
     }
   }
   const media=primary || available.find(m=>!m.paused && !m.ended) || available.find(m=>!m.ended);
+  if (eligible && expected.startsWith('https://vkvideo.ru/video_ext.php?') && location.href===expected &&
+      !globalThis.roomVideoPeer && !document.querySelector('input[type="password"],dialog[open],[aria-modal="true"]')) {
+    // The VK poster can report a playing preview before the movie starts.
+    for (const root of documents) {
+      const poster=root.querySelector?.('[data-testid="unstarted-thumb"]');
+      if (!poster?.getClientRects().length || !poster.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue;
+      const play=[...root.querySelectorAll('button[aria-label="Смотреть"],[role="button"][aria-label="Смотреть"]')].find(button=>{
+        const r=button.getBoundingClientRect();
+        return r.width && r.height && !button.disabled && button.contains(root.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      });
+      if (!play) continue;
+      return {waiting:true,startPoster:true};
+    }
+  }
   if (eligible) {
     globalThis.roomVideoElement=eligible(primary,expected,frames) ? primary : null;
     if (!globalThis.roomVideoElement && globalThis.roomVideoPeer) globalThis.roomVideoPeer.close();
@@ -1940,7 +2082,49 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
       target=null;
     }
   }
-  if (!media) return {waiting:true,track,queue,ended,connection,hasPlayer:!!document.querySelector('video,audio,iframe[allowfullscreen]')};
+  if (!media) {
+    let nativeFrame=false;
+    if (!service && !eligible && typeof level==='number') {
+      const active=document.activeElement;
+      const embedded=frame=>frame?.tagName==='IFRAME' && !frame.contentDocument &&
+        frame.clientWidth>=200 && frame.clientHeight>=100 &&
+        frame.matches('iframe[allowfullscreen],iframe[allow*="fullscreen" i]') &&
+        frame.checkVisibility({opacityProperty:true,visibilityProperty:true});
+      if (embedded(active) && document.defaultView.navigator?.userActivation?.isActive)
+        globalThis.nativeFrame=active;
+      nativeFrame=embedded(globalThis.nativeFrame);
+    }
+    return {waiting:true,track,queue,ended,connection,nativeFrame,
+      hasPlayer:!!document.querySelector('video,audio,iframe[allowfullscreen]')};
+  }
+  // Only persist changes made in this user's player. Do not copy the site's
+  // default volume, mute on autoplay, or the voice session's deafen state.
+  let videoLevel;
+  if (!service && typeof level==='number' && (primary===media || !eligible)) {
+    const changed=media.volume!==globalThis.lastVideoVolume || media.muted!==globalThis.lastVideoMuted;
+    if (globalThis.levelVideo!==media || globalThis.levelSource!==media.currentSrc) {
+      globalThis.levelVideo=media;
+      globalThis.levelSource=media.currentSrc;
+      globalThis.levelGesture=undefined;
+      // Muting AND setting the slider to zero makes a native unmute silent.
+      // Keep a useful previous level underneath the mute, just like local files.
+      if (level===0) media.muted=true;
+      media.volume=level || globalThis.lastNonzeroLevel || .28;
+    } else if (changed && performance.now()-globalThis.levelGesture<1600) {
+      globalThis.levelGesture=undefined;
+      if (media.muted && globalThis.lastVideoMuted && media.volume>0 && media.volume!==globalThis.lastVideoVolume)
+        media.muted=false;
+      if (!level && !media.muted && !media.volume) media.volume=globalThis.lastNonzeroLevel || .28;
+      videoLevel=media.muted?0:media.volume;
+    } else if (changed) {
+      if (!level) media.muted=true;
+      media.volume=level || globalThis.lastNonzeroLevel || .28;
+    }
+    if (media.volume>0) globalThis.lastNonzeroLevel=media.volume;
+    globalThis.lastVideoVolume=media.volume;
+    globalThis.lastVideoMuted=media.muted;
+    videoLevel??=level;
+  }
   let blocked=false;
   const measured=Math.round(media.duration*1000);
   const duration=Number.isFinite(measured) && measured>0 ? measured : listed || 0;
@@ -2013,6 +2197,7 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
   if (!service && globalThis.videoFollow?.media===media)
     globalThis.videoFollow.actual=!media.paused && !media.ended;
   return {track,queue,ended,connection,duration,position:Number.isFinite(media.currentTime)?Math.round(media.currentTime*1000):0,
+    ...(videoLevel!=null?{videoLevel}:{}),
     ...(eligible?{videoReady:!!globalThis.roomVideoElement,videoActive:globalThis.roomVideoPeer?.key}:{}),
     playing:!media.paused && !media.ended && (!service || media.readyState>=3),blocked,
     ...(service?{seekable:media.seekable.length>0 || Number.isFinite(media.duration) && media.duration>0}:{})};

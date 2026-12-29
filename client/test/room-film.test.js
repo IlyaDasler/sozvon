@@ -7,6 +7,7 @@ const vm = require('node:vm');
 const MusicLinks = require('../renderer/music-links');
 const code = ['room-film', 'online'].map(name =>
   readFileSync(require.resolve('../renderer/studio/' + name), 'utf8')).join('\n');
+const surfaceCode = readFileSync(require.resolve('../renderer/studio/stream-view'), 'utf8');
 const resource = 'film:https://media.example.org/fixture.webm';
 
 class Stream {
@@ -19,7 +20,7 @@ const track = kind => ({kind, enabled:true, readyState:'live', stop() { this.rea
 
 // Host and guest have separate renderers. Only the server echo can authorize
 // publication. No provider, browser, microphone or real timer is needed.
-function fixture() {
+function fixture(embedded=false) {
   let now = 1000;
   const picture = track('video'), sound = track('audio');
   const frame = Object.assign(new EventTarget(), {
@@ -37,9 +38,10 @@ function fixture() {
       const n = {tag,...props,children,dataset:{},classList:{add(){},toggle(){}},
         append(...items) { this.children.push(...items); },
         replaceChildren(...items) { this.children=items; },
-        remove() { this.removed=true; }, querySelector:()=>({}),
+        remove() { this.removed=true; }, querySelector:s=>s==='button'?{}:null,
+        closest() { return null; }, close() {}, before() {}, removeAttribute() {}, setAttribute() {},
         pause() { this.paused=true; }, async play() { this.paused=false; },
-        click() { this.onclick(); }};
+        click() { return this.onclick(); }};
       nodes.push(n);
       return n;
     };
@@ -59,9 +61,10 @@ function fixture() {
     };
     function schedule(fn) { timers.add(fn); return fn; }
     const cancel = fn => timers.delete(fn);
-    vm.runInNewContext(code,{
-      window,el,$:()=>el('div'),document:{body:{}},MediaStream:Stream,
-      smallButton:(text,className,onclick)=>el('button',{className,onclick}),
+    vm.runInNewContext((embedded?surfaceCode+'\n':'')+code,{
+      window,el,$:()=>el('div'),document:{body:{},createElementNS:(_,tag)=>el(tag)},MediaStream:Stream,
+      URL,requestAnimationFrame(){},cancelAnimationFrame(){},
+      smallButton:(textContent,className,onclick)=>el('button',{className,onclick,textContent}),
       state:{me:{id},room:voice,selectedRoomId:7},socket:{send:m=>sent.push(m)},
       settingsOpen:()=>false,roomById:()=>({hubId:8}),performance:{now:()=>now},crypto:{randomUUID},
       setInterval:schedule,clearInterval:cancel,setTimeout:schedule,clearTimeout:cancel,
@@ -69,14 +72,14 @@ function fixture() {
     });
     const online = window.OwlOnline;
     const receive = message => online.receive(voice,message);
-    return {online,voice,session,sent,timers,notices,nodes,receive,
+    return {online,voice,session,sent,timers,notices,nodes,receive,el,window,
       button:name=>nodes.find(n=>n.className===name),input:label=>nodes.find(n=>n.ariaLabel===label),
       snapshot:playback=>receive({type:'room:online',roomId:7,playback}),
       attach:()=>window.detach=online.attach(frame,voice,false,resource),
     };
   }
   const host=client(1), guest=client(2);
-  const detach=host.attach();
+  const detach=embedded?()=>host.online.endShared():host.attach();
   function play() {
     frame.dispatchEvent(new Event('playing'));
     return {...host.sent.at(-1),host:1};
@@ -235,4 +238,278 @@ test('a rejected or unsupported capture never opens a fallback player or publish
     assert.equal(sound.readyState,'ended');
     if (denied) assert.equal(picture.readyState,'ended');
   }
+});
+
+// Use the real native-view controls and two independent room renderers.
+// Only the host has IPC and captures a pair of synthetic media tracks.
+const poster={waiting:true,startPoster:true};
+const live={waiting:false,playing:true,videoReady:true,position:1200,duration:45000};
+async function vkRoom() {
+  const f=fixture(true);
+  const {host,guest,picture,sound}=f;
+  const {window,el}=host;
+  const panel=el('div'),button=el('button'),hint=el('span');
+  button.closest=s=>s.includes('.owl-playlist')?panel:null;
+  const commands=[],attempts=[],failures=[];
+  let sample=poster,tick,id;
+  window.ChannelOwl.stop=()=>{};
+  window.PersonalPlayer={close(){}};
+  Object.assign(window.OwlPlaylist,{closePersonal(){},closeEmbed(){}});
+  const vk=MusicLinks.fromResource('vkv:video-1_2');
+  window.desktop={
+    async openMusicPage(url,options) {
+      assert.equal(url,vk.url);
+      assert.equal(options.roomVideo,true);
+      assert.equal(options.viewer,false);
+      id=options.id;
+      return {roomVideo:true};
+    },
+    async musicPageClock(key,command) {
+      assert.equal(key,id);
+      if (command.action) commands.push(command);
+      if (command.action==='transport') sample={...sample,playing:command.playing};
+      return sample;
+    },
+    positionMusicPage(){},closeMusicPage(){},
+  };
+  window.RoomVideoCapture={async start(key) {
+    assert.equal(key,id);
+    attempts.push(key);
+    if (failures.length) throw Object.assign(new Error(),{code:failures.shift()});
+    return {stream:new Stream([picture,sound]),close(){}};
+  }};
+  window.OwlSurface.watchClock=(_,read)=>{tick=read;return {stop(){},wake(){}};};
+  await host.online.together(host.voice,vk,button,hint);
+  return {...f,hint,attempts,commands,failures,
+    async poll(next=sample,ms=420) {
+      sample=next;
+      f.advance(ms);
+      const before=host.sent.length;
+      await tick();
+      return host.sent.slice(before);
+    },
+    echo(msg) {
+      const snapshot=msg.stop?null:{...msg,host:1};
+      host.snapshot(snapshot);
+      guest.snapshot(snapshot);
+    },
+  };
+}
+
+test('VK poster shows a waiting status only, a separate live echo enables media and shared pause',async()=>{
+  const {host,guest,attempts,poll,echo,tracks,picture,sound,hint,commands,detach}=await vkRoom();
+  const [start]=await poll(poster);
+  assert.equal(start.resource,'sync:vkv:video-1_2');
+  assert.equal(start.roomVideo,true);
+  assert.equal(start.roomAudio,false);
+  assert.equal(start.playing,false);
+  assert.equal(start.position,0);
+  assert.equal(start.duration,0);
+  assert.match(hint.textContent,/Нажми ▶/);
+  echo(start);
+  const video=guest.nodes.find(n=>n.tag==='video');
+  const player=guest.button('owl-surface room-film-player');
+  const status=guest.button('owl-meta').children[1];
+  const toggle=guest.button('owl-room-toggle');
+  assert.equal(status.textContent,'Ведущий запускает видео…');
+  assert.equal(player.hidden,true);
+  assert.equal(guest.button('owl-full').hidden,true);
+  assert.equal(toggle.disabled,true);
+  assert.equal(guest.input('Позиция').disabled,true);
+  toggle.click();
+  assert.equal(guest.sent.length,0);
+  assert.equal(video.src,undefined);
+  assert.equal(video.srcObject,null);
+  assert.equal(guest.session.musicHost,undefined);
+  assert.equal((await poll(poster)).length,0);
+  assert.equal(attempts.length,0);
+  assert.ok(!tracks.roomVideo && !tracks.roomMusic);
+
+  const [playing]=await poll(live);
+  assert.equal(playing.playing,true);
+  assert.equal(playing.roomAudio,true);
+  assert.equal(attempts.length,1);
+  host.snapshot({...start,host:1}); // delayed poster echo
+  assert.ok(!tracks.roomVideo && !tracks.roomMusic);
+  video.readyState=4;
+  echo(playing);
+  assert.equal(tracks.roomVideo,picture);
+  assert.equal(tracks.roomMusic,sound);
+  assert.equal(video.srcObject.getVideoTracks()[0],picture);
+  assert.equal(guest.nodes.filter(n=>n.tag==='video').length,1);
+  assert.equal(guest.session.level,.29);
+  assert.equal(status.textContent,'Идёт эфир');
+  assert.equal(player.hidden,false);
+  assert.equal(toggle.disabled,false);
+  for (const playing of [false,true]) {
+    toggle.click();
+    const request=guest.sent.pop();
+    assert.equal(request.type,'room:transport');
+    assert.equal(request.playing,playing);
+    host.receive(request);
+    assert.equal(commands.at(-1).action,'transport');
+    const [update]=await poll();
+    echo(update);
+    assert.equal(status.textContent,playing?'Идёт эфир':'На паузе');
+    assert.equal(guest.session.level,playing ? .29 : 0);
+    assert.equal(sound.enabled,playing);
+    assert.equal(attempts.length,1);
+  }
+  detach();
+  echo(host.sent.at(-1));
+  assert.equal(video.srcObject,null);
+  assert.equal(guest.timers.size,0);
+});
+
+test('a different room source revokes a pending VK capture and a delayed echo cannot restore it',async()=>{
+  const {host,poll,echo,tracks,picture,sound}=await vkRoom();
+  const [start]=await poll(poster);
+  echo(start);
+  const [playing]=await poll(live);
+  host.snapshot({...playing,resource:'sync:vkv:video-1_3',host:1});
+  assert.equal(picture.readyState,'ended');
+  assert.equal(sound.readyState,'ended');
+  host.snapshot({...playing,host:1});
+  assert.ok(!tracks.roomVideo && !tracks.roomMusic);
+  assert.equal(host.online.sharing(),false);
+});
+
+// VK can expose its native control before the event listener has mounted.
+// Run the actual isolated page clock against a synthetic player in that state.
+async function vkPauseFixture(ignore=1) {
+  const f=await vkRoom();
+  const {host,guest,poll,echo}=f;
+  const file=readFileSync(require.resolve('../music-window'),'utf8');
+  const media={
+    tagName:'VIDEO',paused:false,readyState:4,currentTime:1.2,duration:45,
+    clientWidth:640,clientHeight:360,classList:{contains:name=>name==='player-media'},
+    getRootNode:()=>doc,pause(){this.paused=true;},async play(){this.paused=false;},
+  };
+  let clicks=0;
+  const button={
+    getBoundingClientRect:()=>({x:1,y:1,width:30,height:30}),
+    contains:()=>true,click(){if (++clicks>ignore) media.pause();},
+  };
+  const doc={
+    body:{innerText:''},elementFromPoint:()=>button,querySelector:()=>null,
+    querySelectorAll(selector){
+      if (selector==='audio,video') return [media];
+      if (selector.includes('Приостановить')) return [button];
+      return [];
+    },
+  };
+  const pageClock=vm.runInNewContext(file.slice(file.indexOf('function pageClock('),file.indexOf('function catalogue('))+'\npageClock',{
+    document:doc,performance,location:{hostname:'vkvideo.ru'},getComputedStyle:()=>({visibility:'visible'}),
+  });
+  const calls=[];
+  host.window.desktop.musicPageClock=async(_,command)=>{
+    if (command.action) calls.push(command);
+    const target=command.action==='transport'?{desired:command.playing}:null;
+    return {...pageClock(target,null,null,null,null,false,()=>true,'https://vkvideo.ru/video_ext.php',[]),waiting:false};
+  };
+  const [start]=await poll();
+  echo(start);
+  guest.button('owl-room-toggle').click();
+  const request=guest.sent.pop();
+  assert.equal(request.playing,false);
+  host.receive(request);
+  await new Promise(resolve=>setImmediate(resolve));
+  return {...f,media,calls,clicks:()=>clicks};
+}
+
+test('first VK pause is confirmed by the media clock even if the native button ignored the first click',async()=>{
+  const {guest,media,clicks,poll,echo,sound,calls,detach}=await vkPauseFixture();
+  assert.equal(clicks(),1);
+  assert.equal(media.paused,false);
+  const early=await poll(undefined,16);
+  assert.equal(early.length,0);
+  assert.equal(clicks(),1);
+  media.currentTime+=.42;
+  const messages=[...await poll(),...await poll(undefined,16)];
+  assert.equal(clicks(),2);
+  assert.equal(calls.length,2);
+  assert.equal(messages.length,1);
+  assert.equal(messages[0].playing,false);
+  assert.equal(messages[0].position,1620);
+  echo(messages[0]);
+  assert.equal(guest.button('owl-meta').children[1].textContent,'На паузе');
+  assert.equal(guest.session.level,0);
+  assert.equal(sound.enabled,false);
+  detach();
+});
+
+test('VK ignores obsolete pause retries after a real pause or a new seek, and retries at most once',async()=>{
+  for (const reason of ['paused','seek','ignored','timeout']) {
+    const {host,media,calls,clicks,poll,detach}=await vkPauseFixture(Infinity);
+    if (reason==='paused') media.pause();
+    if (reason==='seek') host.receive({type:'room:transport',playing:true,resource:'sync:vkv:video-1_2',position:5000});
+    if (reason==='timeout') await poll(undefined,3000);
+    for (let i=0;i<8;i++) await poll();
+    assert.equal(clicks(),reason==='ignored'?2:1,reason);
+    assert.equal(calls.filter(c=>c.action==='transport').length,clicks());
+    detach();
+  }
+});
+
+for (const flag of ['auth','challenge','failed']) {
+  test('VK '+flag+' cannot announce or relay the page before or during a live stream',async()=>{
+    for (const waiting of [true,false]) {
+      const {host,guest,poll,echo,tracks,attempts,sound,picture}=await vkRoom();
+      const blocked={...live,[flag]:true,waiting};
+      assert.equal((await poll(blocked)).length,0);
+      assert.equal(attempts.length,0);
+      const [posterMsg]=await poll(poster);
+      echo(posterMsg);
+      const stopped=await poll(blocked);
+      assert.equal(stopped.length,1);
+      assert.equal(stopped[0].stop,true);
+      echo(stopped[0]);
+      assert.equal(guest.timers.size,0);
+      const [start]=await poll(live);
+      echo(start);
+      assert.equal(tracks.roomVideo,picture);
+      assert.equal(tracks.roomMusic,sound);
+      const ended=await poll(blocked);
+      assert.equal(ended.length,1);
+      assert.equal(ended[0].stop,true);
+      echo(ended[0]);
+      assert.equal(guest.timers.size,0);
+      assert.equal(guest.session.musicHost,null);
+      assert.ok(!tracks.roomVideo && !tracks.roomMusic);
+      assert.equal(sound.readyState,'ended');
+      assert.equal(picture.readyState,'ended');
+      assert.equal((await poll(blocked)).length,0);
+      assert.equal(attempts.length,1);
+      host.online.endShared();
+    }
+  });
+}
+
+test('VK restricted video stops retries until the host clicks the actual retry button',async()=>{
+  const {host,guest,poll,echo,failures,attempts,hint,commands,tracks,picture,detach}=await vkRoom();
+  failures.push('video-restricted');
+  const [start]=await poll(poster);
+  echo(start);
+  const [stop]=await poll(live);
+  assert.equal(stop.stop,true);
+  echo(stop);
+  assert.equal(guest.timers.size,0);
+  const retry=host.button('owl-retry');
+  assert.equal(retry.textContent,'Повторить');
+  for (let i=0;i<8;i++) {
+    assert.equal((await poll(i%2 ? live : poster,3000)).length,0);
+    assert.equal(retry.hidden,false);
+    assert.match(hint.textContent,/запретил передачу/);
+    assert.ok(!tracks.roomVideo && !tracks.roomMusic);
+  }
+  assert.equal(attempts.length,1);
+  await retry.click();
+  assert.equal(commands.at(-1).action,'reload');
+  const [fresh]=await poll(live);
+  assert.equal(attempts.length,2);
+  assert.equal(retry.hidden,true);
+  assert.ok(!tracks.roomVideo && !tracks.roomMusic);
+  echo(fresh);
+  assert.equal(tracks.roomVideo,picture);
+  detach();
 });

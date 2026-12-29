@@ -130,6 +130,8 @@ function toPage(channel, ...args) {
 }
 
 const TITLEBAR_H = 32; // как .titlebar в styles.css
+// Отступы системных кнопок от левого верхнего угла в точках macOS.
+const MAC_TRAFFIC_LIGHTS = { x: 14, y: 14 };
 
 const WINDOW_MIN = { width: 820, height: 540 };
 // Экран входа: компактное фиксированное окно
@@ -195,10 +197,14 @@ function createWindow({ show = true } = {}) {
     // macOS: hiddenInset оставляет системные «светофоры» поверх страницы, отступ делаем в CSS.
     // Windows: системные кнопки окна поверх полосы — у них работают Snap Layouts Windows 11.
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
+    ...(process.platform === 'darwin' ? { trafficLightPosition: MAC_TRAFFIC_LIGHTS } : {}),
     ...(process.platform === 'win32' ? { titleBarOverlay: { color: '#00000000', symbolColor: '#ffffff', height: TITLEBAR_H } } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
-      additionalArguments: [`--sozvon-app-version=${app.getVersion()}`],
+      additionalArguments: [
+        `--sozvon-app-version=${app.getVersion()}`,
+        ...(process.platform === 'darwin' ? [`--sozvon-close-center=${MAC_TRAFFIC_LIGHTS.x + 6},${MAC_TRAFFIC_LIGHTS.y + 6}`] : []),
+      ],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,

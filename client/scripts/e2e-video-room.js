@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict');
 const {protocol,ipcMain,session}=require('electron');
 const {execFileSync}=require('node:child_process');
-const {api,register,befriend,openClient,runTest,js,waitFor,sleep,screenshot,SERVER}=require('./e2e-lib');
+const {api,register,befriend,openClient,closeClient,runTest,js,waitFor,sleep,screenshot,SERVER}=require('./e2e-lib');
 protocol.registerSchemesAsPrivileged([{scheme:'sozvon-preview',privileges:{standard:true,secure:true,supportFetchAPI:true,stream:true,corsEnabled:true}}]);
 function fixture(){
   const file=require('node:path').join(process.env.SOZVON_E2E_USER_DATA,'film.webm');
@@ -136,22 +136,28 @@ runTest(async()=>{
   const room=await api('POST','/rooms',{name:'Фильм',kind:'voice',hubId:hub.id},a.token);
   await api('PUT','/hubs/'+hub.id+'/sovon',{enabled:true,replies:true,music:true,playlists:true},a.token);
   const clients=await Promise.all([a,b].map((u,i)=>openClient('film-'+i,u,undefined,{serverUrl:SERVER})));
-  const [host,guest]=clients;
-  for(const w of clients){
-    w.webContents.setAudioMuted(true);
-    w.setContentSize(1280,850);
-    await js(w,`openHub(${hub.id});openRoomChat(${room.id});joinRoomVoice(${room.id});true`);
-    await waitFor(w,'state.room?.joined','Join',15000);
+  let [host,guest]=clients;
+  async function openFilm(){
+    for(const w of [host,guest]){
+      w.webContents.setAudioMuted(true);
+      w.setContentSize(1280,850);
+      await js(w,`openHub(${hub.id});openRoomChat(${room.id});joinRoomVoice(${room.id});true`);
+      await waitFor(w,'state.room?.joined','Join',15000);
+    }
+    await waitFor(guest,'state.room.session.peers.get('+a.user.id+')?.audio?.mic?.readyState>=2','RTC audio',18000);
+    await js(guest,'('+installMeter.toString()+')('+a.user.id+')');
+    await click(host,'#owl-invite');
+    await waitFor(host,'state.room.owlInvited','Host',6000);
+    await loadSource();
   }
-  await waitFor(guest,'state.room.session.peers.get('+a.user.id+')?.audio?.mic?.readyState>=2','RTC audio',18000);
-  await js(guest,'('+installMeter.toString()+')('+a.user.id+')');
-  await click(host,'#owl-invite');
-  await waitFor(host,'state.room.owlInvited','Host',6000);
-  await click(host,'#owl-link');
-  await waitFor(host,"document.querySelector('.ask-text-input')",'URL',4000);
-  await js(host,"document.querySelector('.ask-text-input').value='"+url+"';document.querySelector('.ask-text-card [data-ok]').click();true");
-  await click(host,'#owl-listen .owl-open');
-  await waitFor(host,video+'?.readyState>=1','Decode metadata',7500);
+  async function loadSource(){
+    await click(host,'#owl-link');
+    await waitFor(host,"document.querySelector('.ask-text-input')",'URL',4000);
+    await js(host,"document.querySelector('.ask-text-input').value='"+url+"';document.querySelector('.ask-text-card [data-ok]').click();true");
+    await click(host,'#owl-listen .owl-open');
+    await waitFor(host,video+'?.readyState>=1','Decode metadata',7500);
+  }
+  await openFilm();
   await js(host,video+'.volume=.11;'+video+'.play().then(()=>true)');
   await waitFor(guest,q(watch)+'?.srcObject','Single incoming MediaStream',15500);
   await range(guest,volume,27);
@@ -197,6 +203,42 @@ runTest(async()=>{
   await waitFor(host,'!state.room.session.local.tracks.roomVideo && !state.room.session.local.tracks.roomMusic','Release source',5000);
   await waitFor(guest,'!document.querySelector("#owl-offer .room-film,.player-pop,.room-film-player")','Close guest and popout',6500);
   await waitSample(guest,m=>m.effective<.0005,'Audio after stop');
+  // Restart both renderers in their original isolated storage partitions.
+  // No volume or storage injection on reopen. Check both the controls and
+  // actual received sound, including while only the host has muted playback.
+  await Promise.all(clients.map(w=>js(w,'leaveRoomVoice();true')));
+  for(const [i,w] of clients.entries()){
+    const old=w.webContents.id;
+    await closeClient(w);
+    const fresh=await openClient('film-'+i,null);
+    assert.notEqual(fresh.webContents.id,old);
+    assert.equal(await js(fresh,'state.me.id'),[a,b][i].user.id);
+    clients[i]=fresh;
+  }
+  [host,guest]=clients;
+  await openFilm();
+  assert.equal(await js(host,video+'.volume'),.11);
+  assert.equal(await js(host,video+'.muted'),false);
+  await js(host,video+'.play().then(()=>true)');
+  await waitFor(guest,q(watch)+'?.srcObject','Reopened room video',15500);
+  assert.equal(await js(guest,'+'+q(volume)+'.value'),27);
+  await expectMedia(guest,0,.27);
+  console.log('Reopened clients: host 11%, listener 27%');
+  await js(host,video+'.muted=true;true');
+  await waitFor(host,"OwlDeck.savedLevel('video')===0",'Host mute saved');
+  assert.equal(await js(host,'OwlDeck.savedLevel()'),28,'video mute must not mute music');
+  assert.equal(await js(guest,'OwlDeck.savedLevel()'),28,'video slider must not change music');
+  await expectMedia(guest,0,.27);
+  await click(host,'#owl-listen .owl-close');
+  await waitFor(guest,'!document.querySelector(".room-film-player")','Close reopened film',6500);
+  await loadSource();
+  assert.equal(await js(host,video+'.muted'),true);
+  await js(host,video+'.play().then(()=>true)');
+  await waitFor(guest,q(watch)+'?.srcObject','Reopened while muted',15500);
+  await expectMedia(guest,0,.27);
+  console.log('Reopened film: host muted, listener 27%');
+  await click(host,'#owl-listen .owl-close');
+  await waitFor(guest,'!document.querySelector(".room-film-player")','Close muted film',6500);
   assert.ok(calls[0]>0 && calls[1]===0,'Source requests by client '+calls);
   console.log('Source requests by client',calls);
 });

@@ -4,12 +4,12 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 
-function fixture() {
-  const values=new Map(), nodes={}, state={me:{id:1}};
+function fixture(values=new Map(),base='local') {
+  const nodes={}, state={me:{id:1}};
   const $=id=>nodes[id]??={};
   const window={};
   vm.runInNewContext(fs.readFileSync(require.resolve('../renderer/studio/deck.js'),'utf8'),{
-    $,window,state,Api:{base:'local'},TextDecoder,Blob,URL,
+    $,window,state,Api:{base},TextDecoder,Blob,URL,
     store:{get:(k,d)=>values.get(k)??d,set:(k,v)=>values.set(k,v)},
     paintRange:n=>{n.fill=+n.value/+n.max;}
   });
@@ -34,6 +34,49 @@ test('music level is local to profile, including zero and first playback',()=>{
   assert.equal(gain.gain.value,0);
   state.me.id=2;
   assert.equal(deck.savedLevel(),52);
+});
+
+test('video and music retain independent levels after restart, including migrated mute',()=>{
+  const storage=new Map();
+  const {deck,state}=fixture(storage);
+  deck.rememberLevel(0);
+  assert.equal(deck.savedLevel('video'),0);
+  const profile=deck.volumeProfile;
+  assert.ok(deck.rememberLevel(13,profile,'video'));
+  state.me.id=2;
+  assert.equal(deck.rememberLevel(100,profile,'video'),false);
+  assert.equal(deck.savedLevel('video'),28);
+  deck.rememberLevel(0,deck.volumeProfile,'video');
+  deck.rememberLevel(17);
+  const fresh=fixture(storage);
+  assert.equal(fresh.deck.savedLevel(),0);
+  assert.equal(fresh.deck.savedLevel('video'),13);
+  fresh.state.me.id=2;
+  assert.equal(fresh.deck.savedLevel(),17);
+  assert.equal(fresh.deck.savedLevel('video'),0);
+  assert.equal(fixture(storage,'different').deck.savedLevel('video'),28);
+});
+
+test('a late volume input cannot overwrite another profile after logout and restart',()=>{
+  const storage=new Map();
+  const {deck,$,state}=fixture(storage);
+  const audio={};
+  deck.bind({audio});
+  const control=$('owl-volume');
+  control.value='1';
+  control.oninput({});
+  state.me=null;
+  assert.equal(deck.savedLevel(),28);
+  state.me={id:2};
+  deck.rememberLevel(42);
+  control.value='93';
+  control.oninput({});
+  assert.equal(audio.volume,.01);
+  const next=fixture(storage);
+  assert.equal(next.deck.savedLevel(),1);
+  next.state.me={id:2};
+  assert.equal(next.deck.savedLevel(),42);
+  assert.equal(fixture(storage,'different').deck.savedLevel(),28);
 });
 
 test('ID3 text and progress update together on track change, stale reads are ignored',async()=>{

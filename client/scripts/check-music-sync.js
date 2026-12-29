@@ -198,7 +198,16 @@ async function verifyVideo(parent,url='https://mover.uz/watch/Mcjx7eaI',expected
   assert.ok(await instance.open(url,parent,{id,viewer:false,resource:'web:'+url}));
   instance.place(id,{x:40,y:90,width:540,height:230});
   const wc=view.webContents;
-  assert.ok((await instance.clock(id,{})).challenge);
+  // open resolves at DOM ready. Don't inspect a provisional navigation.
+  const sampleVideo=async()=>{
+    for(let i=0;i<80;i++){
+      const sample=await instance.clock(id,{});
+      if(!sample?.loading)return sample;
+      await delay(50);
+    }
+    throw Error('Video document is still loading');
+  };
+  assert.ok((await sampleVideo()).challenge);
   instance.place(id,{x:10,y:40,width:760,height:480});
   assert.equal(view.getBounds().width,760);
   instance.place(id,{x:40,y:90,width:540,height:230});
@@ -208,7 +217,7 @@ async function verifyVideo(parent,url='https://mover.uz/watch/Mcjx7eaI',expected
   const loaded=new Promise(resolve=>wc.on('did-finish-load',()=>{if (loads===2) resolve();}));
   await instance.clock(id,{action:'reload'});
   await loaded;
-  const result=await instance.clock(id,{});
+  const result=await sampleVideo();
   assert.ok(result.returned);
   instance.place(id,{x:40,y:90,width:540,height:230});
   assert.ok(parent.contentView.children.includes(view));
@@ -232,11 +241,9 @@ async function verifyAccount(parent) {
   const profile='<nav><button aria-label="Профиль"><img alt="Аватар пользователя"></button><a href="/notifications">Уведомления</a></nav>';
   let zvukPage='',zvukLoads=0;
   const savedPages=new Map();
-  let view;
-  class LocalView extends WebContentsView {constructor(opts){super(opts);view=this;}}
   let login;
   class LocalLogin extends BrowserWindow {constructor(opts){super({...opts,show:false});login=this;}}
-  const instance=createMusicPage({WebContentsView:LocalView,BrowserWindow:LocalLogin,session:{fromPartition(name,options){
+  const instance=createMusicPage({WebContentsView,BrowserWindow:LocalLogin,session:{fromPartition(name,options){
     assert.match(name,/^persist:music-v1-[a-f0-9]{64}-(ya|vk|zv|sp)$/);
     const s=session.fromPartition(name,options);
     s.preconnect=()=>{};
@@ -259,6 +266,10 @@ async function verifyAccount(parent) {
   const open=async(server,uid,link=artist)=>{
     instance.account(server,uid);
     assert.ok(await instance.open(link,parent,config));
+    // A linked provider can create an unrelated background probe after open.
+    // Only the real player is attached to the parent's content view.
+    const view=parent.contentView.children.at(-1);
+    assert.ok(view?.webContents);
     await view.webContents.executeJavaScript('true');
     return view.webContents;
   };
@@ -289,6 +300,12 @@ async function verifyAccount(parent) {
   assert.equal(login.webContents.session,local);
   assert.equal((await instance.status()).ya,'checking');
   await login.webContents.executeJavaScript("document.body.insertAdjacentHTML('beforeend','<header><button aria-label=\"Мой профиль\">profile</button></header>')");
+  login.webContents.emit('did-finish-load');
+  await delay(200);
+  assert.ok(!login.isDestroyed(),'Yandex guest menu is not confirmation of sign-in');
+  assert.equal((await instance.status()).ya,'signingIn');
+  await local.cookies.set({url:'https://music.yandex.ru/',name:'Session_id',value:'fixture',secure:true});
+  login.webContents.emit('did-finish-load');
   for(let i=0;i<60 && !login.isDestroyed();i++) await delay(50);
   assert.ok(login.isDestroyed());
   assert.equal((await instance.status()).ya,'connected');
@@ -405,6 +422,21 @@ async function verifyAccount(parent) {
   instance.account(base,16);
   for(const [,url,,html] of providers)savedPages.set(url,html+'<div data-testid="captcha">Проверка</div>');
   assert.deepEqual(await waitForStatus(),{ya:'verifyService',vk:'verifyService',sp:'verifyService',zv:'offline'});
+  for (const [code,url,,html] of [...providers,['zv','https://zvuk.com/','',
+      '<button aria-label="Профиль">●</button><button aria-label="Уведомления">●</button>']]) {
+    savedPages.set(url,'<button>Войти</button>');
+    assert.ok(instance.connect(code,parent));
+    const active=login;
+    for(let i=0;i<80 && (active.webContents.getURL()!==url || active.webContents.isLoadingMainFrame());i++) await delay(50);
+    await delay(650);
+    assert.ok(!active.isDestroyed(),code+' closed on guest page');
+    await active.webContents.executeJavaScript("document.body.innerHTML="+JSON.stringify(html)+";true");
+    for(let i=0;i<60 && !active.isDestroyed();i++) await delay(50);
+    assert.ok(active.isDestroyed(),code+' did not close after login');
+    assert.equal((await instance.status())[code],'connected');
+  }
+  console.log('Login windows closed after confirmed profile only: ya vk sp zv');
+  await instance.forget('zv');
   for(const [code] of providers)assert.ok(await instance.forget(code));
   assert.deepEqual(await waitForStatus(),{ya:'offline',vk:'offline',sp:'offline',zv:'offline'});
   instance.reset();

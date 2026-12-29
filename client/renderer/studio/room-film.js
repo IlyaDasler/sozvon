@@ -16,6 +16,7 @@ window.RoomFilm=(()=>{
   function mount(slot,voice,initial) {
     const {action}=window.OwlSurface;
     const {host}=initial;
+    const volumeProfile=window.OwlDeck.volumeProfile;
     let source,received,session,disposed=false,hidden=false,here,dragging=false,previous=0,seekUntil=0;
     const button=(cls,name,label,click)=>action(smallButton('',cls,click),name,label);
     const hint=el('span');
@@ -24,7 +25,7 @@ window.RoomFilm=(()=>{
     const toggle=button('owl-room-toggle','play','Воспроизвести для всех',()=>send({playing:!source.playing}));
     const position=el('input',{type:'range',min:0,max:0,value:0,step:1,ariaLabel:'Позиция'});
     const clock=el('span',{className:'owl-time'});
-    const volume=el('input',{type:'range',min:0,max:100,value:window.OwlDeck.savedLevel(),ariaLabel:'Громкость'});
+    const volume=el('input',{type:'range',min:0,max:100,value:window.OwlDeck.savedLevel('video'),ariaLabel:'Громкость'});
     const sound=button('room-film-sound','volume','Выключить звук у себя',()=>{
       volume.value=+volume.value?0:previous || 28;
       changeLevel();
@@ -54,7 +55,7 @@ window.RoomFilm=(()=>{
     },hide,true,'Закрыть у себя') : null;
 
     function send(command) {
-      if (disposed || hidden || voice!==state.room || !voice.joined || voice.reconnecting) return;
+      if (disposed || hidden || voice!==state.room || !voice.joined || voice.reconnecting || preparing()) return;
       socket?.send({type:'room:transport',roomId:voice.roomId,host,resource:source.resource || '',
         video:source.resource?'':source.video,track:'',...command});
     }
@@ -69,7 +70,8 @@ window.RoomFilm=(()=>{
     }
     function changeLevel() {
       levelLabel();
-      window.OwlDeck.rememberLevel(+volume.value);
+      if (disposed || volumeProfile!==window.OwlDeck.volumeProfile) return;
+      window.OwlDeck.rememberLevel(+volume.value,volumeProfile,'video');
       listen();
     }
     volume.oninput=changeLevel;
@@ -106,6 +108,12 @@ window.RoomFilm=(()=>{
       video.srcObject=null;
       companion?.play(false);
     }
+    // Embedded streams carry both tracks once connected. Direct files may
+    // legitimately be silent even while paused at their first frame.
+    function preparing() {
+      return !source.roomAudio && !source.playing && !source.position && !source.duration &&
+        !source.resource?.startsWith('film:');
+    }
     function tick() {
       if (disposed || hidden) return;
       if (voice!==state.room || !voice.joined || voice.session?.closed) return detach();
@@ -113,6 +121,15 @@ window.RoomFilm=(()=>{
         detach();
         session=voice.session;
       }
+      if (preparing()) {
+        detach();
+        hint.textContent='Ведущий запускает видео…';
+        player.hidden=pop.hidden=full.hidden=true;
+        toggle.disabled=position.disabled=true;
+        return;
+      }
+      player.hidden=full.hidden=false;
+      pop.hidden=!floating;
       listen();
       const track=session?.roomVideoTrack(host);
       if (track!==(video.srcObject?.getVideoTracks()[0] || null)) {
@@ -143,9 +160,11 @@ window.RoomFilm=(()=>{
       } catch { if (!disposed) toast('Не удалось развернуть видео. Попробуй ещё раз.'); }
     }
     function layout() {
-      player.hidden=tools.hidden=hidden;
+      player.hidden=hidden || !!source && preparing();
+      tools.hidden=hidden;
       reopen.hidden=!hidden;
-      pop.hidden=!floating;
+      full.hidden=!!source && preparing();
+      pop.hidden=!floating || full.hidden;
       if (floating) action(pop,floating.open?'dock':'float',floating.open?'Вернуть в комнату':'Плавающее окно');
       if (hidden) hint.textContent='Просмотр закрыт у тебя';
     }
@@ -157,7 +176,7 @@ window.RoomFilm=(()=>{
     }
     function refresh(current) {
       if (disposed) return;
-      if (here!==current && !hidden && !document.fullscreenElement) floating?.show(!current);
+      if (here!==current && !hidden && !preparing() && !document.fullscreenElement) floating?.show(!current);
       here=current;
       layout();
     }

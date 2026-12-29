@@ -48,7 +48,43 @@ func (a *server) roomOr404(w http.ResponseWriter, roomID int64) *store.RoomRow {
 	return room
 }
 
-// hubRoomsOrder — порядок комнат в канале: список приходит целиком, только для одного вида
+func visibleForOrder(room *store.RoomRow, userID int64) bool {
+	if !room.Private {
+		return true
+	}
+	for _, member := range room.Members {
+		if member.User.ID == userID {
+			return true
+		}
+	}
+	return false
+}
+
+// Приватные комнаты вне списка управляющего остаются на своих местах.
+// Все видимые комнаты одного типа должны быть переданы ровно один раз.
+func roomOrderWithHidden(own []*store.RoomRow, userID int64, kind string, visible []int64) []int64 {
+	order := make([]int64, 0, len(own))
+	for _, room := range own {
+		if room.Kind != kind {
+			continue
+		}
+		if !visibleForOrder(room, userID) {
+			order = append(order, room.ID)
+			continue
+		}
+		if len(visible) == 0 {
+			return nil
+		}
+		order = append(order, visible[0])
+		visible = visible[1:]
+	}
+	if len(visible) > 0 {
+		return nil
+	}
+	return order
+}
+
+// hubRoomsOrder — порядок видимых комнат в канале: список приходит целиком, только для одного вида
 // (голосовые и текстовые сортируются отдельно), как в серверной логике.
 func (a *server) hubRoomsOrder(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(userKey).(*store.User)
@@ -82,7 +118,9 @@ func (a *server) hubRoomsOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	byID := make(map[int64]*store.RoomRow, len(own))
 	for _, room := range own {
-		byID[room.ID] = room
+		if visibleForOrder(room, user.ID) {
+			byID[room.ID] = room
+		}
 	}
 	seen := make(map[int64]bool, len(request.IDs))
 	unique := make([]int64, 0, len(request.IDs))
@@ -104,17 +142,12 @@ func (a *server) hubRoomsOrder(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	expected := 0
-	for _, room := range own {
-		if room.Kind == kind {
-			expected++
-		}
-	}
-	if len(unique) != expected {
+	order := roomOrderWithHidden(own, user.ID, kind, unique)
+	if order == nil {
 		fail(http.StatusBadRequest, "Пришёл неполный список комнат").write(w)
 		return
 	}
-	if err := a.store.ReorderRooms(unique); err != nil {
+	if err := a.store.ReorderRooms(order); err != nil {
 		fail(http.StatusInternalServerError, "Внутренняя ошибка сервера").write(w)
 		return
 	}

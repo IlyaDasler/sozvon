@@ -210,7 +210,7 @@
   const localFind = $('local-find');
   localFind.oninput = () => state.view === 'home' ? renderContactList() : renderRooms();
 
-  const pref = name => 'studio:' + Api.base + ':' + state.me.id + ':' + name;
+  const pref = railPref;
   function ids(name) {
     const saved = store.get(pref(name), []);
     return Array.isArray(saved) ? saved.filter(id => state.hubs.has(id)) : [];
@@ -464,7 +464,7 @@
         const pinned = pins.includes(hub.id);
         const pin = button(pinned ? '★' : '☆', () => {
           if (!pinned) offset = 0;
-          store.set(pref('pins'), pinned ? pins.filter(id => id !== hub.id) : [hub.id, ...pins]);
+          saveLayout(currentLayout(), pinned ? pins.filter(id => id !== hub.id) : [hub.id, ...pins]);
           renderDirectory();
           refresh();
         }, pinned ? 'Открепить' : 'Закрепить');
@@ -517,5 +517,9 @@
       delete root.dataset.coverKey;
     } else refresh();
   }).observe($('main'), { attributes: true, attributeFilter: ['class'] });
-  window.studio = { resetCover, refresh, syncAppearance, previewProfile, profileCard };
+  function syncRail() {
+    offset = 0;
+    if (directory.open) renderDirectory();
+  }
+  window.studio = { resetCover, refresh, syncAppearance, previewProfile, profileCard, syncRail };
 })();

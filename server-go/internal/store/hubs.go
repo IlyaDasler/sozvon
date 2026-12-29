@@ -296,7 +296,7 @@ func (s *Store) HubByID(id int64) (*HubRow, error) {
 	return &hub, nil
 }
 
-func (s *Store) HubsOf(userID int64) ([]*HubRow, error) {
+func (s *Store) HubIDsOf(userID int64) ([]int64, error) {
 	rows, err := s.db.Query(`
 		SELECT h.id FROM hubs h JOIN hub_members m ON m.hub_id = h.id
 		WHERE m.user_id = ? AND h.moderation_blocked_at = 0 ORDER BY h.created_at, h.id`, userID)
@@ -315,6 +315,14 @@ func (s *Store) HubsOf(userID int64) ([]*HubRow, error) {
 		return nil, errors.Join(err, rows.Close())
 	}
 	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+func (s *Store) HubsOf(userID int64) ([]*HubRow, error) {
+	ids, err := s.HubIDsOf(userID)
+	if err != nil {
 		return nil, err
 	}
 	list := make([]*HubRow, 0, len(ids))

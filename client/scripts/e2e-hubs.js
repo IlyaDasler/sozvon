@@ -34,7 +34,7 @@ const drag = (win, srcSel, dstSel, where = 'center') =>
   );
 
 const tile = (hubId) => `#rail-list [data-hub="${hubId}"] .rail-tile`;
-const layoutOf = (win) => js(win, `JSON.parse(localStorage.getItem('rail:' + state.me.id))`);
+const layoutOf = (win) => js(win, `JSON.parse(localStorage.getItem(layoutKey()))`);
 const sectionRooms = (win) =>
   js(win, `[...document.querySelectorAll('#room-list .room-row .name')].map((n) => n.textContent)`);
 
@@ -219,7 +219,7 @@ runTest(async () => {
   if (await js(winB, `document.querySelector('#rail-list .rail-folder')`)) throw new Error('Группа Ильи появилась у Васи');
   // Вася ставит «Гаражи» первыми — у Ильи от этого ничего не меняется
   await drag(winB, `#rail-list [data-hub="${second.id}"]`, tile(hubId), 'before');
-  await waitFor(winB, `JSON.parse(localStorage.getItem('rail:' + state.me.id)).items.join() === '${second.id},${hubId}'`, 'новый порядок у Васи');
+  await waitFor(winB, `JSON.parse(localStorage.getItem(layoutKey())).items.join() === '${second.id},${hubId}'`, 'новый порядок у Васи');
   if (JSON.stringify(await layoutOf(winA)) !== JSON.stringify(layoutA)) throw new Error('Порядок Васи изменил раскладку Ильи');
   console.log('✔ группа перетаскиванием; раскладка у каждого своя');
   const quickOrder = `[...document.querySelectorAll('#quick-hubs [data-hub]')].map(item => item.dataset.hub).join()`;
@@ -257,7 +257,7 @@ runTest(async () => {
   console.log('✔ группу назвали, свернули, канал вытащили обратно');
 
   // Битая раскладка в хранилище не ломает столбец
-  await js(winA, `localStorage.setItem('rail:' + state.me.id, '{"items":[null,"x",{"folder":5},[1],${second.id},${second.id}]}'); renderRail(); true`);
+  await js(winA, `localStorage.setItem(layoutKey(), '{"items":[null,"x",{"folder":5},[1],${second.id},${second.id}]}'); renderRail(); true`);
   await waitFor(winA, `document.querySelectorAll('#rail-list [data-hub]').length === 2`, 'столбец после битой раскладки');
   console.log('✔ битая раскладка починилась');
   for (const w of [winA, winB]) await js(w, "document.getElementById('directory-close').click(); true");

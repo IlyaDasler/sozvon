@@ -22,19 +22,22 @@ class Stream {
   getVideoTracks() {return this.tracks.filter(t=>t.kind==='video');}
 }
 function setup(t) {
-  const state={id:randomUUID(),video:true,probes:0};
-  const video=Object.assign(new EventTarget(),{tagName:'VIDEO',paused:false,readyState:4,
+  const state={id:randomUUID(),video:true,probes:0,mutes:[],events:{}};
+  const video=Object.assign(new EventTarget(),{tagName:'VIDEO',paused:false,readyState:4,muted:false,volume:1,
     currentSrc:'blob:https://media.example.org/synthetic',duration:90,currentTime:1,
     classList:{contains:()=>false},clientWidth:960,clientHeight:540,videoWidth:960,videoHeight:540,
     isConnected:true,checkVisibility:()=>!state.hidden,
     getBoundingClientRect:()=>({left:0,top:0,right:960,bottom:540,width:960,height:540}),
     captureStream(){
       state.probes++;
-      if (state.cors) throw Error('SecurityError');
-      return state.stream=new Stream([new Track('video'),...state.silent?[]:[new Track('audio')]]);
+      if (state.cors) throw new DOMException('private URL with credentials','SecurityError');
+      const tracks=[...state.noPicture?[]:[new Track('video')],...state.silent?[]:[new Track('audio')]];
+      if (state.extra) tracks.push(new Track('audio'));
+      return state.stream=new Stream(tracks);
     }});
   const blocker={getClientRects:()=>[{}],checkVisibility:()=>true,contains:()=>true};
   const doc={defaultView:{innerWidth:1000,innerHeight:560},body:{innerText:''},
+    addEventListener(type,listener){state.events[type]=listener;},
     elementFromPoint:()=>blocker,querySelector(){},
     querySelectorAll(s) {
       if(s.includes('password') && state.login)return [blocker];
@@ -46,7 +49,7 @@ function setup(t) {
   video.getRootNode=()=>doc;
   class Peer {
     constructor(cfg) {assert.equal(cfg.iceServers.length,0);this.iceGatheringState='complete';}
-    async setRemoteDescription(offer) {this.offer=offer;}
+    async setRemoteDescription(offer) {if (state.failOffer) throw Error();this.offer=offer;}
     addTrack(...args) {(state.tracks??=[]).push(args);}
     async createAnswer() {return {type:'answer',sdp:'v=0\r\nsynthetic'};}
     async setLocalDescription(answer) {this.localDescription=answer;}
@@ -77,7 +80,8 @@ function setup(t) {
         async executeJavaScriptInIsolatedWorld(id,[{code}]){
           assert.equal(id,997);
           return vm.runInContext(code,world);
-        },setAudioMuted(){},setWindowOpenHandler(handler){state.popup=handler;},close(){}
+        },setAudioMuted(muted){state.mutes.push({muted,level:video.volume});},
+        setWindowOpenHandler(handler){state.popup=handler;},close(){}
       });
     }
     setVisible(v){this.visible=v;}
@@ -102,13 +106,93 @@ function setup(t) {
   t.after(()=>api.shutdown());
   const id=state.id;
   return Object.assign(state,{api,requester,world,element:video,
-    clock:()=>api.clock(id,{}),source:(key=randomUUID())=>api.videoSource(id,requester,key,offer),
+    clock:(command={})=>api.clock(id,command),source:(key=randomUUID())=>api.videoSource(id,requester,key,offer),
     async open(options={},url=link) {
       const result=await api.open(url,parent,{id,viewer:false,resource:'web:'+url,roomVideo:true,...options});
       api.place(id,{x:10,y:100,width:960,height:540});
       return result;
     }});
 }
+test('host web video restores local volume before opening output, even on navigation',async t=>{
+  const s=setup(t);
+  s.video=false;
+  await s.open({videoLevel:.07});
+  assert.ok(s.mutes.at(-1).muted);
+  assert.ok((await s.clock()).waiting);
+  assert.ok(s.mutes.every(entry=>entry.muted));
+  s.video=true;
+  assert.ok((await s.clock()).videoReady);
+  assert.deepEqual(s.mutes.at(-1),{muted:false,level:.07});
+  assert.equal((await s.clock({muted:true})).videoLevel,undefined);
+  assert.ok(s.mutes.at(-1).muted);
+  assert.ok(await s.source());
+  const audio=s.output.getAudioTracks()[0];
+  assert.equal(audio.readyState,'live');
+  await s.clock();
+  assert.deepEqual(s.mutes.at(-1),{muted:false,level:.07});
+  s.wc.emit('did-start-navigation',{},{isMainFrame:true,isSameDocument:false});
+  assert.ok(s.mutes.at(-1).muted);
+  s.element.volume=1;
+  await s.clock();
+  assert.ok(s.mutes.every(entry=>entry.muted || entry.level===.07));
+});
+test('trusted video unmute after saved zero restores sound without changing the outgoing track',async t=>{
+  const s=setup(t);
+  await s.open({videoLevel:0});
+  assert.ok((await s.clock()).videoReady);
+  assert.ok(s.element.muted && s.mutes.at(-1).muted);
+  assert.ok(await s.source());
+  const track=s.output.getAudioTracks()[0];
+  const sound={type:'click',isTrusted:true,composedPath:()=>[{tagName:'BUTTON',ariaLabel:'Звук'}]};
+  s.events.click({...sound,isTrusted:false});
+  Object.assign(s.element,{muted:false,volume:1});
+  assert.equal((await s.clock()).videoLevel,undefined);
+  assert.ok(s.element.muted && s.mutes.at(-1).muted);
+  s.events.keydown({type:'keydown',isTrusted:true,code:'KeyM'});
+  s.element.muted=false;
+  assert.equal((await s.clock()).videoLevel,.28);
+  assert.deepEqual(s.mutes.at(-1),{muted:false,level:.28});
+  s.events.pointerup({...sound,type:'pointerup'});
+  s.element.volume=.12;
+  assert.equal((await s.clock()).videoLevel,.12);
+  s.events.click(sound);
+  s.element.muted=true;
+  assert.equal((await s.clock()).videoLevel,0);
+  assert.ok(s.mutes.at(-1).muted);
+  assert.equal(track.readyState,'live');
+  assert.equal(s.output.getAudioTracks()[0],track);
+  assert.equal(s.probes,1);
+  s.events.click({type:'click',isTrusted:true,composedPath:()=>[{tagName:'BUTTON',ariaLabel:'Play'}]});
+  Object.assign(s.element,{volume:1,muted:false});
+  assert.equal((await s.clock()).videoLevel,undefined);
+  assert.ok(s.element.muted && s.mutes.at(-1).muted);
+  s.events.pointerup({...sound,type:'pointerup'});
+  s.element.volume=.34;
+  assert.equal((await s.clock()).videoLevel,.34);
+  assert.ok(!s.element.muted && !s.mutes.at(-1).muted);
+});
+test('personal player keeps native controls usable in an activated cross-origin embed only',async t=>{
+  const s=setup(t);
+  s.video=false;
+  const doc=s.world.document;
+  const frame={tagName:'IFRAME',clientWidth:960,clientHeight:540,matches:()=>true,checkVisibility:()=>true};
+  doc.activeElement=frame;
+  doc.defaultView.navigator={userActivation:{isActive:false}};
+  await s.open({personal:true,roomVideo:false,videoLevel:.09});
+  await s.clock();
+  assert.ok(s.mutes.at(-1).muted);
+  doc.defaultView.navigator.userActivation.isActive=true;
+  const sample=await s.clock();
+  assert.equal(sample.videoLevel,undefined);
+  assert.equal(s.mutes.at(-1).muted,false);
+  assert.equal(await s.source(),null);
+  doc.defaultView.navigator.userActivation.isActive=false;
+  await s.clock();
+  assert.equal(s.mutes.at(-1).muted,false);
+  await s.open({personal:true,roomVideo:false,videoLevel:0});
+  await s.clock();
+  assert.ok(s.mutes.at(-1).muted);
+});
 test('YouTube only accepts one canonical anonymous host embed, without browser navigation',async t=>{
   const s=setup(t),id='synthetic01';
   const raw='https://www.youtube.com/watch?v='+id;
@@ -186,7 +270,7 @@ test('a failed audio clock closes the peer and releases the two original tracks'
   await s.open();
   await s.clock();
   s.clockBlocked=true;
-  assert.equal(await s.source(),null);
+  assert.deepEqual(await s.source(),{error:'video-clock'});
   assert.ok(s.closed && s.clockClosed);
   assert.ok(s.stream.getTracks().every(t=>t.readyState==='ended'));
   assert.equal(s.tracks,undefined);
@@ -209,13 +293,16 @@ test('browser refusal and partial capture fail closed, no fallback',async t=>{
   const s=setup(t);
   await s.open();
   await s.clock();
-  s.cors=true;
-  assert.equal(await s.source(),null);
-  await s.clock();
-  s.cors=false;s.silent=true;
-  assert.equal(await s.source(),null);
-  assert.equal(s.probes,2);
-  assert.ok(s.stream.getTracks().every(t=>t.readyState==='ended'));
+  for (const [flag,error] of [['cors','video-restricted'],['silent','video-missing-audio'],
+      ['noPicture','video-missing-picture'],['extra','video-tracks'],['failOffer','video-negotiation']]) {
+    await s.clock();
+    s[flag]=true;
+    assert.deepEqual(await s.source(),{error});
+    s[flag]=false;
+    if (s.stream) assert.ok(s.stream.getTracks().every(t=>t.readyState==='ended'));
+  }
+  assert.equal(s.probes,5);
+  assert.equal(s.tracks,undefined);
 });
 test('source revocation covers popup, navigation, retry with stale stop',async t=>{
   const s=setup(t);
@@ -285,7 +372,8 @@ test('iframe allowlist is scoped to the current origin and canonical embed URL',
 });
 test('renderer negotiates only receives and does not send SDP over the room socket',async t=>{
   const s=setup(t);
-  await s.open();await s.clock();
+  await s.open({},'https://mover.uz/watch/synthetic01');await s.clock();
+  assert.equal(s.wc.getURL(),'https://mover.uz/video/embed/synthetic01/');
   let pc,ended=0;
   class Peer {
     constructor() {pc=this;this.iceGatheringState='complete';}
@@ -301,10 +389,21 @@ test('renderer negotiates only receives and does not send SDP over the room sock
     close(){}
   }
   const window={desktop:{roomVideoSource:(id,key,sdp)=>s.api.videoSource(id,s.requester,key,sdp),
-    onRoomVideoEnded:()=>()=>{},
+    onRoomVideoEnded:(id,key,callback)=>{
+      s.requester.send=(name,source,k)=>{if(name==='music-page:video-ended' && source===id && key===k)callback();};
+      return ()=>{delete s.requester.send;};
+    },
     stopRoomVideo:(id,key)=>s.api.stopVideo(id,s.requester,key)}};
   vm.runInNewContext(fs.readFileSync(require.resolve('../renderer/studio/video-capture'),'utf8'),
     {window,MediaStream:Stream,RTCPeerConnection:Peer,crypto:{randomUUID},setTimeout,clearTimeout});
+  for (const [flag,code] of [['cors','video-restricted'],['silent','video-missing-audio'],['failOffer','video-negotiation']]) {
+    s[flag]=true;
+    await assert.rejects(window.RoomVideoCapture.start(s.id,()=>ended++),{code,message:code});
+    assert.equal(ended,0);
+    assert.equal(s.requester.send,undefined);
+    s[flag]=false;
+    await s.clock();
+  }
   const result=await window.RoomVideoCapture.start(s.id,()=>ended++);
   assert.equal(result.stream.getTracks().length,2);
   pc.connectionState='disconnected';

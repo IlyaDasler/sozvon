@@ -65,17 +65,6 @@ func (m *callManager) setGroup(id string, userID int64, group bool) {
 	}
 }
 
-func (m *callManager) setRinging(id string, userID int64, timer *time.Timer) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	call, exists := m.calls[id]
-	if !exists {
-		return false
-	}
-	call.ringing[userID] = timer
-	return true
-}
-
 func (m *callManager) create(id string, caller int64, callerConn *realtime.Conn) *call {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -208,23 +197,17 @@ func (a *server) callInvite(conn *realtime.Conn, user *store.User, message map[s
 		a.calls.delete(id)
 		return
 	}
-	timer := time.AfterFunc(ringTimeout, func() { a.endCall(id, "timeout") })
-	if !a.calls.setRinging(id, to, timer) {
-		timer.Stop()
-		return
-	}
-
-	conn.Send(map[string]any{"type": "call:ringing", "callId": id, "to": to})
-	a.hub.Send(to, map[string]any{"type": "call:incoming", "callId": id, "from": a.publicUser(user)})
+	a.startRinging(id, to, conn, map[string]any{"type": "call:incoming", "callId": id, "from": a.publicUser(user)})
 }
 
 func (a *server) callAccept(conn *realtime.Conn, user *store.User, message map[string]any) {
 	id, _ := message["callId"].(string)
-	call := a.calls.get(id)
+	a.calls.mu.Lock()
+	call := a.calls.calls[id]
 	if call == nil {
+		a.calls.mu.Unlock()
 		return
 	}
-	a.calls.mu.Lock()
 	timer, ringing := call.ringing[user.ID]
 	if !ringing {
 		// Пока это устройство думало, звонок уже приняли на другом.
@@ -255,6 +238,8 @@ func (a *server) callAccept(conn *realtime.Conn, user *store.User, message map[s
 	}
 	a.calls.mu.Unlock()
 
+	// Гасим и личное, и групповое приглашение на остальных устройствах.
+	a.hub.SendExcept(user.ID, conn, map[string]any{"type": "call:ended", "callId": id, "reason": "answered-elsewhere"})
 	if wasRinging {
 		for _, memberID := range members {
 			if memberID == user.ID {
@@ -262,9 +247,6 @@ func (a *server) callAccept(conn *realtime.Conn, user *store.User, message map[s
 			}
 			a.hub.Send(memberID, map[string]any{"type": "call:accepted", "callId": id})
 		}
-		// Другие устройства этого же человека тоже должны перестать звонить.
-		// Ответившему соединению событие не нужно: у него уже идёт новый звонок.
-		a.hub.SendExcept(user.ID, conn, map[string]any{"type": "call:ended", "callId": id, "reason": "answered-elsewhere"})
 		return
 	}
 	conn.Send(map[string]any{"type": "call:joined", "callId": id, "peers": peers})
@@ -278,27 +260,7 @@ func (a *server) callAccept(conn *realtime.Conn, user *store.User, message map[s
 
 func (a *server) callDecline(_ *realtime.Conn, user *store.User, message map[string]any) {
 	id, _ := message["callId"].(string)
-	call := a.calls.get(id)
-	if call == nil {
-		return
-	}
-	a.calls.mu.Lock()
-	timer, ringing := call.ringing[user.ID]
-	if ringing {
-		timer.Stop()
-		delete(call.ringing, user.ID)
-	}
-	state := call.state
-	a.calls.mu.Unlock()
-	if !ringing {
-		return
-	}
-	if state == "ringing" {
-		a.endCall(id, "declined")
-		return
-	}
-	a.hub.Send(user.ID, map[string]any{"type": "call:ended", "callId": id, "reason": "declined"})
-	a.callMembers(id, user.ID, "declined")
+	a.stopRinging(id, user.ID, nil)
 }
 
 func (a *server) callHangup(conn *realtime.Conn, user *store.User, message map[string]any) {
@@ -357,29 +319,30 @@ func (a *server) callMembers(id string, except int64, memberState string) {
 }
 
 func (a *server) endCall(id string, reason string) {
-	call := a.calls.delete(id)
-	if call == nil {
-		return
-	}
 	a.calls.mu.Lock()
-	a.calls.stopMemberTimers(call)
-	members := make([]int64, 0, len(call.members))
+	recipients := a.calls.finishLocked(id)
+	a.calls.mu.Unlock()
+	a.hub.SendMany(recipients, map[string]any{"type": "call:ended", "callId": id, "reason": reason})
+}
+
+// Под той же блокировкой, что и решение об окончании вызова, сохраняем
+// всех адресатов, включая ещё не ответивших. Отправляем уже без блокировки.
+func (m *callManager) finishLocked(id string) []int64 {
+	call := m.calls[id]
+	if call == nil {
+		return nil
+	}
+	delete(m.calls, id)
+	m.stopMemberTimers(call)
+	members := make([]int64, 0, len(call.members)+len(call.ringing))
 	for memberID := range call.members {
 		members = append(members, memberID)
 	}
-	ringing := make([]int64, 0, len(call.ringing))
 	for memberID, timer := range call.ringing {
 		timer.Stop()
-		ringing = append(ringing, memberID)
+		members = append(members, memberID)
 	}
-	a.calls.mu.Unlock()
-	event := map[string]any{"type": "call:ended", "callId": id, "reason": reason}
-	for _, memberID := range members {
-		a.hub.Send(memberID, event)
-	}
-	for _, memberID := range ringing {
-		a.hub.Send(memberID, event)
-	}
+	return members
 }
 
 func (a *server) leaveCall(id string, userID int64, conn *realtime.Conn, reason string) {
@@ -498,11 +461,6 @@ func (a *server) callAdd(conn *realtime.Conn, user *store.User, message map[stri
 		fail("offline")
 		return
 	}
-	timer := time.AfterFunc(ringTimeout, func() { a.stopRinging(id, to, "missed") })
-	if !a.calls.setRinging(id, to, timer) {
-		timer.Stop()
-		return
-	}
 	a.calls.mu.Lock()
 	others := make([]map[string]any, 0, len(call.members))
 	for memberID := range call.members {
@@ -511,31 +469,64 @@ func (a *server) callAdd(conn *realtime.Conn, user *store.User, message map[stri
 		}
 	}
 	a.calls.mu.Unlock()
-	a.hub.Send(to, map[string]any{"type": "call:incoming", "callId": id, "from": a.publicUser(user), "group": true, "others": others})
-	a.callMembers(id, to, "ringing")
+	if a.startRinging(id, to, nil, map[string]any{"type": "call:incoming", "callId": id, "from": a.publicUser(user), "group": true, "others": others}) {
+		a.callMembers(id, to, "ringing")
+	}
 	_ = target
 }
 
-// stopRinging — человек не ответил или отказался, звонок остальным продолжается
-func (a *server) stopRinging(id string, userID int64, state string) {
-	call := a.calls.get(id)
-	if call == nil {
-		return
-	}
+// Ставим приглашение в очередь всех устройств до обработки первого ответа.
+func (a *server) startRinging(id string, to int64, caller *realtime.Conn, incoming map[string]any) bool {
 	a.calls.mu.Lock()
-	timer, ringing := call.ringing[userID]
-	if ringing {
-		timer.Stop()
-		delete(call.ringing, userID)
+	defer a.calls.mu.Unlock()
+	call := a.calls.calls[id]
+	if call == nil || call.members[to] != nil || call.ringing[to] != nil {
+		return false
 	}
-	a.calls.mu.Unlock()
-	if !ringing {
+	var timer *time.Timer
+	timer = time.AfterFunc(ringTimeout, func() { a.stopRinging(id, to, timer) })
+	call.ringing[to] = timer
+	if caller != nil {
+		caller.Send(map[string]any{"type": "call:ringing", "callId": id, "to": to})
+	}
+	a.hub.Send(to, incoming)
+	return true
+}
+
+// nil — отказ с одного из устройств. Таймер относится только к своему приглашению.
+func (a *server) stopRinging(id string, userID int64, expired *time.Timer) {
+	a.calls.mu.Lock()
+	call := a.calls.calls[id]
+	if call == nil || call.ringing[userID] == nil || expired != nil && call.ringing[userID] != expired {
+		a.calls.mu.Unlock()
 		return
 	}
-	reason := "declined"
-	if state == "missed" {
-		reason = "timeout"
+	reason, state := "declined", "declined"
+	if expired != nil {
+		reason, state = "timeout", "missed"
 	}
-	a.hub.Send(userID, map[string]any{"type": "call:ended", "callId": id, "reason": reason})
+	// В 4.0.0–4.0.1 только answered-elsewhere гасит входящий без ложного
+	// пропущенного. Результат решения передаём отдельно. Звонящему — declined.
+	recipientEvent := map[string]any{"type": "call:ended", "callId": id, "reason": reason}
+	if expired == nil {
+		recipientEvent["reason"] = "answered-elsewhere"
+		recipientEvent["decision"] = "declined"
+	}
+	if call.state == "ringing" {
+		recipients := a.calls.finishLocked(id)
+		a.calls.mu.Unlock()
+		for _, recipient := range recipients {
+			if recipient == userID {
+				a.hub.Send(recipient, recipientEvent)
+			} else {
+				a.hub.Send(recipient, map[string]any{"type": "call:ended", "callId": id, "reason": reason})
+			}
+		}
+		return
+	}
+	call.ringing[userID].Stop()
+	delete(call.ringing, userID)
+	a.calls.mu.Unlock()
+	a.hub.Send(userID, recipientEvent)
 	a.callMembers(id, userID, state)
 }

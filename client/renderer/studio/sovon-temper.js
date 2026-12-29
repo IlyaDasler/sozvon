@@ -7,6 +7,15 @@
   const clamp=x=>Math.min(1,Math.max(0,x));
   const ease=x=>(x=clamp(x),x*x*(3-2*x));
   const mix=(a,b,t)=>a+(b-a)*t;
+  function closeTarget() {
+    // macOS hiddenInset has native buttons but no Windows overlay rectangle.
+    if (bridge.platform==='darwin') return bridge.closeButtonCenter?.() || {x:20,y:20};
+    const close=document.getElementById('win-close')?.getBoundingClientRect();
+    if (close?.width) return {x:close.left+close.width/2,y:close.top+close.height/2};
+    const bounds=navigator.windowControlsOverlay?.getTitlebarAreaRect?.();
+    const height=bounds?.height || 32;
+    return {x:bounds?.x>0?bounds.x*.23:innerWidth-height*.71,y:height/2};
+  }
   const reduced=()=>document.documentElement.classList.contains('calm') || matchMedia('(prefers-reduced-motion: reduce)').matches;
   const arms = `
     <div class="st-chain">
@@ -95,10 +104,7 @@
     const weight=quiet?0:beat(1390,285)*(1-beat(2760,310));
     const landing=pulse(2910,350),wind=beat(3080,420),strike=beat(3500,180);
     const push=wind-strike,impact=beat(3650,110),rebound=beat(3740,310);
-    const close=document.getElementById('win-close')?.getBoundingClientRect();
-    const bounds=navigator.windowControlsOverlay?.getTitlebarAreaRect?.();
-    const cross=close?.width?{x:close.left+close.width/2,y:close.top+close.height/2}:
-      {x:bounds?.x>0?bounds.x*.23:innerWidth-(bounds?.height || 32)*.71,y:(bounds?.height || 32)/2};
+    const cross=finalAt?closeTarget():{x:innerWidth,y:0};
     const dir=cross.x>innerWidth/2?1:-1;
     const big=Math.min(275,innerHeight*.39,innerWidth*.25),small=Math.min(164,big*.76);
     const size=mix(mix(box.size,big,rise),small,travel);

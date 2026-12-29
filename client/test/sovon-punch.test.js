@@ -7,6 +7,30 @@ const vm = require('node:vm');
 const { trustedIpcMain } = require('../ipc-policy');
 
 const source = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
+test('Sovon aims at the native Mac close control even without a Windows overlay', () => {
+  const renderer = fs.readFileSync(path.join(__dirname, '../renderer/studio/sovon-temper.js'), 'utf8');
+  const preload = fs.readFileSync(path.join(__dirname, '../preload.js'), 'utf8');
+  const locate = renderer.slice(renderer.indexOf('function closeTarget()'), renderer.indexOf('const reduced='));
+  let bridge, zoom=1;
+  const electron = {
+    contextBridge: { exposeInMainWorld(key, api) { if (key === 'desktop') bridge = api; } },
+    webFrame: { getZoomFactor: () => zoom },
+  };
+  vm.runInNewContext(preload, {require: () => electron, process: {platform:'darwin', argv:['--sozvon-close-center=20,20']}});
+  const target = vm.runInNewContext('('+locate.trim()+')', {
+    bridge, innerWidth:1440, document:{getElementById:()=>{throw Error('wrong control');}},
+  });
+  assert.deepEqual({...target()},{x:20,y:20});
+  zoom=1.25;
+  assert.deepEqual({...target()},{x:16,y:16});
+  const win = {bridge:{platform:'win32'}, innerWidth:1280, navigator:{}, document:{getElementById:()=>null}};
+  const windowsTarget=vm.runInNewContext('('+locate.trim()+')',win);
+  assert.equal(windowsTarget().x,1280-32*.71);
+  win.innerWidth=1920;
+  assert.equal(windowsTarget().x,1920-32*.71);
+  win.document.getElementById=()=>({getBoundingClientRect:()=>({left:1870,top:0,width:50,height:32})});
+  assert.deepEqual({...windowsTarget()},{x:1895,y:16});
+});
 function section(from, to) {
   const start = source.indexOf(from);
   const end = source.indexOf(to, start);

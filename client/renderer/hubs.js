@@ -78,6 +78,9 @@ let hubRefresh = null;
 async function refreshHubs() {
   const request = { previous: state.hubs, changed: new Set(), invites: new Set() };
   hubRefresh = request;
+  const rail = railSession();
+  // An old or unreachable preferences endpoint must not block the rooms.
+  const saved = Api.get('/me/hub-layout').catch(() => null);
   try {
     const [list, invites] = await Promise.all([Api.get('/hubs'), Api.get('/hub-invites')]);
     if (hubRefresh !== request || state.hubs !== request.previous) return;
@@ -96,6 +99,9 @@ async function refreshHubs() {
     }
     state.hubs = hubs;
     state.hubsLoaded = true;
+    saved.then(data => {
+      if (state.hubs === hubs && rail.active()) rail.restore(data);
+    });
     if (state.view !== 'home' && !state.hubs.has(state.view)) selectContact(null);
     renderRooms();
     renderHubChrome();
@@ -261,13 +267,119 @@ function renderHubEmpty(hub) {
 
 // ---------- Столбец каналов ----------
 
-const layoutKey = () => `rail:${state.me.id}`;
+const railPref = name => 'studio:' + Api.base + ':' + state.me.id + ':' + name;
+// Старая версия хранила раскладку основного сервера по одному id пользователя.
+const layoutKey = () => Api.base === DEFAULT_SERVER || (isWeb && Api.base === location.origin)
+  ? `rail:${state.me.id}` : railPref('layout');
 
 /** Своя раскладка, починенная под нынешний список каналов */
 const currentLayout = () => normalizeLayout(store.get(layoutKey(), null), [...state.hubs.keys()]);
 
-function saveLayout(layout) {
+function railSnapshot(layout = currentLayout(), pins = store.get(railPref('pins'), [])) {
+  const ids = Array.isArray(pins) ? pins.filter(id => state.hubs.has(id)) : [];
+  return { items: layout.items, pins: [...new Set(ids)] };
+}
+
+let activeRailSession;
+function railSession() {
+  if (activeRailSession?.active()) return activeRailSession;
+  const key = railPref('pending-layout');
+  // closeActiveProfile also invalidates pending writes on same-account re-login.
+  const active = () => activeRailSession === session && state.me && key === railPref('pending-layout');
+  let latest = { revision: 0 };
+  let pending = null;
+  let sending = false;
+  let retry;
+
+  function accept(data) {
+    if (!active() || !Array.isArray(data?.layout?.items) || !Array.isArray(data.layout.pins) ||
+        !Number.isSafeInteger(data.revision) || data.revision <= latest.revision) return;
+    latest = data;
+    // A disconnected device may have an uncertain PUT. A newer durable
+    // revision (including our own missed acknowledgement) wins on reconnect.
+    if (pending && !sending) {
+      clearTimeout(retry);
+      pending = null;
+      store.set(key, null);
+    }
+    if (!pending) applyLatest();
+  }
+  function applyLatest() {
+    if (!latest.layout) return;
+    const { items, pins } = latest.layout;
+    const changed = JSON.stringify({ items, pins }) !== JSON.stringify(railSnapshot());
+    store.set(layoutKey(), { items });
+    store.set(railPref('pins'), pins);
+    if (state.hubsLoaded) {
+      if (changed) window.studio?.syncRail?.();
+      renderRail();
+    }
+  }
+  // One PUT at a time. While it is in flight, retain the last drag and
+  // defer echoes from this and other clients until we know the final revision.
+  async function flush() {
+    if (!active() || sending || !pending) return;
+    clearTimeout(retry);
+    sending = true;
+    const edit = pending;
+    try {
+      const data = await Api.put('/me/hub-layout' + (edit.initial ? '?initial=1' : ''), edit.layout);
+      if (!active()) return;
+      accept(data);
+      if (pending === edit) {
+        pending = null;
+        store.set(key, null);
+        applyLatest();
+      }
+    } catch (err) {
+      if (!active() || pending !== edit) return;
+      if (latest.revision > edit.revision) {
+        pending = null;
+        store.set(key, null);
+        applyLatest();
+      } else if (err.network || err.status >= 500 || err.status === 429) {
+        retry = setTimeout(flush, 15000);
+      } else {
+        pending = null;
+        if (err.status !== 404) {
+          store.set(key, null);
+          toast('Не удалось синхронизировать порядок каналов.');
+        }
+      }
+    } finally {
+      sending = false;
+      if (pending && pending !== edit) flush();
+    }
+  }
+  function save(layout, initial = false) {
+    pending = { layout, initial, revision: latest.revision };
+    if (!initial) store.set(key, { revision: latest.revision });
+    flush();
+  }
+  function restore(data) {
+    if (!data) return;
+    if (pending) {
+      accept(data);
+      return flush();
+    }
+    const unsent = store.get(key, null);
+    if (unsent && Math.max(data.revision, latest.revision) <= unsent.revision) return save(railSnapshot());
+    if (unsent) store.set(key, null);
+    if (data.revision || latest.revision) return accept(data);
+    const local = railSnapshot();
+    // A fresh device with default ordering should not win the first import.
+    if (local.pins.length || JSON.stringify(local.items) !== JSON.stringify([...state.hubs.keys()])) save(local, true);
+  }
+  const session = { active, restore, save, accept };
+  activeRailSession = session;
+  return session;
+}
+
+function saveLayout(layout, pins) {
+  const snapshot = railSnapshot(layout, pins);
   store.set(layoutKey(), layout);
+  store.set(railPref('pins'), snapshot.pins);
+  railSession().save(snapshot);
   renderRail();
 }
 
@@ -1968,6 +2080,8 @@ $('hj-decline').onclick = async () => {
 
 function handleHubEvent(msg) {
   switch (msg.type) {
+    case 'hub:layout':
+      return railSession().accept(msg.data);
     case 'hub:updated':
       return applyHub(msg.hub);
     case 'hub:removed': {

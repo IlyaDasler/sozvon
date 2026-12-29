@@ -1,12 +1,19 @@
 window.OwlDeck = (() => {
 
-  const volumeKey=()=> 'player-level:'+Api.base+':'+state.me?.id;
-  function savedLevel() {
-    const value=store.get(volumeKey(),28);
+  const volumeKey=()=>state.me?.id!=null ? 'player-level:'+Api.base+':'+state.me.id : null;
+  function savedLevel(kind='music') {
+    const key=volumeKey();
+    // Older versions used one slider. Preserve the previous level, including
+    // mute, until this profile explicitly changes the video level.
+    const previous=key && store.get(key,28);
+    const value=key && kind==='video' ? store.get('video-'+key,previous) : previous;
     return Number.isFinite(value) ? Math.min(100,Math.max(0,value)) : 28;
   }
-  function rememberLevel(value) {
-    if (state.me && Number.isFinite(value)) store.set(volumeKey(),Math.round(Math.min(100,Math.max(0,value))));
+  function rememberLevel(value,profile=volumeKey(),kind='music') {
+    // A queued input from an old player must not update a newly signed-in account.
+    if (!profile || profile!==volumeKey() || !Number.isFinite(value)) return false;
+    store.set(kind==='video'?'video-'+profile:profile,Math.round(Math.min(100,Math.max(0,value))));
+    return true;
   }
   const fallback = 'studio/covers/vinyl.webp';
   const time = seconds => Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0');
@@ -83,10 +90,11 @@ window.OwlDeck = (() => {
     }
     function bind(p) {
       const {gain,audio,ctx}=p;
+      const profile=volumeKey();
       volume.value=savedLevel();
       paintRange(volume);
       volume.oninput=event=>{
-        if (event) rememberLevel(+volume.value);
+        if (event && !rememberLevel(+volume.value,profile)) return;
         const v = Number(volume.value)/100;
         if (gain && !event) gain.gain.value=v;
         else if (gain) gain.gain.setTargetAtTime(v,ctx.currentTime,.025);
@@ -122,5 +130,5 @@ window.OwlDeck = (() => {
       return row;
     }));
   }
-  return {...create('owl'),create,queue,savedLevel,rememberLevel};
+  return {...create('owl'),create,queue,savedLevel,rememberLevel,get volumeProfile(){return volumeKey();}};
 })();

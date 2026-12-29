@@ -86,6 +86,105 @@ test('Range для видео ограничен одним корректным
   assert.equal(parseMediaRange('bytes=0-1,4-5'), false);
 });
 
+const partSize = 16 * 1024 * 1024;
+function videoPart(start, end, total, body) {
+  return new Response(body, {
+    status: 206,
+    headers: {
+      'Content-Type': 'video/mp4',
+      'Content-Range': `bytes ${start}-${end}/${total}`,
+      'Content-Length': String(end - start + 1),
+    },
+  });
+}
+
+test('Открытый Range даёт MP4 доступ к индексу в конце файла, загружая части только при чтении', async () => {
+  const calls = [];
+  const start = 1024;
+  const tail = start + partSize;
+  const total = tail + 5;
+  const response = await fetchPreviewAsset('https://cdn.example/clip.mp4', 'video', 'bytes=1024-', async (_, opts) => {
+    calls.push(opts.headers.Range);
+    assert.ok(opts.idleTimeout > 5000);
+    return calls.length === 1
+      ? videoPart(start, tail - 1, total, new Uint8Array(partSize))
+      : videoPart(tail, total - 1, total, 'index');
+  }, async () => true);
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('content-range'), `bytes ${start}-${total - 1}/${total}`);
+  assert.equal(response.headers.get('content-length'), String(total - start));
+  const reader = response.body.getReader();
+  assert.equal((await reader.read()).value.byteLength, partSize);
+  assert.deepEqual(calls, [`bytes=${start}-${tail - 1}`]);
+  assert.equal(new TextDecoder().decode((await reader.read()).value), 'index');
+  assert.equal((await reader.read()).done, true);
+  assert.deepEqual(calls, [`bytes=${start}-${tail - 1}`, `bytes=${tail}-${total - 1}`]);
+});
+
+test('Перемотка отменяет прежний поток, а явные и слишком большие диапазоны не расширяются', async () => {
+  for (const [range, total, count] of [['bytes=0-', partSize + 1, partSize + 1],
+    [`bytes=0-${partSize - 1}`, partSize + 1, partSize], ['bytes=0-', 4 * partSize + 1, partSize]]) {
+    let cancelled = false;
+    let calls = 0;
+    const response = await fetchPreviewAsset('https://cdn.example/clip.mp4', 'video', range, async () => {
+      calls++;
+      return videoPart(0, partSize - 1, total, new ReadableStream({ cancel() { cancelled = true; } }));
+    }, async () => true);
+    assert.equal(response.headers.get('content-length'), String(count));
+    await response.body.cancel();
+    assert.equal(cancelled, true);
+    assert.equal(calls, 1);
+  }
+});
+
+test('Отмена чтения при перемотке прерывает уже отправленный запрос следующей части', async () => {
+  let started;
+  const pending = new Promise(resolve => { started = resolve; });
+  const response = await fetchPreviewAsset('https://cdn.example/clip.mp4', 'video', 'bytes=0-', async (_, opts) => {
+    if (opts.headers.Range.startsWith('bytes=0-')) return videoPart(0, partSize - 1, partSize + 1, new Uint8Array(partSize));
+    started(opts.signal);
+    return new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(opts.signal.reason), { once: true }));
+  }, async () => true);
+  const reader = response.body.getReader();
+  await reader.read();
+  const read = reader.read();
+  const signal = await pending;
+  await reader.cancel();
+  assert.ok(signal.aborted);
+  assert.equal((await read).done, true);
+});
+
+test('Продолжение потока повторно проверяет адрес, не запрашивает приватный редирект и отклоняет другую длину', async () => {
+  for (const redirect of [true, false]) {
+    const checked = [];
+    let calls = 0;
+    const total = partSize + 1;
+    const response = await fetchPreviewAsset('https://cdn.example/clip.mp4', 'video', 'bytes=0-', async () => {
+      if (++calls === 1) return videoPart(0, partSize - 1, total, new Uint8Array(partSize));
+      if (redirect) return new Response(null, { status: 302, headers: { Location: 'https://private.example/clip' } });
+      return videoPart(partSize, partSize, total + 1, 'x');
+    }, async url => { checked.push(url.hostname); return url.hostname === 'cdn.example'; });
+    const reader = response.body.getReader();
+    await reader.read();
+    await assert.rejects(reader.read(), /Invalid video continuation/);
+    assert.equal(calls, 2);
+    assert.deepEqual(checked, ['cdn.example', 'cdn.example', ...(redirect ? ['private.example'] : [])]);
+  }
+});
+
+test('HTTP 429 сохраняет Retry-After без повторных запросов и передачи тела сервиса', async () => {
+  let calls = 0;
+  const response = await fetchPreviewAsset('https://cdn.example/clip.mp4', 'video', 'bytes=0-', async () => {
+    calls++;
+    return new Response('limit', { status: 429, headers: { 'Retry-After': '60', 'Set-Cookie': 'example' } });
+  }, async () => true);
+  assert.equal(calls, 1);
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get('retry-after'), '60');
+  assert.equal(response.headers.get('set-cookie'), null);
+  assert.equal(response.body, null);
+});
+
 test('redirect и неподходящий ответ превью закрывают тело ответа', async () => {
   const previous = process.env.LINK_PREVIEW_ALLOW_PRIVATE;
   process.env.LINK_PREVIEW_ALLOW_PRIVATE = '1';

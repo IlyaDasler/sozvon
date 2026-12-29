@@ -311,7 +311,9 @@ window.OwlPlaylist = (() => {
         const id=crypto.randomUUID();
         const hint=box.querySelector('.owl-meta span');
         const text=hint.textContent;
-        const opened=window.desktop.openMusicPage(item.url,{id,personal:true}).catch(()=>false);
+        const volumeProfile=window.OwlDeck?.volumeProfile;
+        const opened=window.desktop.openMusicPage(item.url,{id,personal:true,waitForViewport:!!privatePage,
+          videoLevel:privatePage || item.vkVideo ? window.OwlDeck.savedLevel('video')/100 : undefined}).catch(()=>false);
         let revision=0;
         const surface=window.OwlSurface.mount(box,id,{url:item.url,sequence:item.sequence,website:!!privatePage,catalogue:!!item.service,
           refreshClock:()=>clock?.wake(),
@@ -351,6 +353,7 @@ window.OwlPlaylist = (() => {
           try {sample=await window.desktop.musicPageClock(id,{volume:surface.volume});} catch {}
           if (closeEmbed!==stop || revision!==requested || sample?.superseded) return;
           if (!sample) return stop();
+          if (Number.isFinite(sample.videoLevel)) window.OwlDeck.rememberLevel(sample.videoLevel*100,volumeProfile,'video');
           if (personalView) {
             const playing=sample.playing && !sample.waiting && !sample.failed && !sample.buffering && !sample.restoring;
             window.SovonCompanion?.media(id,playing?(item.service || spotify?'soundtrack':'cinema'):null);
@@ -383,11 +386,6 @@ window.OwlPlaylist = (() => {
           if (share && !viewer && !item.audio && session?.roomVideo) frame.crossOrigin='anonymous';
           frame.setAttribute('controlslist','noplaybackrate nodownload');
           frame.src=window.sozvonUrlPolicy.previewMediaUrl(item.url,'video');
-          frame.onerror=()=>{
-            if (!frame.isConnected) return;
-            closeEmbed?.();
-            toast('Запись недоступна. Проверь доступ без входа, формат файла и поддержку загрузки по частям.');
-          };
         } else frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-presentation');
         const label = play.ariaLabel || play.textContent;
         if (voice && !viewer) broadcasting(play,true);
@@ -412,7 +410,8 @@ window.OwlPlaylist = (() => {
         inVoice = voice;
         box.append(frame);
         const unwatch=personalView && (item.film || item.music) ? window.SovonCompanion?.watch(frame,item.audio?'soundtrack':'cinema') : null;
-        const release = share && window.OwlOnline.attach(frame,session,viewer,item.video);
+        const release = share ? window.OwlOnline.attach(frame,session,viewer,item.video) :
+          item.film && window.OwlOnline.bindPersonalFilm(frame);
         let floatButton,full;
         if (voice && room.moveBefore) {
           floatButton = smallButton('Плавающее окно','owl-float',()=>{
@@ -432,7 +431,6 @@ window.OwlPlaylist = (() => {
           full?.remove();
           if (voice) { detached=false; place(false); }
           if (item.film) {
-            frame.onerror=null;
             frame.removeAttribute('src');
             frame.load();
           }

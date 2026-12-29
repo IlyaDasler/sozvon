@@ -435,10 +435,50 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
   .owl-playing {grid-template-columns:minmax(0,1fr);grid-template-areas:"record" "progress" "controls" "level" "list"}
   .owl-deck .owl-list-toggle,.owl-level {justify-self:center;width:100%;justify-content:center}
 }
+/* Let the queue shrink inside the card instead of scrolling two nested lists.
+   The host has an extra playlist wrapper, the guest mounts the deck directly. */
+#room-view > :is(#owl-listen:not(.owl-floating),#owl-offer):has(.owl-music .owl-tracks:not([hidden])) {
+  display:grid; flex:0 1 auto; min-height:0; padding-block:6px; overscroll-behavior:contain;
+  & ~ #room-messages {min-height:36px; padding-block:4px}
+  &:is(#owl-offer), & > .owl-playlist {display:grid; grid-template-columns:auto minmax(0,1fr) auto}
+  & > span:first-child {grid-column:span 2}
+  & > .owl-meta {max-width:none}
+  & > .owl-playlist {margin-block:0; padding-block:5px; row-gap:5px; min-height:0}
+  & .mix-playing {grid-column:1/-1; padding-top:4px}
+  & .owl-music {grid-column:1/-1; align-self:stretch; min-height:0}
+  & .owl-deck {min-height:0}
+  & .owl-tracks {min-height:46px; overscroll-behavior:auto}
+  @media (max-height:690px) {
+    & ~ #room-typing:empty {height:0}
+    & .owl-deck {padding-block:5px; gap:4px}
+    & .owl-meta {gap:0}
+    & .owl-meta span {margin-top:0}
+    & .owl-playing {row-gap:4px}
+    & .owl-tracks {min-height:38px}
+    & .owl-tracks > [role=listitem] > * {padding-block:6px}
+  }
+  /* If even one row no longer fits, keep the full card reachable by wheel. */
+  @media (max-height:600px) {
+    & > .owl-playlist, & .owl-music, & .owl-deck {min-height:auto}
+    & .owl-tracks {max-height:88px}
+  }
+}
+@container (min-width:280px) and (max-width:520px) {
+  :is(#owl-listen:not(.owl-floating),#owl-offer) .owl-deck {
+    gap:7px; padding-block:8px;
+    & .owl-playing {
+      grid-template-columns:auto minmax(0,1fr) auto; gap:6px 10px;
+      grid-template-areas:"record record list" "progress progress progress" "controls level level";
+    }
+    & .owl-level {justify-self:end; width:100%}
+  }
+}
 #tour-topics {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:7px;margin-top:18px}
 #tour-topics .tour-topic {display:flex;align-items:center;text-align:left;justify-content:start;padding:11px 12px;gap:10px;font-size:13px;white-space:normal;height:auto}
 .tour-topic::before {content:attr(data-step);flex:none;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--accent)}
 .owl-web-controls .btn[hidden] {display:none}
+.owl-web-controls .owl-check-note {flex-basis:100%;line-height:1.4;color:var(--text-secondary,inherit)}
+.owl-web-controls .owl-check-browser {text-decoration:none}
 .owl-service-row {display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:14px 0;border-bottom:1px solid var(--line)}
 .owl-service-actions {display:flex;gap:8px;align-items:center;margin-left:auto;flex-wrap:wrap}
 .owl-brand {display:block;flex:none;width:38px;height:38px;border-radius:10px;object-fit:contain}

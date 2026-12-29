@@ -10,6 +10,8 @@ const MAX_REDIRECTS = 3;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 64 * 1024 * 1024;
 const MAX_VIDEO_RANGE_BYTES = 16 * 1024 * 1024;
+const VIDEO_IDLE_MS = 15000;
+const VIDEO_REQUEST_MS = 90000;
 
 const dns = require('node:dns');
 const http = require('node:http');
@@ -109,12 +111,15 @@ function safeFetch(value, options = {}) {
       signal: options.signal,
       lookup: safeLookup,
     }, (response) => {
-      resolve(new Response(Readable.toWeb(response), {
+      // The Web adapter otherwise counts whole chunks against a byte watermark.
+      resolve(new Response(Readable.toWeb(response, {
+        strategy: { highWaterMark: 64 * 1024, size: chunk => chunk.byteLength },
+      }), {
         status: response.statusCode || 502,
         headers: response.headers,
       }));
     });
-    request.setTimeout(TIMEOUT_MS, () => request.destroy(new Error('Время ожидания превью истекло')));
+    request.setTimeout(options.idleTimeout ?? TIMEOUT_MS, () => request.destroy(new Error('Время ожидания превью истекло')));
     request.once('error', reject);
     request.end();
   });
@@ -157,8 +162,49 @@ function cancelResponseBody(response) {
   } catch {}
 }
 
+// Chromium can fail to open MP4s with the index at EOF when bytes=N- is
+// answered as a truncated file. Expose one seekable range, retaining the per-
+// request cap. A seek cancels this reader before a later part is requested.
+function videoParts(first, start, end, total, type, next) {
+  const abort = new AbortController();
+  let reader = first.getReader();
+  let offset = start;
+  return new ReadableStream({
+    async pull(controller) {
+      while (!abort.signal.aborted) {
+        const { done, value } = await reader.read();
+        if (abort.signal.aborted) return;
+        if (!done) {
+          offset += value.byteLength;
+          if (offset > end + 1) {
+            await reader.cancel().catch(() => {});
+            throw new Error('Video range overflow');
+          }
+          controller.enqueue(value);
+          return;
+        }
+        if (offset !== end + 1) throw new Error('Incomplete video range');
+        if (offset === total) return controller.close();
+        end = Math.min(offset + MAX_VIDEO_RANGE_BYTES, total) - 1;
+        const part = await next(`bytes=${offset}-${end}`, abort.signal);
+        if (abort.signal.aborted) return cancelResponseBody(part);
+        if (part.status !== 206 || !part.body || part.headers.get('content-type') !== type ||
+            part.headers.get('content-range')?.toLowerCase() !== `bytes ${offset}-${end}/${total}`) {
+          cancelResponseBody(part);
+          throw new Error('Invalid video continuation');
+        }
+        reader = part.body.getReader();
+      }
+    },
+    cancel(reason) {
+      abort.abort();
+      return reader.cancel(reason);
+    },
+  }, { highWaterMark: 0 });
+}
+
 /** Download preview media only in the main process, pinning public DNS and rechecking every redirect. */
-async function fetchPreviewAsset(value, kind, range, fetchImpl = safeFetch, hostCheck = hostIsPublic) {
+async function fetchPreviewAsset(value, kind, range, fetchImpl = safeFetch, hostCheck = hostIsPublic, cancel) {
   let url = previewableUrl(value);
   if (!url || !['image', 'video'].includes(kind)) return new Response(null, { status: 400 });
   const rangeHeader = kind === 'video' ? parseMediaRange(range) : range ? false : null;
@@ -166,15 +212,17 @@ async function fetchPreviewAsset(value, kind, range, fetchImpl = safeFetch, host
   const maxBytes = kind === 'image' ? MAX_IMAGE_BYTES : rangeHeader ? MAX_VIDEO_RANGE_BYTES : MAX_VIDEO_BYTES;
   try {
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-      if (!(await hostCheck(url))) return new Response(null, { status: 403 });
+      if (!(await hostCheck(url)) || cancel?.aborted) return new Response(null, { status: 403 });
       const headers = {
         'User-Agent': 'Mozilla/5.0 (compatible; SozvonPreview/1.0)',
         Accept: kind === 'image' ? 'image/avif,image/webp,image/png,image/jpeg,image/gif' : 'video/mp4,video/webm,video/ogg,video/quicktime,audio/mpeg,audio/mp4,audio/wav,audio/x-wav,audio/ogg,audio/flac',
       };
       if (rangeHeader) headers.Range = rangeHeader;
       // A playable range can take longer than a metadata lookup. safeFetch still enforces the socket idle timeout.
-      const timeout = kind === 'video' && rangeHeader ? 90000 : TIMEOUT_MS;
-      const upstream = await fetchImpl(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(timeout) });
+      const deadline = AbortSignal.timeout(kind === 'video' ? VIDEO_REQUEST_MS : TIMEOUT_MS);
+      const upstream = await fetchImpl(url, { headers, redirect: 'manual',
+        idleTimeout: kind === 'video' ? VIDEO_IDLE_MS : TIMEOUT_MS,
+        signal: cancel ? AbortSignal.any([cancel, deadline]) : deadline });
       if (upstream.status >= 300 && upstream.status < 400) {
         const location = upstream.headers.get('location');
         cancelResponseBody(upstream);
@@ -186,19 +234,27 @@ async function fetchPreviewAsset(value, kind, range, fetchImpl = safeFetch, host
       const type = (upstream.headers.get('content-type') || '').split(';', 1)[0].trim().toLowerCase();
       if (upstream.status !== 200 && !(upstream.status === 206 && rangeHeader)) {
         cancelResponseBody(upstream);
+        if (upstream.status === 429) {
+          const retry = upstream.headers.get('retry-after');
+          return new Response(null, { status: 429, headers: {
+            'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*',
+            ...(/^\d{1,8}$/.test(retry) ? { 'Retry-After': retry } : {}),
+          } });
+        }
         return new Response(null, { status: 415 });
       }
       const imageTypes = new Set(['image/avif', 'image/gif', 'image/jpeg', 'image/png', 'image/webp']);
       const videoTypes = new Set(['video/mp4', 'video/webm', 'video/ogg', 'video/quicktime','audio/mpeg','audio/mp4','audio/wav','audio/x-wav','audio/ogg','audio/flac']);
       const allowedType = (kind === 'image' ? imageTypes : videoTypes).has(type);
-      const size = Number(upstream.headers.get('content-length'));
+      const length = upstream.headers.get('content-length');
+      const size = length === null ? undefined : Number(length);
       const contentRange = upstream.headers.get('content-range') || '';
       const rangeMatch = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(contentRange);
+      const [, start, end, total] = rangeMatch?.map(Number) || [];
       const validPartial = upstream.status === 206 && rangeHeader && rangeMatch &&
-        Number(rangeMatch[1]) === Number(/^bytes=(\d+)/i.exec(rangeHeader)?.[1]) &&
-        Number(rangeMatch[2]) >= Number(rangeMatch[1]) &&
-        Number(rangeMatch[2]) <= Number(/^bytes=\d+-(\d+)/i.exec(rangeHeader)?.[1]) &&
-        Number(rangeMatch[2]) < Number(rangeMatch[3]);
+        Number.isSafeInteger(total) && start === Number(/^bytes=(\d+)/i.exec(rangeHeader)?.[1]) &&
+        end >= start && end <= Number(/^bytes=\d+-(\d+)/i.exec(rangeHeader)?.[1]) &&
+        end < total && (size === undefined || size === end - start + 1);
       if (!allowedType || !(upstream.status === 200 || validPartial) || (Number.isFinite(size) && size > maxBytes)) {
         upstream.body?.cancel().catch(() => {});
         return new Response(null, { status: 415 });
@@ -211,6 +267,14 @@ async function fetchPreviewAsset(value, kind, range, fetchImpl = safeFetch, host
       });
       if (kind === 'video') {
         responseHeaders.set('Accept-Ranges', 'bytes');
+        if (validPartial && upstream.body && /^bytes=\d+-$/i.test(String(range).trim()) &&
+            end - start + 1 === MAX_VIDEO_RANGE_BYTES && end + 1 < total && total - start <= MAX_VIDEO_BYTES) {
+          responseHeaders.set('Content-Range', `bytes ${start}-${total - 1}/${total}`);
+          responseHeaders.set('Content-Length', String(total - start));
+          const body = videoParts(upstream.body, start, end, total, type,
+            (part, signal) => fetchPreviewAsset(url.href, kind, part, fetchImpl, hostCheck, signal));
+          return new Response(body, { status: 206, headers: responseHeaders });
+        }
         for (const name of ['content-range', 'content-length']) {
           const header = upstream.headers.get(name);
           if (header && (name !== 'content-range' || validPartial) && (name !== 'content-length' || /^\d+$/.test(header))) responseHeaders.set(name, header);

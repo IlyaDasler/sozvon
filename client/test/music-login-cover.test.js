@@ -50,8 +50,89 @@ function fixture(t) {
   page.account('https://app.example.org', 1);
   assert.ok(page.connect('zv', { isDestroyed: () => false }));
   assert.equal(views.size, 1);
-  return { login, views, status: async () => (await page.status()).zv };
+  return { login, views, status: async () => (await page.status()).zv,
+    reopen: () => page.connect('zv', { isDestroyed: () => false }) };
 }
+
+test('confirmed main profile closes login and its remaining identity popup, not during a challenge',async t=>{
+  const {login,status}=fixture(t);
+  const child=Object.assign(new EventEmitter(),{webContents:{setWindowOpenHandler(){}},
+    isDestroyed(){return !!this.closed;},destroy(){this.closed=true;this.emit('closed');}});
+  login.webContents.emit('did-create-window',child);
+  login.state='challenge';
+  login.navigate(home,403);
+  await settle();
+  assert.equal(login.isDestroyed(),false);
+  assert.equal(child.isDestroyed(),false);
+  login.state='connected';
+  login.webContents.emit('did-navigate-in-page');
+  await settle();
+  assert.equal(await status(),'connected');
+  assert.ok(child.isDestroyed() && login.isDestroyed());
+});
+
+test('Zvuk incomplete shell cannot close login and a manual retry keeps the original window', async t => {
+  const {login,views,status,reopen}=fixture(t);
+  const button={offsetWidth:30,getClientRects:()=>[{}]};
+  const css={sheet:null};
+  let notifications=false;
+  const document={body:{innerText:''},readyState:'complete',querySelectorAll(selector){
+    if(selector.includes('link[rel')) return [css];
+    if(selector.includes('notifications') && notifications) return [button];
+    if(selector.includes('aria-label="Профиль"') || selector.includes('input,button')) return [button];
+    return [];
+  }};
+  const world=vm.createContext({document,location:new URL(home),getComputedStyle:()=>({visibility:'visible'})});
+  login.webContents.executeJavaScriptInIsolatedWorld=async (_, [{code}])=>vm.runInContext(code,world);
+  login.navigate(home);
+  await settle();
+  assert.equal(await status(),'zvukAssets');
+  assert.equal(views.size,0);
+  assert.equal(reopen(),true);
+  assert.equal(views.size,1);
+  css.sheet={};
+  login.navigate(home);
+  await settle();
+  assert.equal(await status(),'signingIn');
+  assert.equal(login.isDestroyed(),false);
+  notifications=true;
+  login.webContents.emit('did-finish-load');
+  await settle();
+  assert.equal(await status(),'connected');
+  assert.equal(login.isDestroyed(),true);
+});
+
+test('a completed background probe does not keep reporting a stale Zvuk challenge', async t => {
+  t.mock.timers.enable({apis:['Date','setTimeout','setInterval']});
+  let checks=0;
+  class Probe {
+    constructor(){
+      checks++;
+      this.webContents=Object.assign(new EventEmitter(),{
+        getURL:()=>home, loadURL:async()=>{}, setWindowOpenHandler(){}, setAudioMuted(){},
+        isDestroyed:()=>false, close(){}, executeJavaScriptInIsolatedWorld:async()=> 'challenge'
+      });
+    }
+    setVisible(){}
+    setBounds(){}
+  }
+  const page=createMusicPage({session:{fromPartition:()=>Object.assign(new EventEmitter(),{
+    setPermissionRequestHandler(){},setPermissionCheckHandler(){},webRequest:{onBeforeRequest(){}},
+    cookies:{async get({name}){return name==='zvuk_session_id'?[{domain:'zvuk.com'}]:[];},async flushStore(){}},
+    flushStorageData(){},async clearCache(){}
+  })},WebContentsView:Probe});
+  t.after(()=>page.shutdown());
+  page.account('https://app.example.org',1);
+  await settle();
+  t.mock.timers.tick(601);
+  await settle();
+  assert.equal((await page.status()).zv,'verifyZvuk');
+  t.mock.timers.tick(61000);
+  assert.equal((await page.status()).zv,'unknown');
+  t.mock.timers.tick(61000);
+  assert.equal((await page.status()).zv,'unknown');
+  assert.equal(checks,1);
+});
 
 test('slow Zvuk application scripts warm the cache without authorizing playback or delaying cleanup',async t=>{
   t.mock.timers.enable({apis:['setInterval','setTimeout']});

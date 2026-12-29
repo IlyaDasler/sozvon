@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer, sharedTexture } = require('electron');
 // Sandboxed preloads can only require Electron modules. The main process passes
 // the version as an additional argument instead of blocking on synchronous IPC.
 const appVersion = process.argv.find((arg) => arg.startsWith('--sozvon-app-version='))?.slice('--sozvon-app-version='.length) || '';
+const macClose = process.argv.find(arg => /^--sozvon-close-center=\d+,\d+$/.test(arg))?.split('=')[1].split(',').map(Number);
 
 // Свой захват монитора (screen-native.js): кадр приходит общей текстурой видеокарты, отдаём его странице
 // как VideoFrame — там из кадров собирается дорожка трансляции
@@ -60,6 +61,12 @@ contextBridge.exposeInMainWorld('desktop', {
   focus: () => ipcRenderer.send('focus'),
   // Платформа нужна странице: на macOS у окна свои кнопки, и полоса заголовка сдвигается
   platform: process.platform,
+  ...(process.platform === 'darwin' && macClose ? {
+    closeButtonCenter: () => {
+      const zoom = require('electron').webFrame.getZoomFactor();
+      return { x: macClose[0] / zoom, y: macClose[1] / zoom };
+    },
+  } : {}),
   // Давно не трогали мышь и клавиатуру (true) или вернулись (false) — для статуса «Неактивен»
   onIdle: (callback) => ipcRenderer.on('idle', (_event, idle) => callback(idle)),
   oauth: (authUrl) => ipcRenderer.invoke('oauth', authUrl),
@@ -69,6 +76,11 @@ contextBridge.exposeInMainWorld('desktop', {
   musicServiceStatus: () => ipcRenderer.invoke('music-page:status'),
   clearMusicCache: () => ipcRenderer.invoke('music-page:clear-cache'),
   connectMusicService: code => ipcRenderer.invoke('music-page:connect', code),
+  onMusicConnected: callback => {
+    const changed=()=>callback();
+    ipcRenderer.on('music-page:connected',changed);
+    return ()=>ipcRenderer.removeListener('music-page:connected',changed);
+  },
   forgetMusicService: code => ipcRenderer.invoke('music-page:forget', code),
   openMusicPage: (url,sync) => ipcRenderer.invoke('music-page:open', url,sync),
   positionMusicPage: (id,rect) => ipcRenderer.send('music-page:bounds',id,rect),

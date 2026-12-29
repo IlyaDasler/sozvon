@@ -3,6 +3,7 @@
 // Local bridge only. Nothing from this negotiation belongs on the room
 // socket. The caller publishes the received tracks after the server ack.
 window.RoomVideoCapture=(()=>{
+  const failure=code=>Object.assign(new Error(code),{code});
   async function start(id,onEnded=()=>{}) {
     const key=crypto.randomUUID();
     const stream=new MediaStream();
@@ -22,7 +23,7 @@ window.RoomVideoCapture=(()=>{
       if (closed) return;
       close();
       if (started) onEnded();
-      else rejectStartup(Error('Video source stopped'));
+      else rejectStartup(failure('video-source'));
     }
     async function negotiate() {
       pc.addTransceiver('video',{direction:'recvonly'});
@@ -50,26 +51,27 @@ window.RoomVideoCapture=(()=>{
           if (pc.iceGatheringState==='complete') {clearTimeout(iceTimer);resolve();}
         };
       });
-      if (closed) throw Error('Video capture cancelled');
+      if (closed) throw failure('video-source');
       const answer=await window.desktop.roomVideoSource(id,key,pc.localDescription.sdp);
-      if (!answer || closed) throw Error('Video element unavailable');
+      if (closed || !answer) throw failure('video-source');
+      if (typeof answer!=='string') throw failure(answer.error || 'video-source');
       await pc.setRemoteDescription({type:'answer',sdp:answer});
       await connected;
     }
     try {
       const deadline=new Promise((_,reject)=>{
         rejectStartup=reject;
-        timer=setTimeout(()=>reject(Error('Video capture timeout')),8000);
+        timer=setTimeout(()=>reject(failure('video-timeout')),8000);
       });
       unsubscribe=window.desktop.onRoomVideoEnded(id,key,ended);
       await Promise.race([negotiate(),deadline]);
       clearTimeout(timer);
-      if (closed || stream.getTracks().some(t=>t.readyState!=='live')) throw Error('Video source ended');
+      if (closed || stream.getTracks().some(t=>t.readyState!=='live')) throw failure('video-source');
       started=true;
       return {stream,close};
     } catch (error) {
       close();
-      throw error;
+      throw typeof error?.code==='string' && error.code.startsWith('video-') ? error : failure('video-negotiation');
     }
   }
   return {start};

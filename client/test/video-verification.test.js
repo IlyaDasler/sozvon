@@ -18,7 +18,8 @@ function scenario(t){
       const video={tagName:'VIDEO',paused:true,readyState:3,duration:90,currentTime:0,
         classList:{contains:()=>false},clientWidth:960,clientHeight:540,
         getBoundingClientRect:()=>({left:0,top:0,width:960,height:540})};
-      const challenge={getClientRects:()=>[{}],contains:node=>node===challenge,closest:()=>null};
+      const challenge={getClientRects:()=>[{}],contains:node=>node===challenge,closest:()=>null,
+        get offsetWidth(){return state.collapsed?0:250;},get offsetHeight(){return state.collapsed?0:100;}};
       const document={
         body:{innerText:''},addEventListener(){},
         elementFromPoint:()=>state.challenge && !state.unrelated?challenge:video,
@@ -35,9 +36,9 @@ function scenario(t){
       world=vm.createContext({document,performance,getComputedStyle:()=>({visibility:'visible'})});
       this.webContents=wc=Object.assign(new EventEmitter(),{
         partition:p.session.id,getURL:()=>this.url,
-        loadURL:async url=>{this.url=url;world.location=new URL(url);},
+        loadURL:async url=>{state.loads=(state.loads||0)+1;this.url=url;world.location=new URL(url);},
         isDestroyed:()=>false,isLoadingMainFrame:()=>state.loading,
-        async executeJavaScriptInIsolatedWorld(_, [{code}]){state.reads++;return vm.runInContext(code,world);},
+        async executeJavaScriptInIsolatedWorld(_, [{code}]){state.reads++;return state.pending || vm.runInContext(code,world);},
         setAudioMuted(){},setWindowOpenHandler(){},close(){}
       });
     }
@@ -57,12 +58,12 @@ function scenario(t){
     webContents:{getZoomFactor:()=>1},contentView:{addChildView(){},removeChildView(){}}});
   const id=randomUUID();
   api.account('https://example.org',1);
-  return {api,cleared,id,clock:()=>api.clock(id,{}),async open(url=link,viewer=false){
-    assert.ok(await api.open(url,parent,{id,viewer,resource:'web:'+url}));
-    return Object.assign(state,{id:wc.partition});
+  return {api,cleared,id,clock:()=>api.clock(id,{}),async open(url=link,viewer=false,waitForViewport=false){
+    assert.ok(await api.open(url,parent,{id,viewer,resource:'web:'+url,waitForViewport}));
+    return Object.assign(state,{id:wc.partition,navigate:()=>wc.emit('did-start-navigation',{},{isMainFrame:true})});
   }};
 }
-function surface(env) {
+function surface(env,options={}) {
   const nodes={};
   class Element {
     classList={toggle(){}};
@@ -75,13 +76,42 @@ function surface(env) {
   }
   const el=(_,props)=>nodes[props.className]=Object.assign(new Element(),props);
   const smallButton=(textContent,className,click)=>el('button',{className,click,textContent});
-  const window={desktop:{positionMusicPage:env.api.place}};
+  const window={desktop:{positionMusicPage:env.api.place},MusicLinks:require('../renderer/music-links')};
   vm.runInNewContext(fs.readFileSync(path.join(stage,'renderer/studio/stream-view.js'),'utf8'),{
-    window,document:{},URL,el,smallButton,requestAnimationFrame(){},cancelAnimationFrame(){}
+    window,document:{},URL,Date,el,smallButton,requestAnimationFrame(){},cancelAnimationFrame(){}
   });
-  const ui=window.OwlSurface.mount(new Element(),env.id,{url:link});
-  return {ui,verify:nodes['owl-verify'],modal:nodes['owl-check'],screen:nodes['owl-screen'],slot:nodes['owl-surface']};
+  const ui=window.OwlSurface.mount(new Element(),env.id,{url:link,...options});
+  return {ui,verify:nodes['owl-verify'],modal:nodes['owl-check'],screen:nodes['owl-screen'],slot:nodes['owl-surface'],nodes};
 }
+test('only a prolonged public site check offers the original URL and never exports a verification redirect',async t=>{
+  const env=scenario(t);
+  const {ui,nodes}=surface(env,{website:true});
+  const linkNode=nodes['btn owl-check-browser'];
+  assert.equal(linkNode.href,link);
+  assert.equal(linkNode.rel,'noopener noreferrer');
+  ui.update({challenge:true});
+  assert.equal(linkNode.hidden,true);
+  const later=Date.now()+10000;
+  t.mock.method(Date,'now',()=>later);
+  ui.update({challenge:true});
+  assert.equal(linkNode.hidden,false);
+  ui.update({returned:true});
+  assert.equal(linkNode.hidden,true);
+  assert.equal(surface(env,{website:true,viewer:true}).nodes['btn owl-check-browser'],undefined);
+  assert.equal(surface(env,{website:true,url:link+'?auth=private'}).nodes['btn owl-check-browser'],undefined);
+});
+test('verification starts in a visible player and resizing does not resubmit it',async t=>{
+  const env=scenario(t);
+  const state=await env.open(link,false,true);
+  env.api.place(env.id,null);
+  assert.equal((await env.clock()).loading,true);
+  assert.equal(state.loads,undefined);
+  env.api.place(env.id,{x:10,y:46,width:900,height:550});
+  assert.equal((await env.clock()).challenge,true);
+  env.api.place(env.id,null);
+  env.api.place(env.id,{x:0,y:50,width:850,height:450});
+  assert.equal(state.loads,1);
+});
 test('real surface and isolated clock: manual check, reopen modal, video, same origin and sign out',async t=>{
   const env=scenario(t);
   const first=await env.open();
@@ -129,6 +159,46 @@ test('a placeholder player after manual verification returns from modal',async t
   const sample=await env.clock();
   assert.ok(sample.returned && sample.waiting);
   assert.equal((await env.open()).id,first.id);
+});
+
+test('a collapsed check left in the page cannot keep a verified website in the modal',async t=>{
+  const env=scenario(t);
+  const first=await env.open();
+  assert.equal((await env.clock()).challenge,true);
+  first.placeholder=first.collapsed=true;
+  const sample=await env.clock();
+  assert.ok(sample.returned && sample.waiting && !sample.challenge);
+  assert.equal((await env.open()).id,first.id);
+});
+
+test('a manual verification redirect does not queue a clock until the new page loads',async t=>{
+  const env=scenario(t);
+  const first=await env.open();
+  assert.equal((await env.clock()).challenge,true);
+  first.loading=true;
+  first.navigate();
+  const sample=await env.clock();
+  assert.ok(sample.waiting && sample.challenge);
+  assert.equal(first.reads,1);
+  first.loading=first.challenge=false;
+  first.video=true;
+  assert.equal((await env.clock()).returned,true);
+  assert.equal((await env.open()).id,first.id);
+});
+
+test('a navigation cancels a stale check so it cannot complete against the next page',async t=>{
+  const env=scenario(t);
+  const first=await env.open();
+  assert.equal((await env.clock()).challenge,true);
+  let release;
+  first.pending=new Promise(resolve=>{release=resolve;});
+  const stale=env.clock();
+  first.navigate();
+  first.pending=null;
+  release({playing:true,position:0});
+  assert.ok((await stale).waiting);
+  assert.equal((await env.clock()).challenge,true);
+  assert.notEqual((await env.open()).id,first.id);
 });
 test('a visible blocking check above a preloaded video stays open until manual completion',async t=>{
   const env=scenario(t);

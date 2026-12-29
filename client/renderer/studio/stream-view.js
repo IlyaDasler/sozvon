@@ -111,6 +111,7 @@ window.OwlSurface=(()=>{
     };
   }
   if (window.desktop?.forgetMusicService && $('music-services-tab')) {
+    window.desktop.onMusicConnected?.(()=>refreshServices(true));
     $('music-services-tab').classList.remove('hidden');
     for (const [code,name] of Object.entries(brands)) {
       const label=el('span',{className:'owl-connection'});
@@ -136,10 +137,11 @@ window.OwlSurface=(()=>{
       const render=status=>{
         label.dataset.status=status;
         label.textContent=({connected:'Подключено',saved:'Вход сохранён на устройстве',guest:'Гостевой доступ',
+          zvukAssets:'Страница Звука загрузилась не полностью',
           offline:'Не подключено',checking:'Проверяю…',challenge:'Пройди проверку в окне Звука',verifyZvuk:'Звук просит пройти проверку',verifyService:'Сервис просит подтвердить вход',loginFailed:'Не удалось открыть вход в Звук',zvukHome:'Нажми «Войти» в окне Звука',zvukId:'Заверши вход по номеру телефона в окне Звука',signingIn:'Заверши вход в окне сервиса',auth:'Требуется вход'})[status] || 'Не удалось проверить вход';
         clear.hidden=status!=='connected' && status!=='saved';
         connect.hidden=status==='connected' || status==='checking' || !window.desktop.connectMusicService;
-        connect.textContent=status==='loginFailed'?'Повторить вход':['challenge','zvukHome','zvukId','signingIn'].includes(status)?'Показать окно':['saved','unknown','verifyZvuk','verifyService'].includes(status)?'Проверить вход':'Подключить';
+        connect.textContent=status==='zvukAssets'?'Загрузить ещё раз':status==='loginFailed'?'Повторить вход':['challenge','zvukHome','zvukId','signingIn'].includes(status)?'Показать окно':['saved','unknown','verifyZvuk','verifyService'].includes(status)?'Проверить вход':'Подключить';
       };
       render('checking');
       services.set(code,render);
@@ -235,18 +237,20 @@ window.OwlSurface=(()=>{
     };
     const clock=el('span',{className:'owl-time'});
     const slider=el('input',{type:'range',min:0,max:1,step:1,value:0,ariaLabel:'Позиция',disabled:true});
+    const volumeProfile=window.OwlDeck.volumeProfile;
     const volume=el('input',{type:'range',min:0,max:100,value:window.OwlDeck.savedLevel(),ariaLabel:'Моя громкость'});
     const percent=el('span');
     const updateLevel=()=>{paintRange(volume);percent.textContent=volume.value+'%';};
     let levelFrame;
     volume.oninput=()=>{
-      window.OwlDeck.rememberLevel(+volume.value);
+      if (!window.OwlDeck.rememberLevel(+volume.value,volumeProfile)) return;
       updateLevel();
       if (options.localLevel) return options.localLevel(+volume.value/100);
       if (levelFrame) return;
       levelFrame=requestAnimationFrame(()=>{
         levelFrame=0;
-        if(root.isConnected) window.desktop.musicPageClock(id,{action:'level',volume:+volume.value/100}).catch(()=>{});
+        if(root.isConnected && volumeProfile===window.OwlDeck.volumeProfile)
+          window.desktop.musicPageClock(id,{action:'level',volume:+volume.value/100}).catch(()=>{});
       });
     };
     updateLevel();
@@ -576,7 +580,7 @@ window.OwlSurface=(()=>{
   }
   // One scheduler per deck. A wake during an IPC read needs a fresh sample
   // immediately afterwards, never a second concurrent read or duplicate timer.
-  function watchClock(id,read,nearEnd,interval,expired) {
+  function watchClock(id,read,nearEnd,interval,expired,timeout=8000) {
     let timer,watchdog,unsubscribe,busy=false,dirty=false,closed=false;
     function schedule(ms) {
       clearTimeout(timer);
@@ -591,7 +595,7 @@ window.OwlSurface=(()=>{
       if (closed || busy) return;
       busy=true;
       dirty=false;
-      if (expired) watchdog=setTimeout(expired,8000);
+      if (expired) watchdog=setTimeout(expired,timeout);
       try {await read();}
       finally {
         clearTimeout(watchdog);
@@ -622,7 +626,10 @@ window.OwlSurface=(()=>{
     controls.append(el('b',{textContent:new URL(options.url).hostname}),full);
     const retry=smallButton('Повторить','owl-retry',async()=>{
       retry.disabled=true;
-      try { await window.desktop.musicPageClock(id,{action:'reload'}); }
+      try {
+        options.retryVideo?.();
+        await window.desktop.musicPageClock(id,{action:'reload'});
+      }
       finally { retry.disabled=false; }
     });
     const modal=el('dialog',{className:'owl-check'});
@@ -645,6 +652,19 @@ window.OwlSurface=(()=>{
     };
     back.hidden=verify.hidden=retry.hidden=true;
     full.before(verify,retry,back);
+    // Only the original public watch URL may leave the player. A provider
+    // login or a redirect may carry private verification parameters.
+    const publicPage=options.website && !options.viewer && !options.catalogue &&
+      window.MusicLinks?.publicPage(options.url);
+    let alternative,explanation,checkingSince;
+    if (publicPage) {
+      alternative=el('a',{className:'btn owl-check-browser',hidden:true,href:publicPage.url,
+        target:'_blank',rel:'noopener noreferrer',textContent:'Открыть в браузере'});
+      explanation=el('small',{className:'owl-check-note',hidden:true,
+        textContent:options.voice?'Проверка в браузере действует только там. Для совместного просмотра выбери окно браузера через «Показать экран».':
+          'Проверка в браузере действует только там. Видео откроется отдельно от Созвона.'});
+      controls.append(alternative,explanation);
+    }
     const tools=parent.querySelector(':scope > .player-tools');
     const attachFull=()=>tools?.insertBefore(full,tools.querySelector('.owl-replace,.owl-close'));
     slot.onfullscreenchange=()=>{
@@ -717,8 +737,14 @@ window.OwlSurface=(()=>{
       get handoff(){return options.sequence?.handoff===true;},
       cancelStart(){deck?.cancelStart();},
       selectTrack(id,index){deck?.selectTrack(id,index);},
+      showVideoRetry(){retry.hidden=false;},
       update(sample) {
         if (sample?.returned) modal.close();
+        if (alternative) {
+          if (sample?.challenge) checkingSince??=Date.now();
+          else if (!sample?.loading) checkingSince=undefined;
+          alternative.hidden=explanation.hidden=checkingSince==null || Date.now()-checkingSince<8000;
+        }
         if (deck && sample?.challenge && !manual) showService(true);
         if (deck && manual && (sample?.returned || sample?.auth || sample?.failed)) {
           modal.close();
