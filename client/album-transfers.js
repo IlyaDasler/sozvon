@@ -15,11 +15,13 @@ class AlbumTransfers {
   pending=new Map();
   deadline=0;
 
-  select(track,now,retry) {
+  select(track,now,retry,previousReset=null) {
     this.firstAt=null;
     this.duplicate=null;
-    this.resetAt=null;
     if (!retry) {
+      // Only a new selection or confirmed playback retires a sent range's
+      // reset. An automatic document restore carries the same selection.
+      this.resetAt=previousReset;
       // Only a preload from the immediately preceding selection can
       // corroborate a duplicate. An older request can outlive an entire
       // intervening song. Keep observing it, but never let it force a reload.
@@ -64,6 +66,8 @@ class AlbumTransfers {
     if (transfer?.sent && !transfer.headers && request.error==='net::ERR_CONNECTION_RESET')
       this.resetAt=now;
   }
+
+  get hadReset() { return this.resetAt!=null; }
 
   phaseAge(r,now) {
     // Retries share the initial header clock. Receiving headers starts a new body clock.

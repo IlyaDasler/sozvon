@@ -374,9 +374,13 @@ window.OwlSurface=(()=>{
     slider.oninput=()=>{dragging=true;paintRange(slider);clock.textContent=time(+slider.value)+' / '+lengthText(+slider.max);};
     slider.onchange=()=>{dragging=false;send('seek',{position:+slider.value});};
     slider.onpointercancel=slider.onblur=()=>{dragging=false;};
+    // The album can acknowledge a selection well before requesting its
+    // first range. Keep Pause available during that gap, including after
+    // a reload, without targeting a different row in the provider bar.
+    const bufferingTrack=()=>yandex && !viewer && pending?.playing ? pending.track : undefined;
     const canInterrupt=()=>!viewer && (yandex || zvuk) && !albumRestore && !sample.playing &&
       !!sample.track && pending?.playing && pending.track===sample.track && !pending.reloading &&
-      (sample.buffering || sample.receivingTrack===sample.track);
+      (bufferingTrack()===sample.track || sample.buffering || sample.receivingTrack===sample.track);
     const toggle=smallButton('',viewer?'owl-room-toggle':'owl-toggle',()=>{
       if (viewer) return options.roomToggle();
       if (albumRestore && pending) return cancelStart();
@@ -449,6 +453,7 @@ window.OwlSurface=(()=>{
     }
     return {root,get volume(){return +volume.value/100;},
     get startFailed(){return !!notice && !pending && !sample.playing;},
+    get bufferingTrack(){return bufferingTrack();},
     get nearEnd(){return (pending?.playing && !viewer && Date.now()-pending.at<2000) || follow?.nearEnd();},
     cancelStart,
     get recovery(){return albumRestore && restoreSnapshot();},
@@ -991,6 +996,7 @@ window.OwlSurface=(()=>{
       get volume(){return deck?.volume;},
       get nearEnd(){return deck?.nearEnd;},
       get startFailed(){return deck?.startFailed;},
+      get bufferingTrack(){return deck?.bufferingTrack;},
       get recovery(){return deck?.recovery;},
       resumeRecovery(){deck?.resumeRecovery();},
       get handoff(){return options.sequence?.handoff===true;},

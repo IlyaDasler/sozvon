@@ -510,6 +510,57 @@ for (const changed of [true,false]) test('album correction checks the live regio
   assert.equal(state.clicks,changed?0:1);
   assert.ok(changed?result.superseded:result.changed);
 });
+for(const phase of ['delayed','reloading','before range','delayed again','expired']) {
+  test('slow album interruption from the host controls: '+phase,async t=>{
+    const calls=[];
+    const {tick,element,deck}=makeDeck(t,(action,opts)=>calls.push([action,opts.track,opts.playing]));
+    const receiving={streamTimeout:false,receiving:true,receivingTrack:'3',streamDelayed:true};
+    const idle={streamTimeout:false,buffering:false};
+    tick(4171,receiving);
+    if(phase!=='delayed'){
+      tick(25422,{canResume:false});
+      tick(25488,{waiting:true,loading:true,queue:[],track:undefined});
+    }
+    if(!['delayed','reloading'].includes(phase)){
+      tick(27881,{...idle,returned:true,track:'4'});
+      tick(27938,idle);
+    }
+    if(['delayed again','expired'].includes(phase))tick(33332,receiving);
+    if(phase==='expired'){
+      tick(35456,{...receiving,streamTimeout:true});
+      tick(36307);
+      tick(38064);
+    }
+    const button=element('owl-toggle'),rows=element('owl-tracks');
+    assert.equal(rows.inert,false);
+    assert.equal(rows.children.length,2);
+    assert.equal(button.disabled,false);
+    assert.equal(button.dataset.icon,phase==='expired'?'play':'pause');
+    assert.equal(deck.bufferingTrack,phase==='expired'?undefined:'3');
+    if(phase==='expired'){
+      const retry=element('owl-deck').children.at(-1);
+      assert.equal(retry.className,'owl-retry');
+      assert.equal(retry.hidden,false);
+      await retry.onclick();
+      assert.equal(calls.at(-1)[0],'reload');
+    }else{
+      await button.onclick();
+      assert.equal(deck.bufferingTrack,undefined);
+      const count=calls.length;
+      if(phase!=='reloading')assert.deepEqual(calls.at(-1),['transport','3',false]);
+      tick(38500,{...idle,returned:true});
+      tick(41000);
+      assert.equal(calls.length,count);
+      assert.equal(button.dataset.icon,'play');
+    }
+    rows.children[0].firstChild.onclick();
+    assert.equal(deck.bufferingTrack,'4');
+    tick(43000,{...idle,returned:true});
+    assert.deepEqual(calls.at(-1).slice(0,2),['pick','4']);
+    tick(43100,{...idle,track:'4',playing:true,position:100});
+    assert.equal(deck.bufferingTrack,undefined);
+  });
+}
 test('the host can pause a pending album row without restarting it',async t=>{
   const calls=[];
   const {tick,element}=makeDeck(t,(action,opts)=>calls.push([action,opts.track,opts.playing]));

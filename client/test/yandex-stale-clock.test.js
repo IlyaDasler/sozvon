@@ -163,6 +163,72 @@ test('a later speculative range cannot hide a delayed start or reset the header 
   assert.ok(blocked.streamTimeout && !blocked.receiving);
   assert.ok((await clock({action:'reload',ifIdle:'12'})).waiting);
 });
+for(const order of ['RHC','HRC','HCR']){
+  test('a parallel 206 keeps the sent range reset until playback: '+order,async t=>{
+    const {tick,sent,headers,complete,fail,clock}=await fixture(t);
+    fail({webContentsId:1,id:10,error:'net::ERR_ABORTED'});
+    sent(11,'one');
+    sent(12,'two');
+    await tick(19000,0,false);
+    const response={webContentsId:1,id:12,statusCode:206};
+    let reset=false;
+    for (const event of order) {
+      if(event==='R') fail({webContentsId:1,id:11,error:'net::ERR_CONNECTION_RESET'});
+      if(event==='H') headers(response);
+      if(event==='C') complete({...response,error:'net::OK'});
+      if(event==='R') reset=true;
+      const partial=await clock();
+      assert.equal(partial.receivingTrack,'12');
+      assert.equal(!!partial.streamTimeout,reset);
+      assert.ok((await clock({action:'reload',ifIdle:'12'})).superseded);
+    }
+    const decoding=await tick(19100,0,true);
+    assert.equal(decoding.playing,false);
+    assert.equal(decoding.streamTimeout,true);
+    assert.equal(decoding.receivingTrack,'12');
+    assert.ok((await clock({action:'reload',ifIdle:'12'})).superseded);
+    const started=await tick(19900,80,true);
+    assert.ok(started.playing && !started.streamTimeout && !started.receivingTrack);
+  });
+}
+test('only an automatic retry of the same selection retains its pre-header reset',async t=>{
+  const {tick,sent,headers,fail,clock,wc,sample}=await fixture(t);
+  fail({webContentsId:1,id:10,error:'net::ERR_ABORTED'});
+  sent(11,'one');
+  await tick(19000,0,false);
+  fail({webContentsId:1,id:11,error:'net::ERR_CONNECTION_RESET'});
+  assert.ok((await clock({action:'reload',ifIdle:'12'})).waiting);
+  wc.emit('dom-ready');
+  await tick(21000,0,false);
+  await clock({action:'pick',track:'12',index:1,retryAfterReload:true});
+  sent(12,'two');
+  headers({webContentsId:1,id:12,statusCode:206});
+  const next=await tick(26000,0,false);
+  assert.ok(next.streamTimeout && next.receivingTrack==='12');
+  assert.ok((await clock({action:'reload',ifIdle:'12'})).superseded);
+  await clock({action:'pick',track:'2',index:0});
+  sample.track='2';
+  sent(13,'three');
+  const changed=await tick(26500,0,false);
+  assert.ok(!changed.streamTimeout && changed.receivingTrack==='2');
+});
+test('a post-header error does not latch and a manual repeat starts clean',async t=>{
+  const {tick,sent,headers,complete,fail,clock}=await fixture(t);
+  fail({webContentsId:1,id:10,error:'net::ERR_ABORTED'});
+  sent(11,'one');
+  headers({webContentsId:1,id:11,statusCode:206});
+  fail({webContentsId:1,id:11,error:'net::ERR_CONNECTION_RESET'});
+  sent(12,'two');
+  complete({webContentsId:1,id:12,statusCode:206,error:'net::OK'});
+  assert.ok(!(await tick(500,0,false)).streamTimeout);
+  sent(13,'one');
+  fail({webContentsId:1,id:13,error:'net::ERR_CONNECTION_RESET'});
+  assert.ok((await tick(1000,0,false)).streamTimeout);
+  await clock({action:'pick',track:'12',index:1});
+  sent(14,'one');
+  const repeated=await tick(1100,0,false);
+  assert.ok(!repeated.streamTimeout && repeated.receivingTrack==='12');
+});
 test('a provider retry keeps the original delay clock until the response body starts',async t=>{
   const {tick,sent,headers,fail}=await fixture(t);
   fail({webContentsId:1,id:10,error:'net::ERR_ABORTED'});

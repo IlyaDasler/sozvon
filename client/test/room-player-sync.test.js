@@ -488,6 +488,30 @@ test('a guest can replace a pending row throughout a cold reload without losing 
   assert.equal(listener.last.track,'1');
 });
 
+for(const side of ['guest','host'])test('pause survives the gap before the first album request from '+side,async()=>{
+  let time=1000;
+  const {host,listener,commands,tick,track}=await room('ya:album/1',makeDeck({now:()=>time}));
+  await tick(first);
+  host.deck.selectTrack('2',1);
+  await Promise.resolve();
+  const idle={...first,track:'2',position:0,playing:false,buffering:false};
+  time+=2100;
+  await tick(idle,2100);
+  time+=500;
+  await tick(idle,500);
+  assert.equal(listener.last.track,'2');
+  assert.equal(listener.last.roomPlaying,true,'guest must be offered Pause while waiting for the first bytes');
+  assert.equal(track.enabled,false);
+  if(side==='guest')listener.controls.roomToggle();
+  else await host.deck.root.firstChild.children[1].children[1].onclick();
+  assert.equal(commands.at(-1).playing,false);
+  time+=1200;
+  await tick({...idle,playing:true,position:200},1200);
+  assert.equal(listener.last.roomPlaying,false);
+  assert.equal(track.enabled,false,'late audio escaped the requested pause');
+  assert.equal(commands.at(-1).playing,false);
+});
+
 test('a failed post-reload transfer never publishes a different paused album row',async()=>{
   let time=1000;
   const {host,listener,commands,tick,track}=await room('ya:album/1',makeDeck({now:()=>time}));

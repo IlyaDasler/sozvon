@@ -796,7 +796,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         if (bucket.transports.size>4) bucket.transports.delete(bucket.transports.values().next().value);
       }
       if (failed) player.streamTimeout=true;
-      else if (success) player.streamTimeout=false;
+      // A parallel 206 may belong to a different song. Protect the body
+      // and decoder above without treating it as proof of playback.
+      else if (success) player.streamTimeout=service==='ya' && player.albumTransfers.hadReset;
     };
     if (service==='ya' || service==='zv') {
       isolated.webRequest.onResponseStarted?.(r=>streamDone(r,false,false,true));
@@ -1310,9 +1312,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         revokeVideo(p);
         p.failed=false;
         // A guarded reload creates a new document and transfer observer.
-        // Carry only the deadline of the command that actually triggered it.
+        // Carry only the selection's deadline and reset, never open requests.
         p.albumRetry=resource?.startsWith('ya:') && command.ifIdle && p.albumTransfers.deadline
-          ? {track:command.ifIdle,deadline:p.albumTransfers.deadline} : null;
+          ? {track:command.ifIdle,deadline:p.albumTransfers.deadline,resetAt:p.albumTransfers.resetAt} : null;
         if (resource) returnToItem(p);
         else wc.reload();
         return {waiting:true};
@@ -1386,11 +1388,12 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         p.lastRangeResponse=0;
         p.requestedTrack=target.track || target.resumeId || (target.desired && target.expected) || null;
         if (resource.startsWith('ya:')) {
-          const retry=p.albumRetry;
+          const retry=albumPick && command.retryAfterReload===true && p.albumRetry?.track===target.track
+            ? p.albumRetry : null;
           p.albumRetry=null;
-          p.albumTransfers.select(p.requestedTrack,Date.now(),!!command?.ifIdle);
-          if (albumPick && command.retryAfterReload===true && retry?.track===target.track)
-            p.albumTransfers.deadline=Math.min(p.albumTransfers.deadline,retry.deadline);
+          p.albumTransfers.select(p.requestedTrack,Date.now(),!!command?.ifIdle,retry?.resetAt);
+          p.streamTimeout=p.albumTransfers.hadReset;
+          if (retry) p.albumTransfers.deadline=Math.min(p.albumTransfers.deadline,retry.deadline);
         }
         if (target.move || target.seek!=null) p.albumClock=null;
       }

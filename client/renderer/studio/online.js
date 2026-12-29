@@ -718,8 +718,11 @@ window.OwlOnline = (() => {
         return;
       }
       const track=catalogue && window.MusicLinks.validTrack(p.resource.slice(5),sample.track)?sample.track:'';
+      // The service can acknowledge the row seconds before it issues a
+      // range request. Until playback or cancellation, both clients need
+      // Pause even when the provider's buffering flag is still false.
       const buffering=!!(track && !p.surface.startFailed && !sample.playing && !sample.auth && !sample.failed && !sample.challenge &&
-        (sample.buffering || sample.receivingTrack===track));
+        (sample.buffering || sample.receivingTrack===track || !p.hold && p.surface.bufferingTrack===track));
       hint.textContent=buffering?'Загружаю музыку…':!p.ack?'Подключаю комнату…':sample.playing?'Идёт эфир':'На паузе';
       if (catalogue && !track) {
         hint.textContent=p.surface.startFailed?'Трек не запущен':'Жду выбранный трек от сервиса…';
