@@ -379,6 +379,45 @@ test('a failed navigation keeps the explicit row for retry and never guesses a r
   deck.update({queue:[{id:'3'},{id:'4'}],track:'3',playing:false,position:0});
   assert.deepEqual(commands.at(-1).slice(0,2),['pick','4']);
 });
+for(const outcome of ['manual','late','pause','ipc race'])test('album budget exhausted before the first reload: '+outcome,async t=>{
+  const race=outcome==='ipc race';
+  const {tick,deck,commands,element}=makeDeck(t,(action,opts)=>{
+    if(action==='reload' && opts.ifIdle)return {superseded:true,expired:true};
+  });
+  tick(24500,{streamTimeout:false,receiving:true,receivingTrack:'3'});
+  tick(35800,{streamTimeout:false,receiving:true,receivingTrack:'3'});
+  tick(race?35990:36010,race?{canResume:false}:{expiredTrack:'3'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(commands.map(c=>c[0]),race?['pick','reload']:['pick']);
+  tick(36100,{expiredTrack:'3'});
+  assert.ok(deck.startFailed);
+  assert.equal(deck.bufferingTrack,undefined);
+  assert.equal(element('owl-retry').hidden,false);
+  assert.equal(element('owl-toggle').disabled,false);
+  assert.equal(element('owl-tracks').inert,false);
+  assert.equal(element('owl-deck').dataset.current,'3');
+  if(outcome==='late' || outcome==='pause'){
+    if(outcome==='pause')deck.cancelStart();
+    tick(36800,{playing:true,position:250,streamTimeout:false,buffering:false});
+    assert.equal(element('owl-toggle').dataset.icon,outcome==='pause'?'play':'pause');
+    if(outcome==='late')assert.equal(element('owl-retry').hidden,true);
+    else assert.deepEqual(commands.at(-1).slice(0,2),['transport','3']);
+  }else{
+    element('owl-toggle').onclick();
+    assert.deepEqual(commands.at(-1).slice(0,2),['pick','3']);
+  }
+});
+test('a same-row click racing an expired reload keeps the new manual request',async t=>{
+  const deferred=Promise.withResolvers();
+  const {tick,commands,element,deck}=makeDeck(t,action=>action==='reload'?deferred.promise:undefined);
+  tick(35990,{canResume:false});
+  element('owl-tracks').children[1].firstChild.onclick();
+  deferred.resolve({superseded:true,expired:true});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(commands.map(x=>x.slice(0,2)),[['pick','3'],['reload',undefined],['pick','3']]);
+  assert.equal(deck.bufferingTrack,'3');
+  assert.equal(element('owl-retry').hidden,true);
+});
 test('a permanently open stream has a finite UI wait even without a terminal network event',t=>{
   const {commands,tick,deck}=makeDeck(t);
   tick(5000,{receiving:true});

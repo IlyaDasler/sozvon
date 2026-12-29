@@ -217,8 +217,19 @@ window.OwlSurface=(()=>{
           options.refreshClock?.();
           return;
         }
+        // The last clock tick can arrive just before the deadline and its
+        // guarded reload just after. The old document is still usable.
+        if (result.expired && current.automatic) {
+          albumRestore.ready=albumRestore.failed=albumRestore.awaitingLateStart=true;
+          albumRestore.source=sample;
+          pending=null;
+          notice=message.textContent='Не удалось загрузить выбранный трек. Повтори запуск или выбери другой трек.';
+          retry.hidden=false;
+          options.refreshClock?.();
+          return;
+        }
         albumRestore=null;
-        if (current.track!==request.track || current.index!==request.index) {
+        if (current.track!==request.track || current.index!==request.index || result.expired) {
           pending=null;
           return send('pick',{track:current.track,index:current.index});
         }
@@ -486,9 +497,10 @@ window.OwlSurface=(()=>{
       // The service may keep its buffering icon on the requested row or
       // revert to a paused predecessor. Neither remains an active retry
       // once the last transfer has expired. Keep the choice available.
-      const expiredSelection=yandex && !viewer && !albumRestore && pending?.recovered && pending.action==='pick' &&
-          pending.playing && pending.track && pending.bufferedAt &&
-          sample.streamTimeout && !sample.receivingTrack && !sample.receiving && !sample.playing &&
+      const expiredSelection=yandex && !viewer && !albumRestore && pending?.playing && pending.track &&
+          (sample.expiredTrack===pending.track ||
+           pending.recovered && pending.action==='pick' && pending.bufferedAt && sample.streamTimeout) &&
+          !sample.receivingTrack && !sample.receiving && !sample.playing &&
           !sample.position && !sample.selecting && !sample.waiting && !sample.loading &&
           !sample.restoring && !sample.auth && !sample.challenge && !sample.denied &&
           !sample.failed && !sample.ended && sample.queue?.some(r=>r.id===pending.track);

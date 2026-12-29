@@ -791,7 +791,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
       if (success) {
         // A successful parallel range is progress even while another request
         // is still waiting for its headers. Give the decoder time to start.
-        if (service==='ya' && !headersOnly && transfer.track===player.requestedTrack) player.lastRangeResponse=Date.now();
+        if (service==='ya' && !headersOnly &&
+            (transfer.track===player.requestedTrack || transfer.track===player.pausedAlbumTrack))
+          player.lastRangeResponse=Date.now();
         bucket.transports.delete(transfer.origin);
         bucket.transports.add(transfer.origin);
         if (bucket.transports.size>4) bucket.transports.delete(bucket.transports.values().next().value);
@@ -1265,7 +1267,10 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
           (command.action==='reload' || command.action==='resume' ||
            command.action==='pick' && command.ifCurrent && command.ifPaused===true)) {
         if (p.requestedTrack!==command.ifIdle || p.playing) return {superseded:true};
-        if (p.albumTransfers.inFlight(p,Date.now())) return {superseded:true,receivingTrack:p.requestedTrack};
+        const now=Date.now();
+        if (command.action!=='pick' && p.albumTransfers.deadline && now>=p.albumTransfers.deadline)
+          return {superseded:true,expired:true};
+        if (p.albumTransfers.inFlight(p,now)) return {superseded:true,receivingTrack:p.requestedTrack};
       }
       if (command?.action==='prepare') return {prepared:prepare(p,command.url)};
       if (resource && !follow && command?.action && command.action!=='level') {
@@ -1368,7 +1373,8 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         target={resumeId:command.track};
         if (command.silentStart===true) {
           const now=Date.now();
-          if (!p.streamTimeout || p.requestedTrack!==command.track || p.playing || p.albumTransfers.inFlight(p,now))
+          if (!p.streamTimeout || p.requestedTrack!==command.track || p.playing ||
+              now>=p.albumTransfers.deadline || p.albumTransfers.inFlight(p,now))
             return {superseded:true};
           target.silentStart=true;
           target.expiresAt=now+800;
@@ -1388,15 +1394,22 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         // request running. The next click may reuse it without a new GET.
         // Keep watching that request, never treating a pause as buffering.
         const pauseAtZero=resource.startsWith('ya:') && target.desired===false &&
-          target.expected===p.requestedTrack && p.albumPick?.track===target.expected && !p.playing;
-        const samePick=albumPick && target.track===p.pausedAlbumTrack;
-        if (pauseAtZero || samePick) {
-          p.albumTransfers.retainActive(p.streamRequests,pauseAtZero?target.expected:target.track,Date.now());
-        } else p.streamRequests?.clear();
+          (target.expected===p.pausedAlbumTrack ||
+           target.expected===p.requestedTrack && p.albumPick?.track===target.expected && !p.playing);
+        const requested=target.track || target.resumeId || (target.desired && target.expected) || null;
+        // A repeated room pause is idempotent. Local Play, guest Play and a
+        // row click can all reuse the body that began arriving during hold.
+        if (pauseAtZero || requested && requested===p.pausedAlbumTrack) {
+          p.albumTransfers.retainActive(p.streamRequests,pauseAtZero?target.expected:requested,Date.now());
+        } else {
+          p.streamRequests?.clear();
+          // A response may finish on either side of Pause. Only the same
+          // selection inherits the remaining decoder time, never a new 4 s.
+          p.lastRangeResponse=0;
+        }
         p.pausedAlbumTrack=pauseAtZero?target.expected:null;
         p.streamTimeout=false;
-        p.lastRangeResponse=0;
-        p.requestedTrack=target.track || target.resumeId || (target.desired && target.expected) || null;
+        p.requestedTrack=requested;
         if (resource.startsWith('ya:')) {
           const retry=albumPick && command.retryAfterReload===true && p.albumRetry?.track===target.track
             ? p.albumRetry : null;
@@ -1683,6 +1696,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
       const now=Date.now();
       const album=resource?.startsWith('ya:') && !follow && p.requestedTrack && !value?.auth && !value?.challenge;
       const inFlight=album && p.albumTransfers.inFlight(p,now);
+      const expired=album && p.albumTransfers.deadline && now>=p.albumTransfers.deadline && !value?.playing;
       // Speculative loads for the next song must not hide a stalled request.
       const delayed=inFlight && !value?.playing && !value?.position &&
         [...p.streamRequests.values()].some(r=>r.track===p.requestedTrack && p.albumTransfers.phaseAge(r,now)>=4000);
@@ -1711,6 +1725,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         warmTransport(bucket,resource.slice(0,2));
       }
       const details=resource ? {returned,
+        ...(expired ? {expiredTrack:p.requestedTrack}:{}),
         ...(inFlight ? {receivingTrack:p.requestedTrack}:{}),
         ...(delayed ? {streamDelayed:true}:{}),
         ...(value?.canResume && p.streamTimeout && !awaiting && p.requestedTrack===value.track ? {canResume:true}:{}),

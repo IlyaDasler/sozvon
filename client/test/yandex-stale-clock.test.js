@@ -308,7 +308,28 @@ test('a range opened before the automatic reload wins the race, but cannot prolo
   range(12);
   const exhausted=await tick(36100,0,false);
   assert.ok(exhausted.streamTimeout && !exhausted.receiving && !exhausted.receivingTrack);
-  assert.ok((await clock({action:'reload',ifIdle:'12'})).waiting);
+  assert.equal(exhausted.expiredTrack,'12');
+  assert.deepEqual(await clock({action:'reload',ifIdle:'12'}),{superseded:true,expired:true});
+  assert.equal((await tick(36700,220,true)).playing,true);
+});
+
+for (const action of ['pick','resume','transport','second pause']) test('headers during pause retain the same album transfer for manual '+action,async t=>{
+  const {tick,sent,clock,fail,headers}=await fixture(t);
+  fail({webContentsId:1,id:10,error:'net::ERR_ABORTED'});
+  sent(11,'current');
+  await tick(1650,0,false);
+  await clock({action:'transport',track:'12',playing:false});
+  await tick(20200,0,false);
+  headers({webContentsId:1,id:11,statusCode:206});
+  if(action==='second pause')await clock({action:'transport',track:'12',playing:false});
+  const paused=await tick(36100,0,false);
+  assert.ok(!paused.receiving && !paused.expiredTrack);
+  const command=action==='second pause'?'pick':action;
+  const result=await clock({action:command,track:'12',index:1,...(command==='transport'?{playing:true}:{})});
+  assert.ok(result && !result.superseded && !result.failed);
+  assert.equal((await tick(37000,0,false)).receivingTrack,'12');
+  assert.equal((await clock({action:'reload',ifIdle:'12'})).receivingTrack,'12');
+  assert.ok((await tick(37200,200,true)).playing);
 });
 test('nonmatching bar does not misattribute a delayed range, new selection discards stale signals',async t=>{
   const {sample,tick,clock,headers,fail}=await fixture(t);
@@ -427,5 +448,31 @@ for (const mode of ['cancelled','different','expired']) {
     await clock({action:'pick',track:sample.track,index:mode==='different'?0:1});
     assert.equal((await tick(ms+200,0,false)).receivingTrack,undefined);
     assert.ok((await clock({action:'reload',ifIdle:sample.track})).waiting);
+  });
+}
+for (const timing of ['before pause','while paused','other row','expired']) {
+  test('decoder grace after a completed album range: '+timing,async t=>{
+    const {tick,sent,clock,fail,headers,complete,sample}=await fixture(t);
+    fail({webContentsId:1,id:10,error:'net::ERR_ABORTED'});
+    sent(11,'current');
+    await tick(1300,0,false);
+    headers({webContentsId:1,id:11,statusCode:206});
+    const finish=()=>complete({webContentsId:1,id:11,statusCode:206,error:'net::OK'});
+    const pause=()=>clock({action:'transport',track:'12',playing:false});
+    if (timing==='before pause') finish();
+    await pause();
+    await tick(1700,0,false);
+    if (timing!=='before pause') finish();
+    await pause();
+    const ms=timing==='expired'?6000:1790;
+    assert.equal((await tick(ms,0,false)).receivingTrack,undefined);
+    sample.track=timing==='other row'?'2':'12';
+    await clock({action:'pick',track:sample.track,index:sample.track==='12'?1:0});
+    const protectedNow=timing==='before pause'||timing==='while paused';
+    assert.equal((await tick(ms+1100,0,false)).receivingTrack,protectedNow?'12':undefined);
+    if (protectedNow) {
+      assert.ok((await clock({action:'resume',ifIdle:'12',track:'12'})).superseded);
+      assert.equal((await tick(5701,0,false)).receivingTrack,undefined);
+    }
   });
 }
