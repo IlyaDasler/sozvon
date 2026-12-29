@@ -513,6 +513,10 @@ window.OwlOnline = (() => {
         const revision=++p.revision;
         const recovering=p.resource.startsWith('sync:ya:') && (action==='resume' || action==='reload' || action==='pick' && details?.ifCurrent);
         const requested=recovering && (details?.ifIdle || details?.track);
+        // Do not leak the outgoing song between a selection and the
+        // first authoritative sample for the requested row.
+        if (p.stream && action==='pick' && details.track && details.track!==p.track &&
+            p.surface.bufferingTrack===details.track) p.stream.getAudioTracks()[0].enabled=false;
         if (action==='pick' && details.track) p.selection={track:details.track,at:performance.now()};
         else if (!requested || requested!==p.selection?.track) p.selection=null;
         let result;
@@ -611,7 +615,7 @@ window.OwlOnline = (() => {
         if (sample.auth || sample.challenge || sample.failed ||
             match && (!album || sample.playing || sample.position>0) ||
             !receiving && age>=1500) p.selection=null;
-        else if (!match) {
+        else if (!match && !p.surface.pendingRow?.(sample)) {
           if (receiving) {
             // Still report slow transfers and allow Retry on the host. A
             // 15-second room timeout is shorter than a valid album transfer.
@@ -644,7 +648,7 @@ window.OwlOnline = (() => {
           p!==shared || revision!==p.revision) return;
       // An empty clock during a cold album reload does not end a broadcast.
       // Keep the host's queue and publish a paused row until real playback.
-      const recovery=p.stream && !viewer && p.surface.recovery;
+      const recovery=p.stream && !viewer && (p.surface.recovery || p.surface.pendingRow?.(sample));
       if (recovery) sample=recovery;
       const checkHint=sample.checkLoading ? 'Жду результат проверки сайта…' :
         p.surface.repeatedCheck ? 'Сайт снова просит проверку. Можно открыть видео в браузере.' :

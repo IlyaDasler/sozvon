@@ -548,6 +548,75 @@ test('a guest can replace a pending row throughout a cold reload without losing 
   assert.equal(listener.last.track,'1');
 });
 
+for(const reload of [false,true])for(const side of ['host','guest'])
+test('Yandex 4 → 3: '+side+' can pause a stale zero-clock bar, reload='+reload,async()=>{
+  let time=1000;
+  const {host,listener,commands,tick,track}=await room('ya:album/1',makeDeck({now:()=>time}));
+  const rows=['1','2','3','4'].map(id=>({id,title:'Row '+id,duration:45000}));
+  const old={queue:rows,track:'4',playing:false,position:0};
+  const selected={...old,track:'3'};
+  const button=host.deck.root.firstChild.children[1].children[1];
+  const advance=async (s,ms)=>{time+=ms;await tick(s,ms);};
+  await tick({...old,playing:true,position:2100});
+  await host.deck.root.children[1].children[2].firstChild.onclick();
+  assert.equal(track.enabled,false,'mute the outgoing song immediately');
+  if(reload){
+    await advance({...selected,streamTimeout:true},2500);
+    assert.equal(commands.at(-1).action,'reload');
+    await advance({loading:true,waiting:true,queue:[]},100);
+    await advance({...old,returned:true},1000);
+    assert.equal(commands.at(-1).retryAfterReload,true);
+  }
+  await advance(selected,100);
+  for(const ms of [100,1600]){
+    await advance(old,ms);
+    assert.equal(button.disabled,false);
+    assert.equal(button.dataset.icon,'pause');
+    assert.equal(host.deck.root.dataset.current,'3');
+    assert.equal(listener.last.track,'3');
+    assert.equal(listener.last.roomPlaying,true);
+    assert.equal(track.enabled,false);
+  }
+  const click=()=>side==='host'?button.onclick():listener.controls.roomToggle();
+  await click();
+  assert.equal(commands.at(-1).action,'transport');
+  assert.equal(commands.at(-1).playing,false);
+  await advance({...old,playing:true,position:2200},250);
+  assert.equal(track.enabled,false);
+  assert.equal(listener.last.track,'3');
+  assert.equal(listener.last.roomPlaying,false);
+  assert.equal(button.disabled,false);
+  assert.equal(button.dataset.icon,'play');
+  await click();
+  assert.equal(commands.at(-1).action,'pick');
+  await advance({...old,playing:true,position:2400},300);
+  assert.equal(track.enabled,false,'the previous song must not be heard while reselecting');
+  await advance({...selected,playing:true,position:120},500);
+  assert.equal(listener.last.track,'3');
+  assert.equal(listener.last.playing,true);
+  assert.equal(track.enabled,true);
+  assert.ok(commands.every(c=>c.action==='reload'||c.track==='3'));
+});
+
+test('a rejected Yandex selection releases the provisional room card and restores control',async()=>{
+  const {host,listener,commands,tick,track}=await room('ya:album/1',makeDeck());
+  await tick(first);
+  host.onCommand=()=>({changed:false});
+  await host.deck.root.children[1].children[1].firstChild.onclick();
+  assert.equal(track.enabled,false);
+  await tick({...first,position:500});
+  assert.equal(track.enabled,true);
+  assert.equal(host.deck.bufferingTrack,undefined);
+  assert.equal(host.deck.root.dataset.current,'1');
+  assert.equal(listener.last.track,'1');
+  const button=host.deck.root.firstChild.children[1].children[1];
+  assert.equal(button.disabled,false);
+  assert.equal(button.dataset.icon,'pause');
+  host.onCommand=null;
+  await button.onclick();
+  assert.deepEqual(commands.map(c=>[c.action,c.track]),[['pick','2'],['toggle','1']]);
+});
+
 for(const side of ['guest','host'])test('pause survives the gap before the first album request from '+side,async()=>{
   let time=1000;
   const {host,listener,commands,tick,track}=await room('ya:album/1',makeDeck({now:()=>time}));

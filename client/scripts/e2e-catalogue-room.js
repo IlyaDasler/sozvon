@@ -133,7 +133,7 @@ runTest(async()=>{
     }
     return sample;
   });
-  ipcMain.on('music-page:close',(e,id)=>device(e).page.close(id));
+  ipcMain.on('music-page:close',(e,id,handoff)=>device(e).page.close(id,handoff));
   ipcMain.on('music-page:bounds',(e,id,r)=>device(e).page.place(id,r));
   const run=s=>js(host,s);
   const wait=s=>waitFor(host,s,s,12000);

@@ -76,7 +76,7 @@ runTest(async()=>{
     return latest;
   });
   ipcMain.on('music-page:bounds',(_e,id,r)=>player.place(id,r));
-  ipcMain.on('music-page:close',(_e,id)=>player.close(id));
+  ipcMain.on('music-page:close',(_e,id,handoff)=>player.close(id,handoff));
   ipcMain.handle('music-page:status',()=>player.status());
   ipcMain.handle('music-page:connect',(_e,code)=>player.connect(code,win));
   await run("showFriendsTab('all');$('sovon-nav').click();true");

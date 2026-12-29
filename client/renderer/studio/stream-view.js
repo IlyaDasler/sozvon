@@ -395,6 +395,15 @@ window.OwlSurface=(()=>{
     // first range. Keep Pause available during that gap, including after
     // a reload, without targeting a different row in the provider bar.
     const bufferingTrack=()=>yandex && !viewer && pending?.playing ? pending.track : undefined;
+    function pendingRow(value) {
+      const track=bufferingTrack();
+      if (!track || !options.roomToggle || albumRestore || track===value.track || value.auth || value.challenge ||
+          value.failed || value.denied || value.waiting || value.restoring || value.loading) return;
+      const queue=value.queue;
+      const index=queue?.[pending.index]?.id===track ? pending.index : queue?.findIndex(row=>row.id===track);
+      if (index>=0) return {queue,track,index,playing:false,position:0,
+        duration:queue[index].duration || 0,seekable:false,buffering:true};
+    }
     const canInterrupt=()=>!viewer && (yandex || zvuk) && !albumRestore && !sample.playing &&
       !!sample.track && pending?.playing && pending.track===sample.track && !pending.reloading &&
       (bufferingTrack()===sample.track || sample.buffering || sample.receivingTrack===sample.track);
@@ -475,6 +484,7 @@ window.OwlSurface=(()=>{
     return {root,get volume(){return +volume.value/100;},
     get startFailed(){return !!notice && !pending && !sample.playing;},
     get bufferingTrack(){return bufferingTrack();},
+    pendingRow,
     get nearEnd(){return (pending?.playing && !viewer && Date.now()-pending.at<2000) || follow?.nearEnd();},
     cancelStart,
     get recovery(){return albumRestore && restoreSnapshot();},
@@ -629,7 +639,7 @@ window.OwlSurface=(()=>{
       if (!albumRestore && !zvukPaused && !((yandex || zvuk) && pending?.playing) && follow?.(sample,pick,restart,prepare)) return true;
       const rows=sample.queue || [];
       const selectable=!viewer || options.relay || sample.linked===true;
-      const active=activeRow(rows);
+      let active=activeRow(rows);
       const now=Date.now();
       const gate=sample.auth || sample.challenge;
       // The service bar can still name the previous row or have no ID while
@@ -720,6 +730,14 @@ window.OwlSurface=(()=>{
       }
       if (gate || sample.failed || sample.returned || (!pending && (confirmed(lastAttempt) ||
           sample.playing && lastAttempt?.playing && !unchanged(lastAttempt)))) notice='';
+      // The service can return its old bar before the first range and
+      // between retries. Use the actual clock for recovery above, but
+      // keep Pause and the room card on the requested queue entry.
+      const waitingRow=pendingRow(value || sample);
+      if (waitingRow) {
+        sample=waitingRow;
+        active=rows[waitingRow.index];
+      }
       if (zvuk && !pending && (gate || sample.playing && !notice)) lastAttempt=null;
       // The service can keep its buffering flag after the last transfer failed.
       // Don't let it suppress Retry or restart the selection a second time.
@@ -1030,6 +1048,7 @@ window.OwlSurface=(()=>{
       get nearEnd(){return deck?.nearEnd;},
       get startFailed(){return deck?.startFailed;},
       get bufferingTrack(){return deck?.bufferingTrack;},
+      pendingRow(value){return deck?.pendingRow(value);},
       get recovery(){return deck?.recovery;},
       resumeRecovery(){deck?.resumeRecovery();},
       retryTrack(track){return deck?.retryTrack(track) ?? false;},
