@@ -71,8 +71,7 @@ function scenario(t){
     webContents:{getZoomFactor:()=>1},contentView:{addChildView(){},removeChildView(){}}});
   const id=randomUUID();
   api.account('https://example.org',1);
-  return {api,cleared,id,clock:()=>api.clock(id,{}),async open(url=link,viewer=false,waitForViewport=false){
-    assert.ok(await api.open(url,parent,{id,viewer,resource:'web:'+url,waitForViewport}));
+  function currentPage(url=link) {
     const contents=wc;
     return Object.assign(state,{id:contents.partition,storage:contents.session,
       allowsNavigation:href=>{
@@ -86,6 +85,10 @@ function scenario(t){
         world.location=new URL(href);
         contents.emit('did-navigate',{},href,status);
       }});
+  }
+  return {api,cleared,id,parent,currentPage,clock:()=>api.clock(id,{}),async open(url=link,viewer=false,waitForViewport=false){
+    assert.ok(await api.open(url,parent,{id,viewer,resource:'web:'+url,waitForViewport}));
+    return currentPage(url);
   }};
 }
 function surface(env,options={}) {
@@ -664,4 +667,103 @@ test('repeated personal checks offer only the original public page and preserve 
     assert.ok(!other.ui.repeatedCheck && !other.nodes['owl-retry'].hidden);
     assert.equal(other.nodes['btn owl-check-browser'],undefined);
   }
+});
+
+// Use the real main IPC handlers, preload, pageClock, scheduler and renderer
+// branches. Only Electron, the provider document and layout are simulated.
+for (const room of [true,false]) test((room?'room':'personal')+' player: repeated check reaches the controls and a successful navigation clears it', async t=>{
+  const env=scenario(t), handlers=new Map(), picks=[], timers=new Set(), nodes=[];
+  const read=file=>fs.readFileSync(path.join(stage,file),'utf8');
+  const mainIpc={handle:(k,v)=>handlers.set(k,v),on:(k,v)=>handlers.set(k,v)};
+  const bindings=read('main.js').split('\n').filter(line=>/^mainIpc\.(?:handle|on)\('music-page:/.test(line));
+  vm.runInNewContext(bindings.join('\n'),{mainIpc,musicPage:env.api,win:env.parent});
+  const send=(name,...args)=>handlers.get(name)({},...structuredClone(args));
+  const ipcRenderer=Object.assign(new EventEmitter(),{send,invoke:async(...a)=>structuredClone(await send(...a))});
+  const session={local:{tracks:{}}},voice={roomId:7,roomVideo:true,joined:true,owlInvited:true,session};
+  const window={MusicLinks:require('../renderer/music-links'),addEventListener(){},PersonalPlayer:{close(){}},
+    OwlDeck:{savedLevel:()=>10,rememberLevel(){}},ChannelOwl:{stop(){},allowed:()=>true},
+    RoomVideoCapture:{start:assert.fail,present:assert.fail}};
+  const contextBridge={exposeInMainWorld:(k,v)=>window[k]=v};
+  vm.runInNewContext(read('preload.js'),{require:()=>({contextBridge,ipcRenderer}),process:{argv:[],platform:'win32'}});
+  const el=(tag,props,...children)=>{
+    const node={tag,...props,children:children.filter(Boolean),dataset:{},parentElement:{},
+      classList:{add(){},remove(){},toggle(){},contains(){return false;}},
+      before(){},append(...a){this.children.push(...a);},prepend(){},replaceChildren(){},
+      setAttribute(){},removeAttribute(){},remove(){},closest:()=>box,
+      querySelectorAll:s=>node.children.filter(c=>s===c.tag || s==='.'+c.className),
+      querySelector(s){
+        const [first,rest]=s.split(' ');
+        const child=this.querySelectorAll(first)[0];
+        return rest ? child?.querySelector(rest) : child;
+      },
+      showModal(){this.open=true;},close(){this.open=false;this.onclose?.();}};
+    nodes.push(node);
+    return node;
+  };
+  const smallButton=(textContent,className,click)=>el('button',{textContent,className,click});
+  const schedule=fn=>{timers.add(fn);return fn;};
+  const document={body:el('body'),createComment:()=>({}),createElementNS:(_,tag)=>el(tag)};
+  vm.runInNewContext(['stream-view','playlist','online'].map(name=>read('renderer/studio/'+name+'.js')).join('\n'),{
+    window,document,URL,Date,el,smallButton,$:()=>el('div',{},el('button')),state:{me:{id:1},room:voice,selectedRoomId:7},
+    performance,crypto:{randomUUID:()=>env.id},setTimeout:schedule,clearTimeout:f=>timers.delete(f),
+    activeSession:()=>session,noVideoRight:()=>false,openScreenPicker:options=>picks.push(options),
+    toast:assert.fail,requestAnimationFrame(){},cancelAnimationFrame(){}
+  });
+  const item=window.MusicLinks.publicPage(link);
+  const box=window.OwlPlaylist.card(item,room,false,!room);
+  const find=name=>nodes.find(n=>n.className===name);
+  const hint=box.querySelector('.owl-meta span');
+  if(room) await window.OwlOnline.together(voice,item,find('owl-sync'),hint);
+  else await find('owl-open').click();
+  window.desktop.positionMusicPage(env.id,{x:20,y:60,width:800,height:450});
+  const page=env.currentPage();
+  const poll=async()=>{
+    assert.equal(timers.size,1);
+    const [run]=timers;
+    timers.delete(run);
+    await run();
+  };
+  page.commit(403);
+  page.challenge=false;
+  page.prompt='Подтвердите, что вы человек';
+  await poll();
+  const browser=find('btn owl-check-browser'),picker=find('owl-choose-window'),modal=find('owl-check');
+  assert.ok(browser.hidden);
+  await find('owl-verify').click();
+  page.prompt='Идёт загрузка...';
+  await poll();
+  page.prompt='Подтвердите, что вы человек';
+  await poll();
+  assert.match(hint.textContent,/Сайт снова просит проверку/);
+  assert.ok(modal.open && !browser.hidden && find('owl-retry').hidden);
+  assert.equal(picks.length,0);
+  if(room) {
+    assert.equal(picker.hidden,false);
+    await picker.click();
+    assert.equal(picks[0].initialTab,'window');
+    await poll();
+    await find('owl-verify').click();
+  } else assert.equal(picker,undefined);
+  page.loading=true;
+  page.navigate();
+  await poll();
+  assert.ok(browser.hidden && modal.open);
+  page.commit(200);
+  page.loading=false;
+  page.prompt='';
+  page.fullscreenFrame={clientWidth:960,clientHeight:540,checkVisibility:()=>true};
+  await poll();
+  assert.ok(!modal.open && browser.hidden && find('owl-check-note').hidden);
+  assert.doesNotMatch(hint.textContent,/проверк/);
+  assert.equal(page.loads,1);
+  if(room) await picker.click();
+  assert.equal(picks.length,room?1:0);
+  page.navigate();
+  page.commit(403);
+  page.fullscreenFrame=null;
+  page.prompt='Подтвердите, что вы человек';
+  await poll();
+  assert.ok(browser.hidden && !find('owl-verify').hidden && !find('owl-retry').hidden);
+  assert.match(hint.textContent,/Пройди проверку/);
+  if(room) assert.equal(picker.hidden,true);
 });

@@ -1309,6 +1309,10 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
       if (command?.action==='reload' && (p.ephemeral || resource || p.waiting || p.roomVideo)) {
         revokeVideo(p);
         p.failed=false;
+        // A guarded reload creates a new document and transfer observer.
+        // Carry only the deadline of the command that actually triggered it.
+        p.albumRetry=resource?.startsWith('ya:') && command.ifIdle && p.albumTransfers.deadline
+          ? {track:command.ifIdle,deadline:p.albumTransfers.deadline} : null;
         if (resource) returnToItem(p);
         else wc.reload();
         return {waiting:true};
@@ -1374,12 +1378,20 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
       else if (command?.action) return null;
       const albumPick=resource?.startsWith('ya:') && target?.move==='pick';
       const correcting=albumPick && command.ifCurrent;
+      if (albumPick && command.retryAfterReload===true && p.albumRetry?.track===target.track &&
+          Date.now()>=p.albumRetry.deadline) return {superseded:true,expired:true};
       if (!target?.silentStart && !correcting && /^(ya|zv):/.test(resource) && (target?.move || target?.resumeId || target?.desired!=null || target?.seek!=null)) {
         p.streamRequests?.clear();
         p.streamTimeout=false;
         p.lastRangeResponse=0;
         p.requestedTrack=target.track || target.resumeId || (target.desired && target.expected) || null;
-        if (resource.startsWith('ya:')) p.albumTransfers.select(p.requestedTrack,Date.now(),!!command?.ifIdle);
+        if (resource.startsWith('ya:')) {
+          const retry=p.albumRetry;
+          p.albumRetry=null;
+          p.albumTransfers.select(p.requestedTrack,Date.now(),!!command?.ifIdle);
+          if (albumPick && command.retryAfterReload===true && retry?.track===target.track)
+            p.albumTransfers.deadline=Math.min(p.albumTransfers.deadline,retry.deadline);
+        }
         if (target.move || target.seek!=null) p.albumClock=null;
       }
       if (resource?.startsWith('zv:') && (target?.move || target?.desired)) {

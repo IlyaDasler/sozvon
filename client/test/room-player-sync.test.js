@@ -521,6 +521,71 @@ test('a failed post-reload transfer never publishes a different paused album row
   assert.equal(track.enabled,true);
 });
 
+for (const from of ['host','guest','selectTrack','retry']) for (const choice of from==='retry'?['3']:['3','1']) {
+  test('expired Yandex selection at zero: '+from+' can pick row '+choice,async()=>{
+    let time=1000;
+    const {host,listener,commands,tick,track}=await room('ya:album/1',makeDeck({now:()=>time}));
+    const rows=['1','2','3','4'].map(id=>({id,title:'Row '+id,duration:45000}));
+    await tick({...first,queue:rows,track:'4'});
+    host.deck.selectTrack('3',2);
+    const selected={queue:rows,track:'3',position:0,playing:false,buffering:true};
+    time+=2500;
+    await tick({...selected,streamTimeout:true},2500);
+    time+=2500;
+    await tick({...selected,returned:true,track:undefined},2500);
+    time+=500;
+    await tick({...selected,receivingTrack:'3',receiving:true},500);
+    time+=11000;
+    await tick({...selected,receivingTrack:'3',receiving:true,streamTimeout:true},11000);
+    assert.equal(listener.last.roomPlaying,true,'retry still in flight');
+    time+=14000;
+    await tick({...selected,streamTimeout:true,receiving:false},14000);
+    assert.equal(host.deck.root.dataset.current,'3');
+    assert.equal(listener.last.track,'3');
+    assert.equal(listener.last.roomPlaying,false,'expired transport still looks like a live retry');
+    assert.equal(track.enabled,false);
+    let count=commands.length;
+    const index=Number(choice)-1;
+    if(from==='host')host.deck.root.children[1].children[index].firstChild.onclick();
+    else if(from==='selectTrack')host.deck.selectTrack(choice,index);
+    else if(from==='retry'){
+      const retry=host.deck.root.children.find(child=>child.className==='owl-retry');
+      assert.equal(retry.hidden,false);
+      assert.ok(!retry.disabled);
+      await retry.onclick();
+      assert.deepEqual(commands.slice(count).map(c=>c.action),['reload']);
+      count=commands.length;
+      await tick({waiting:true,loading:true,queue:[]});
+      assert.equal(listener.last.track,'3');
+      assert.equal(commands.length,count,'do not click a stale row during navigation');
+      await tick({...selected,returned:true,track:'4',buffering:false});
+    }
+    else {
+      const guestDeck=makeDeck()(listener.controls);
+      guestDeck.root.isConnected=true;
+      guestDeck.update(listener.last);
+      assert.equal(guestDeck.root.children[1].inert,false);
+      const sent=[],forward=listener.send;
+      listener.send=msg=>{sent.push(msg);forward(msg);};
+      await guestDeck.root.children[1].children[index].firstChild.onclick();
+      assert.equal(sent.length,1);
+      assert.equal(sent[0].track,'3');
+      if(choice==='3'){
+        assert.equal(sent[0].type,'room:transport');
+        assert.equal(sent[0].playing,true);
+      } else {
+        assert.equal(sent[0].type,'room:pick');
+        assert.equal(sent[0].next,choice);
+      }
+    }
+    assert.deepEqual(commands.slice(count).map(c=>[c.action,c.track,c.index]),[['pick',choice,index]]);
+    await tick({...selected,track:choice,position:250,playing:true,buffering:false});
+    assert.equal(listener.last.track,choice);
+    assert.equal(listener.last.playing,true);
+    assert.equal(track.enabled,true);
+  });
+}
+
 test('a rejected seek for a previous Yandex row must not interrupt a new queue pick', async () => {
   const old=Promise.withResolvers();
   const calls=[];

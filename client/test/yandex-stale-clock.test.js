@@ -44,7 +44,42 @@ async function fixture(t){
     before(r,()=>{});
     send({...r,requestHeaders:{Range:'bytes='+offset+'-'}},()=>{});
   };
-  return {sample,clock,tick,range,sent,headers,complete,fail};
+  return {sample,clock,tick,range,sent,headers,complete,fail,wc};
+}
+test('a late album page cannot start an expired automatic selection',async t=>{
+  const {wc,tick,clock}=await fixture(t);
+  await tick(25100,0,false);
+  assert.ok((await clock({action:'reload',ifIdle:'12'})).waiting);
+  wc.emit('dom-ready');
+  await tick(37000,0,false);
+  const pick={action:'pick',track:'12',index:1};
+  assert.deepEqual(await clock({...pick,retryAfterReload:true}),{superseded:true,expired:true});
+  assert.ok((await clock(pick)).changed);
+});
+for (const mode of ['automatic','manual','other']) {
+  test('album deadline across a cold reload: '+mode,async t=>{
+    const {wc,tick,clock,sent,sample}=await fixture(t);
+    await tick(25100,0,false);
+    assert.ok((await clock({action:'reload',ifIdle:'12'})).waiting);
+    wc.emit('did-start-navigation',{}, {isMainFrame:true,isSameDocument:false});
+    wc.emit('dom-ready');
+    await tick(27500,0,false);
+    const track=mode==='other'?'2':'12';
+    const pick={action:'pick',track,index:track==='2'?0:1};
+    if (mode!=='manual') pick.retryAfterReload=true;
+    assert.ok((await clock(pick)).changed);
+    sample.track=track;
+    sent(25,'fresh');
+    assert.equal((await tick(35500,0,false)).receivingTrack,track);
+    const after=await tick(36100,0,false);
+    if(mode==='automatic'){
+      assert.equal(after.receivingTrack,undefined);
+      assert.equal(after.streamTimeout,true);
+      assert.ok((await clock({action:'pick',track,index:1})).changed);
+      sent(26,'second');
+      assert.equal((await tick(37000,0,false)).receivingTrack,track);
+    }else assert.equal(after.receivingTrack,track);
+  });
 }
 test('a delayed correction never toggles a row that already started',async t=>{
   const {clock,tick}=await fixture(t);

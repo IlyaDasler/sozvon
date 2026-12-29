@@ -284,7 +284,7 @@ window.OwlPlaylist = (() => {
       box.append(link(item.url,'Открыть сайт ↗'),smallButton('Выбрать окно для показа','owl-window',()=>{
         if (state.room!==session || !session?.joined || activeSession()!==session.session ||
             !window.ChannelOwl.allowed(session,'playlists') || noVideoRight()) return;
-        openScreenPicker({change:!!session.session.local.tracks.screen,initialTab:'window'});
+        openScreenPicker({change:!!session.session.local.tracks.screen,initialTab:'window',fromPlayer:true});
       }));
       return box;
     }

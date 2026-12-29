@@ -194,6 +194,87 @@ test('switching rows cancels a stale idle correction during album recovery',t=>{
   tick(12344,{track:'4',playing:true,position:400,streamTimeout:false,buffering:false});
   assert.deepEqual(calls.slice(3),[['pick','4']]);
 });
+for(const intent of ['automatic','same row','guest switch','switch back','resume','retry']){
+  test('only an uninterrupted automatic album reload inherits the original deadline: '+intent,async t=>{
+    const calls=[];
+    const {tick,deck,element}=makeDeck(t,(action,opts)=>{calls.push([action,opts.track,opts.retryAfterReload]);});
+    tick(25050,{canResume:false});
+    deck.update({waiting:true,loading:true});
+    if(intent==='guest switch' || intent==='switch back')deck.selectTrack('4',0);
+    if(intent==='same row' || intent==='switch back')element('owl-tracks').children[1].firstChild.onclick();
+    if(intent==='resume'){
+      deck.cancelStart();
+      deck.resumeRecovery();
+    }
+    if(intent==='retry'){
+      deck.update({waiting:true,failed:true});
+      await element('owl-retry').onclick();
+    }
+    deck.update({returned:true,queue:[{id:'4'},{id:'3'}],position:0,playing:false});
+    assert.deepEqual(calls.filter(([action])=>action==='pick'),[
+      ['pick','3',undefined],
+      ['pick',intent==='guest switch'?'4':'3',intent==='automatic'?true:undefined],
+    ]);
+  });
+}
+test('a late guarded reload rejection cannot discard a room pause or admit a late start',async t=>{
+  const deferred=Promise.withResolvers();
+  const calls=[];
+  const {tick,deck,element}=makeDeck(t,(action,opts)=>{
+    calls.push([action,opts.track,opts.playing]);
+    if(action==='reload')return deferred.promise;
+  });
+  tick(25050,{canResume:false});
+  deck.cancelStart();
+  deferred.resolve({superseded:true,receivingTrack:'3'});
+  await new Promise(resolve=>setImmediate(resolve));
+  const late={playing:true,position:250,streamTimeout:false,buffering:false,track:'3'};
+  tick(26200,late);
+  tick(26500,{...late,position:550});
+  assert.deepEqual(calls.slice(2),[['transport','3',false]]);
+  assert.equal(element('owl-toggle').dataset.icon,'play');
+  assert.equal(element('owl-toggle').disabled,false);
+  tick(27000,{streamTimeout:false,buffering:false,track:'3'});
+  element('owl-toggle').onclick();
+  assert.deepEqual(calls.at(-1),['pick','3',undefined]);
+});
+for(const next of ['same row','other row','retry'])test('an expired album command preserves the choice for '+next,async t=>{
+  const calls=[];
+  const {tick,element}=makeDeck(t,(action,opts)=>{
+    calls.push([action,opts.track,opts.retryAfterReload]);
+    if(opts.retryAfterReload)return {superseded:true,expired:true};
+  });
+  tick(25050,{canResume:false});
+  tick(36100,{waiting:true,loading:true,queue:[],track:undefined});
+  const old={streamTimeout:false,buffering:false,track:'4'};
+  tick(37700,{...old,returned:true});
+  await new Promise(resolve=>setImmediate(resolve));
+  tick(38000,old);
+  tick(42000,old);
+  assert.deepEqual(calls,[['pick','3',undefined],['reload',undefined,undefined],['pick','3',true]]);
+  assert.equal(element('owl-deck').dataset.current,'3');
+  assert.equal(element('owl-retry').hidden,false);
+  assert.equal(element('owl-toggle').disabled,false);
+  if(next==='retry'){
+    await element('owl-retry').onclick();
+    assert.equal(calls.at(-1)[0],'reload');
+    tick(43800,{...old,returned:true});
+  }else element('owl-tracks').children[next==='same row'?1:0].firstChild.onclick();
+  assert.deepEqual(calls.at(-1),['pick',next==='other row'?'4':'3',undefined]);
+});
+test('a late expired reply cannot replace a fresh click on another row',async t=>{
+  const delayed=Promise.withResolvers();
+  const {tick,element,commands}=makeDeck(t,(action,opts)=>opts.retryAfterReload ? delayed.promise : undefined);
+  tick(25050,{canResume:false});
+  tick(37700,{returned:true,streamTimeout:false,buffering:false,track:'4'});
+  element('owl-tracks').children[0].firstChild.onclick();
+  delayed.resolve({superseded:true,expired:true});
+  await new Promise(resolve=>setImmediate(resolve));
+  tick(38100,{playing:true,track:'4',position:270,buffering:false,streamTimeout:false});
+  assert.equal(element('owl-deck').dataset.current,'4');
+  assert.equal(element('owl-retry').hidden,true);
+  assert.deepEqual(commands.at(-1).slice(0,2),['pick','4']);
+});
 test('automatic reload refused by a fresh range restores the pending selection',async t=>{
   const {commands,tick}=makeDeck(t,(action,opts)=>{
     if(action==='reload')return {superseded:true,receivingTrack:opts.ifIdle};

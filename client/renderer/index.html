@@ -1398,8 +1398,8 @@
           <label class="screen-mode"><input type="radio" name="screen-mode" value="720p90"><b>720p</b><span>90 кадров/с</span><em>~7 Мбит/с на зрителя</em></label>
         </div>
         <label class="check"><input type="checkbox" id="screen-text" checked> Для текста — держать чёткость, а не плавность (код, документы)</label>
-        <label class="check"><input type="checkbox" id="screen-audio"> Передавать звук компьютера</label>
-        <span class="hint-text">Звук самого Созвона в трансляцию не попадает — друзья не услышат собственные голоса. Если интернет не тянет, картинка сама станет чуть мягче, но плавность останется.</span>
+        <label class="check"><input type="checkbox" id="screen-audio" aria-describedby="screen-audio-note"> Передавать звук компьютера</label>
+        <span class="hint-text" id="screen-audio-note">Если включить звук компьютера, даже при показе одного окна участники могут услышать другие приложения, вкладки и уведомления.</span>
       </div>
       <p class="error" id="screen-error"></p>
       <div class="row">

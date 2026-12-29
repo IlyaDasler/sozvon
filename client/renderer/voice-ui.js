@@ -792,13 +792,14 @@ function toggleScreen() {
 let pickedSource = null;
 let screenPickerSession = null;
 let screenPickerHandoff = null;
+let oneOffScreenChoice = false;
 let screenListRequest = 0;
 let screenStartRequest = null;
 
 let sharingSource = null; // что показываем сейчас — в окне смены уже выбрано
 
 /** change — показ уже идёт: можно сменить окно и качество или остановить */
-async function openScreenPicker({ change = false, initialTab, onStarted } = {}) {
+async function openScreenPicker({ change = false, initialTab, onStarted, fromPlayer = false } = {}) {
   // В браузере экран выбирают в системном окне браузера
   if (!window.desktop?.screen) {
     try {
@@ -811,13 +812,16 @@ async function openScreenPicker({ change = false, initialTab, onStarted } = {}) 
 
   screenPickerSession = activeSession();
   screenPickerHandoff = onStarted;
+  // Both the player card and its verification dialog need fresh consent
+  // for system audio. Keep normal screen-sharing preferences untouched.
+  oneOffScreenChoice = fromPlayer || !!onStarted;
   pickedSource = change ? sharingSource : null;
   $('screen-title').textContent = change ? 'Сменить трансляцию' : 'Что показать?';
   $('screen-start').textContent = change ? 'Сменить' : 'Начать показ';
   $('screen-stop').classList.toggle('hidden', !change);
   $('screen-start').disabled = true;
   $('screen-error').textContent = '';
-  $('screen-audio').checked = !onStarted && store.get('screenAudio', false);
+  $('screen-audio').checked = !oneOffScreenChoice && store.get('screenAudio', false);
   const savedMode = screenMode(store.get('screenMode', DEFAULT_SCREEN_MODE));
   for (const r of document.querySelectorAll('input[name="screen-mode"]')) r.checked = r.value === savedMode;
   $('screen-text').checked = store.get('screenText', true);
@@ -862,7 +866,7 @@ async function loadScreenSources(tab = screenTab) {
 
 function showScreenTab(tab) {
   screenTab = tab;
-  store.set('screenTab', tab);
+  if (!oneOffScreenChoice) store.set('screenTab', tab);
   const screens = screenSourceList.filter((s) => s.screen);
   const windows = screenSourceList.filter((s) => !s.screen);
   $('screen-count-screen').textContent = screens.length ? `(${screens.length})` : '';
@@ -937,6 +941,7 @@ function closeScreenPicker() {
   pickedSource = null;
   screenPickerSession = null;
   screenPickerHandoff = null;
+  oneOffScreenChoice = false;
   screenStartRequest?.abort();
   screenStartRequest = null;
   $('screen-tabs').inert = false;
@@ -957,9 +962,11 @@ async function startScreenShare() {
   const audio = $('screen-audio').checked;
   const mode = document.querySelector('input[name="screen-mode"]:checked')?.value || DEFAULT_SCREEN_MODE;
   const text = $('screen-text').checked;
-  if (!screenPickerHandoff) store.set('screenAudio', audio);
-  store.set('screenMode', mode);
-  store.set('screenText', text);
+  if (!oneOffScreenChoice) {
+    store.set('screenAudio', audio);
+    store.set('screenMode', mode);
+    store.set('screenText', text);
+  }
   $('screen-start').disabled = true;
   try {
     const selected = await window.desktop.screen.choose(source, audio);
