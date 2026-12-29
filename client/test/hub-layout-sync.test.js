@@ -144,3 +144,79 @@ test('room drag preserves other group slots, uses current order and sends all ro
   assert.deepEqual(plain(ctx.roomDropOrder(rooms, rooms[3], rooms[0], true)), [2, 3, 1, 4, 5]);
   assert.equal(ctx.roomDropOrder(rooms, rooms[0], rooms[2], false), null);
 });
+
+function roomDrags() {
+  const handlers = {}, writes = [], errors = [];
+  const rooms = new Map([1, 2, 3].map(id => [id, { id, position: id, hubId: 7, kind: 'voice' }]));
+  const ctx = {
+    state: { me: { id: 1 }, rooms }, roomsOfHub: () => [...rooms.values()],
+    Api: {
+      base: main, token: 'first',
+      put(url, { ids }) {
+        return new Promise((resolve, reject) => writes.push({ url, ids: plain(ids), resolve, reject }));
+      },
+    },
+    $: () => ({ addEventListener(type, cb) { handlers[type] = cb; } }),
+    document: { querySelectorAll: () => [] }, renderRooms() {},
+    toast: error => errors.push(error), refreshRooms: () => errors.push('refresh'),
+  };
+  const text = source('rooms.js');
+  vm.runInNewContext(text.slice(text.indexOf('const compareRoomPositions'), text.indexOf('function renderRooms()')), ctx);
+  ctx.ensureRoomDrag();
+  function drag(from, before) {
+    const item = id => ({ dataset: { roomId: id }, classList: { add() {} },
+      getBoundingClientRect: () => ({ top: 0, height: 40 }) });
+    handlers.dragstart({ target: { closest: () => item(from) }, dataTransfer: { setData() {} } });
+    handlers.drop({ target: { closest: selector => selector.includes('room-section') ? null : item(before) },
+      preventDefault() {}, clientY: 1 });
+  }
+  return { drag, writes, errors, api: ctx.Api, rooms };
+}
+
+test('rapid room drops never let a slow earlier request overwrite the latest order', async () => {
+  const { drag, writes, rooms } = roomDrags();
+  drag(3, 1);
+  drag(2, 3);
+  assert.deepEqual([...rooms.values()].sort((a,b) => a.position-b.position).map(r => r.id), [2, 3, 1]);
+  // Simulate a faster second request committing before the first if both were sent.
+  let saved;
+  const commit = request => { saved = request.ids; request.resolve(); };
+  const overlapping = writes.length > 1;
+  if (overlapping) commit(writes[1]);
+  commit(writes[0]);
+  await wait();
+  if (!overlapping) commit(writes[1]);
+  assert.deepEqual(saved, [2, 3, 1]);
+});
+
+test('a failed room write yields to the latest drag, and only the final failure refreshes rooms', async () => {
+  const { drag, writes, errors } = roomDrags();
+  drag(3, 1);
+  drag(2, 3);
+  drag(1, 3);
+  assert.equal(writes.length, 1);
+  writes[0].reject(new Error('superseded'));
+  await wait();
+  assert.deepEqual(errors, []);
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].url, '/hubs/7/rooms/order');
+  assert.deepEqual(writes[1].ids, [2, 1, 3]);
+  writes[1].reject(new Error('denied'));
+  await wait();
+  assert.deepEqual(errors, ['denied', 'refresh']);
+});
+
+test('a queued room drag cannot be sent by the next login', async () => {
+  const { drag, writes, api, errors } = roomDrags();
+  drag(3, 1);
+  drag(2, 3);
+  api.token = 'second';
+  drag(1, 3);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[1].ids, [2, 1, 3]);
+  writes[0].reject(new Error('logged out'));
+  await wait();
+  assert.deepEqual(errors, []);
+  assert.equal(writes.length, 2);
+  writes[1].resolve();
+});

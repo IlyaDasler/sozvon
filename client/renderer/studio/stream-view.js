@@ -448,12 +448,41 @@ window.OwlSurface=(()=>{
       // The service can return to the outgoing, paused mini-player several
       // seconds after acknowledging the reloaded row. Expiry of the last
       // network request is a failed selection, not a change of song.
-      if (yandex && !viewer && !albumRestore && pending?.recovered && pending.action==='pick' &&
+      const expiredRollback=yandex && !viewer && !albumRestore && pending?.recovered && pending.action==='pick' &&
           pending.playing && pending.track && pending.bufferedAt && sample.track!==pending.track &&
           sample.streamTimeout && !sample.receivingTrack && !sample.receiving && !sample.playing &&
           !sample.position && !sample.selecting && !sample.waiting && !sample.loading &&
           !sample.restoring && !sample.auth && !sample.challenge && !sample.denied &&
-          !sample.failed && !sample.ended && sample.queue?.some(r=>r.id===pending.track)) {
+          !sample.failed && !sample.ended && sample.queue?.some(r=>r.id===pending.track);
+      // Remember a stable idle rollback across the provider's own retry. After
+      // a reset, leave that retry alone until the transfer budget expires.
+      if (yandex && !viewer && !albumRestore && pending?.recovered && pending.action==='pick' &&
+          pending.playing && !pending.reloading && !pending.rollbackTried && pending.track) {
+        const ready=!sample.waiting && !sample.selecting && !sample.auth && !sample.challenge &&
+          !sample.failed && !sample.denied && !sample.loading && !sample.restoring && !sample.ended;
+        if (ready && sample.track===pending.track) pending.observed=true;
+        const delayed=sample.streamDelayed && sample.receivingTrack===pending.track;
+        if (!ready || !pending.observed || !sample.track || sample.track===pending.track || sample.playing ||
+            sample.position!==0 || (!expiredRollback && !delayed) || sample.queue?.[pending.index]?.id!==pending.track)
+          pending.rollback=null;
+        else if (pending.rollback?.track!==sample.track) pending.rollback={track:sample.track,at:Date.now()};
+        else if ((!sample.streamTimeout || expiredRollback) && Date.now()-pending.rollback.at>=800) {
+          const request=pending;
+          request.rollbackTried=true;
+          const details={track:request.track,index:request.index,ifCurrent:sample.track,ifPaused:true};
+          if (!expiredRollback) {
+            options.control('pick',details).catch(()=>{});
+            return true;
+          }
+          // Let the room publish the paused selection before the correction
+          // changes its revision. An intervening pause or pick cancels it.
+          Promise.resolve().then(()=>{
+            if (albumRestore?.request===request && albumRestore.awaitingLateStart && root.isConnected)
+              options.control('pick',{...details,ifIdle:request.track}).catch(()=>{});
+          });
+        }
+      }
+      if (expiredRollback) {
         albumRestore={request:pending,rows:sample.queue,ready:true,failed:true,awaitingLateStart:true};
         pending=null;
         notice='Не удалось загрузить выбранный трек. Повтори запуск или выбери другой трек.';
@@ -522,23 +551,6 @@ window.OwlSurface=(()=>{
               options.control('pick',{track:pending.track,index,ifCurrent:other}).catch(()=>{});
               return true;
             }
-          }
-        }
-        // After a recovery the service can silently return to the previous
-        // paused row while continuing its own speculative requests. Only
-        // correct a stable rollback after the requested row was observed.
-        if (pending?.recovered && pending.action==='pick' && pending.playing && !pending.reloading &&
-            !pending.rollbackTried && pending.track && !sample.waiting && !sample.selecting) {
-          if (sample.track===pending.track) pending.observed=true;
-          if (!pending.observed || !sample.track || sample.track===pending.track || sample.playing ||
-              sample.position || sample.ended || sample.denied || sample.loading || sample.restoring ||
-              sample.streamTimeout || !sample.streamDelayed || sample.receivingTrack!==pending.track ||
-              sample.queue?.[pending.index]?.id!==pending.track) pending.rollback=null;
-          else if (pending.rollback?.track!==sample.track) pending.rollback={track:sample.track,at:Date.now()};
-          else if (Date.now()-pending.rollback.at>=800) {
-            pending.rollbackTried=true;
-            options.control('pick',{track:pending.track,index:pending.index,ifCurrent:sample.track,ifPaused:true}).catch(()=>{});
-            return true;
           }
         }
         // During a confirmed transfer the previous bar can temporarily reappear.

@@ -103,15 +103,16 @@ test('a stale paused fourth row after cold reload cannot replace row three on ti
   selected(16292);
   for (const ms of [30328,37048]) {
     tick(ms,{...stale,streamTimeout:true});
+    await Promise.resolve();
     selected(ms);
   }
-  assert.deepEqual(calls,[['pick','3',2],['reload',undefined,undefined],['pick','3',2]]);
+  assert.deepEqual(calls,[['pick','3',2],['reload',undefined,undefined],['pick','3',2],['pick','3',2]]);
   const retry=element('owl-retry');
   assert.equal(retry.hidden,false);
   assert.ok(!retry.disabled);
   await retry.onclick();
   if(calls.at(-1)[0]==='reload')tick(39600,{...restored,track:'4'});
-  const retried=calls.slice(3).filter(([action])=>action!=='reload');
+  const retried=calls.slice(4).filter(([action])=>action!=='reload');
   assert.equal(retried.length,1);
   assert.ok(['pick','resume'].includes(retried[0][0]));
   assert.equal(retried[0][1],'3');
@@ -132,9 +133,38 @@ test('a stable idle rollback after reload can be corrected once, before a transp
   assert.equal(calls.length,3);
   tick(11200,old);
   tick(13000,old);
+  tick(24500,{...old,streamTimeout:true});
+  tick(30328,{track:'4',streamTimeout:true,buffering:false});
   assert.deepEqual(calls.slice(3),[['pick','3','4',true]]);
 });
-for(const pause of [false,true]) test('a late album start after timeout respects a room pause: '+pause,t=>{
+for(const end of ['expired','pause','switch','started','changed','moving','cancel','late'])test('album reset while the service retries, '+end,async t=>{
+  const calls=[];
+  const {tick,deck,element}=makeDeck(t,(action,opts)=>calls.push([action,opts.track,opts.index,opts.ifCurrent,opts.ifPaused,opts.ifIdle]));
+  tick(2450,{canResume:false});
+  tick(4912,{returned:true,streamTimeout:false,buffering:false,track:undefined});
+  tick(5140,{receivingTrack:'3',receiving:true,streamTimeout:false});
+  // The range reset, then the service opened a retry and rolled back to row 4.
+  const old={track:'4',streamDelayed:true,receivingTrack:'3',streamTimeout:true,buffering:false};
+  tick(25150,old);
+  tick(26500,old);
+  assert.equal(calls.length,3,'do not disturb a live retry');
+  if(end==='pause')deck.cancelStart();
+  if(end==='switch')deck.selectTrack('4',0);
+  const expired={track:'4',streamTimeout:true,buffering:false,canResume:false};
+  if(end==='switch')Object.assign(expired,{playing:true,position:150,streamTimeout:false});
+  if(end==='started')Object.assign(expired,{track:'3',playing:true,position:130,streamTimeout:false});
+  if(end==='changed')expired.queue=[{id:'3'},{id:'4'}];
+  if(end==='moving')Object.assign(expired,{playing:true,position:170});
+  tick(30328,expired);
+  if(end==='cancel')deck.cancelStart();
+  if(end==='late')Object.assign(expired,{track:'3',playing:true,position:150,streamTimeout:false});
+  tick(31028,expired);
+  await Promise.resolve();
+  assert.deepEqual(calls.slice(3),end==='expired'?[['pick','3',1,'4',true,'3']]:
+    end==='switch'?[['pick','4',0,undefined,undefined,undefined]]:[]);
+  if(end==='expired')assert.equal(element('owl-deck').dataset.current,'3');
+});
+for(const pause of [false,true]) test('a late album start after timeout respects a room pause: '+pause,async t=>{
   const calls=[];
   const {tick,deck,element}=makeDeck(t,(action,opts)=>calls.push([action,opts.track,opts.playing]));
   tick(2450,{canResume:false});
@@ -142,12 +172,13 @@ for(const pause of [false,true]) test('a late album start after timeout respects
   tick(5140,{receivingTrack:'3',receiving:true,streamTimeout:false});
   tick(10344,{track:'4',streamDelayed:true,receivingTrack:'3',streamTimeout:false,buffering:false});
   tick(30328,{track:'4',streamTimeout:true,buffering:false,canResume:false});
+  await Promise.resolve();
   assert.equal(element('owl-retry').hidden,false);
   if(pause)deck.cancelStart();
   const late={track:'3',playing:true,position:150,streamTimeout:false,buffering:false,canResume:false};
   tick(31000,late);
   tick(31500,{...late,position:650});
-  assert.deepEqual(calls.slice(3),pause?[['transport','3',false]]:[]);
+  assert.deepEqual(calls.slice(3),[['pick','3',undefined],...(pause?[['transport','3',false]]:[])]);
   assert.equal(element('owl-toggle').dataset.icon,pause?'play':'pause');
 });
 test('switching rows cancels a stale idle correction during album recovery',t=>{
@@ -418,6 +449,15 @@ test('a zero-clock pause only operates the matching provider Pause control',asyn
   assert.equal(state.clicks,0);
   await clock({action:'transport',track:'3',playing:false});
   assert.equal(state.clicks,1);
+});
+for(const active of [false,true])test('expired album rollback rechecks transport before a conditional pick, active='+active,async t=>{
+  const {state,clock,range}=await fixture(t);
+  state.id='4';
+  await clock();
+  if(active) range(11);
+  const result=await clock({action:'pick',track:'3',index:1,ifCurrent:'4',ifPaused:true,ifIdle:'3'});
+  assert.equal(state.clicks,active?0:1);
+  assert.ok(active?result.superseded:result.changed);
 });
 test('real isolated clock rechecks ID and Play after timeout',async t=>{
   const {state,clock,resume}=await fixture(t);

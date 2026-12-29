@@ -1253,7 +1253,8 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
       // Re-check at IPC delivery. A new range or a new selection may have
       // arrived between the UI clock sample and an automatic recovery.
       if (resource?.startsWith('ya:') && command?.ifIdle &&
-          (command.action==='reload' || command.action==='resume')) {
+          (command.action==='reload' || command.action==='resume' ||
+           command.action==='pick' && command.ifCurrent && command.ifPaused===true)) {
         if (p.requestedTrack!==command.ifIdle || p.playing) return {superseded:true};
         if (p.albumTransfers.inFlight(p,Date.now())) return {superseded:true,receivingTrack:p.requestedTrack};
       }
@@ -1390,11 +1391,14 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
       }
       else if (p.albumPick && target && target.resumeId!==p.albumPick.track) p.albumPick=null;
       const presenting=p.presentation;
+      const verifying=p.website && p.challenge;
       const clockCode=()=>'('+pageClock.toString()+')('+JSON.stringify(target)+','+
         (resource ? JSON.stringify(resource.slice(0,2))+',('+catalogue.toString()+')' : 'null,null')+','+JSON.stringify(p.videoLevel??p.volume??null)+','+(resource?'('+profileVisible.toString()+'),'+Boolean(p.nativePlaying):'null,false')+
         (p.roomVideo ? ','+videoBridge.eligibleCode(presenting)+','+JSON.stringify(p.url)+','+
           JSON.stringify(videoBridge.permittedFrames(wc))+','+(p.url.startsWith('https://mover.uz/video/embed/')?
-            '('+videoBridge.presentationSafe.toString()+')':'null')+','+!!presenting+','+Boolean(p.restoreMonitor && !presenting) : '')+')';
+            '('+videoBridge.presentationSafe.toString()+')':'null')+','+!!presenting+','+Boolean(p.restoreMonitor && !presenting)
+          : verifying ? ',null,null,null,null,false,false' : '')+
+        (verifying ? ',true' : '')+')';
       const observedKey=p.videoActive;
       let value;
       if (resource) {
@@ -1981,7 +1985,7 @@ function applyLevel(level) {
 }
 
 // Only explicit music transport clicks receive activation. Polls and followers never do.
-function pageClock(target,service,identify,level,profile,nativePlaying,eligible,expected,frames,canShare,presenting,restoreMonitor) {
+function pageClock(target,service,identify,level,profile,nativePlaying,eligible,expected,frames,canShare,presenting,restoreMonitor,verifying) {
   if (service==='ya' && target?.transportSerial) {
     if (target.transportSerial<=globalThis.lastTransportSerial ||
         (target.expiresAt && Date.now()>=target.expiresAt)) return {changed:false};
@@ -2050,7 +2054,16 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
     });
     document.dispatchEvent(new Event('sozvon-audio-ready'));
   }
-  const candidates=documents.flatMap(doc=>Array.from(doc.querySelectorAll('audio,video'))).filter(m=>m.readyState>=1 && !m.error && !m.mediaKeys);
+  // Hidden preload elements can already have metadata while a verification
+  // widget redraws. They must not dismiss the prompt or retain the session.
+  const visiblePlayer=node=>{
+    const frame=node.ownerDocument?.defaultView?.frameElement;
+    return node.clientWidth>=200 &&
+      (node.tagName==='AUDIO' ? node.controls && node.clientHeight>=20 : node.clientHeight>=100) &&
+      node.checkVisibility({opacityProperty:true,visibilityProperty:true}) && (!frame || visiblePlayer(frame));
+  };
+  const candidates=documents.flatMap(doc=>Array.from(doc.querySelectorAll('audio,video')))
+    .filter(m=>m.readyState>=1 && !m.error && !m.mediaKeys && (!verifying || visiblePlayer(m)));
   const previousAudio=service==='zv' && globalThis.previousAudio?.deref();
   if (previousAudio && !previousAudio.paused && !previousAudio.ended && !previousAudio.error &&
       !previousAudio.mediaKeys && previousAudio.readyState>=2 &&
@@ -2249,10 +2262,8 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
     }
     // Modern embeds often use the fullscreen permissions policy instead of
     // allowfullscreen. A visible player ends the prompt, never grants capture.
-    const hasPlayer=!!document.querySelector('video,audio,iframe[allowfullscreen]') ||
-      (!service && Array.from(document.querySelectorAll('iframe[allow*="fullscreen" i]')).some(frame=>
-        frame.clientWidth>=200 && frame.clientHeight>=100 &&
-        frame.checkVisibility({opacityProperty:true,visibilityProperty:true})));
+    const hasPlayer=service ? !!document.querySelector('video,audio,iframe[allowfullscreen]') :
+      Array.from(document.querySelectorAll('video,audio,iframe[allowfullscreen],iframe[allow*="fullscreen" i]')).some(visiblePlayer);
     const cleanDocument=!service && !!document.body && !document.querySelector(
       'input[type="password"],input[autocomplete="one-time-code"],form[action*="login"],[aria-modal="true"],dialog[open]');
     return {waiting:true,track,queue,ended,connection,nativeFrame,hasPlayer,cleanDocument};

@@ -17,6 +17,8 @@ function scenario(t){
       state={challenge:true,video:false,loading:false,positions:[],reads:0};
       const video={tagName:'VIDEO',paused:true,readyState:3,duration:90,currentTime:0,
         classList:{contains:()=>false},clientWidth:960,clientHeight:540,
+        get ownerDocument(){return state.frame?.contentDocument;},
+        checkVisibility:()=>!state.hiddenVideo,
         getBoundingClientRect:()=>({left:0,top:0,width:960,height:540})};
       const challenge={getClientRects:()=>[{}],contains:node=>node===challenge,closest:()=>null,
         get innerText(){return state.challenge && state.textOnly?'Разверните картинку горизонтально':'';},
@@ -27,14 +29,21 @@ function scenario(t){
         elementFromPoint:()=>state.challenge && !state.unrelated?(state.textOnly?puzzle:challenge):video,
         querySelectorAll(s){
           if (s.includes('captcha') && state.challenge && !state.textOnly)return [challenge];
-          if (s==='iframe[allow*="fullscreen" i]' && state.fullscreenFrame)return [state.fullscreenFrame];
+          if (s==='iframe' && state.frame){
+            state.frame.contentDocument ??={defaultView:{frameElement:state.frame},querySelectorAll:this.querySelectorAll};
+            return [state.frame];
+          }
+          if (s.includes('iframe[allowfullscreen]') || s.includes('iframe[allow*=')) return [
+            s.includes('iframe[allowfullscreen]') && (state.placeholder===true ? video : state.placeholder),
+            s.includes('iframe[allow*=') && state.fullscreenFrame
+          ].filter(Boolean);
           if(s==='audio,video' && state.video)return [video];
+          if(s==='audio,video' && state.frame && this===state.frame.contentDocument)return [video];
           return [];
         },
         querySelector(s){
           if(s.includes('password') && state.login)return {};
-          if(s==='video,audio,iframe[allowfullscreen]' && state.placeholder)return video;
-          return null;
+          return this.querySelectorAll(s)[0] || null;
         }
       };
       world=vm.createContext({document,performance,getComputedStyle:()=>({visibility:'visible'})});
@@ -280,6 +289,71 @@ test('a verification widget redraw does not reset the prompt, timeout or site se
   assert.ok(ready.returned && !ready.challenge);
   ui.update(ready);
   assert.equal(nodes['btn owl-check-browser'].hidden,true);
+});
+test('a hidden legacy iframe during a 403 redraw cannot dismiss the manual check or retain the session',async t=>{
+  const env=scenario(t);
+  const page=await env.open();
+  page.commit(403);
+  const {ui,verify,modal}=surface(env,{website:true});
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  ui.update(await env.clock());
+  await verify.click();
+  assert.equal(modal.open,true);
+  now+=400;
+  page.challenge=false;
+  page.placeholder={tagName:'IFRAME',clientWidth:0,clientHeight:0,checkVisibility:()=>false};
+  const redraw=await env.clock();
+  ui.update(redraw);
+  now+=400;
+  page.challenge=true;
+  ui.update(await env.clock());
+  const stayedOpen=modal.open;
+  const next=await env.open();
+  assert.deepEqual({stayedOpen,loads:page.loads,returned:redraw.returned,challenge:redraw.challenge,
+    reused:next.id===page.id,cleared:env.cleared.includes(page.id)},
+    {stayedOpen:true,loads:1,returned:false,challenge:true,reused:false,cleared:true});
+});
+test('hidden or undersized player placeholders are ignored until the legacy embed is visible',async t=>{
+  const env=scenario(t);
+  const page=await env.open();
+  assert.ok((await env.clock()).challenge);
+  page.challenge=false;
+  for (const tagName of ['AUDIO','VIDEO','IFRAME']) {
+    page.placeholder={tagName,clientWidth:960,clientHeight:540,checkVisibility:()=>false};
+    assert.equal((await env.clock()).returned,false,tagName);
+    page.placeholder.checkVisibility=()=>true;
+    page.placeholder.clientHeight=1;
+    assert.equal((await env.clock()).returned,false,tagName);
+  }
+  page.placeholder.clientHeight=540;
+  const ready=await env.clock();
+  assert.ok(ready.waiting && ready.returned && !ready.challenge && !ready.videoReady);
+});
+test('loaded video metadata does not dismiss a manual check while the video is hidden',async t=>{
+  const env=scenario(t);
+  const page=await env.open();
+  assert.ok((await env.clock()).challenge);
+  page.challenge=false;
+  page.video=page.hiddenVideo=true;
+  const redraw=await env.clock();
+  assert.ok(redraw.waiting && redraw.challenge && !redraw.returned);
+  page.hiddenVideo=false;
+  const ready=await env.clock();
+  assert.ok(!ready.waiting && !ready.challenge && ready.returned);
+});
+test('a loaded video inside a hidden same-origin frame does not complete the manual check',async t=>{
+  const env=scenario(t);
+  const page=await env.open();
+  assert.ok((await env.clock()).challenge);
+  page.challenge=false;
+  page.frame={tagName:'IFRAME',clientWidth:960,clientHeight:540,checkVisibility:()=>false,
+    getBoundingClientRect:()=>({left:0,top:0,width:960,height:540})};
+  const hidden=await env.clock();
+  assert.ok(hidden.waiting && hidden.challenge && !hidden.returned);
+  page.frame.checkVisibility=()=>true;
+  const ready=await env.clock();
+  assert.ok(!ready.waiting && !ready.challenge && ready.returned);
 });
 test('a fullscreen permission iframe after verification returns from modal without granting capture',async t=>{
   const env=scenario(t);

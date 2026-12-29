@@ -171,6 +171,38 @@ function roomDropOrder(rooms, source, target, after) {
   return section.map(x => sameGroup(x) ? group[slot++] : x.id);
 }
 
+// Each request replaces a whole section. Serialize writes per section and
+// keep only the latest full order while a previous drag is being saved.
+const roomOrderWrites = new Map();
+async function saveRoomOrder({ hubId, kind }, order) {
+  const key = hubId + ':' + kind;
+  const current = roomOrderWrites.get(key);
+  if (current?.active()) {
+    current.next = order;
+    return;
+  }
+  const { base, token } = Api;
+  const active = () => Api.base === base && Api.token === token && roomOrderWrites.get(key) === entry;
+  const entry = { active, next: order };
+  roomOrderWrites.set(key, entry);
+  try {
+    while (entry.next && active()) {
+      const ids = entry.next;
+      entry.next = null;
+      try {
+        await Api.put(`/hubs/${hubId}/rooms/order`, { ids });
+      } catch (err) {
+        if (active() && !entry.next) {
+          toast(err.message);
+          refreshRooms();
+        }
+      }
+    }
+  } finally {
+    if (roomOrderWrites.get(key) === entry) roomOrderWrites.delete(key);
+  }
+}
+
 let roomDragId = null;
 let roomDragBound = false;
 
@@ -271,10 +303,7 @@ function ensureRoomDrag() {
     roomDragId = null;
     clearRoomDropMarks();
     renderRooms();
-    Api.put(`/hubs/${source.hubId}/rooms/order`, { ids: order }).catch((err) => {
-      toast(err.message);
-      refreshRooms();
-    });
+    saveRoomOrder(source, order);
   });
 }
 
