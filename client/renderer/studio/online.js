@@ -280,9 +280,8 @@ window.OwlOnline = (() => {
     }
     const p=shared;
     if (p && !p.viewer && p.voice===voice && p.resource===(msg.resource || msg.video) && p.sent && !p.preparing) {
-      // The room may still describe the outgoing row while a pick is in flight.
-      // Reject a late command for that row, but accept a pause for the new one.
-      if (p.selection && performance.now()-p.selection.at>=1500) p.selection=null;
+      // Only a fresh provider sample can end a selection. A late listener
+      // command for the previous snapshot cannot cancel an active transfer.
       const track=p.selection?.track || p.track || '';
       if (msg.track && msg.track!==track) return;
       const revision=++p.revision;
@@ -401,13 +400,17 @@ window.OwlOnline = (() => {
         }
         if (!voice.owlInvited || !window.ChannelOwl.allowed(voice,'playlists')) return;
         const revision=++p.revision;
-        p.selection=action==='pick' && details.track ? {track:details.track,at:performance.now()} : null;
+        const recovering=p.resource.startsWith('sync:ya:') && (action==='resume' || action==='reload');
+        const requested=recovering && (details?.ifIdle || details?.track);
+        if (action==='pick' && details.track) p.selection={track:details.track,at:performance.now()};
+        else if (!requested || requested!==p.selection?.track) p.selection=null;
         let result;
         try {
           result=await window.desktop.musicPageClock(id,{...details,action,muted});
           return result;
         } finally {
-          if (revision===p.revision && !result?.changed) p.selection=null;
+          if (revision===p.revision && !result?.changed &&
+              !(requested && result?.superseded && result.receivingTrack===requested)) p.selection=null;
         }
       }});
     if (!ok) {
@@ -450,9 +453,31 @@ window.OwlOnline = (() => {
       // Even a new poll may still describe the outgoing row until the
       // provider commits the selection. Don't publish its transitional pause.
       if (p.selection) {
-        if (sample.track===p.selection.track || sample.auth || sample.challenge || sample.failed ||
-            now-p.selection.at>=1500) p.selection=null;
-        else return;
+        const selection=p.selection,age=now-selection.at;
+        const match=sample.track===selection.track;
+        const album=p.resource.startsWith('sync:ya:');
+        const receiving=album && sample.receivingTrack===selection.track && age<45000;
+        // The album label can switch before its clock, then temporarily
+        // revert to the old paused row. Keep the guard until a real start,
+        // an explicit failure, or expiry with no matching range in flight.
+        if (sample.auth || sample.challenge || sample.failed ||
+            match && (!album || sample.playing || sample.position>0) ||
+            !receiving && age>=1500) p.selection=null;
+        else if (!match) {
+          if (receiving) {
+            // Still report slow transfers and allow Retry on the host. A
+            // 15-second room timeout is shorter than a valid album transfer.
+            if (p.surface.update(sample) || p!==shared || revision!==p.revision) return;
+            if (p.sent && p.track && now-Math.max(selection.beat || 0,p.last)>=4000) {
+              selection.beat=now;
+              socket?.send({type:'room:online',roomId:voice.roomId,hub:roomById(voice.roomId)?.hubId,
+                resource:p.resource,video:'',roomAudio:!!p.stream,track:p.track,playing:p.playing,
+                position:Math.min(p.duration || 86400000,Math.round(p.position+(p.playing?now-p.last:0))),
+                activeIndex:p.activeIndex,before:p.before,after:p.after});
+            }
+          }
+          return;
+        }
       }
       if (p.broadcast && sample.track && !sample.waiting && !p.stream) {
         try {await startRoomAudio(p);}

@@ -14,9 +14,9 @@ class Track extends EventTarget {
   constructor(kind) {super(); this.kind=kind;this.readyState='live';}
   stop() {this.readyState='ended';}
 }
-class Stream {
-  constructor(tracks=[]) {this.tracks=tracks;}
-  addTrack(t) {this.tracks.push(t);}
+class Stream extends EventTarget {
+  constructor(tracks=[]) {super(); this.tracks=tracks;}
+  addTrack(t) {this.tracks.push(t);this.dispatchEvent(new Event('addtrack'));}
   getTracks() {return this.tracks;}
   getAudioTracks() {return this.tracks.filter(t=>t.kind==='audio');}
   getVideoTracks() {return this.tracks.filter(t=>t.kind==='video');}
@@ -369,6 +369,83 @@ test('iframe allowlist is scoped to the current origin and canonical embed URL',
   const frames=[{origin,url},{origin,url:url+'?token=x'},{origin,url:origin+'/login'},
     {origin,url,detached:true},{origin:'https://mover.uz',url:'https://mover.uz/video/embed/1234/'}];
   assert.deepEqual(permittedFrames({getURL:()=>url,mainFrame:{origin,frames}}),[url]);
+});
+test('Mover starts once when the browser attaches audio after the first video frame',async t=>{
+  const s=setup(t);
+  await s.open({},'https://mover.uz/watch/synthetic01');
+  s.element.currentSrc='blob:https://mover.uz/synthetic';
+  s.silent=true;
+  assert.ok((await s.clock()).videoReady);
+  const pending=s.source();
+  assert.equal(s.probes,1);
+  assert.equal(s.tracks,undefined);
+  await new Promise(resolve=>setImmediate(resolve));
+  const audio=new Track('audio');
+  s.stream.addTrack(audio);
+  assert.equal(await pending,'v=0\r\nsynthetic');
+  assert.equal(s.probes,1);
+  assert.equal(s.input.getAudioTracks()[0],audio);
+  assert.equal(s.tracks.length,2);
+  // An event for the already attached pair can still be queued. Only a
+  // change to the actual tracks should tear down the session.
+  s.stream.dispatchEvent(new Event('addtrack'));
+  assert.equal(audio.readyState,'live');
+  s.stream.addTrack(new Track('audio'));
+  assert.ok(s.stream.getTracks().every(track=>track.readyState==='ended'));
+});
+test('Mover aborts capture during track startup if access is revoked or the source changes',async t=>{
+  const s=setup(t);
+  await s.open({},'https://mover.uz/watch/synthetic01');
+  s.noPicture=true;
+  for (const reason of ['source','challenge','pause','revoke','encrypted']) {
+    s.element.currentSrc='blob:https://mover.uz/'+reason;
+    s.element.paused=false;
+    s.challenge=false;
+    assert.ok((await s.clock()).videoReady);
+    const key=randomUUID();
+    const pending=s.source(key);
+    if (reason==='source') s.element.currentSrc+='-other';
+    if (reason==='challenge') s.challenge=true;
+    if (reason==='pause') s.element.paused=true;
+    if (reason==='revoke') s.api.stopVideo(s.id,s.requester,key);
+    if (reason==='encrypted') s.element.dispatchEvent(new Event('encrypted'));
+    if (['source','challenge','pause'].includes(reason)) s.stream.addTrack(new Track('video'));
+    assert.deepEqual(await pending,{error:'video-source'});
+    assert.ok(s.stream.getTracks().every(track=>track.readyState==='ended'));
+    assert.equal(s.tracks,undefined);
+  }
+  assert.equal((await s.clock()).videoReady,false);
+});
+test('Mover iframe requires a visible, attached and allowlisted same-origin document',async t=>{
+  const s=setup(t);
+  await s.open({},'https://mover.uz/watch/synthetic01');
+  const top=s.world.document;
+  const origin='https://mover.uz',url=origin+'/video/embed/synthetic01/';
+  const child={...top,URL:url,location:{origin},defaultView:{...top.defaultView}};
+  const frame={contentDocument:child,ownerDocument:top,clientWidth:960,clientHeight:540,
+    checkVisibility:()=>!s.hiddenFrame,getBoundingClientRect:s.element.getBoundingClientRect};
+  child.defaultView.frameElement=frame;
+  const metadata={origin,url};
+  s.wc.mainFrame.frames=[metadata];
+  top.querySelectorAll=selector=>selector==='iframe'?[frame]:[];
+  Object.assign(s.element,{ownerDocument:child,getRootNode:()=>child,currentSrc:'blob:'+origin+'/synthetic'});
+  for (const [object,key,value] of [
+    [frame,'contentDocument',null],[metadata,'detached',true],[s,'hiddenFrame',true],
+    [child.location,'origin','https://other.example.org'],[metadata,'url',url+'?auth=1'],
+    [s.element,'seeking',true],
+  ]) {
+    const before=object[key];
+    object[key]=value;
+    assert.ok(!(await s.clock()).videoReady,key);
+    assert.equal(await s.source(),null);
+    object[key]=before;
+  }
+  assert.equal(s.probes,0);
+  assert.ok((await s.clock()).videoReady);
+  assert.equal(await s.source(),'v=0\r\nsynthetic');
+  metadata.detached=true;
+  assert.ok(!(await s.clock()).videoReady);
+  assert.ok(s.stream.getTracks().every(track=>track.readyState==='ended'));
 });
 test('renderer negotiates only receives and does not send SDP over the room socket',async t=>{
   const s=setup(t);

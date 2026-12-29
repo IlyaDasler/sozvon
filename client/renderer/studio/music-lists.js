@@ -388,7 +388,9 @@ window.MusicLists=(()=>{
           last:single ? s.track===single : row===rows.at(-1)};
       }
     }
-    followSample.manual=()=>{previous=null;};
+    // The list can already be clickable while the provider still marks it
+    // as selecting. Its first ready sample must not undo the user's choice.
+    followSample.manual=()=>{started=true;previous=null;};
     followSample.nearEnd=()=>previous?.playing && previous.duration>0 &&
       previous.duration-previous.position<=1800;
     return followSample;

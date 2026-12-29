@@ -35,7 +35,7 @@ async function room(resource = 'ya:album/1') {
         musicPageClock: id === 1 ? async (_page, command) => {
           if (!command.action) return sample;
           commands.push(command);
-          return { changed: true };
+          return c.onCommand?.(command) ?? { changed: true };
         } : assert.fail,
       },
       OwlSurface: {
@@ -226,6 +226,85 @@ test('an old pause cannot override a pick, a pause of the new track is accepted'
   }
 });
 
+test('a late Yandex pause cannot supersede a confirmed transfer even across a room heartbeat', async () => {
+  const { host, listener, commands, changes, tick, track } = await room();
+  await tick(first);
+  await host.controls.control('pick', { track: '2', index: 1 });
+  const stale = { ...first, playing: false, receivingTrack: '2', streamDelayed: true };
+  await tick(stale, 2200);
+  assert.equal(track.enabled, true);
+  listener.controls.roomToggle();
+  assert.equal(commands.length, 1, 'a command sent against the previous snapshot cannot cancel the download');
+  await tick(stale, 2400);
+  assert.equal(changes.length, 2, 'send a heartbeat to keep the room alive');
+  assert.equal(changes.at(-1).playing, true);
+  await tick({ ...first, track:'2', position:0, playing:false, buffering:true, receivingTrack:'2' });
+  await tick(stale);
+  assert.equal(listener.last.track, '2', 'do not revert to the old card');
+  await tick({ ...first, track:'2', position:165 });
+  assert.equal(listener.last.playing,true);
+  assert.equal(track.enabled,true);
+  listener.controls.roomToggle();
+  assert.equal(commands.at(-1).track,'2');
+  assert.equal(commands.at(-1).playing,false);
+});
+
+test('a Yandex 0:00 label is provisional and stale protection ends on transfer failure', async () => {
+  const { host, listener, tick, track }=await room();
+  await tick(first);
+  await host.controls.control('pick',{track:'2',index:1});
+  await tick({...first,track:'2',playing:false,position:0},120);
+  await tick({...first,playing:false},100);
+  assert.equal(listener.last.track,'2');
+  await tick({...first,playing:true,receivingTrack:'2'},3000);
+  assert.equal(listener.last.track,'2');
+  await tick({...first,playing:false,streamTimeout:true},1000);
+  assert.equal(listener.last.track,'1','after failure report the real provider status');
+  assert.equal(track.enabled,false);
+});
+
+test('a permanently stale transfer cannot lock controls or time out the room', async () => {
+  const { host, listener, commands, tick, track }=await room();
+  await tick(first);
+  await host.controls.control('pick',{track:'2',index:1});
+  const stalled={...first,playing:false,receivingTrack:'2'};
+  for (let elapsed=4000;elapsed<=44000;elapsed+=4000) {
+    await tick(stalled,4000);
+    assert.equal(track.enabled,true);
+  }
+  await tick(stalled,1100);
+  assert.equal(track.enabled,false);
+  listener.controls.roomToggle();
+  assert.equal(commands.at(-1).track,'1');
+  assert.equal(commands.at(-1).playing,true);
+});
+
+test('a range superseding automatic recovery retains the Yandex selection guard', async () => {
+  for (const action of ['resume','reload']) {
+    const {host, listener, tick, track}=await room();
+    await tick(first);
+    await host.controls.control('pick',{track:'2',index:1});
+    host.onCommand=()=>({superseded:true,receivingTrack:'2'});
+    await host.controls.control(action,{ifIdle:'2'});
+    await tick({...first,playing:false,receivingTrack:'2'},3000);
+    assert.equal(track.enabled,true);
+    assert.equal(listener.last.playing,true);
+    await tick({...first,track:'2',position:270});
+    assert.equal(listener.last.track,'2');
+  }
+});
+
+test('a genuine Yandex rejection does not keep a stale range guard alive', async () => {
+  const { host, listener, commands, tick, track }=await room();
+  await tick(first);
+  await host.controls.control('pick',{track:'2',index:1});
+  await tick({...first,playing:false,receivingTrack:'2'},3000);
+  await tick({...first,playing:false,auth:true,waiting:true,receivingTrack:'2'});
+  assert.equal(listener.last,null);
+  assert.equal(track.enabled,false);
+  assert.equal(commands.length,1);
+});
+
 test('auto-loop selection during a clock update never publishes the old final pause', async () => {
   const { host, listener, changes, tick, track } = await room();
   const last = { queue, track: '2', position: 44900, duration: 45000, playing: true };
@@ -257,6 +336,61 @@ function makeDeck() {
   vm.runInNewContext(source.slice(source.indexOf('function musicDeck('), source.indexOf('function watchClock(')), context);
   return context.musicDeck;
 }
+
+test('a rejected seek for a previous Yandex row must not interrupt a new queue pick', async () => {
+  const old=Promise.withResolvers();
+  const calls=[];
+  const deck=makeDeck()({
+    url:'https://music.yandex.ru/album/1',
+    control:async (action,{track})=>{
+      calls.push([action,track]);
+      return action==='seek'?old.promise:{changed:true};
+    }
+  });
+  deck.root.isConnected=true;
+  deck.update(first);
+  const slider=deck.root.firstChild.children[2].firstChild;
+  slider.value=500;
+  slider.onchange();
+  await deck.root.children[1].children[1].firstChild.onclick();
+  old.reject(new Error('late IPC error'));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(deck.root.children[2].textContent,'');
+  assert.equal(deck.root.children[3].hidden,true);
+  deck.update({...first,track:'2',playing:false,position:0,receivingTrack:'2'});
+  await deck.root.children[1].children[1].firstChild.onclick();
+  assert.deepEqual(calls,[['seek',undefined],['pick','2']]);
+});
+
+test('a late Yandex pause failure cannot become a Retry on another track', async () => {
+  const result=Promise.withResolvers();
+  const deck=makeDeck()({
+    url:'https://music.yandex.ru/album/1',
+    control:async()=>result.promise,
+  });
+  deck.root.isConnected=true;
+  deck.update(first);
+  const pause=deck.root.firstChild.children[1].children[1];
+  const command=pause.onclick();
+  deck.update({...first,track:'2',position:600});
+  result.resolve({changed:false});
+  await command;
+  assert.equal(deck.root.children[2].textContent,'');
+  assert.equal(deck.root.children[3].hidden,true);
+  assert.equal(pause.disabled,false);
+});
+
+test('the private queue keeps the requested row and its duration while the previous bar is visible', async () => {
+  const deck=makeDeck()({url:'https://music.yandex.ru/album/1',control:async()=>({changed:true})});
+  deck.root.isConnected=true;
+  deck.update(first);
+  await deck.root.children[1].children[1].firstChild.onclick();
+  deck.update({...first,receivingTrack:'2',playing:false,position:29000});
+  assert.equal(deck.root.dataset.current,'2');
+  assert.equal(deck.root.firstChild.children[2].children[1].textContent,'0:00 / 0:45');
+  deck.update({...first,track:'2',position:1350,duration:45000});
+  assert.equal(deck.root.firstChild.children[2].children[1].textContent,'0:01 / 0:45');
+});
 
 test('a guest skip superseded by another participant cannot lock the next buttons', async () => {
   const requests=[];

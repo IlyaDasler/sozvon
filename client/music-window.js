@@ -215,11 +215,11 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
   }
   // Only test for a saved sign-in in our own account-scoped partition.
   // Guest cookies, cache entries and a loaded playlist are not evidence of login.
-  async function savedLogin(storage,code) {
+  async function savedLogin(storage,code,page=homes.get(code)) {
     const markers={ya:['Session_id'],vk:['remixsid','remixsid6'],zv:['zvuk_session_id'],sp:['sp_dc']};
     const domains={ya:['yandex.ru','yandex.com','yandex.kz','yandex.by','yandex.uz'],vk:['vk.ru','vk.com'],zv:['zvuk.com'],sp:['spotify.com']};
     for (const key of markers[code]) {
-      const saved=await storage.cookies.get({name:key,secure:true});
+      const saved=await storage.cookies.get({name:key,secure:true,...(code==='ya'?{url:page}:{})});
       if (saved.some(c=>domains[code].some(d=>c.domain===d || c.domain.endsWith('.'+d)))) return true;
     }
     return false;
@@ -278,7 +278,11 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         const code='('+(zv?zvukLoginState:serviceLoginState).toString()+')(('+profileVisible.toString()+'))';
         const state=await wc.executeJavaScriptInIsolatedWorld(997,[{code}]);
         if(bucket.probe!==wc || wc.getURL()!==url)return;
-        if(state==='connected')finish('connected');
+        if(state==='connected'){
+          if(service!=='ya')return finish('connected');
+          const valid=await savedLogin(bucket.session,service,url);
+          if(bucket.probe===wc && wc.getURL()===url && !wc.isLoadingMainFrame())finish(valid?'connected':'guest');
+        }
         else if(state==='challenge')finish(zv?'verifyZvuk':'verifyService');
         else if((state==='zvukHome' || state==='guest') && !wc.isLoadingMainFrame()){
           // Give the service time to restore a signed-in profile after hydration.
@@ -340,7 +344,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     return profile===owner ? Object.fromEntries(entries) : {};
   }
   function connect(code,parent) {
-    const home=homes.get(code);
+    // Re-check the actual Music page that requested sign-in, in its own partition.
+    const retry=code==='ya' && player?.signingIn && player.catalogueResource?.startsWith('ya:') && !player.viewer;
+    const home=retry ? player.url : homes.get(code);
     if (!home || !owner || !parent || parent.isDestroyed() || !BrowserWindow) return false;
     const service=[...services].find(([,id])=>id===code)[0];
     const bucket=bucketFor({service},home);
@@ -442,7 +448,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     // Login may finish in a child window while the main page has already
     // switched to the profile. Check that page, never the identity provider.
     const check=async()=>{
-      if (busy || bucket.login!==login || cover) return;
+      if (busy || bucket.login!==login || cover || (code==='ya' && (popup || wc.isLoadingMainFrame()))) return;
       busy=true;
       try {
         const here=wc.getURL();
@@ -457,7 +463,8 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         if (!bucket.origins.has(origin)) return;
         const currentDocument=documentId;
         const current=()=>bucket.login===login && !login.isDestroyed() && !cover &&
-          wc.getURL()===here && documentId===currentDocument;
+          wc.getURL()===here && documentId===currentDocument &&
+          (code!=='ya' || (!popup && !wc.isLoadingMainFrame()));
         if (zv) {
           const state=await wc.executeJavaScriptInIsolatedWorld(997,[{code:'('+zvukLoginState.toString()+')(('+profileVisible.toString()+'))'}]);
           if (!current()) return;
@@ -470,7 +477,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
           const state=await wc.executeJavaScriptInIsolatedWorld(997,[{code:'('+serviceLoginState.toString()+')(('+profileVisible.toString()+'))'}]);
           // The guest header on Yandex also has a user menu. A profile
           // selector alone must never close the window before sign-in.
-          confirmed=state==='connected' && (code!=='ya' || await savedLogin(bucket.session,code));
+          confirmed=state==='connected' && (code!=='ya' || await savedLogin(bucket.session,code,here));
           if (!confirmed && current())
             bucket.loginStatus=state==='challenge'?'verifyService':'signingIn';
         }
@@ -651,6 +658,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
     return false;
   }
   function startLoading(p) {
+    p.profileChecked=false;
     p.failed=false;
     p.loadInterrupted=false;
     p.firstReadAt=0;
@@ -1482,12 +1490,15 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
           if (!p.profileChecked && !bucket.login && !p.viewer) {
             p.profileChecked=true;
             const state=bucket.state;
-            void savedLogin(bucket.session,'ya').then(saved=>{
-              if (p===player && !wc.isDestroyed() && !bucket.login && bucket.state===state &&
+            void savedLogin(bucket.session,'ya',current.href).then(saved=>{
+              if (p===player && !wc.isDestroyed() && wc.getURL()===current.href && !bucket.login && bucket.state===state &&
                   !p.signingIn && !p.challenge && saved) bucket.state='connected';
             }).catch(()=>{});
           }
-        } else bucket.state=value.connection;
+        } else {
+          if(value.connection!=='connected')p.profileChecked=false;
+          bucket.state=value.connection;
+        }
       }
       else if (resource && bucket.state==='auth' && !value?.auth) bucket.state=undefined;
       if (target?.move) return {changed:value?.changed===true,auth:!!value?.auth,challenge:!!value?.challenge};
@@ -1770,6 +1781,7 @@ function serviceLoginState(profile) {
   const any=s=>Array.from(document.querySelectorAll(s)).some(visible);
   if (any('iframe[src*="captcha"],[data-testid="captcha"]') ||
       /подтвердите, что вы не робот|пройдите проверку|я не робот/i.test(document.body?.innerText?.slice(0,600))) return 'challenge';
+  if (location.hostname.startsWith('music.yandex.')) return profile('session');
   if (any('input[type="password"],[data-testid="left_menu_login_button"],[data-testid="login-button"],[data-test-id="LOGIN_BUTTON"]') ||
       Array.from(document.querySelectorAll('button,a,[role=button]')).some(n=>visible(n) &&
         /^(войти|войти в аккаунт|войти с яндексом|log in|sign in)$/i.test((n.innerText || n.getAttribute('aria-label'))?.trim()))) return 'guest';
@@ -1796,8 +1808,21 @@ function zvukLoginState(profile) {
   return '';
 }
 
-function profileVisible() {
+function profileVisible(check) {
   const visible=s=>Array.from(document.querySelectorAll(s)).some(n=>n.getClientRects().length && getComputedStyle(n).visibility!=='hidden');
+  // This function is serialized into both isolated worlds. A guest shell
+  // can keep its profile button underneath a blocking sign-in dialog.
+  if (check==='session') {
+    const prompt=/войдите в аккаунт|войти в аккаунт|войти с яндекс/i;
+    const shown=n=>n.getClientRects().length && n.offsetHeight!==0 && n.offsetWidth!==0 && getComputedStyle(n).visibility!=='hidden';
+    const any=s=>Array.from(document.querySelectorAll(s)).some(shown);
+    if (any('input[type="password"],[data-testid="login-form"],[role="dialog"] form[action*="/login"],[role="dialog"] a[href*="passport.yandex."],[aria-modal="true"] a[href*="passport.yandex."]') ||
+        Array.from(document.querySelectorAll('[role="dialog"],[aria-modal="true"]')).some(n=>shown(n) && prompt.test(n.innerText))) return 'auth';
+    if (prompt.test(document.body?.innerText?.slice(0,800)) || any('[data-testid="login-button"],[data-test-id="LOGIN_BUTTON"],header a[href*="passport.yandex."],button[aria-label="Войти"]') ||
+        Array.from(document.querySelectorAll('button,a,[role=button]')).some(n=>shown(n) &&
+          /^(войти|log in|sign in)$/i.test((n.innerText || n.getAttribute('aria-label'))?.trim()))) return 'guest';
+    return profileVisible()?'connected':'';
+  }
   if (visible('input[type="password"],[data-testid="left_menu_login_button"],button[aria-label="Войти"]')) return false;
   if (location.origin==='https://zvuk.com') {
     const nav=':is(nav,[role="navigation"],header)';
@@ -1928,17 +1953,12 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
   if (service) {
     if (service==='vk' && visible('[data-testid="MusicPlaylistPage_Fallback_AccessDenied"]'))
       return {waiting:true,denied:true};
-    const login=service==='ya' && /войдите в аккаунт|войти в аккаунт|войти с яндекс/i.test(document.body?.innerText?.slice(0,800));
-    // A login link elsewhere on the page does not turn a cookie banner,
-    // a queue or an unrelated modal into an authentication challenge.
-    const loginDialog=service==='ya' && Array.from(document.querySelectorAll('[role="dialog"],[aria-modal="true"]')).some(n=>
-      n.getClientRects().length && getComputedStyle(n).visibility!=='hidden' &&
-      /войдите в аккаунт|войти в аккаунт|войти с яндекс/i.test(n.innerText));
-    if (loginDialog || visible('input[type="password"],[data-testid="login-form"],[role="dialog"] form[action*="/login"],[role="dialog"] a[href*="passport.yandex."]'))
+    if (service==='ya') connection=profile('session');
+    if (connection==='auth' || (service!=='ya' && visible('input[type="password"],[data-testid="login-form"],[role="dialog"] form[action*="/login"]')))
       return {waiting:true,auth:true,connection:'auth'};
-    if (login || visible('[data-testid="left_menu_login_button"],[data-testid="login-button"],[data-test-id="LOGIN_BUTTON"],header a[href*="passport.yandex."],button[aria-label="Войти"]'))
+    if (service!=='ya' && visible('[data-testid="left_menu_login_button"],[data-testid="login-button"],[data-test-id="LOGIN_BUTTON"],button[aria-label="Войти"]'))
       connection='guest';
-    else if (profile())
+    else if (service!=='ya' && profile())
       connection='connected';
     else if (service==='zv' && Array.from(document.querySelectorAll('button,a,[role=button]')).some(n=>n.getClientRects().length && getComputedStyle(n).visibility!=='hidden' && /^войти$/i.test(n.innerText?.trim())))
       connection='guest';

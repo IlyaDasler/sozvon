@@ -18,11 +18,12 @@ function eligible(video,expected,frames) {
   // A backwards seek can temporarily drop to HAVE_METADATA. Keep the existing
   // peer only for the same source while seeking, never start capture this way.
   const peer=globalThis.roomVideoPeer;
-  const seeking=video?.readyState===1 && video.seeking && peer?.video===video && peer.src===video.currentSrc;
+  const continuing=video && peer?.video===video && peer.src===video.currentSrc;
+  const seeking=video?.readyState===1 && video.seeking && continuing;
   if (!doc || location.href!==expected || !video.isConnected || video.tagName!=='VIDEO' ||
       video.srcObject || video.mediaKeys || globalThis.roomProtectedVideo===video || video.error || video.ended ||
       !video.currentSrc || !/^(?:blob:)?https:\/\//.test(video.currentSrc) ||
-      (video.readyState<2 && !seeking) || !video.videoWidth || !video.videoHeight ||
+      (video.seeking && !continuing) || (video.readyState<2 && !seeking) || !video.videoWidth || !video.videoHeight ||
       typeof video.captureStream!=='function') return false;
   const visible=node=>{
     const r=node.getBoundingClientRect(), view=node.ownerDocument.defaultView;
@@ -51,7 +52,7 @@ async function bridge(key,offer,expected,frames,eligible) {
     return null;
   }
   const video=globalThis.roomVideoElement;
-  if (!eligible(video,expected,frames) || video.readyState<2) return null;
+  if (!eligible(video,expected,frames) || video.readyState<2 || video.seeking || video.paused) return null;
   globalThis.roomVideoPeer?.close();
   const src=video.currentSrc;
   // The browser enforces CORS and protected media checks. Refuse sources
@@ -64,6 +65,7 @@ async function bridge(key,offer,expected,frames,eligible) {
   let pc,watch,expiry,context,input,output;
   const events=new AbortController();
   const close=()=>{
+    if (events.signal.aborted) return;
     events.abort();
     clearInterval(watch);
     clearTimeout(expiry);
@@ -83,19 +85,50 @@ async function bridge(key,offer,expected,frames,eligible) {
   };
   let failure='video-negotiation';
   try {
+    globalThis.roomVideoPeer={key,close,video,src};
+    video.addEventListener('encrypted',()=>{globalThis.roomProtectedVideo=video;close();},{signal:events.signal});
+    for (const type of ['emptied','error','ended','abort'])
+      video.addEventListener(type,close,{signal:events.signal});
+    window.addEventListener('pagehide',close,{signal:events.signal});
+    watch=setInterval(()=>{if (!live()) close();},250);
+    // The browser can attach picture and sound in separate tasks. Wait on
+    // this stream only, without retrying capture or opening a peer early.
+    const incomplete=()=>{
+      const pictures=stream.getVideoTracks().length,sounds=stream.getAudioTracks().length;
+      return pictures<=1 && sounds<=1 && (!pictures || !sounds);
+    };
+    if (incomplete() && stream.addEventListener) {
+      await new Promise(resolve=>{
+        const done=()=>{
+          clearTimeout(timer);
+          stream.removeEventListener('addtrack',check);
+          events.signal.removeEventListener('abort',done);
+          resolve();
+        };
+        const check=()=>{if (!incomplete() || !live()) done();};
+        const timer=setTimeout(done,1200);
+        events.signal.addEventListener('abort',done,{once:true});
+        stream.addEventListener('addtrack',check);
+      });
+    }
+    if (!live() || video.paused || video.seeking || video.readyState<2) {
+      close();
+      return {error:'video-source'};
+    }
     const pictures=stream.getVideoTracks().length,sounds=stream.getAudioTracks().length;
     if (pictures!==1 || sounds!==1) {
       close();
       return {error:!pictures?'video-missing-picture':!sounds?'video-missing-audio':'video-tracks'};
     }
     pc=new RTCPeerConnection({iceServers:[],bundlePolicy:'max-bundle'});
-    globalThis.roomVideoPeer={key,close,video,src};
-    video.addEventListener('encrypted',()=>{globalThis.roomProtectedVideo=video;close();},{signal:events.signal});
-    for (const type of ['emptied','error','ended','abort'])
-      video.addEventListener(type,close,{signal:events.signal});
-    window.addEventListener('pagehide',close,{signal:events.signal});
-    for (const t of stream.getTracks()) t.addEventListener('ended',close,{signal:events.signal});
-    watch=setInterval(()=>{if (!live()) close();},250);
+    const pair=stream.getTracks();
+    for (const t of pair) t.addEventListener('ended',close,{signal:events.signal});
+    const changed=()=>{
+      const current=stream.getTracks();
+      if (current.length!==2 || !pair.every(t=>current.includes(t))) close();
+    };
+    for (const type of ['removetrack','addtrack'])
+      stream.addEventListener?.(type,changed,{signal:events.signal});
     expiry=setTimeout(close,10000);
     pc.onconnectionstatechange=()=>{
       if (pc.connectionState==='connected') clearTimeout(expiry);

@@ -156,10 +156,11 @@ window.OwlSurface=(()=>{
     const yandex=/^https:\/\/music\.yandex\.[a-z]+\//.test(options.url);
     const zvuk=options.url.startsWith('https://zvuk.com/');
     let sample={},renderedRows=[],renderedSelectable,dragging=false,pending,notice='',emptySince,lastAttempt,stall,recoveredZero;
-    let zvukPaused=false;
+    let zvukPaused=false,commandRevision=0;
     // Keep the requested row across a single cold reload. Never restart an
     // already moving player or replay a request after a different selection.
     async function recoverQueue(request,automatic=false) {
+      commandRevision++;
       follow?.manual();
       stall=null;
       const current=pending=lastAttempt={...request,reloading:true,recovered:true,ready:false,at:Date.now()};
@@ -259,19 +260,24 @@ window.OwlSurface=(()=>{
       // The room snapshot is authoritative. Another participant can win a
       // simultaneous pick, so never lock the guest's deck on a local request.
       if (viewer && options.relay) return options.control(action,details).catch(()=>{});
+      const revision=++commandRevision;
       follow?.manual();
       notice='';
       stall=null;
-      const request={action,track:details.track ?? (zvuk && action==='toggle'?sample.track:undefined),index:details.index,recovered,previous:sample.track,wasPlaying:sample.playing===true,position:sample.position,playing:action!=='toggle' || !sample.playing,at:Date.now()};
+      const request={action,track:details.track ?? ((zvuk || yandex) && action==='toggle'?sample.track:undefined),index:details.index,recovered,previous:sample.track,wasPlaying:sample.playing===true,position:sample.position,playing:action!=='toggle' || !sample.playing,at:Date.now()};
       if (action!=='seek') {
         if (zvuk && !viewer) zvukPaused=!request.playing;
         pending=request;
         lastAttempt=request;
         message.textContent='';
+        retry.hidden=true;
       }
       if (action==='toggle' && sample.track) details={...details,track:sample.track,playing:request.playing};
       const result=await options.control(action,details).catch(()=>null);
-      if (!root.isConnected || (action!=='seek' && pending!==request)) return;
+      // Seek is intentionally non-blocking. Its late IPC error must not
+      // discard a newer queue selection or display Retry on another row.
+      if (!root.isConnected || revision!==commandRevision ||
+          (action==='seek' ? sample.track!==request.previous : pending!==request)) return;
       if (result?.auth || result?.challenge) {
         pending=null;
         if (result.challenge) showService(true);
@@ -354,6 +360,7 @@ window.OwlSurface=(()=>{
     get startFailed(){return !!notice && !pending && !sample.playing;},
     get nearEnd(){return (pending?.playing && !viewer && Date.now()-pending.at<2000) || follow?.nearEnd();},
     cancelStart(){
+      commandRevision++;
       // A room pause at the very end is still a manual action. Discard the
       // previous boundary before the provider reports a stopped clock.
       follow?.manual();
@@ -372,6 +379,21 @@ window.OwlSurface=(()=>{
     },
     update(value) {
       sample=value || {};
+      if (yandex && !viewer && !sample.auth && !sample.challenge && !sample.failed) {
+        // A pause addresses the outgoing track only. Retire its response and
+        // Retry state if the provider advanced while the command was in flight.
+        if (lastAttempt?.action==='toggle' && lastAttempt.track && sample.track &&
+            sample.track!==lastAttempt.track && !sample.waiting && !sample.selecting) {
+          pending=lastAttempt=null;
+          notice='';
+        }
+        // During a confirmed transfer the previous bar can temporarily reappear.
+        // Use the requested row for display only, never its predecessor's clock.
+        if (pending?.playing && !pending.reloading && pending.track && sample.receivingTrack===pending.track &&
+            pending.track!==sample.track && Date.now()-pending.at<45000 && sample.queue?.some(r=>r.id===pending.track)) {
+          sample={...sample,track:pending.track,playing:false,position:0,duration:0,seekable:false,selecting:true};
+        }
+      }
       // A paused mini-player restored from another page does not describe
       // this queue. Its buffering flag must not block a playlist handoff.
       if ((yandex || zvuk && sample.track) && !viewer && !sample.playing && sample.queue?.length && !activeRow(sample.queue)) {

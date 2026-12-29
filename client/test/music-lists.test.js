@@ -86,6 +86,22 @@ test('playlist handles selected track within a queue, stall, pause, end and dupl
   assert.deepEqual(visited,[1,0]);
 });
 
+test('a manual selection during catalogue hydration supersedes the first-row autoplay',()=>{
+  const window={};
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../renderer/studio/music-lists.js'),'utf8'),{window});
+  const url='https://vk.ru/music/playlist/123_45';
+  const queue=['99','75','42'].map(id=>({id}));
+  const sequence={list:{entries:[{url},{url:'https://zvuk.com/artist/123'}]},index:0,go:assert.fail};
+  const follow=window.MusicLists.follow({url,sequence});
+  follow({queue,selecting:true},assert.fail);
+  follow.manual();
+  follow({queue,track:'75',playing:false,position:0},assert.fail);
+  follow({queue,track:'75',playing:true,position:8900,duration:9000},assert.fail);
+  const played=[];
+  follow({queue,track:'75',playing:false,position:9000,ended:'75'},(...args)=>played.push(args));
+  assert.deepEqual(played,[['42',2]]);
+});
+
 test('one collection loops in place without reloading, toggling or double picking',()=>{
   const window={};
   require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../renderer/studio/music-lists.js'),'utf8'),{window});

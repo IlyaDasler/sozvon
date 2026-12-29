@@ -304,7 +304,16 @@ async function verifyAccount(parent) {
   await delay(200);
   assert.ok(!login.isDestroyed(),'Yandex guest menu is not confirmation of sign-in');
   assert.equal((await instance.status()).ya,'signingIn');
+  await local.cookies.set({url:'https://passport.yandex.ru/',name:'Session_id',value:'fixture',secure:true});
+  login.webContents.emit('did-finish-load');
+  await delay(720);
+  assert.ok(!login.isDestroyed(),'a Passport-only session does not authenticate Music');
+  await login.webContents.executeJavaScript(`document.body.insertAdjacentHTML('beforeend','<div role="dialog">Войдите в аккаунт</div>');true`);
   await local.cookies.set({url:'https://music.yandex.ru/',name:'Session_id',value:'fixture',secure:true});
+  login.webContents.emit('did-finish-load');
+  await delay(720);
+  assert.ok(!login.isDestroyed(),'a visible login dialog overrides profile and cookie');
+  await login.webContents.executeJavaScript(`document.querySelector('[role=dialog]').remove();true`);
   login.webContents.emit('did-finish-load');
   for(let i=0;i<60 && !login.isDestroyed();i++) await delay(50);
   assert.ok(login.isDestroyed());
