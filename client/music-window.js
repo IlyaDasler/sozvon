@@ -1132,7 +1132,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         if (committed===url || committed===url.replace(/\/$/,'')) p.url=committed;
       }
       if (p.website) {
-        p.challengeLoading=p.challengeRepeated=false;
+        p.challengeLoading=p.challengeRepeated=p.promptSeen=false;
         // Only a new main document at the exact public URL counts. An
         // anti-bot widget's own HTTP 200 response is not a navigation.
         const original=destination===p.url && wc.getURL()===p.url;
@@ -1537,9 +1537,11 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
           // Keep the manual prompt actionable, but never treat a video or
           // fullscreen iframe on a denied page as a verified player.
           if (p.siteBlocked) {
-            if (value.checkLoading && p.challenge) p.challengeLoading=true;
+            if (value.challenge) p.promptSeen=true;
+            const submitting=value.checkLoading && p.promptSeen;
+            if (submitting) p.challengeLoading=true;
             if (value.challenge && p.challengeLoading) p.challengeRepeated=true;
-            if (!value.challenge) value={waiting:true};
+            if (!value.challenge) value=submitting ? {waiting:true,checkLoading:true} : {waiting:true};
           }
         } finally {
           clearTimeout(timer);
@@ -1792,7 +1794,11 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         // Keep the manual prompt stable, but don't label a missing player
         // as a challenge indefinitely or extend the session on this basis.
         const redraw=p.website && p.challenge && !value.auth && Date.now()-p.lastChallenge<1500;
-        return {...details,waiting:true,challenge:!!(value.challenge || redraw),selecting:!!value.selecting,unmatched:!!value.unmatched};
+        // An explicit loading label after a check on this same denied document
+        // keeps the controls visible without renewing the last prompt time.
+        const checking=p.website && p.siteBlocked && p.promptSeen && value.checkLoading;
+        return {...details,waiting:true,challenge:!!(value.challenge || redraw || checking),
+          ...(checking?{checkLoading:true}:{}),selecting:!!value.selecting,unmatched:!!value.unmatched};
       }
       if (!value || typeof value.playing!=='boolean' || !Number.isSafeInteger(value.position) ||
           value.position<0 || value.position>86400000) return {waiting:true};

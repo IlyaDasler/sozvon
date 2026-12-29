@@ -294,6 +294,44 @@ test('a denied document returning from loading to the same human check signals a
   page.prompt='';page.video=true;
   assert.ok((await env.clock()).returned);
 });
+test('a slow submission on the denied page keeps the manual controls until a new document commits',async t=>{
+  const env=scenario(t);
+  const page=await env.open();
+  page.commit(403);
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const {ui,verify,nodes}=surface(env,{website:true,voice:{},chooseWindow:()=>assert.fail()});
+  ui.update(await env.clock());
+  page.challenge=false;
+  page.prompt='Идёт загрузка...';
+  now+=8500;
+  const pending=await env.clock();
+  assert.ok(pending.waiting && pending.challenge && pending.checkLoading);
+  assert.ok(!pending.challengeRepeated && !pending.returned && !pending.videoReady);
+  ui.update(pending);
+  assert.ok(!verify.hidden && !nodes['btn owl-check-browser'].hidden && !nodes['owl-choose-window'].hidden);
+  page.prompt='Я не робот';
+  ui.update(await env.clock());
+  assert.ok(ui.repeatedCheck);
+  page.prompt='Идёт загрузка...';
+  now+=10000;
+  ui.update(await env.clock());
+  assert.ok(ui.repeatedCheck && !nodes['owl-choose-window'].hidden);
+  assert.equal(page.loads,1);
+  page.navigate();page.commit(200);
+  const normal=await env.clock();
+  assert.ok(!normal.challenge && !normal.challengeRepeated && !normal.checkLoading && !normal.returned);
+  ui.update(normal);
+  assert.ok(nodes['btn owl-check-browser'].hidden);
+});
+test('a loading label on a denied page without an earlier check is not a challenge',async t=>{
+  const env=scenario(t);
+  const page=await env.open();
+  page.commit(403);
+  page.challenge=false;page.prompt='Loading...';
+  const sample=await env.clock();
+  assert.ok(sample.waiting && !sample.challenge && !sample.checkLoading);
+});
 test('a redraw without a loading step does not signal a repeated check',async t=>{
   const env=scenario(t);
   const page=await env.open();
@@ -732,6 +770,7 @@ for (const room of [true,false]) test((room?'room':'personal')+' player: repeate
   await find('owl-verify').click();
   page.prompt='Идёт загрузка...';
   await poll();
+  assert.match(hint.textContent,/Жду результат проверки/);
   page.prompt='Подтвердите, что вы человек';
   await poll();
   assert.match(hint.textContent,/Сайт снова просит проверку/);

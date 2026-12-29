@@ -401,9 +401,13 @@ window.OwlSurface=(()=>{
     const toggle=smallButton('',viewer?'owl-room-toggle':'owl-toggle',()=>{
       if (viewer) return options.roomToggle();
       if (albumRestore && pending) return cancelStart();
-      if (canInterrupt()) {
+      // Returning from reload dispatches the pick before the next paint.
+      // The visible Pause belongs to the requested row, not the old bar
+      // that the new document may still be showing.
+      const requested=toggle.dataset.icon==='pause' && pending?.action==='pick' && bufferingTrack();
+      if (requested || canInterrupt()) {
         cancelStart();
-        return options.control('transport',{track:sample.track,playing:false}).catch(()=>{}).finally(()=>options.refreshClock?.());
+        return options.control('transport',{track:requested || sample.track,playing:false}).catch(()=>{}).finally(()=>options.refreshClock?.());
       }
       if (sample.track) return pick(sample.track);
       if (sample.playing) return send('toggle');

@@ -360,6 +360,10 @@ window.OwlPlaylist = (() => {
             window.SovonCompanion?.media(id,playing?(item.service || spotify?'soundtrack':'cinema'):null);
           }
           if (surface.update(sample)) return;
+          if (sample.checkLoading) {
+            hint.textContent='Жду результат проверки сайта…';
+            return;
+          }
           if (surface.repeatedCheck) {
             hint.textContent='Сайт снова просит проверку. Можно открыть видео в браузере.';
             return;

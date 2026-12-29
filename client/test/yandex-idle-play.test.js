@@ -357,6 +357,36 @@ test('local clicks during cold recovery replace the intent without sending to a 
   deck.update({returned:true,queue:[{id:'3'},{id:'4'}],playing:false,position:0});
   assert.deepEqual(commands.map(x=>x.slice(0,2)),[['pick','3'],['reload',undefined],['pick','4']]);
 });
+for(const pause of ['during reload','on return','none'])test('rapid 3 → 2 → 1 → 3 during album reload, pause: '+pause,async t=>{
+  const queue=['1','2','3','4'].map(id=>({id}));
+  const calls=[];
+  const {tick,deck,element}=makeDeck(t,(action,opts)=>{calls.push([action,opts.track,opts.playing,opts.retryAfterReload]);},{queue});
+  const loading={loading:true,waiting:true,queue:[],track:undefined};
+  const idle={streamTimeout:false,buffering:false};
+  tick(25000,{canResume:false});
+  tick(26000,loading);
+  for(const index of [1,0,2])element('owl-tracks').children[index].firstChild.onclick();
+  tick(26400,loading);
+  const button=element('owl-toggle');
+  assert.equal(button.dataset.icon,'pause');
+  assert.equal(element('owl-deck').dataset.current,'3');
+  if(pause==='during reload')await button.onclick();
+  tick(27000,{...idle,returned:true,track:'4'});
+  const expected=[['pick','3',undefined,undefined],['reload',undefined,undefined,undefined]];
+  if(pause!=='during reload')expected.push(['pick','3',undefined,undefined]);
+  if(pause==='on return'){
+    assert.equal(button.dataset.icon,'pause');
+    assert.equal(button.disabled,false);
+    await button.onclick();
+    expected.push(['transport','3',false,undefined]);
+  }
+  tick(28000,idle);
+  if(pause==='none')tick(28900,{...idle,playing:true,position:300});
+  else tick(38000,{canResume:false});
+  assert.deepEqual(calls,expected);
+  assert.equal(button.dataset.icon,pause==='none'?'pause':'play');
+  assert.equal(deck.bufferingTrack,undefined);
+});
 test('a room pause during cold reload cancels replay, retaining the selected row for manual play',t=>{
   const {tick,deck,commands,element}=makeDeck(t);
   tick(36000,{canResume:false});

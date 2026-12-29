@@ -646,7 +646,8 @@ window.OwlOnline = (() => {
       // Keep the host's queue and publish a paused row until real playback.
       const recovery=p.stream && !viewer && p.surface.recovery;
       if (recovery) sample=recovery;
-      const checkHint=p.surface.repeatedCheck ? 'Сайт снова просит проверку. Можно открыть видео в браузере.' :
+      const checkHint=sample.checkLoading ? 'Жду результат проверки сайта…' :
+        p.surface.repeatedCheck ? 'Сайт снова просит проверку. Можно открыть видео в браузере.' :
         'Пройди проверку здесь или выбери «Окно проверки».';
       if (p.videoMode) {
         if (!p.monitor && Number.isFinite(sample.videoLevel)) window.OwlDeck.rememberLevel(sample.videoLevel*100,p.volumeProfile,'video');
