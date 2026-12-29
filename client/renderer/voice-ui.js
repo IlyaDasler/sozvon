@@ -791,13 +791,14 @@ function toggleScreen() {
 
 let pickedSource = null;
 let screenPickerSession = null;
+let screenPickerHandoff = null;
 let screenListRequest = 0;
 let screenStartRequest = null;
 
 let sharingSource = null; // что показываем сейчас — в окне смены уже выбрано
 
 /** change — показ уже идёт: можно сменить окно и качество или остановить */
-async function openScreenPicker({ change = false, initialTab } = {}) {
+async function openScreenPicker({ change = false, initialTab, onStarted } = {}) {
   // В браузере экран выбирают в системном окне браузера
   if (!window.desktop?.screen) {
     try {
@@ -809,13 +810,14 @@ async function openScreenPicker({ change = false, initialTab } = {}) {
   }
 
   screenPickerSession = activeSession();
+  screenPickerHandoff = onStarted;
   pickedSource = change ? sharingSource : null;
   $('screen-title').textContent = change ? 'Сменить трансляцию' : 'Что показать?';
   $('screen-start').textContent = change ? 'Сменить' : 'Начать показ';
   $('screen-stop').classList.toggle('hidden', !change);
   $('screen-start').disabled = true;
   $('screen-error').textContent = '';
-  $('screen-audio').checked = store.get('screenAudio', false);
+  $('screen-audio').checked = !onStarted && store.get('screenAudio', false);
   const savedMode = screenMode(store.get('screenMode', DEFAULT_SCREEN_MODE));
   for (const r of document.querySelectorAll('input[name="screen-mode"]')) r.checked = r.value === savedMode;
   $('screen-text').checked = store.get('screenText', true);
@@ -934,6 +936,7 @@ function closeScreenPicker() {
   screenSourceList = [];
   pickedSource = null;
   screenPickerSession = null;
+  screenPickerHandoff = null;
   screenStartRequest?.abort();
   screenStartRequest = null;
   $('screen-tabs').inert = false;
@@ -954,7 +957,7 @@ async function startScreenShare() {
   const audio = $('screen-audio').checked;
   const mode = document.querySelector('input[name="screen-mode"]:checked')?.value || DEFAULT_SCREEN_MODE;
   const text = $('screen-text').checked;
-  store.set('screenAudio', audio);
+  if (!screenPickerHandoff) store.set('screenAudio', audio);
   store.set('screenMode', mode);
   store.set('screenText', text);
   $('screen-start').disabled = true;
@@ -969,7 +972,9 @@ async function startScreenShare() {
     await session.startScreen({ mode, text, audio, signal: request.signal });
     if (request.signal.aborted) return;
     sharingSource = source;
+    const started = screenPickerHandoff;
     closeScreenPicker();
+    started?.();
   } catch (err) {
     if (request.signal.aborted) return;
     $('screen-error').textContent = mediaErrorText(err, 'экран');

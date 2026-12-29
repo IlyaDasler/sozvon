@@ -37,6 +37,10 @@ class AlbumTransfers {
       if (this.pending.size>=32) this.pending.delete(this.pending.keys().next().value);
       const first={id,at:now,digest};
       this.pending.set(id,first);
+      // The service has retried the same start itself. The older pair
+      // no longer proves a stall, even if both requests remain outstanding.
+      // Keep the original header budget and selection deadline.
+      if (transfer && this.duplicate?.first.digest===digest) this.duplicate=null;
       if (preload && transfer && this.firstAt==null && pick?.track===transfer.track)
         this.duplicate={first,preload};
     }

@@ -1101,13 +1101,20 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         startLoading(p);
       if (p.viewer && p.catalogueResource && details?.isMainFrame!==false) wc.setAudioMuted(true);
     });
-    wc.on('did-navigate',()=>{
+    wc.on('did-navigate',(_event,destination,status)=>{
       if (p!==player) return;
       // Mover embeds use both forms. Only accept this exact public ID after
       // the main-frame commit. Keep the room resource and host unchanged.
       if (p.roomVideo && info.playerUrl?.startsWith('https://mover.uz/video/embed/')) {
         const committed=wc.getURL();
         if (committed===url || committed===url.replace(/\/$/,'')) p.url=committed;
+      }
+      if (p.website) {
+        // Only a new main document at the exact public URL counts. An
+        // anti-bot widget's own HTTP 200 response is not a navigation.
+        const original=destination===p.url && wc.getURL()===p.url;
+        p.siteReturn=!!(original && status===200 && p.siteDenied && p.challenge);
+        p.siteDenied=original && status===403;
       }
       if (!bucket.name && !catalogueResource) return;
       const current=new URL(wc.getURL());
@@ -1218,6 +1225,10 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         return {waiting:true,failed:true};
       }
       const follow=resource && p.viewer;
+      if (command?.action==='pick' && command.ifCurrent!=null &&
+          (follow || !resource?.startsWith('ya:') || !p.playing || p.lastTrack!==command.ifCurrent ||
+           !musicLinks.validTrack(resource,command.ifCurrent) || command.track===command.ifCurrent ||
+           p.albumPick?.track!==command.track || p.requestedTrack!==command.track)) return {superseded:true};
       // Re-check at IPC delivery. A new range or a new selection may have
       // arrived between the UI clock sample and an automatic recovery.
       if (resource?.startsWith('ya:') && command?.ifIdle &&
@@ -1333,7 +1344,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       else if ((resource || p.roomVideo) && command?.action==='seek' && Number.isSafeInteger(command.position) &&
           command.position>=0 && command.position<=86400000) target={seek:command.position};
       else if (command?.action) return null;
-      if (!target?.silentStart && /^(ya|zv):/.test(resource) && (target?.move || target?.resumeId || target?.desired!=null || target?.seek!=null)) {
+      const albumPick=resource?.startsWith('ya:') && target?.move==='pick';
+      const correcting=albumPick && command.ifCurrent;
+      if (!target?.silentStart && !correcting && /^(ya|zv):/.test(resource) && (target?.move || target?.resumeId || target?.desired!=null || target?.seek!=null)) {
         p.streamRequests?.clear();
         p.streamTimeout=false;
         p.lastRangeResponse=0;
@@ -1345,9 +1358,11 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         p.streamTimeout=false;
         warmMusic(bucket,'zv');
       }
-      const albumPick=resource?.startsWith('ya:') && target?.move==='pick';
-      if (albumPick) target.expiresAt=Date.now()+4000;
-      if (albumPick) p.albumPick={track:target.track,at:Date.now()};
+      if (albumPick) {
+        target.expiresAt=Date.now()+(correcting?800:4000);
+        if (correcting) target.ifCurrent=command.ifCurrent;
+        else p.albumPick={track:target.track,at:Date.now()};
+      }
       else if (p.albumPick && target && target.resumeId!==p.albumPick.track) p.albumPick=null;
       const clockCode=()=>'('+pageClock.toString()+')('+JSON.stringify(target)+','+
         (resource ? JSON.stringify(resource.slice(0,2))+',('+catalogue.toString()+')' : 'null,null')+','+JSON.stringify(p.videoLevel??p.volume??null)+','+(resource?'('+profileVisible.toString()+'),'+Boolean(p.nativePlaying):'null,false')+
@@ -1446,6 +1461,10 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
         }
       } else value=await wc.executeJavaScriptInIsolatedWorld(997,[{code:clockCode()}]);
       if (player!==p) return null;
+      // The service may already have switched by the time the command
+      // arrives. Leave the existing selection and its transfers intact.
+      if (target?.ifCurrent && !value?.changed && !value?.auth && !value?.challenge)
+        return {superseded:true,receivingTrack:p.requestedTrack};
       // The service can update the album label first, then expose the old
       // song's clock (even playing=true) before its new media loads. Filter
       // this before acknowledging a pick or retiring outstanding transfers.
@@ -1461,10 +1480,11 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
           value={...value,playing:false,position:0,duration:duration || 0,seekable:false};
         } else if (value.playing && value.position>0) p.albumPick=null;
       }
-      // The service can flip its button to Pause before the first frame.
-      // Don't acknowledge a zero clock and discard its in-flight ranges.
+      // The service can flip its button to Pause even before the first
+      // request. Acknowledge a pick only once the clock actually advances.
       if (resource?.startsWith('ya:') && p.requestedTrack && p.requestedTrack===value?.track &&
-          value.playing && value.position===0 && (p.streamRequests.size || p.streamTimeout || p.lastRangeResponse))
+          value.playing && value.position===0 &&
+          (p.albumPick?.track===value.track || p.streamRequests.size || p.streamTimeout || p.lastRangeResponse))
         value={...value,playing:false};
       if (resource && !p.roomAudio && !follow && !muted && p.volume!==0 && value && !value.auth && !value.challenge) wc.setAudioMuted(false);
       if (resource && typeof value?.playing==='boolean') {
@@ -1565,14 +1585,19 @@ function createMusicPage({ WebContentsView, session, BrowserWindow }) {
       const ready=!value?.challenge && !value?.auth && (restoredQueue || !wc.isLoadingMainFrame()) &&
         (value?.queue?.length || typeof value?.playing==='boolean' || (p.challenge && !resource && value?.hasPlayer));
       const returned=!!(ready && (p.challenge || p.signingIn || p.restoreReady));
-      if (returned) {
-        if (p.challenge && p.website && owner && p.profile===owner &&
+      // The next episode can be selected before the site creates its player.
+      // Keep that same in-memory partition after a 403 -> 200 and a clean
+      // page sample. This does not mark the player ready or allow capture.
+      if (p.website && p.challenge) {
+        const keepSite=p.siteReturn && current.href===p.url && value?.cleanDocument;
+        p.siteReturn=false;
+        if ((returned || keepSite) && owner && p.profile===owner &&
             p.bucket.origins.size===1 && p.bucket.origins.has(current.origin) && !p.bucket.name) {
           forgetSite();
           verifiedSite=p.bucket;
         }
-        p.challenge=p.signingIn=p.restoreReady=false;
       }
+      if (returned) p.challenge=p.signingIn=p.restoreReady=false;
       if (follow) {
         p.audible=value?.track && value.track===target.track && !value.waiting ? target.track : '';
         wc.setAudioMuted(muted || !p.audible || !target.playing);
@@ -2135,7 +2160,9 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
       (!service && Array.from(document.querySelectorAll('iframe[allow*="fullscreen" i]')).some(frame=>
         frame.clientWidth>=200 && frame.clientHeight>=100 &&
         frame.checkVisibility({opacityProperty:true,visibilityProperty:true})));
-    return {waiting:true,track,queue,ended,connection,nativeFrame,hasPlayer};
+    const cleanDocument=!service && !!document.body && !document.querySelector(
+      'input[type="password"],input[autocomplete="one-time-code"],form[action*="login"],[aria-modal="true"],dialog[open]');
+    return {waiting:true,track,queue,ended,connection,nativeFrame,hasPlayer,cleanDocument};
   }
   // Only persist changes made in this user's player. Do not copy the site's
   // default volume, mute on autoplay, or the voice session's deafen state.
@@ -2321,6 +2348,10 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
   // Its Play button and progress input can be siblings of the metadata.
   const region=service!=='ya' ? null : document.querySelector('[aria-labelledby~="player-region"],[role="region"][aria-label="Плеер"]');
   if (region) player.unshift(region);
+  // Re-check the actual player in this document before either row lookup.
+  // The intended recording may already have started since the last IPC.
+  if (target?.ifCurrent && (!region || inside(region)!==target.ifCurrent ||
+      !control(region,pauseSelector) || !nativePlaying)) return {changed:false};
   // Keep the row handle only in the current document. Revalidate it on
   // every press because a virtual list can recycle a node for another ID.
   if ((service==='zv' || service==='ya' || vk) && action==='pick' && Number.isSafeInteger(target.index)) {

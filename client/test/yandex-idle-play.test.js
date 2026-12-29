@@ -40,6 +40,27 @@ function makeDeck(t,onCommand){
   return {commands,deck,element:name=>elements.findLast(node=>node.className===name),
     tick(ms,override={}){now=10000+ms;deck.update({...delayed,...override});}};
 }
+test('a different advancing album row after idle startup gets one conditional correction',t=>{
+  const calls=[];
+  const {tick}=makeDeck(t,(action,opts)=>calls.push([action,opts.track,opts.index,opts.ifCurrent]));
+  const other={track:'4',playing:true,receivingTrack:'3',buffering:false,streamTimeout:false};
+  tick(500,{...other,position:400});
+  tick(1450,{...other,position:400});
+  assert.equal(calls.length,1);
+  tick(1700,{...other,position:1500});
+  tick(3400,{...other,position:3200});
+  assert.deepEqual(calls,[['pick','3',1,undefined],['pick','3',1,'4']]);
+});
+test('a delayed label or a pause cannot trigger an extra album selection',t=>{
+  const {tick,commands,deck}=makeDeck(t);
+  const other={track:'4',playing:true,receivingTrack:'3',buffering:false,streamTimeout:false};
+  tick(500,{...other,position:400});
+  tick(650,{...other,selecting:true,position:500});
+  tick(1700,{...other,position:1500});
+  deck.cancelStart();
+  tick(3200,{...other,position:3100});
+  assert.equal(commands.length,1);
+});
 test('slow open range keeps the new selection through missing and stale labels, exposes manual retry',t=>{
   const {commands,tick,element}=makeDeck(t);
   const active={receivingTrack:'3',streamDelayed:true,buffering:false,streamTimeout:false};
@@ -215,7 +236,8 @@ async function fixture(t){
   const state={id:'3',label:'Воспроизвести',time:'0',clicks:0};
   const region={getAttribute:key=>key==='data-track-id'?state.id:null,
     querySelector:s=>s.includes('таймкод')?timeline:null,
-    querySelectorAll:s=>s.includes('audio_row_play_button')?[button]:s.includes('таймкод')?[timeline]:[],
+    querySelectorAll:s=>s.includes('audio_row_play_button')?[button]:s.includes('таймкод')?[timeline]:
+      state.pausing && s.includes('Пауза')?[button]:[],
     contains:b=>b===button
   };
   const button={getAttribute:key=>key==='aria-label'?state.label:null,closest:()=>null,getClientRects:()=>[{}],
@@ -260,8 +282,23 @@ async function fixture(t){
   state.clicks=0;
   range(10);
   now+=25200;
-  return {state,clock,range,resume:()=>clock({action:'resume',silentStart:true,track:'3'})};
+  return {state,clock,range,wc,resume:()=>clock({action:'resume',silentStart:true,track:'3'})};
 }
+for (const changed of [true,false]) test('album correction checks the live region before clicking, switched='+changed,async t=>{
+  const {state,clock,wc}=await fixture(t);
+  await clock({action:'pick',track:'3',index:1});
+  state.clicks=0;
+  state.id='4';
+  state.time='2';
+  state.pausing=true;
+  wc.emit('media-started-playing');
+  const wrong=await clock();
+  assert.ok(wrong.playing && wrong.track==='4');
+  if (changed) state.id='3';
+  const result=await clock({action:'pick',track:'3',index:1,ifCurrent:'4'});
+  assert.equal(state.clicks,changed?0:1);
+  assert.ok(changed?result.superseded:result.changed);
+});
 test('real isolated clock rechecks ID and Play after timeout',async t=>{
   const {state,clock,resume}=await fixture(t);
   const stuck=await clock();

@@ -30,6 +30,7 @@ function scenario(t){
           return [];
         },
         querySelector(s){
+          if(s.includes('password') && state.login)return {};
           if(s==='video,audio,iframe[allowfullscreen]' && state.placeholder)return video;
           return null;
         }
@@ -61,7 +62,10 @@ function scenario(t){
   api.account('https://example.org',1);
   return {api,cleared,id,clock:()=>api.clock(id,{}),async open(url=link,viewer=false,waitForViewport=false){
     assert.ok(await api.open(url,parent,{id,viewer,resource:'web:'+url,waitForViewport}));
-    return Object.assign(state,{id:wc.partition,navigate:()=>wc.emit('did-start-navigation',{},{isMainFrame:true})});
+    const contents=wc;
+    return Object.assign(state,{id:contents.partition,
+      navigate:()=>contents.emit('did-start-navigation',{},{isMainFrame:true}),
+      commit:(status,href=url)=>contents.emit('did-navigate',{},href,status)});
   }};
 }
 function surface(env,options={}) {
@@ -79,7 +83,7 @@ function surface(env,options={}) {
   const smallButton=(textContent,className,click)=>el('button',{className,click,textContent});
   const window={desktop:{positionMusicPage:env.api.place},MusicLinks:require('../renderer/music-links')};
   vm.runInNewContext(fs.readFileSync(path.join(stage,'renderer/studio/stream-view.js'),'utf8'),{
-    window,document:{},URL,Date,el,smallButton,requestAnimationFrame(){},cancelAnimationFrame(){}
+    window,document:{body:new Element()},URL,Date,el,smallButton,requestAnimationFrame(){},cancelAnimationFrame(){}
   });
   const ui=window.OwlSurface.mount(new Element(),env.id,{url:link,...options});
   return {ui,verify:nodes['owl-verify'],modal:nodes['owl-check'],screen:nodes['owl-screen'],slot:nodes['owl-surface'],nodes};
@@ -100,6 +104,53 @@ test('only a prolonged public site check offers the original URL and never expor
   assert.equal(linkNode.hidden,true);
   assert.equal(surface(env,{website:true,viewer:true}).nodes['btn owl-check-browser'],undefined);
   assert.equal(surface(env,{website:true,url:link+'?auth=private'}).nodes['btn owl-check-browser'],undefined);
+});
+test('only an actionable, prolonged challenge offers a manual window picker to the host',async t=>{
+  const env=scenario(t);
+  const page=await env.open();
+  let now=Date.now(),picks=0;
+  t.mock.method(Date,'now',()=>now);
+  const options={website:true,voice:{},chooseWindow:()=>picks++};
+  const {ui,nodes}=surface(env,options);
+  const browser=nodes['btn owl-check-browser'],picker=nodes['owl-choose-window'];
+  const check=(hidden,phase)=>{
+    for (const control of [browser,picker,nodes['owl-check-note']])
+      assert.equal(control.hidden,hidden,phase+' '+control.className);
+  };
+  ui.update(await env.clock());
+  now+=7999;
+  ui.update(await env.clock());
+  check(true,'short challenge');
+  await picker.click();
+  assert.equal(picks,0);
+  now++;
+  ui.update(await env.clock());
+  check(false,'ongoing challenge');
+  assert.equal(browser.href,link);
+  assert.equal(picks,0,'no automatic picker');
+  await picker.click();
+  assert.equal(picks,1);
+  page.loading=true;
+  page.navigate();
+  ui.update(await env.clock());
+  check(true,'verification redirect');
+  await picker.click();
+  assert.equal(picks,1,'no stale choice while loading');
+  page.loading=page.challenge=false;
+  page.video=true;
+  ui.update(await env.clock());
+  check(true,'returned to player');
+  for (const next of [{auth:true},{failed:true},{waiting:true}]) {
+    ui.update({challenge:true,waiting:true});
+    check(true,'new challenge');
+    now+=9000;
+    ui.update({challenge:true,waiting:true});
+    check(false,'long challenge');
+    ui.update(next);
+    check(true,'challenge ended');
+  }
+  assert.equal(surface(env,{...options,viewer:true}).nodes['owl-choose-window'],undefined);
+  assert.equal(surface(env,{website:true}).nodes['owl-choose-window'],undefined);
 });
 test('verification starts in a visible player and resizing does not resubmit it',async t=>{
   const env=scenario(t);
@@ -151,6 +202,53 @@ test('closing a pending challenge clears the unverified session',async t=>{
   assert.equal((await env.clock()).challenge,true);
   assert.notEqual((await env.open()).id,first.id);
   assert.ok(env.cleared.includes(first.id));
+});
+test('a clean document after a denied page can keep the site session while the player is still loading',async t=>{
+  const env=scenario(t);
+  const page=await env.open();
+  page.commit(403);
+  assert.ok((await env.clock()).challenge);
+  page.navigate();
+  page.commit(200);
+  page.challenge=false;
+  const waiting=await env.clock();
+  assert.ok(waiting.waiting && !waiting.returned && !waiting.videoReady);
+  env.api.close();
+  assert.ok(!env.cleared.includes(page.id));
+  assert.notEqual((await env.open('https://another.example.org/video')).id,page.id);
+  assert.equal((await env.open(link+'-next')).id,page.id);
+  env.api.account('https://example.org',2);
+  assert.ok(env.cleared.includes(page.id));
+  assert.notEqual((await env.open()).id,page.id);
+});
+test('a check redraw, blocked response, login or different destination does not preserve a pending session',async t=>{
+  const env=scenario(t);
+  for (const [status,url,challenge,login] of [[403,link,false],[200,link,true],[200,link+'?check=1',false],
+      [500,link,false],[null,link,false],[200,link,false,true]]) {
+    const page=await env.open();
+    page.commit(403);
+    assert.ok((await env.clock()).challenge);
+    if (status) {page.navigate();page.commit(status,url);}
+    page.challenge=challenge;
+    page.login=login;
+    assert.ok(!(await env.clock()).returned);
+    env.api.close();
+    assert.ok(env.cleared.includes(page.id));
+  }
+});
+test('closing a verified page still loading its player honours manual cache clearing',async t=>{
+  const env=scenario(t);
+  const page=await env.open();
+  page.commit(403);
+  assert.ok((await env.clock()).challenge);
+  page.navigate();
+  page.commit(200);
+  page.challenge=false;
+  assert.ok((await env.clock()).waiting);
+  await env.api.clearCache();
+  env.api.close();
+  assert.ok(env.cleared.includes(page.id));
+  assert.notEqual((await env.open()).id,page.id);
 });
 test('a verification widget redraw does not reset the prompt, timeout or site session',async t=>{
   const env=scenario(t);

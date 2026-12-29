@@ -473,6 +473,29 @@ window.OwlSurface=(()=>{
           pending=lastAttempt=null;
           notice='';
         }
+        // A restored provider session can start another row during initial
+        // hydration. A range alone cannot tell which recording is audible.
+        // Require two advancing samples and never interrupt an outgoing song
+        // that was already playing when the user made the selection.
+        if (pending?.action==='pick' && !pending.wasPlaying && !pending.reloading &&
+            !pending.retried && !pending.recovered && pending.track) {
+          const other=sample.track;
+          const index=sample.queue?.[pending.index]?.id===pending.track ? pending.index :
+            sample.queue?.findIndex(row=>row.id===pending.track) ?? -1;
+          if (!other || other===pending.track || index<0 || !sample.playing || !sample.position ||
+              sample.waiting || sample.loading || sample.restoring || sample.selecting || sample.ended ||
+              sample.denied || sample.buffering || !sample.queue.some(row=>row.id===other)) pending.other=null;
+          else {
+            const now=Date.now(), prior=pending.other;
+            if (prior?.track!==other || sample.position<prior.position)
+              pending.other={track:other,at:now,position:sample.position};
+            else if (now-prior.at>=800 && sample.position>prior.position && now-pending.at<8000) {
+              pending.retried=now;
+              options.control('pick',{track:pending.track,index,ifCurrent:other}).catch(()=>{});
+              return true;
+            }
+          }
+        }
         // During a confirmed transfer the previous bar can temporarily reappear.
         // Use the requested row for display only, never its predecessor's clock.
         if (pending?.playing && !pending.reloading && pending.track && sample.receivingTrack===pending.track &&
@@ -765,14 +788,33 @@ window.OwlSurface=(()=>{
     // login or a redirect may carry private verification parameters.
     const publicPage=options.website && !options.viewer && !options.catalogue &&
       window.MusicLinks?.publicPage(options.url);
-    let alternative,explanation,checkingSince;
+    let alternative,explanation,checkingSince,chooseWindow;
+    function showAlternative(visible,restricted=false) {
+      if (!alternative) return;
+      alternative.hidden=explanation.hidden=!visible;
+      if (chooseWindow) chooseWindow.hidden=!visible;
+      if (!visible) return;
+      const reason=restricted?'В комнате нет видео.':'Проверка в браузере действует только там.';
+      explanation.textContent=reason+(chooseWindow?
+        ' Открой разрешённое видео в отдельном окне. Показ окна заменит эфир. Паузой управляет ведущий.':
+        ' Видео откроется отдельно от Созвона.');
+    }
     if (publicPage) {
       alternative=el('a',{className:'btn owl-check-browser',hidden:true,href:publicPage.url,
         target:'_blank',rel:'noopener noreferrer',textContent:'Открыть в браузере'});
-      explanation=el('small',{className:'owl-check-note',hidden:true,
-        textContent:options.voice?'Проверка в браузере действует только там. Для совместного просмотра выбери окно браузера через «Показать экран».':
-          'Проверка в браузере действует только там. Видео откроется отдельно от Созвона.'});
-      controls.append(alternative,explanation);
+      controls.append(alternative);
+      if (options.voice && options.chooseWindow) {
+        chooseWindow=smallButton('Выбрать окно для показа','owl-choose-window',async()=>{
+          if (current!==api || chooseWindow.hidden) return;
+          if (document.fullscreenElement===slot) await document.exitFullscreen();
+          if (modal.open) modal.close();
+          if (current===api && !chooseWindow.hidden) return options.chooseWindow();
+        });
+        chooseWindow.hidden=true;
+        controls.append(chooseWindow);
+      }
+      explanation=el('small',{className:'owl-check-note',hidden:true});
+      controls.append(explanation);
     }
     const tools=parent.querySelector(':scope > .player-tools');
     const attachFull=()=>tools?.insertBefore(full,tools.querySelector('.owl-replace,.owl-close'));
@@ -848,13 +890,17 @@ window.OwlSurface=(()=>{
       get handoff(){return options.sequence?.handoff===true;},
       cancelStart(){deck?.cancelStart();},
       selectTrack(id,index){deck?.selectTrack(id,index);},
-      showVideoRetry(){retry.hidden=false;},
+      showVideoRetry(restricted){
+        retry.hidden=false;
+        if (restricted) showAlternative(true,true);
+      },
       update(sample) {
         if (sample?.returned) modal.close();
         if (alternative) {
-          if (sample?.challenge) checkingSince??=Date.now();
-          else if (!sample?.loading) checkingSince=undefined;
-          alternative.hidden=explanation.hidden=checkingSince==null || Date.now()-checkingSince<8000;
+          if (sample?.challenge && !sample.loading && !sample.auth && !sample.failed && !sample.returned)
+            checkingSince??=Date.now();
+          else checkingSince=undefined;
+          showAlternative(checkingSince!=null && Date.now()-checkingSince>=8000);
         }
         if (deck && sample?.challenge && !manual) showService(true);
         if (deck && manual && (sample?.returned || sample?.auth || sample?.failed)) {

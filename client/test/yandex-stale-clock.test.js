@@ -46,6 +46,41 @@ async function fixture(t){
   };
   return {sample,clock,tick,range,sent,headers,complete,fail};
 }
+test('a delayed correction never toggles a row that already started',async t=>{
+  const {clock,tick}=await fixture(t);
+  await tick(850,320,true);
+  assert.deepEqual(await clock({action:'pick',track:'12',index:1,ifCurrent:'2'}),{superseded:true});
+  assert.ok((await tick(1080,565,true)).playing);
+});
+test('a zero playing clock before the first range cannot acknowledge a pick',async t=>{
+  const {tick,sent,clock}=await fixture(t);
+  await clock({action:'pick',track:'12',index:1});
+  const ghost=await tick(24,0,true);
+  assert.equal(ghost.playing,false);
+  await tick(108,0,false);
+  sent(11,'current');
+  assert.equal((await tick(250,0,false)).receivingTrack,'12');
+  assert.equal((await tick(560,125,true)).playing,true);
+});
+test('retry of the same initial range wins the reload race and keeps decoder time',async t=>{
+  const {tick,sent,clock,headers,complete}=await fixture(t);
+  await tick(200,121,true);
+  sent(11,'stuck?temporary=one');
+  await tick(2250,2170,true);
+  await clock({action:'pick',track:'12',index:1});
+  sent(12,'stuck?temporary=two');
+  await tick(3150,0,false);
+  sent(13,'next');
+  complete({webContentsId:1,id:13,statusCode:206,error:'net::OK'});
+  assert.ok((await tick(4650,0,false)).streamTimeout);
+  sent(14,'stuck?temporary=three');
+  assert.equal((await clock({action:'reload',ifIdle:'12'})).receivingTrack,'12');
+  const response={webContentsId:1,id:14,statusCode:206};
+  headers(response);
+  complete({...response,error:'net::OK'});
+  assert.equal((await tick(4900,0,false)).receivingTrack,'12');
+  assert.ok((await tick(5300,145,true)).playing);
+});
 test('a duplicate of an unanswered preload can recover early when a different song is buffering',async t=>{
   const {tick,sent,clock,complete}=await fixture(t);
   await tick(200,121,true);

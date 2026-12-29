@@ -51,6 +51,7 @@ function fixture(embedded=false) {
       roomVideoTrack(host) { return host===1 && this.musicHost===host ? tracks.roomVideo : null; },
     };
     const voice = {roomId:7,roomVideo:true,joined:true,owlInvited:id===1,session};
+    const pickers=[];
     const window = {
       MusicLinks,addEventListener(){},
       OwlDeck:{savedLevel:()=>id===1?11:29,rememberLevel(){}},
@@ -66,13 +67,15 @@ function fixture(embedded=false) {
       URL,requestAnimationFrame(){},cancelAnimationFrame(){},
       smallButton:(textContent,className,onclick)=>el('button',{className,onclick,textContent}),
       state:{me:{id},room:voice,selectedRoomId:7},socket:{send:m=>sent.push(m)},
+      activeSession:()=>session,noVideoRight:()=>!!session.noVideo,
+      openScreenPicker:options=>pickers.push(options),
       settingsOpen:()=>false,roomById:()=>({hubId:8}),performance:{now:()=>now},crypto:{randomUUID},
       setInterval:schedule,clearInterval:cancel,setTimeout:schedule,clearTimeout:cancel,
       toast:text=>notices.push(text),
     });
     const online = window.OwlOnline;
     const receive = message => online.receive(voice,message);
-    return {online,voice,session,sent,timers,notices,nodes,receive,el,window,
+    return {online,voice,session,sent,timers,notices,nodes,receive,el,window,pickers,
       button:name=>nodes.find(n=>n.className===name),input:label=>nodes.find(n=>n.ariaLabel===label),
       snapshot:playback=>receive({type:'room:online',roomId:7,playback}),
       attach:()=>window.detach=online.attach(frame,voice,false,resource),
@@ -244,7 +247,7 @@ test('a rejected or unsupported capture never opens a fallback player or publish
 // Only the host has IPC and captures a pair of synthetic media tracks.
 const poster={waiting:true,startPoster:true};
 const live={waiting:false,playing:true,videoReady:true,position:1200,duration:45000};
-async function vkRoom() {
+async function vkRoom(item) {
   const f=fixture(true);
   const {host,guest,picture,sound}=f;
   const {window,el}=host;
@@ -255,8 +258,9 @@ async function vkRoom() {
   window.ChannelOwl.stop=()=>{};
   window.PersonalPlayer={close(){}};
   Object.assign(window.OwlPlaylist,{closePersonal(){},closeEmbed(){}});
-  const vk=MusicLinks.fromResource('vkv:video-1_2');
+  const vk=item || MusicLinks.fromResource('vkv:video-1_2');
   window.desktop={
+    screen:true,
     async openMusicPage(url,options) {
       assert.equal(url,vk.url);
       assert.equal(options.roomVideo,true);
@@ -484,6 +488,36 @@ for (const flag of ['auth','challenge','failed']) {
     }
   });
 }
+
+test('a refused public embed offers an explicit window picker without starting capture',async()=>{
+  const page=MusicLinks.publicPage('https://mover.uz/watch/SMmJDVGa');
+  const {host,guest,poll,failures,attempts,tracks}=await vkRoom(page);
+  const link=host.button('btn owl-check-browser');
+  const choose=host.button('owl-choose-window');
+  assert.ok(link.hidden && choose.hidden);
+  failures.push('video-restricted');
+  await poll(live);
+  assert.equal(link.href,page.url);
+  assert.equal(link.hidden,false);
+  assert.equal(choose.hidden,false);
+  assert.ok(!guest.button('owl-choose-window'));
+  assert.equal(host.pickers.length,0);
+  host.session.noVideo=true;
+  await choose.click();
+  assert.equal(host.pickers.length,0);
+  host.session.noVideo=false;
+  await choose.click();
+  assert.equal(host.pickers.length,1);
+  assert.equal(host.pickers[0].initialTab,'window');
+  // Cancelling the picker must leave the current player usable.
+  await choose.click();
+  assert.equal(host.pickers.length,2);
+  host.pickers[1].onStarted();
+  assert.ok(!tracks.roomVideo && !tracks.roomMusic);
+  assert.equal(attempts.length,1);
+  await choose.click();
+  assert.equal(host.pickers.length,2);
+});
 
 test('VK restricted video stops retries until the host clicks the actual retry button',async()=>{
   const {host,guest,poll,echo,failures,attempts,hint,commands,tracks,picture,detach}=await vkRoom();

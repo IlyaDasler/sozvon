@@ -97,6 +97,7 @@ window.OwlOnline = (() => {
   ]);
   function resetCapture(p) {
     p.videoError='';
+    p.videoRestricted=false;
     p.videoAttempts=0;
     p.retryVideoAt=0;
   }
@@ -122,6 +123,7 @@ window.OwlOnline = (() => {
       if (p!==shared || revision!==p.revision) return;
       p.videoAttempts=(p.videoAttempts || 0)+1;
       const blocked=error?.code==='video-restricted';
+      p.videoRestricted=blocked;
       p.videoError=captureFailures.get(error?.code) || 'Сайт прервал передачу видео.';
       // Allow one retry for a player that is still attaching its tracks.
       p.retryVideoAt=blocked || p.videoAttempts>=2 ? Infinity : performance.now()+1000;
@@ -381,6 +383,17 @@ window.OwlOnline = (() => {
     }
     p.surface=window.OwlSurface.mount(button.closest('.owl-playlist,#owl-offer'),id,{url:item.url,viewer,voice,stop:()=>endShared(),sequence:viewer?undefined:item.sequence,website:!!item.website,
       relay:p.relay,
+      chooseWindow:p.videoMode && item.website && window.desktop?.screen ? ()=>{
+        // This only opens the normal picker. Never select a source or
+        // enable system audio on behalf of the publisher.
+        if (p!==shared || state.room!==voice || !voice.joined || voice.reconnecting ||
+            !voice.owlInvited || !window.ChannelOwl.allowed(voice,'playlists') ||
+            !window.desktop?.screen || activeSession()!==voice.session || noVideoRight()) return;
+        const change=!!voice.session.local.tracks.screen;
+        return openScreenPicker({change,initialTab:'window',onStarted:()=>{
+          if (p===shared && voice===state.room) endShared();
+        }});
+      }:undefined,
       onDisc:disc=>{ p.companion=window.SovonCompanion?.room(disc,'soundtrack',{inside:true}); },
       localLevel:p.relay || p.broadcast ? level=>{
         if (p!==shared) return;
@@ -409,7 +422,7 @@ window.OwlOnline = (() => {
         }
         if (!voice.owlInvited || !window.ChannelOwl.allowed(voice,'playlists')) return;
         const revision=++p.revision;
-        const recovering=p.resource.startsWith('sync:ya:') && (action==='resume' || action==='reload');
+        const recovering=p.resource.startsWith('sync:ya:') && (action==='resume' || action==='reload' || action==='pick' && details?.ifCurrent);
         const requested=recovering && (details?.ifIdle || details?.track);
         if (action==='pick' && details.track) p.selection={track:details.track,at:performance.now()};
         else if (!requested || requested!==p.selection?.track) p.selection=null;
@@ -546,7 +559,7 @@ window.OwlOnline = (() => {
           if (!ready && p.preparing) withdrawVideo(p);
           const stopped=p.retryVideoAt===Infinity;
           if (stopped && p.preparing) withdrawVideo(p);
-          if (stopped) p.surface.showVideoRetry?.();
+          if (stopped) p.surface.showVideoRetry?.(p.videoRestricted);
           hint.textContent=p.videoError ? p.videoError+(stopped?'':' Повторяю подключение…') :
             sample.videoReady?'Подключаю видеопоток…':'Этот источник не передаёт видео в комнату.';
           return;
