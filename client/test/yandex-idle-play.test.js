@@ -262,6 +262,45 @@ for(const next of ['same row','other row','retry'])test('an expired album comman
   }else element('owl-tracks').children[next==='same row'?1:0].firstChild.onclick();
   assert.deepEqual(calls.at(-1),['pick',next==='other row'?'4':'3',undefined]);
 });
+for(const prior of ['playing','failed','failed retry','loading'])test('new Yandex row gets one reload after '+prior+' row 3',async t=>{
+  const queue=['1','2','3','4'].map(id=>({id}));
+  const calls=[];
+  const {tick,element,deck}=makeDeck(t,(action,opts)=>{calls.push([action,opts.track,opts.retryAfterReload]);},{queue});
+  const ready={buffering:false,streamTimeout:false};
+  if(prior==='playing')tick(37000,{...ready,playing:true,position:2900});
+  else {
+    tick(25000,{canResume:false});
+    tick(26000,{loading:true,waiting:true,queue:[],track:undefined});
+    if(prior==='loading')deck.selectTrack('1',0);
+    tick(27000,{...ready,returned:true,track:'4'});
+    if(prior!=='loading'){
+      tick(28000,{streamTimeout:false,receiving:true,receivingTrack:'3'});
+      tick(37000,{expiredTrack:'3',canResume:false});
+      if(prior==='failed retry'){
+        await element('owl-retry').onclick();
+        tick(39000,{...ready,returned:true,track:'4'});
+        tick(40000,{streamTimeout:false,receiving:true,receivingTrack:'3'});
+        tick(76000,{expiredTrack:'3',canResume:false});
+      }
+      assert.equal(element('owl-retry').hidden,false);
+    }
+  }
+  const start=prior==='loading'?27000:prior==='failed retry'?76000:37000;
+  if(prior!=='loading')element('owl-tracks').children[0].firstChild.onclick();
+  assert.deepEqual(calls.at(-1),['pick','1',undefined]);
+  const count=calls.length;
+  const row={track:'1',canResume:false};
+  tick(start+450,{...row,streamTimeout:false,receiving:true,receivingTrack:'1'});
+  tick(start+25411,row);
+  assert.deepEqual(calls.slice(count).map(c=>c[0]),['reload']);
+  tick(start+27300,{...ready,returned:true,track:'4'});
+  tick(start+27800,{...row,streamTimeout:false,receiving:true,receivingTrack:'1'});
+  tick(start+35400,row);
+  tick(start+36100,{...row,expiredTrack:'1'});
+  assert.deepEqual(calls.slice(count),[['reload',undefined,undefined],['pick','1',true]]);
+  assert.equal(element('owl-deck').dataset.current,'1');
+  assert.equal(element('owl-retry').hidden,false);
+});
 test('a late expired reply cannot replace a fresh click on another row',async t=>{
   const delayed=Promise.withResolvers();
   const {tick,element,commands}=makeDeck(t,(action,opts)=>opts.retryAfterReload ? delayed.promise : undefined);

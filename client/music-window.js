@@ -466,27 +466,31 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         const current=()=>bucket.login===login && !login.isDestroyed() && !cover &&
           wc.getURL()===here && documentId===currentDocument &&
           (code!=='ya' || (!popup && !wc.isLoadingMainFrame()));
-        if (zv) {
-          const state=await wc.executeJavaScriptInIsolatedWorld(997,[{code:'('+zvukLoginState.toString()+')(('+profileVisible.toString()+'))'}]);
-          if (!current()) return;
-          // A blank transition after a manual check is not proof of login or another challenge.
-          bucket.loginStatus=state || 'signingIn';
-          if (state!=='connected') return;
-        }
-        let confirmed=zv;
-        if (!zv) {
-          const state=await wc.executeJavaScriptInIsolatedWorld(997,[{code:'('+serviceLoginState.toString()+')(('+profileVisible.toString()+'))'}]);
-          // The guest header on Yandex also has a user menu. A profile
-          // selector alone must never close the window before sign-in.
-          confirmed=state==='connected' && (code!=='ya' || await savedLogin(bucket.session,code,here));
-          if (!confirmed && current())
-            bucket.loginStatus=state==='challenge'?'verifyService':'signingIn';
-        }
-        if (!confirmed || !current()) return;
+        const probe='('+(zv?zvukLoginState:serviceLoginState).toString()+')(('+profileVisible.toString()+'))';
+        const confirmed=async()=>{
+          const state=await wc.executeJavaScriptInIsolatedWorld(997,[{code:probe}]);
+          if (!current()) return false;
+          if (state==='connected') return true;
+          bucket.loginStatus=zv ? state || 'signingIn' : state==='challenge'?'verifyService':'signingIn';
+          return false;
+        };
+        if (!await confirmed() || !current()) return;
+        bucket.loginStatus='signingIn';
+        // The guest header on Yandex also has a user menu.
+        if (code==='ya' && (!await savedLogin(bucket.session,code,here) || !current())) return;
         // Persist the provider's own session before disposing of the sign-in view.
-        bucket.session.flushStorageData();
-        await bucket.session.cookies.flushStore().catch(()=>{});
+        try {
+          bucket.session.flushStorageData();
+          await bucket.session.cookies.flushStore();
+        } catch {
+          if (current()) bucket.loginStatus='unknown';
+          return;
+        }
         if (!current()) return;
+        // A SPA can display a challenge without changing the URL or document
+        // while storage is flushing. Don't close a newly actionable prompt.
+        if (code==='ya' && (!await savedLogin(bucket.session,code,here) || !current())) return;
+        if ((zv || code==='ya') && (!await confirmed() || !current())) return;
         bucket.state='connected';
         if(zv)zvukHint(bucket.session,true);
         login.destroy();

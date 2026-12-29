@@ -541,6 +541,39 @@ for(const [reason,unavailable] of Object.entries({
   assert.equal(commands.at(-1).track,'2');
 });
 
+for(const gate of ['auth','challenge'])test('a guest keeps only the already shared paused card through a waiting '+gate,async()=>{
+  const {host,listener,commands,tick,track,changes,chunks}=await room('ya:album/1',makeDeck());
+  await tick(first);
+  host.deck.selectTrack('2',1);
+  const idle={...first,track:'2',position:0,playing:false};
+  await tick({...idle,receivingTrack:'2',buffering:true});
+  listener.controls.roomToggle();
+  const commandCount=commands.length,chunkCount=chunks.length;
+  const blocked={waiting:true,[gate]:true,track:'1',playing:true,position:999,
+    queue:[{id:'1',title:'private page'},{id:'2',artist:'private artist'}]};
+  for(let i=0;i<6;i++) {
+    await tick(blocked,4000);
+    assert.equal(listener.last?.track,'2');
+    assert.equal(listener.last.roomPlaying,false);
+    assert.equal(listener.last.queue[1].title,'Two');
+    assert.equal(listener.last.position,0);
+    assert.equal(track.enabled,false);
+    assert.ok(!changes.at(-1).stop);
+  }
+  assert.equal(chunks.length,chunkCount);
+  assert.doesNotMatch(JSON.stringify(changes),/private|challenge|auth/);
+  listener.controls.roomToggle();
+  await listener.controls.control('pick',{track:'1',index:0});
+  assert.equal(commands.length,commandCount);
+  await tick({waiting:true,loading:true});
+  assert.equal(listener.last?.track,'2','returning to the album gets a fresh loading interval');
+  await tick(idle);
+  assert.equal(commands.length,commandCount);
+  listener.controls.roomToggle();
+  assert.equal(commands.at(-1).action,'pick');
+  assert.equal(commands.at(-1).track,'2');
+});
+
 test('a guest resumes a mid-track album pause without restarting the row',async()=>{
   const {listener,commands,tick}=await room('ya:album/1',makeDeck());
   const song={...first,position:14500};

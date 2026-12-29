@@ -7,7 +7,7 @@ const { createMusicPage } = require('../music-window');
 const home = 'https://zvuk.com/';
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-function fixture(t) {
+function fixture(t,code='zv') {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   let login;
   const views = new Set();
@@ -17,6 +17,7 @@ function fixture(t) {
       this.webContents = Object.assign(new EventEmitter(), {
         loadURL: async url => { this.url = url; },
         getURL: () => this.url,
+        isLoadingMainFrame: () => false,
         setWindowOpenHandler() {},
         executeJavaScriptInIsolatedWorld: async () => this.state,
         isDestroyed: () => !!this.closed,
@@ -26,8 +27,9 @@ function fixture(t) {
     setBounds() {}
   }
   class Login extends View {
-    constructor() {
+    constructor({ webPreferences }) {
       super();
+      this.storage = webPreferences.session;
       login = this;
       this.contentView = { addChildView: view => views.add(view), removeChildView: view => views.delete(view) };
     }
@@ -48,11 +50,74 @@ function fixture(t) {
   const page = createMusicPage({ WebContentsView: View, BrowserWindow: Login, session });
   t.after(() => page.shutdown());
   page.account('https://app.example.org', 1);
-  assert.ok(page.connect('zv', { isDestroyed: () => false }));
-  assert.equal(views.size, 1);
-  return { login, views, status: async () => (await page.status()).zv,
-    reopen: () => page.connect('zv', { isDestroyed: () => false }) };
+  const messages=[];
+  const parent={isDestroyed:()=>false,webContents:{send:type=>messages.push(type)}};
+  const reopen=()=>page.connect(code,parent);
+  assert.ok(reopen());
+  assert.equal(views.size,code==='zv'?1:0);
+  if(code==='ya')login.storage.cookies.get=async()=>[{domain:'.yandex.ru'}];
+  return { login, views, messages, status: async () => (await page.status())[code],
+    reopen, current:()=>login };
 }
+
+for(const code of ['ya','zv']) {
+  test(code+' rechecks the same page after saving and closes only after the current profile is confirmed', async t=>{
+    const {login,status,messages}=fixture(t,code);
+    let release;
+    login.storage.cookies.flushStore=()=>new Promise(resolve=>{release=resolve;});
+    login.state='connected';
+    login.navigate(login.url);
+    await settle();
+    login.state='challenge';
+    release();
+    await settle();
+    assert.equal(await status(),code==='ya'?'verifyService':'challenge');
+    assert.ok(!login.isDestroyed());
+    assert.deepEqual(messages,[]);
+    login.state='connected';
+    login.storage.cookies.flushStore=async()=>{throw Error('test write error');};
+    login.webContents.emit('did-finish-load');
+    await settle();
+    assert.equal(await status(),'unknown');
+    assert.ok(!login.isDestroyed());
+    assert.deepEqual(messages,[]);
+    login.storage.cookies.flushStore=async()=>{};
+    t.mock.timers.tick(500);
+    await settle();
+    assert.equal(await status(),'connected');
+    assert.ok(login.isDestroyed());
+    assert.deepEqual(messages,['music-page:connected']);
+  });
+
+  test(code+' a closed window cannot finish a later connection attempt',async t=>{
+    const {login,reopen,current,messages,status}=fixture(t,code);
+    let release;
+    login.storage.cookies.flushStore=()=>new Promise(resolve=>{release=resolve;});
+    login.state='connected';
+    login.navigate(login.url);
+    await settle();
+    login.destroy();
+    assert.ok(reopen());
+    const next=current();
+    next.state='challenge';
+    next.navigate(next.url);
+    release();
+    await settle();
+    assert.equal(await status(),code==='ya'?'verifyService':'challenge');
+    assert.ok(!next.isDestroyed());
+    assert.deepEqual(messages,[]);
+  });
+}
+
+test('Yandex does not close a page if the session disappeared while it was saved',async t=>{
+  const {login,messages}=fixture(t,'ya');
+  login.storage.cookies.flushStore=async()=>{login.storage.cookies.get=async()=>[];};
+  login.state='connected';
+  login.navigate(login.url);
+  await settle();
+  assert.ok(!login.isDestroyed());
+  assert.deepEqual(messages,[]);
+});
 
 test('confirmed main profile closes login and its remaining identity popup, not during a challenge',async t=>{
   const {login,status}=fixture(t);

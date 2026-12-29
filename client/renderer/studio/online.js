@@ -561,6 +561,12 @@ window.OwlOnline = (() => {
       // command. Never paint a fresh track or pause over a stale response.
       if (viewer && (cmd.track!==incoming.track || cmd.playing!==incoming.playing)) return;
       if (!sample) return endShared();
+      // An explicit pause at zero still belongs to the last acknowledged
+      // album row during sign-in. Never publish the login page's clock or
+      // catalogue, and do not start a relay from a verification document.
+      const heldCheck=!viewer && p.stream && p.sent && p.ack && p.hold && p.track===p.hold.track &&
+        !p.position && p.resource.startsWith('sync:ya:') && (sample.auth || sample.challenge);
+      if (heldCheck) sample={waiting:true,auth:!!sample.auth,challenge:!!sample.challenge};
       // A late media start can arrive after the listener paused a pending
       // request. Gate the actual room track before publishing any clock.
       if (p.hold && !sample.waiting) {
@@ -709,11 +715,14 @@ window.OwlOnline = (() => {
         // Invite viewers as soon as the public embed opens, even before Play.
         sample={playing:false,position:0};
       }
-      if (!viewer && !p.videoMode && (catalogue || embedded) && p.sent && sample.waiting && !sample.auth && !sample.challenge) {
+      if (!viewer && !p.videoMode && (catalogue || embedded) && p.sent && sample.waiting && (heldCheck || !sample.auth && !sample.challenge)) {
         // Keep listeners connected through a provider's transient media reload.
-        p.gap ??= now;
-        if (embedded || now-p.gap<12000) {
-          hint.textContent=embedded?'Нажми ▶ на видео. Если оно не загрузилось, нажми «Повторить».':'Жду загрузки следующего трека…';
+        // Time spent on a manual check is not a media reload.
+        if (heldCheck) p.gap=null;
+        else p.gap ??= now;
+        if (heldCheck || embedded || now-p.gap<12000) {
+          hint.textContent=heldCheck?(sample.auth?'Войди через настройки «Музыкальные сервисы».':'Пройди проверку сервиса.'):
+            embedded?'Нажми ▶ на видео. Если оно не загрузилось, нажми «Повторить».':'Жду загрузки следующего трека…';
           if (p.playing || p.buffering || now-p.last>3500) {
             p.last=now;p.playing=false;p.buffering=false;
             socket?.send({type:'room:online',roomId:voice.roomId,hub:roomById(voice.roomId)?.hubId,

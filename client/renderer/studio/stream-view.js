@@ -181,8 +181,14 @@ window.OwlSurface=(()=>{
       const state=albumRestore,request=state.request;
       const fresh=state.ready && state.source?.queue;
       const row=fresh?.length ? restoredIndex(fresh,track,index) : -1;
+      // A different row has its own recovery budget, even when selected
+      // while the preceding row's document is still reloading.
+      if (!automatic && (track!==request.track ||
+          index!=null && index!==restoredIndex(state.rows,request.track,request.index)))
+        state.newChoice=true;
       if (row!==-1) {
         albumRestore=pending=null;
+        if (state.newChoice) return send('pick',{track,index:row});
         return restoredPick(track,row,automatic);
       }
       if (state.failed) return recoverQueue({action:'pick',track,index,playing:true});
