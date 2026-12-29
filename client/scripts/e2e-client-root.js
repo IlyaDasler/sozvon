@@ -11,7 +11,10 @@ function checkArchive(root, version) {
   if (packagedVersion !== version) throw new Error('Unexpected packaged client version ' + packagedVersion);
   console.log('E2E renderer: app.asar ' + packagedVersion);
 }
-if (clientRoot !== sourceRoot) checkArchive(clientRoot, require('../package.json').version);
+if (clientRoot !== sourceRoot) {
+  const beforeSwap = process.env.SOZVON_E2E_SCENARIO === 'e2e-upgrade-history' && process.env.E2E_HISTORY_STAGE === 'draft-seed';
+  checkArchive(clientRoot, beforeSwap ? process.env.E2E_PREVIOUS_VERSION : require('../package.json').version);
+}
 const legacyArchive = process.env.E2E_LEGACY_ASAR;
 if (legacyArchive) checkArchive(legacyArchive, '3.9.5');
 

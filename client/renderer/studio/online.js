@@ -282,6 +282,7 @@ window.OwlOnline = (() => {
     session.listenMusic(host,p.surface.volume);
     const audio=session.peers.get(host)?.audio.roomMusic;
     const receiving=audio?.srcObject?.getAudioTracks()[0]?.muted===false;
+    p.hint.classList.toggle('owl-start-failed',incoming.startFailed);
     p.hint.textContent=incoming.startFailed?startFailureText:
       incoming.buffering?'Загружаю музыку…':!playing?'На паузе':receiving?'Идёт эфир':'Подключаю звук…';
     p.companion?.play(playing && receiving);

@@ -12,10 +12,6 @@ const { e2eMissingPrerequisites, e2eSafetyHazards } = require('../e2e-safety-pol
 const clientDir = path.resolve(__dirname, '..');
 const repoDir = path.resolve(clientDir, '..');
 const serverDir = path.join(repoDir, 'server-go');
-const scenarios = process.argv.slice(2);
-const webHistory = scenarios.length === 1 && scenarios[0] === '--web-history';
-if (webHistory) scenarios.pop();
-else if (!scenarios.length) scenarios.push('e2e-multidevice');
 const helperScripts = new Set(['e2e-device-child']);
 
 function reservePort() {
@@ -73,8 +69,11 @@ async function provisionModerationAdmin(base, inviteCode) {
   return { username, password, totpSecret: setup.secret, userId: registered.user.id };
 }
 
-async function main() {
-  const upgrade = scenarios.includes('e2e-upgrade-history');
+async function main(scenarios, draftSwap) {
+  const webHistory = scenarios.length === 1 && scenarios[0] === '--web-history';
+  if (webHistory) scenarios.pop();
+  else if (!scenarios.length) scenarios.push('e2e-multidevice');
+  const upgrade = !draftSwap && scenarios.includes('e2e-upgrade-history');
   if (upgrade && (!process.env.E2E_OLD || scenarios.length !== 1)) {
     throw new Error('Запустите e2e-upgrade-history отдельно, указав E2E_OLD на client из тега v3.9.5 рядом с server-go');
   }
@@ -111,7 +110,7 @@ async function main() {
   }
   // macOS exposes TMPDIR via /var -> /private/var. The backup tool rejects
   // symlinks in both roots, so create the fixture under the physical path.
-  const tempRoot = fs.realpathSync.native(os.tmpdir());
+  const tempRoot = fs.realpathSync.native(draftSwap?.profile || os.tmpdir());
   const tempDir = fs.mkdtempSync(path.join(tempRoot, 'sozvon-room-backfill-'));
   let server;
   try {
@@ -265,6 +264,26 @@ async function main() {
     server = startServer(env);
     await waitForServer();
 
+    if (draftSwap) {
+      // One loopback origin, two independent Electron processes. Neither one
+      // keeps the .app archive open while the actual updater replaces it.
+      const fixture = {
+        ...env,
+        E2E_SWITCHES: 'mute-audio', E2E_SHOW: '0', E2E_REAL_DEVICES: '0',
+        E2E_HISTORY_FILE: path.join(tempDir, 'history.json'),
+        E2E_PACKAGED_ROOT: draftSwap.archive,
+        E2E_LEGACY_ASAR: '',
+        E2E_RESTORE_BACKUP: '0', E2E_ROTATE_SESSION_SECRET: '0'
+      };
+      const checkWorker = require('./check-identity-worker');
+      checkWorker(draftSwap.archive + '.unpacked');
+      runScenarios({ ...fixture, E2E_HISTORY_STAGE: 'draft-seed', E2E_PREVIOUS_VERSION: draftSwap.previousVersion });
+      const installed = await draftSwap.install();
+      checkWorker(draftSwap.archive + '.unpacked');
+      runScenarios({ ...fixture, E2E_HISTORY_STAGE: 'draft-verify' });
+      return installed;
+    }
+
     if (upgrade) runScenarios({ ...env, E2E_HISTORY_STAGE: 'required' });
     if (webHistory) await require('./check-web-release').checkWebRelease(base);
 
@@ -355,7 +374,9 @@ async function main() {
   }
 }
 
-main().catch((error) => {
+module.exports.runDraftUpgrade = (options) => main(['e2e-upgrade-history'], options);
+
+if (require.main === module) main(process.argv.slice(2)).catch((error) => {
   console.error(error.stack || error.message || error);
   process.exitCode = 1;
 });

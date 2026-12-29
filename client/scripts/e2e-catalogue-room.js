@@ -429,6 +429,23 @@ runTest(async()=>{
       await run("document.querySelector('#owl-listen .owl-toggle').click();true");
       await waitFor(listener,failed+' && '+guestPlay,'Retry available to listener after rejected start',5500);
       assert.equal(rejectPlay,false);
+      const measurement=await js(listener,`(async()=>{
+        await document.fonts.ready;
+        const panel=$('owl-offer'),hint=panel.querySelector(':scope > .owl-meta span');
+        const saved=panel.style.cssText;
+        try {
+          panel.style.width='420px';
+          const box=panel.getBoundingClientRect(),rect=hint.getBoundingClientRect();
+          return {width:box.width,visible:hint.checkVisibility(),text:hint.textContent,
+            client:[hint.clientWidth,hint.clientHeight],scroll:[hint.scrollWidth,hint.scrollHeight],
+            inside:rect.left>=box.left-1 && rect.right<=box.right+1 && rect.bottom<=box.bottom+1};
+        } finally {panel.style.cssText=saved;}
+      })()`);
+      console.log('Listener error at 420px',measurement);
+      assert.equal(measurement.width,420);
+      assert.equal(measurement.text,'Не удалось запустить трек. Попробуй ещё раз или выбери другой');
+      assert.ok(measurement.visible && measurement.inside && measurement.client.every((size,index)=>
+        size>0 && measurement.scroll[index]<=size+1),'Listener error clipped: '+JSON.stringify(measurement));
       await js(listener,guestPlay+'.click();true');
       await checkPair(read,'listener recovered from rejected play',levels,false,'1');
       assert.equal(await js(listener,failed),false);

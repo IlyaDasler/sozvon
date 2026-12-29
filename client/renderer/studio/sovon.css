@@ -555,6 +555,7 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 #owl-offer > .owl-brand {width:34px;height:34px;flex:none}
 #owl-offer > .owl-meta {flex:0 1 auto;min-width:0;max-width:calc(100% - 162px)}
 #owl-offer > .owl-meta :is(b,span) {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#owl-offer > .owl-meta span.owl-start-failed {white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
 #owl-offer > .owl-meta ~ .player-tools {margin-left:auto}
 #owl-listen:not(.owl-floating) .owl-playlist:has(iframe,video):has(>.room-companion) {
   grid-template-columns:fit-content(60%) auto minmax(0,1fr)

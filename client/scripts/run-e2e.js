@@ -74,13 +74,13 @@ for (const name of names) {
     if (
       !path.isAbsolute(parent) ||
       !/^sozvon-room-backfill-[a-zA-Z0-9]+$/.test(path.basename(parent)) ||
-      !['seed', 'required', 'verify'].includes(env.E2E_HISTORY_STAGE)
+      !['seed', 'required', 'verify', 'draft-seed', 'draft-verify'].includes(env.E2E_HISTORY_STAGE)
     )
       throw Error('Expected disposable upgrade fixture');
     profile = path.join(parent, 'upgrade-profile');
     partition = path.join(parent, 'upgrade-session');
     for (const dir of [profile, partition]) {
-      if (env.E2E_HISTORY_STAGE === 'seed') fs.mkdirSync(dir);
+      if (['seed', 'draft-seed'].includes(env.E2E_HISTORY_STAGE)) fs.mkdirSync(dir);
       else if (!fs.lstatSync(dir).isDirectory()) throw Error('Missing previous profile');
     }
   }

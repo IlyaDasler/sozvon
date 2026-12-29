@@ -9,10 +9,11 @@ const messages = ['до обновления', 'ответ до обновлен
 const payload = 'данные зашифрованного файла 3.9.5';
 
 const draft = 'ещё не отправлено';
+const draftUpgrade = ['draft-seed', 'draft-verify'].includes(process.env.E2E_HISTORY_STAGE);
 
-async function login395(root, account, persistUpgrade) {
+async function login(root, account, persistUpgrade) {
   const win = await openClient(account.user.username, null, root, { persistUpgrade, serverUrl: SERVER, waitReady: false });
-  await waitFor(win, "document.querySelector('.screen:not(.hidden)')?.id === 'auth'", 'форма входа 3.9.5');
+  await waitFor(win, "document.querySelector('.screen:not(.hidden)')?.id === 'auth'", 'форма входа до обновления');
   await signIn(win, account.user.username);
   return win;
 }
@@ -85,32 +86,48 @@ async function verifyRoom(command, { roomId, rootId, peerId }) {
 }
 
 async function seed() {
-  const root = path.resolve(process.env.E2E_LEGACY_ASAR || process.env.E2E_OLD);
-  if (require(path.join(root, 'package.json')).version !== '3.9.5') throw new Error('Expected client 3.9.5');
+  const root = draftUpgrade ? require('./e2e-client-root').clientRoot : path.resolve(process.env.E2E_LEGACY_ASAR || process.env.E2E_OLD);
+  const version = require(path.join(root, 'package.json')).version;
+  if (draftUpgrade ? !/^4\./.test(version) : version !== '3.9.5') throw new Error('Unexpected seed version ' + version);
   const alice = await register('upga', 'Alice');
   const bob = await register('upgb', 'Bob');
   await befriend(alice, bob);
-  const a = await login395(root, alice, true);
-  const b = await login395(root, bob, false);
-  const room = await seedRoom(a, alice, bob);
+  const a = await login(root, alice, true);
+  const b = await login(root, bob, false);
+  const room = draftUpgrade ? {} : await seedRoom(a, alice, bob);
   for (const [win, peer] of [[a, bob], [b, alice]]) {
-    await waitFor(win, `state.contacts.has(${peer.user.id})`, 'список друзей 3.9.5');
+    await waitFor(win, `state.contacts.has(${peer.user.id})`, 'список друзей ' + version);
     await js(win, `selectContact(${peer.user.id}).then(() => true)`);
   }
   await js(a, `dmComposer.addFiles([new File([${JSON.stringify(payload)}], 'архив.txt', { type: 'text/plain' })]); true`);
-  await waitFor(a, 'dmComposer.files.length === 1 && Boolean(dmComposer.files[0].attachment)', 'вложение 3.9.5');
+  await waitFor(a, 'dmComposer.files.length === 1 && Boolean(dmComposer.files[0].attachment)', 'вложение ' + version);
   for (const [from, to, sender, text] of [[a, b, alice, messages[0]], [b, a, bob, messages[1]]]) {
     await js(from, `dmComposer.area.value = ${JSON.stringify(text)}; dmComposer.submit().then(() => true)`);
-    await waitFor(to, `state.history.get(${sender.user.id})?.some(m => m.enc?.v === 3 && m.plain?.text === ${JSON.stringify(text)})`, 'зашифрованное сообщение 3.9.5');
+    await waitFor(to, `state.history.get(${sender.user.id})?.some(m => m.enc?.v === 3 && m.plain?.text === ${JSON.stringify(text)})`, 'зашифрованное сообщение ' + version);
   }
   await js(a, `dmComposer.area.value = ${JSON.stringify(draft)};
     dmComposer.area.dispatchEvent(new Event('input')); true`);
-  if (!await js(a, `Boolean(JSON.parse(localStorage.getItem('session'))?.vault) &&
+  if (draftUpgrade) await checkDraft(a, bob.user.id);
+  else if (!await js(a, `Boolean(JSON.parse(localStorage.getItem('session'))?.vault) &&
     draftTexts()[dmComposer.draftKey] === ${JSON.stringify(draft)}`)) throw Error('Нет сохранённого входа или черновика 3.9.5');
   a.webContents.session.flushStorageData();
   const publicKey = await js(a, 'e2ee.identity.publicKey');
   fs.writeFileSync(file, JSON.stringify({ ...room, publicKey, username: alice.user.username, peerId: bob.user.id }), { flag: 'wx' });
-  console.log('✔ 3.9.5 передала два зашифрованных сообщения в обе стороны');
+  console.log('✔ ' + version + ' передала два зашифрованных сообщения в обе стороны');
+}
+
+async function checkDraft(win, peerId) {
+  const ok = await js(win, `(async () => {
+    await draftWrites;
+    const key = draftsStoreKey();
+    const saved = await store.getSecret(key, {});
+    const text = ${JSON.stringify(draft)};
+    return Api.base === ${JSON.stringify(SERVER)} && dmComposer.draftKey === 'dm:${peerId}' &&
+      dmComposer.area.value === text && saved[dmComposer.draftKey] === text &&
+      Boolean(JSON.parse(localStorage.getItem('session'))?.vault) &&
+      Boolean(JSON.parse(localStorage.getItem(key))?.vault);
+  })()`);
+  if (!ok) throw Error('Не восстановлен зашифрованный черновик в исходном диалоге');
 }
 
 // Exercise 3.9.5's actual preload and renderer with the existing encrypted profile.
@@ -210,7 +227,7 @@ async function verifyHistory(command, peerId) {
 async function verifyExistingProfile({ username, peerId, publicKey }) {
   const profile = process.env.SOZVON_E2E_USER_DATA;
   for (const name of ['device-key.bin', 'e2ee-identity-v2.bin']) {
-    if (!fs.statSync(path.join(profile, name)).size) throw Error('Не сохранены данные устройства 3.9.5');
+    if (!fs.statSync(path.join(profile, name)).size) throw Error('Не сохранены данные устройства');
   }
   const rotated = process.env.E2E_RESTORE_BACKUP === '1' && process.env.E2E_ROTATE_SESSION_SECRET === '1';
   const upgraded = await openClient('upgraded', null, undefined, { persistUpgrade: true, waitReady: !rotated });
@@ -226,6 +243,10 @@ async function verifyExistingProfile({ username, peerId, publicKey }) {
      document.getElementById('e2ee-setup').classList.contains('hidden')`))
     throw Error('Не восстановлен исходный профиль');
   await verifyHistory(code => js(upgraded, code), peerId);
+  if (draftUpgrade) {
+    await checkDraft(upgraded, peerId);
+    return upgraded;
+  }
   // 3.9.5 indexed drafts by numeric user ID alone. The fixture runs on a
   // custom server, so a legacy draft must not be shown to this server.
   if (await js(upgraded, 'dmComposer.area.value')) throw Error('Чужой черновик перешёл на другой сервер');
@@ -255,9 +276,14 @@ async function verify() {
 runTest(async () => {
   if (!file) throw new Error('Запускайте через e2e-room-backfill-runner.js');
   const stage = process.env.E2E_HISTORY_STAGE;
-  const archive = stage === 'verify' ? process.env.E2E_PACKAGED_ROOT : process.env.E2E_LEGACY_ASAR;
+  const archive = stage === 'verify' || draftUpgrade ? process.env.E2E_PACKAGED_ROOT : process.env.E2E_LEGACY_ASAR;
   if (archive) assertPackagedStorage(archive);
-  if (stage === 'seed') return seed();
+  if (stage === 'seed' || stage === 'draft-seed') return seed();
+  if (stage === 'draft-verify') {
+    await verifyExistingProfile(JSON.parse(fs.readFileSync(file, 'utf8')));
+    console.log('✔ 4.x после перезапуска сохранила вход, ключ, оба сообщения, вложение и зашифрованный черновик ЛС');
+    return;
+  }
   if (stage === 'required') return requireUpdate();
   return verify();
 });

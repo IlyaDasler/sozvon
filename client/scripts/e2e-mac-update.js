@@ -102,7 +102,12 @@ function runDriver(driver, args, env) {
     // bundles have identical contents and report the same version.
     const restored = fs.openSync(current, 'r');
     try {
-      await installCandidate(root, current, version, expected, 'current', profileArg);
+      // When the feed still points to 3.x, the re-install is the only swap with
+      // a 4.x source. Otherwise test the actual published 4.x → candidate below.
+      const reinstall = () => installCandidate(root, current, version, expected, 'current', profileArg);
+      if (process.env.EXPECTED_MAC_ARCH && !previousVersion.startsWith('4.'))
+        await checkDraftAcrossSwap(current, version, profileArg, reinstall);
+      else await reinstall();
       assert.notEqual(
         fs.statSync(current, { bigint: true }).ino,
         fs.fstatSync(restored, { bigint: true }).ino,
@@ -261,7 +266,20 @@ async function testUpgrade(root, previousZip, previousVersion, expected, source,
     `старая версия ${mac.bundleVersion(oldApp)}, ждали ${previousVersion}`
   );
 
-  return installCandidate(root, oldApp, previousVersion, expected, source, profileArg);
+  const install = () => installCandidate(root, oldApp, previousVersion, expected, source, profileArg);
+  if (source === 'staged' && process.env.EXPECTED_MAC_ARCH && previousVersion.startsWith('4.'))
+    return checkDraftAcrossSwap(oldApp, previousVersion, profileArg, install);
+  return install();
+}
+
+async function checkDraftAcrossSwap(app, previousVersion, profileArg, install) {
+  const profile = profileUserDataPath(path.join(os.homedir(), 'Library', 'Application Support'), profileArg);
+  assert.match(path.basename(profile), /^Sozvon-qa-[a-zA-Z0-9]+$/);
+  assert.equal(fs.readFileSync(path.join(profile, 'upgrade-test.txt'), 'utf8'), 'keep');
+  // Keep the test Electron keychain and Chromium session isolated from the
+  // launched bundle's own store inside the same disposable QA profile.
+  const archive = path.join(app, 'Contents', 'Resources', 'app.asar');
+  return require('./e2e-room-backfill-runner').runDraftUpgrade({ profile, archive, previousVersion, install });
 }
 
 async function installCandidate(root, oldApp, previousVersion, expected, source, profileArg) {
