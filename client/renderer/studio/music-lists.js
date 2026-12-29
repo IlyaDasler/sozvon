@@ -29,13 +29,13 @@ window.MusicLists=(()=>{
     } catch {return entries;}
     return entries.map(e=>({...e,url:local.get(parse(e)?.resource) || e.url}));
   }
-  async function prepareBroadcast(voice,valid) {
-    const ready=()=>voice===state.room && window.ChannelOwl.allowed(voice,'playlists') && !window.OwlPlaylist.watching();
+  async function prepareBroadcast(voice,valid,online=true) {
+    const ready=()=>voice===state.room && window.ChannelOwl.allowed(voice,online?'playlists':'music') && !window.OwlPlaylist.watching();
     if (!ready()) throw Error('Для запуска нужны права ведущего и свободный эфир.');
     if (!voice.owlInvited) {
-      const result=await Api.post('/hubs/'+roomById(voice.roomId).hubId+'/sovon/music',{room:voice.roomId,online:true});
+      const result=await Api.post('/hubs/'+roomById(voice.roomId).hubId+'/sovon/music',{room:voice.roomId,online});
       if (!valid()) return false;
-      if (!result.allowed || !ready()) throw Error('Нет доступа к онлайн-эфиру в этой комнате.');
+      if (!result.allowed || !ready()) throw Error('Нет доступа к эфиру в этой комнате.');
       voice.owlInvited=true;
       window.ChannelOwl.refresh();
     }
@@ -226,6 +226,8 @@ window.MusicLists=(()=>{
         if (!valid()) return;
         message.textContent='';
         render();
+        // The newly rendered input or grip cannot receive focus while inert.
+        content.inert=false;
         after?.();
       } catch {
         message.textContent='Не удалось сохранить изменения. Открой плейлисты заново и проверь хранилище устройства.';

@@ -17,7 +17,8 @@ window.ChannelLibrary = (() => {
   dialog.onclose=()=>{ current=null; dialog.replaceChildren(); };
   button.onclick=()=>{
     if (dialog.open) return;
-    const hubId=roomById(state.selectedRoomId)?.hubId;
+    const roomId=state.selectedRoomId;
+    const hubId=roomById(roomId)?.hubId;
     if (!hubById(hubId)?.sovon?.music) return;
     const guard=Api.sessionGuard();
     const context=current={hub:hubId,user:state.me.id,expanded:new Set()};
@@ -54,12 +55,15 @@ window.ChannelLibrary = (() => {
     function reload(){return perform(()=>Api.get(base));}
     async function play(list,tracks) {
       const voice=state.room;
-      if (!voice?.owlInvited || voice.roomId!==state.selectedRoomId || !window.ChannelOwl.allowed(voice) || voice.session.local.muted) throw Error('Войди в голосовую, включи микрофон и позови Совона.');
+      const valid=()=>current===context && dialog.open && state.selectedRoomId===roomId && state.room===voice &&
+        voice?.roomId===roomId && window.ChannelOwl.allowed(voice) && !voice.session.local.muted;
+      if (!valid()) throw Error('Проверь подключение к голосовой, микрофон и права ведущего.');
+      if (!voice.owlInvited && !await window.MusicLists.prepareBroadcast(voice,valid,false)) return;
       const files=[];
       const headers={...Api.versionHeaders(),...await Api.deviceHeaders(),Authorization:'Bearer '+Api.token};
       for (const t of tracks) {
         check();
-        if (state.room!==voice || !voice.owlInvited) throw Error('Подключение изменилось.');
+        if (!valid() || !voice.owlInvited) throw Error('Подключение изменилось.');
         status.textContent='Подготовка трека '+(files.length+1)+' из '+tracks.length+'…';
         const res=await fetch(Api.base+'/api'+base+'/'+list.id+'/'+t.id+'?room='+voice.roomId,
           {headers,redirect:'error',cache:'no-store',signal:AbortSignal.timeout(30000)});
@@ -68,6 +72,7 @@ window.ChannelLibrary = (() => {
         files.push(new File([blob],t.name,{type:blob.type}));
       }
       check();
+      if (!valid() || !voice.owlInvited) throw Error('Подключение изменилось.');
       dialog.close();
       await window.ChannelOwl.playLibrary(voice,files);
     }
@@ -151,7 +156,6 @@ window.ChannelLibrary = (() => {
       if (!Array.isArray(list.links) || (!canAdd && !list.links.length)) return;
       const entries=list.links.map(({resource,label})=>({url:window.MusicLinks.fromResource(resource)?.url,label}));
       if (entries.some(e=>!e.url)) return note('Обнови приложение, чтобы открыть подборки этого плейлиста.');
-      const roomId=state.selectedRoomId;
       const canPlay=state.room?.roomId===roomId && window.ChannelOwl.allowed(state.room,'playlists');
       const panel=el('details',{className:'music-links',open:context.expanded.has(list.id)});
       const summary=el('summary',{},window.OwlSurface.icon('link'),el('span',{textContent:entries.length?'Онлайн-подборки · '+entries.length:'Добавить ссылки'}));
@@ -215,7 +219,7 @@ window.ChannelLibrary = (() => {
       const hub=hubById(hubId);
       const owner=state.me.id===hub.ownerId;
       const voice=state.room;
-      const lead=voice?.owlInvited && voice.roomId===state.selectedRoomId && window.ChannelOwl.allowed(voice);
+      const lead=voice?.roomId===roomId && state.selectedRoomId===roomId && window.ChannelOwl.allowed(voice);
       const playButton=list=>{
         const queued=!!voice.session.local.music;
         const btn=smallButton(queued?'В очередь':list.links?.length?'Включить файлы':'Включить для канала','music-action music-file-play',()=>perform(()=>play(list,list.tracks)));
@@ -234,7 +238,7 @@ window.ChannelLibrary = (() => {
         body.append(importPicker(can(hub,PERMS.tracks)?lists:[]));
       if (!lists.length) body.append(note('Здесь пока нет плейлистов.'));
       if (can(hub,PERMS.tracks)) body.append(note('Загружай только свои треки или файлы с разрешением на распространение. Они хранятся на сервере. MP3, WAV, OGG, M4A до 25 МБ. До 20 треков и 64 МБ на список, 10 списков и 128 МБ на канал.'));
-      if (!lead && lists.some(l=>l.tracks.length)) body.append(note('Для запуска файлов ведущий должен позвать Совона в голосовую.'));
+      if (!lead && lists.some(l=>l.tracks.length)) body.append(note('Для запуска файлов подключись к голосовой с правами ведущего.'));
       for (const list of lists) {
         const url=base+'/'+list.id;
         const row=el('div',{className:'music-row music-list-head'},el('b',{textContent:list.name}));
@@ -242,6 +246,7 @@ window.ChannelLibrary = (() => {
         const box=el('section',{},row);
         box.dataset.list=list.id;
         if (lead && list.tracks.length) row.append(playButton(list));
+        const actions=el('div',{className:'music-edit-actions'});
         if (can(hub,PERMS.tracks)) {
           const input=el('input',{type:'file',accept:'.mp3,.wav,.ogg,.m4a',hidden:true,multiple:true});
           input.onchange=()=>perform(async()=>{
@@ -258,9 +263,10 @@ window.ChannelLibrary = (() => {
           });
           const upload=smallButton('Добавить треки','music-action music-upload',()=>input.click());
           upload.prepend(window.OwlSurface.icon('plus'));
-          row.append(input,upload);
+          actions.append(input,upload);
         }
-        if (owner||list.mine) row.append(remove(url,list.name));
+        if (owner||list.mine) actions.append(remove(url,list.name));
+        if (actions.childElementCount) row.append(actions);
         list.tracks.forEach((t,i)=>{
           const title=el(lead?'button':'span',{className:'music-file-name',textContent:t.name});
           if (lead) {

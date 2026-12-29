@@ -104,7 +104,7 @@ function setup(t,confirmPresentation) {
       onBeforeRequest(fn){state.allow=fn;},
       onHeadersReceived(fn){state.received=fn;},
       onBeforeSendHeaders(fn){state.headers=fn;}
-    },clearCache(){},
+    },async clearCache(){},flushStorageData(){},cookies:{async flushStore(){}},
       setPermissionCheckHandler(){},setPermissionRequestHandler(fn){state.permission=fn;},async clearStorageData(){}});
   }};
   const api=createMusicPage({session,WebContentsView:View,confirmPresentation});
@@ -424,6 +424,17 @@ function delayClock(s) {
   const result=s.clock();
   return ()=>{release();return result;};
 }
+test('a replaced Mover source requires a fresh sample before prompting the host',async t=>{
+  let prompts=0;
+  const s=await moverHost(t,async()=>{prompts++;return true;});
+  s.element.currentSrc+='-other';
+  assert.equal(await s.present(),null);
+  assert.equal(prompts,0);
+  assert.equal(s.mediaRequests,undefined);
+  assert.ok((await s.clock()).videoReady);
+  assert.ok(await s.present());
+  assert.equal(prompts,1);
+});
 test('a late Mover clock cannot overwrite a monitor adjustment or interrupt presentation',async t=>{
   for (const volume of [0,.13]) {
     const s=setup(t,async()=>true),key=randomUUID();
@@ -685,6 +696,241 @@ test('Mover aborts capture during track startup if access is revoked or the sour
     assert.equal(s.tracks,undefined);
   }
   assert.equal((await s.clock()).videoReady,false);
+});
+async function inlinePlayer(t) {
+  const s=setup(t),url='https://films.example.org/episode-1/';
+  await s.open({},url);
+  const top=s.world.document,origin=new URL(url).origin;
+  Object.assign(top,{URL:url,location:s.world.location});
+  const child={...top,URL:url,location:new URL(url),defaultView:{innerWidth:960,innerHeight:540}};
+  const attrs=new Set(['allowfullscreen']);
+  const frame={tagName:'IFRAME',contentDocument:child,ownerDocument:top,isConnected:true,
+    clientLeft:2,clientTop:2,offsetWidth:964,offsetHeight:544,
+    clientWidth:960,clientHeight:540,hasAttribute:name=>attrs.has(name),
+    checkVisibility:()=>!s.hiddenFrame,
+    getBoundingClientRect:()=>({left:0,top:0,right:964,bottom:544,width:964,height:544})};
+  child.defaultView.frameElement=frame;
+  // document.write inherits the top page URL in the DOM while WebFrameMain
+  // still reports an initial about:blank frame with the inherited origin.
+  const metadata={origin,url:'about:blank',detached:false};
+  Object.assign(s.wc.mainFrame,{url,frames:[metadata]});
+  top.querySelectorAll=selector=>selector==='iframe'?[frame]:
+    s.topLogin && selector.includes('password') ? [{getClientRects:()=>[{}],checkVisibility:()=>true}] : [];
+  Object.assign(s.element,{ownerDocument:child,getRootNode:()=>child,currentSrc:'blob:'+origin+'/synthetic',
+    clientLeft:0,clientTop:0,offsetWidth:960,offsetHeight:540});
+  return Object.assign(s,{frame,metadata,attrs,child});
+}
+function replaceInlineDocument(s) {
+  const child={...s.child,defaultView:{...s.child.defaultView}};
+  s.frame.contentDocument=child;
+  s.element.ownerDocument=child;
+  s.element.getRootNode=()=>child;
+}
+for(const change of ['source','document']) test('inline capture needs a fresh clock after a change of '+change,async t=>{
+  const s=await inlinePlayer(t);
+  assert.ok((await s.clock()).videoReady);
+  if(change==='source') s.element.currentSrc+='-other';
+  else replaceInlineDocument(s);
+  assert.deepEqual(await s.source(),{error:'video-source'});
+  assert.equal(s.probes,0);
+  const fresh=await s.clock();
+  assert.ok(fresh.videoReady && !JSON.stringify(fresh).includes(s.element.currentSrc));
+  assert.equal(await s.source(),'v=0\r\nsynthetic');
+  assert.equal(s.probes,1);
+  if(change==='source') s.element.currentSrc+='-next';
+  else replaceInlineDocument(s);
+  await s.clock();
+  assert.ok(s.closed && s.stream.getTracks().every(track=>track.readyState==='ended'));
+});
+test('a same-origin inline document replacement invalidates pending negotiation',async t=>{
+  const s=await inlinePlayer(t);
+  assert.ok((await s.clock()).videoReady);
+  const starting=s.source();
+  replaceInlineDocument(s);
+  assert.deepEqual(await starting,{error:'video-source'});
+  assert.ok(s.closed && s.stream.getTracks().every(track=>track.readyState==='ended'));
+});
+test('inline episode iframe becomes shareable only in view and loses capture when fullscreen permission is removed',async t=>{
+  const s=await inlinePlayer(t);
+  const visible=s.frame.getBoundingClientRect;
+  s.frame.getBoundingClientRect=()=>({...visible(),top:590,bottom:1134});
+  assert.ok(!(await s.clock()).videoReady);
+  assert.equal(await s.source(),null);
+  s.frame.getBoundingClientRect=visible;
+  assert.ok((await s.clock()).videoReady);
+  s.attrs.delete('allowfullscreen');
+  assert.deepEqual(await s.source(),{error:'video-source'},'a ready sample is not consent for a later source');
+  assert.equal(s.probes,0);
+  s.attrs.add('allowfullscreen');
+  assert.ok((await s.clock()).videoReady);
+  let watch;
+  s.world.setInterval=fn=>{watch=fn;};
+  assert.equal(await s.source(),'v=0\r\nsynthetic');
+  assert.equal(s.probes,1);
+  assert.ok(!s.mediaRequests);
+  s.attrs.delete('allowfullscreen');
+  watch(); // Revocation must also work between clock samples.
+  assert.ok(s.closed && s.clockClosed && s.stream.getTracks().every(track=>track.readyState==='ended'));
+  assert.equal(s.output.getAudioTracks()[0].readyState,'ended');
+  assert.ok(!(await s.clock()).videoReady);
+  assert.equal(await s.source(),null);
+  assert.equal(s.probes,1);
+});
+test('inline episode iframe refuses remote, navigated, attributed, hidden and detached player documents',async t=>{
+  const s=await inlinePlayer(t);
+  const {frame,metadata,attrs,child}=s;
+  const denied=async label=>{
+    assert.ok(!(await s.clock()).videoReady,label);
+    assert.equal(await s.source(),null,label);
+  };
+  const original=child.URL;
+  for (const url of [original+'other/',original+'?account=2','https://other.example.org/episode-1/']) {
+    const location=new URL(url);
+    Object.assign(child,{URL:url,location});
+    await denied(url);
+  }
+  Object.assign(child,{URL:original,location:new URL(original)});
+  for (const [object,key,value] of [
+    [child,'URL',child.URL+'next'],[child,'location',new URL('https://other.example.org/episode-1/')],
+    [metadata,'url',original],[metadata,'url','about:srcdoc'],[metadata,'url',original+'next'],
+    [metadata,'origin','https://other.example.org'],[metadata,'origin','null'],
+    [metadata,'detached',true],[frame,'isConnected',false],[frame,'contentDocument',null],
+    [frame,'ownerDocument',child],[s,'hiddenFrame',true],[s,'hidden',true],[s,'topLogin',true],
+    [s,'login',true],[s,'challenge',true],[s.element,'mediaKeys',{}],[s.element,'srcObject',{}]
+  ]) {
+    const before=object[key];
+    object[key]=value;
+    await denied(key);
+    object[key]=before;
+  }
+  for (const attr of ['src','srcdoc']) {
+    attrs.add(attr);
+    await denied(attr);
+    attrs.delete(attr);
+  }
+  attrs.delete('allowfullscreen');
+  await denied('no allowfullscreen');
+  assert.equal(s.probes,0);
+  attrs.add('allowfullscreen');
+  assert.ok((await s.clock()).videoReady);
+});
+test('a lazy player is revealed once, without overriding user input or verification',async t=>{
+  const s=await inlinePlayer(t), view=s.world.document.defaultView;
+  s.element.readyState=0;
+  let scrolls=0;
+  s.frame.scrollIntoView=()=>scrolls++;
+  s.frame.getBoundingClientRect=()=>({top:1300,bottom:1844,left:0,right:964,width:964,height:544});
+  view.scrollY=5;
+  await s.clock();
+  view.scrollY=0;
+  s.topLogin=true;
+  await s.clock();
+  s.topLogin=false;
+  s.world.videoInputTime=500;
+  await s.clock();
+  delete s.world.videoInputTime;
+  assert.equal(scrolls,0);
+  s.frame.scrollIntoView=()=>{
+    scrolls++;
+    s.frame.getBoundingClientRect=()=>({top:0,bottom:544,left:0,right:964,width:964,height:544});
+  };
+  const poster=await s.clock();
+  assert.equal(scrolls,1);
+  assert.ok(poster.waiting && poster.inlinePoster && !poster.videoReady);
+  await s.clock();
+  assert.equal(scrolls,1);
+  assert.equal(s.probes,0);
+});
+test('only the host gesture starts the same visible poster, without authorizing capture',async t=>{
+  const s=await inlinePlayer(t);
+  let plays=0;
+  Object.assign(s.element,{readyState:0,paused:true,videoWidth:0,videoHeight:0,play:async()=>{plays++;}});
+  const launch=()=>s.clock({action:'startInline'});
+  await launch();
+  assert.equal(plays,0);
+  assert.ok((await s.clock()).canStartInline);
+  assert.equal(await s.source(),null);
+  s.element.currentSrc+='-swapped';
+  await launch();
+  assert.equal(plays,0);
+  assert.ok((await s.clock()).canStartInline);
+  replaceInlineDocument(s);
+  await launch();
+  assert.equal(plays,0);
+  await s.clock();
+  s.hiddenFrame=true;
+  await launch();
+  s.hiddenFrame=false;
+  await s.clock();
+  s.element.mediaKeys={};
+  await launch();
+  s.element.mediaKeys=null;
+  await s.clock();
+  s.topLogin=true;
+  await launch();
+  s.topLogin=false;
+  assert.equal(plays,0);
+  assert.ok((await s.clock()).canStartInline);
+  s.element.readyState=1;
+  await launch();
+  await launch();
+  assert.equal(plays,1);
+  assert.equal(await s.source(),null);
+  assert.equal(s.probes,0);
+});
+test('a foreign fullscreen frame is a host hint only while visible',async t=>{
+  const s=await inlinePlayer(t);
+  s.frame.contentDocument=null;
+  s.frame.matches=()=>true;
+  assert.ok((await s.clock()).externalPlayer);
+  assert.equal(await s.source(),null);
+  s.hiddenFrame=true;
+  assert.ok(!(await s.clock()).externalPlayer);
+  s.hiddenFrame=false;
+  s.frame.matches=()=>false;
+  assert.ok(!(await s.clock()).externalPlayer);
+  assert.equal(s.probes,0);
+});
+test('inline episode iframe requires the actual video area to intersect the outer viewport',async t=>{
+  const s=await inlinePlayer(t);
+  const bounds=s.frame.getBoundingClientRect();
+  let top=440; // Only the first 120px of the frame are on screen. Video begins 150px inside.
+  s.frame.getBoundingClientRect=()=>({...bounds,top,bottom:top+bounds.height});
+  Object.assign(s.element,{offsetHeight:340,clientHeight:340,
+    getBoundingClientRect:()=>({left:0,top:150,right:960,bottom:490,width:960,height:340})});
+  assert.ok(!(await s.clock()).videoReady);
+  assert.equal(await s.source(),null);
+  assert.equal(s.probes,0);
+  top=120;
+  assert.ok((await s.clock()).videoReady);
+  assert.equal(await s.source(),'v=0\r\nsynthetic');
+  top=440;
+  assert.ok(!(await s.clock()).videoReady);
+  assert.ok(s.stream.getTracks().every(track=>track.readyState==='ended'));
+});
+test('inline episode iframe keeps the visible video when a larger hidden sibling is present',async t=>{
+  const s=await inlinePlayer(t);
+  s.extraVideo=Object.assign(new EventTarget(),s.element,{clientWidth:1200,clientHeight:800,
+    offsetWidth:1200,offsetHeight:800,checkVisibility:()=>false,
+    getBoundingClientRect:()=>({left:0,top:0,right:1200,bottom:800,width:1200,height:800}),
+    captureStream:()=>assert.fail('hidden video must not be captured')});
+  assert.ok((await s.clock()).videoReady);
+  assert.equal(s.world.roomVideoElement,s.element);
+  assert.equal(await s.source(),'v=0\r\nsynthetic');
+  s.hidden=true;
+  assert.ok(!(await s.clock()).videoReady);
+  assert.ok(s.closed);
+  assert.equal(s.probes,1);
+});
+test('inline episode iframe cannot borrow about:blank metadata from a sibling',async t=>{
+  const s=await inlinePlayer(t),top=s.world.document;
+  const other={...s.frame,contentDocument:{URL:'about:blank',location:new URL('about:blank')}};
+  top.querySelectorAll=selector=>selector==='iframe'?[s.frame,other]:[];
+  s.metadata.url=s.child.URL;
+  s.wc.mainFrame.frames.push({url:'about:blank',origin:s.child.location.origin,detached:false});
+  assert.ok(!(await s.clock()).videoReady);
+  assert.equal(await s.source(),null);
+  assert.equal(s.probes,0);
 });
 test('Mover iframe requires a visible, attached and allowlisted same-origin document',async t=>{
   const s=setup(t);

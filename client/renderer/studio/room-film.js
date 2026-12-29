@@ -137,7 +137,9 @@ window.RoomFilm=(()=>{
         if (track) video.play().catch(()=>{});
       }
       const receiving=track && !track.muted && video.readyState>=2 && !video.paused;
-      const text=voice.reconnecting?'Восстанавливаю связь…':!source.playing?'На паузе':receiving?'Идёт эфир':'Подключаю видео…';
+      const text=voice.reconnecting?'Восстанавливаю связь…':
+        source.browserTab && !source.playing?'Передача на паузе':
+        !source.playing?'На паузе':receiving?(source.browserTab?'Прямой эфир вкладки · Пауза останавливает передачу':'Идёт эфир'):'Подключаю видео…';
       if (hint.textContent!==text) hint.textContent=text;
       companion?.play(source.playing && receiving);
       toggle.disabled=!!voice.reconnecting;
@@ -176,8 +178,15 @@ window.RoomFilm=(()=>{
     }
     function refresh(current) {
       if (disposed) return;
-      if (here!==current && !hidden && !preparing() && !document.fullscreenElement) floating?.show(!current);
-      here=current;
+      if (preparing()) {
+        // A poster has no picture to float. Re-evaluate the viewer's location
+        // on the first live snapshot even when the selected chat didn't change.
+        if (floating?.open) floating.show(false);
+        here=undefined;
+      } else if (here!==current && !hidden && !document.fullscreenElement) {
+        floating?.show(!current);
+        here=current;
+      }
       layout();
     }
     function dispose() {

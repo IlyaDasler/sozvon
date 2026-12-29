@@ -35,6 +35,10 @@ const pipEntry = path.join(__dirname, 'renderer', 'pip.html');
 const isTrustedMainIpc = (event) => isTrustedIpcEvent(event, getLiveWebContents(win), rendererEntry);
 const mainIpc = trustedIpcMain(ipcMain, isTrustedMainIpc);
 const musicPage = require('./music-window').createMusicPage({ WebContentsView, session, BrowserWindow,
+  browser:require('./media-browser').createMediaBrowser({root:()=>app.getPath('userData')}),
+  startBrowserTab: (offer,stop,url,owner,engine='builtin') => engine==='builtin'
+    ? require('./browser-tab-server').start(offer,local=>shell.openExternal(local),stop)
+    : require('./browser-video').start({offer,stop,url,owner,engine,root:app.getPath('userData')}),
   async confirmPresentation(parent) {
     const result=await dialog.showMessageBox(parent,{
       type:'question',title:'Показ вкладки Mover',buttons:['Отмена','Начать показ'],defaultId:0,cancelId:0,
@@ -48,6 +52,9 @@ mainIpc.handle('music-page:connect', (_event, code) => musicPage.connect(code, w
 mainIpc.handle('music-page:last', () => musicPage.lastPlaylist());
 mainIpc.handle('music-page:library', (_event, change) => musicPage.library(change));
 mainIpc.handle('music-page:status', () => musicPage.status());
+mainIpc.handle('music-page:browsers', () => musicPage.browserProfiles());
+mainIpc.handle('music-page:select-browser', (_event,key) => musicPage.selectBrowser(key));
+mainIpc.handle('music-page:browser-audio', (event,id,offer) => musicPage.browserMusicSource(id,event.sender,offer));
 mainIpc.handle('music-page:clear-cache', () => musicPage.clearCache());
 mainIpc.handle('music-page:forget', (_event, code) => musicPage.forget(code));
 mainIpc.on('music-page:bounds', (_event,id,rect) => musicPage.place(id,rect));
@@ -57,6 +64,9 @@ mainIpc.handle('music-page:clock', (_event,id,state) => musicPage.clock(id,state
 mainIpc.handle('music-page:audio', (event,id) => musicPage.audioSource(id,event.sender));
 mainIpc.handle('music-page:video', (event,id,session,offer) => musicPage.videoSource(id,event.sender,session,offer));
 mainIpc.handle('music-page:present', (event,id,key) => musicPage.presentVideo(id,event.sender,key));
+mainIpc.handle('music-page:browser', (event,id,key,offer) => musicPage.browserSource(id,event.sender,key,offer));
+mainIpc.handle('music-page:browser-playing', (event,id,key,playing) => musicPage.browserPlaying(id,event.sender,key,playing));
+mainIpc.on('music-page:stop-browser', (event,id,key) => musicPage.stopBrowser(id,event.sender,key));
 mainIpc.on('music-page:stop-video', (event,id,session) => musicPage.stopVideo(id,event.sender,session));
 mainIpc.handle('music-page:linked', (_event,code) => musicPage.linked(code));
 // Бета живёт в отдельном профиле и не мешает установленной версии: их можно держать открытыми

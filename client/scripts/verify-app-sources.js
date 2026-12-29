@@ -2,6 +2,23 @@ const fs = require('node:fs');
 const path = require('node:path');
 const asar = require('@electron/asar');
 
+// Files read by require('playwright-core').chromium in the main process.
+// The browser itself is the locally installed Edge or Chrome.
+function checkBrowserRuntime(archive, root, sources) {
+  const dir = path.join('node_modules', 'playwright-core');
+  const manifest = path.join(dir, 'package.json');
+  const expected = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).dependencies?.['playwright-core'];
+  // electron-builder can remove development fields from the package manifest.
+  const installed = JSON.parse(fs.readFileSync(path.join(root, manifest), 'utf8'));
+  const bundled = JSON.parse(asar.extractFile(archive, manifest).toString('utf8'));
+  if (!expected || installed.version !== expected || bundled.version !== expected) {
+    throw new Error('В сборке неверная версия playwright-core. Проверь зависимости в package.json и app.asar');
+  }
+  for (const file of ['index.js', 'lib/bootstrap.js', 'lib/coreBundle.js', 'lib/utilsBundle.js', 'browsers.json']) {
+    sources.push(path.join(dir, file));
+  }
+}
+
 // Check names only. Include dependencies and loose files in Resources,
 // since electron-builder can copy files outside the archive.
 function checkResource(name) {
@@ -18,7 +35,8 @@ module.exports = function verifyAppSources(archive, root) {
   for (const name of asar.listPackage(archive)) checkResource(name);
   for (const name of fs.readdirSync(path.dirname(archive), { recursive: true })) checkResource(name);
   const sources = fs.readdirSync(root).filter((file) => file.endsWith('.js'));
-  sources.push(path.join('native', 'capture', 'index.js'));
+  sources.push(path.join('native', 'capture', 'index.js'), 'browser-tab.css');
+  checkBrowserRuntime(archive, root, sources);
   for (const dir of ['renderer', 'assets']) {
     for (const relative of fs.readdirSync(path.join(root, dir), { recursive: true })) {
       const file = path.join(dir, relative);

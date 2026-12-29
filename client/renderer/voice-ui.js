@@ -842,6 +842,9 @@ let screenTab = 'screen';
 
 async function loadScreenSources(tab = screenTab) {
   const request = ++screenListRequest;
+  // The player asks for a new window, even while sharing another app.
+  // A refresh may also reuse a window ID for a different source.
+  if (oneOffScreenChoice) pickedSource = null;
   screenTab = tab;
   screenSourceList = [];
   $('screen-start').disabled = true;
@@ -929,7 +932,7 @@ function showScreenTab(tab) {
   box.append(grid);
   $('screen-start').disabled = Boolean(screenStartRequest) || !pickedSource;
   // Один экран — сразу выбран
-  if (tab === 'screen' && screens.length === 1 && !pickedSource) box.querySelector('.source')?.click();
+  if (!oneOffScreenChoice && tab === 'screen' && screens.length === 1 && !pickedSource) box.querySelector('.source')?.click();
 }
 
 for (const t of document.querySelectorAll('#screen-tabs .tab')) t.onclick = () => showScreenTab(t.dataset.tab);

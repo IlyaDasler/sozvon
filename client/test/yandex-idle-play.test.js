@@ -6,10 +6,10 @@ const {EventEmitter}=require('node:events');
 const vm=require('node:vm');
 const {createMusicPage}=require('../music-window');
 const url='https://music.yandex.ru/album/42';
-function makeDeck(t,onCommand,initial={}){
+function makeDeck(t,onCommand,initial={},options={}){
   const elements=[];
   const el=(_,props,...children)=>({
-    ...props,children,dataset:{},classList:{toggle(){}},isConnected:true,
+    ...props,children,dataset:{},classList:{toggle(name,on){this[name]=on;}},isConnected:true,
     get firstChild(){return this.children[0];},
     replaceChildren(...items){this.children=items[0]?.fragment || items;},
     contains:()=>false,querySelector:()=>null,setAttribute(){},append(){},before(){},close(){},remove(){}
@@ -17,7 +17,7 @@ function makeDeck(t,onCommand,initial={}){
   let now=10000;
   t.mock.method(Date,'now',()=>now);
   const context={
-    window:{OwlDeck:{savedLevel:()=>10},desktop:{positionMusicPage(){}}},
+    state:{me:{id:1}},Api:{base:'local'},window:{MusicLinks:require('../renderer/music-links'),OwlDeck:{savedLevel:()=>10},desktop:{positionMusicPage(){}}},
     el:(...args)=>{const node=el(...args);elements.push(node);return node;},
     smallButton:(_,className,onclick)=>{const node=el('button',{className,onclick});elements.push(node);return node;},
     paintRange(){},requestAnimationFrame(){},cancelAnimationFrame(){},
@@ -32,14 +32,107 @@ function makeDeck(t,onCommand,initial={}){
   require('../renderer/studio/stream-view');
   t.after(()=>{delete require.cache[path];});
   const commands=[];
-  const deck=window.OwlSurface.mount(el(),randomUUID(),{url,catalogue:true,
-    control:async(action,opts)=>{commands.push([action,opts.track,opts.silentStart]);return onCommand?.(action,opts) ?? {changed:true};}});
+  const settings={url,catalogue:true,...options,
+    control:async(action,opts)=>{commands.push([action,opts.track,opts.silentStart]);return onCommand?.(action,opts) ?? {changed:true};}};
+  const deck=window.OwlSurface.mount(el(),randomUUID(),settings);
   const base={queue:[{id:'4'},{id:'3'}],track:'4',playing:false,position:0,duration:190000,...initial};
   const delayed={...base,track:'3',position:0,playing:false,streamTimeout:true,buffering:true,receiving:false,canResume:true};
   deck.update(base);deck.selectTrack('3',base.queue.findIndex(row=>row.id==='3'));
-  return {commands,deck,element:name=>elements.findLast(node=>node.className===name),
+  return {commands,deck,settings,element:name=>elements.findLast(node=>node.className===name),
     tick(ms,override={}){now=10000+ms;deck.update({...delayed,...override});}};
 }
+for (const [service,page] of [['ya',url],['vk','https://vk.ru/music/playlist/12_23'],['zv','https://zvuk.com/artist/123']]) {
+  test(service+' managed profile login keeps the deck visible and only reopens the provider on request',async t=>{
+    const {deck,element,settings}=makeDeck(t,()=>({challenge:true}),{},{url:page,browserAudio:service!=='zv'});
+    // The personal player learns its audio mode when the page finishes opening.
+    settings.browserAudio=true;
+    const logins=[];
+    window.desktop.connectMusicService=async code=>{logins.push(code);return true;};
+    await new Promise(resolve=>setImmediate(resolve));
+    const check=element('owl-profile-login');
+    assert.equal(check.hidden,false);
+    for (const reason of ['challenge','auth']) {
+      deck.update({[reason]:true,waiting:true});
+      assert.equal(element('owl-deck').classList.hidden,false);
+      assert.equal(element('owl-screen').classList.hidden,true);
+      assert.equal(element('owl-verify').hidden,true);
+      assert.equal(element('owl-retry').hidden,true);
+      assert.match(element('owl-feedback').textContent,/закроет плеер/);
+    }
+    assert.deepEqual(logins,[]);
+    await Promise.all([check.onclick(),check.onclick()]);
+    assert.deepEqual(logins,[service]);
+    deck.update({playing:true,track:'3',queue:[{id:'3'}]});
+    assert.equal(check.hidden,true);
+    await check.onclick();
+    assert.deepEqual(logins,[service]);
+  });
+}
+test('built-in catalogue still presents its visible verification page',t=>{
+  const {deck,element}=makeDeck(t);
+  deck.update({challenge:true,waiting:true});
+  assert.equal(element('owl-deck').classList.hidden,true);
+  assert.equal(element('owl-screen').classList.hidden,false);
+  assert.equal(element('owl-verify').hidden,false);
+  assert.equal(element('owl-profile-login').hidden,true);
+});
+test('a relay listener never opens a provider or requests their own login for a host challenge',async t=>{
+  const {deck,element}=makeDeck(t,null,{},{viewer:true,relay:true});
+  window.desktop.connectMusicService=async()=>{assert.fail('provider cannot be opened by a listener');};
+  deck.update({challenge:true,waiting:true});
+  assert.equal(element('owl-deck').classList.hidden,false);
+  assert.equal(element('owl-screen').classList.hidden,true);
+  assert.equal(element('owl-profile-login').hidden,true);
+  assert.match(element('owl-feedback').textContent,/у ведущего/);
+  await element('owl-profile-login').onclick();
+});
+for (const [name,signal] of Object.entries({
+  'missing network sample': {buffering:false,streamTimeout:false},
+  'browser buffering': {buffering:true,streamTimeout:true},
+  'receiving without current row': {track:'4',buffering:false,receiving:true,streamTimeout:false},
+  'delayed response for requested row': {receivingTrack:'3',streamDelayed:true,streamTimeout:true}
+})) {
+  test('managed Yandex does not restart on '+name+' and leaves manual retry available',async t=>{
+    const {tick,commands,element,deck}=makeDeck(t,null,{},{browserAudio:true});
+    for (const ms of [1100,2700,4600,5800]) tick(ms,signal);
+    assert.deepEqual(commands.map(x=>x[0]),['pick']);
+    assert.equal(deck.bufferingTrack,'3');
+    const retry=element('owl-retry');
+    assert.equal(retry.hidden,false);
+    await retry.onclick();
+    assert.deepEqual(commands.map(x=>x[0]),['pick','reload']);
+    tick(6100,{returned:true,streamTimeout:false,buffering:false,track:'4'});
+    assert.deepEqual(commands.map(x=>x.slice(0,2)),[['pick','3'],['reload',undefined],['pick','3']]);
+  });
+}
+test('managed Yandex keeps the source alive through late starts, including a stale provider bar',t=>{
+  const {tick,commands,element}=makeDeck(t,null,{},{browserAudio:true});
+  const incoming={track:'4',playing:true,receiving:true,buffering:false,streamTimeout:false};
+  tick(200,{...incoming,position:130});
+  tick(1600,{...incoming,position:1520});
+  tick(5100,{buffering:true,streamTimeout:false,receiving:true});
+  tick(8500,{buffering:false,streamTimeout:false,playing:true,position:900});
+  assert.deepEqual(commands.map(x=>x[0]),['pick']);
+  assert.equal(element('owl-retry').hidden,true);
+  assert.equal(element('owl-feedback').textContent,'');
+});
+test('managed Yandex permits a guarded recovery on confirmed failure after the browser goes idle',t=>{
+  const {tick,commands}=makeDeck(t,null,{},{browserAudio:true});
+  tick(2200,{buffering:true,streamTimeout:true});
+  assert.equal(commands.length,1);
+  tick(4100,{buffering:false,streamTimeout:true,canResume:false});
+  assert.deepEqual(commands.map(x=>x[0]),['pick','reload']);
+});
+test('pause and a new pick supersede a slow managed Yandex request',async t=>{
+  const {tick,commands,deck,element}=makeDeck(t,null,{},{browserAudio:true});
+  tick(4800,{receiving:true});
+  assert.equal(element('owl-toggle').disabled,false);
+  await element('owl-toggle').onclick();
+  tick(6200,{receiving:true});
+  assert.equal(element('owl-retry').hidden,true);
+  deck.selectTrack('4',0);
+  assert.deepEqual(commands.map(x=>x.slice(0,2)),[['pick','3'],['transport','3'],['pick','4']]);
+});
 test('a different advancing album row after idle startup gets one conditional correction',t=>{
   const calls=[];
   const {tick}=makeDeck(t,(action,opts)=>calls.push([action,opts.track,opts.index,opts.ifCurrent]));
@@ -599,6 +692,25 @@ async function fixture(t){
   }
   return {state,clock,range,wc,otherAlbum,advance:ms=>{now+=ms;},resume:()=>clock({action:'resume',silentStart:true,track:'3'})};
 }
+for(const cover of [false,true]) test('a frozen 0:01 bar after a delayed first read must not consume the pick, cover='+cover,async t=>{
+  const {state,clock,wc,advance}=await fixture(t);
+  if(cover) wc.emit('media-started-playing');
+  Object.assign(state,{label:'Пауза',pausing:true,time:'1'});
+  const first=await clock();
+  assert.equal(first.position,0);
+  assert.equal(first.playing,false);
+  assert.ok(first.streamTimeout);
+  advance(11000);
+  const late=await clock();
+  assert.equal(late.expiredTrack,'3');
+  assert.equal(late.position,0);
+  assert.equal(late.playing,false);
+  assert.equal(state.clicks,0);
+  state.time='2';
+  const started=await clock();
+  assert.ok(started.playing && started.position===2000 && !started.expiredTrack);
+  assert.equal(state.clicks,0);
+});
 test('a document reload keeps the personal pause, opening a different album releases it',async t=>{
   const {state,clock,wc,otherAlbum}=await fixture(t);
   await clock({action:'transport',track:'3',playing:false});

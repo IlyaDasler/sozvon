@@ -25,7 +25,7 @@ async function fixture(t) {
   });
   const location=new URL('https://music.yandex.ru/album/42');
   const world=vm.createContext({
-    location,navigator:{},performance,Date,Event,MouseEvent:Event,PointerEvent:Event,
+    location,URL,navigator:{},performance,Date,Event,MouseEvent:Event,PointerEvent:Event,
     getComputedStyle:()=>({visibility:'visible'}),
     document:{
       addEventListener(){},dispatchEvent(){},querySelector:()=>null,
@@ -64,6 +64,19 @@ async function fixture(t) {
   return {clicks,attempts,rows,wc,clock,pick,close:()=>page.close(id)};
 }
 
+test('Yandex playlist track links without data attributes retain their queue index',async t=>{
+  const {rows,clock,pick,clicks}=await fixture(t);
+  const hrefs=['/playlists/lk.123/track/7','/playlist/playlist-42/track/9/?from=card'];
+  rows.forEach((row,i)=>{row.getAttribute=key=>key==='href'?hrefs[i]:null;});
+  const ids=async()=>Array.from((await clock({})).queue || [],r=>r.id);
+  assert.deepEqual(await ids(),['7','9']);
+  await pick(1);
+  assert.deepEqual(clicks,['9']);
+  hrefs[0]='https://other.invalid/playlists/lk.123/track/7';
+  hrefs[1]='/playlists/abc/track/9/more';
+  assert.deepEqual(await ids(),[]);
+});
+
 test('Yandex queue can arrive before Play is enabled, then activate exactly once',async t=>{
   const {clicks,attempts,rows,clock,pick}=await fixture(t);
   assert.deepEqual(Array.from((await clock({})).queue,r=>r.id),['7','9']);
@@ -88,6 +101,30 @@ for (const cancel of ['pick','close','reload']) test('Yandex pending pick is sup
   else close();
   assert.deepEqual(await pending,{superseded:true});
   assert.deepEqual(clicks,cancel==='pick'?['9']:[]);
+});
+
+test('a late silent recovery cannot cancel a different pick waiting for its control',async t=>{
+  const {clicks,attempts,rows,pick,clock}=await fixture(t);
+  assert.ok((await pick(1)).changed);
+  const next=pick(0);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(attempts.at(-1).awaitingControl,true);
+  assert.deepEqual(await clock({action:'resume',silentStart:true,track:'9'}),{superseded:true});
+  rows[0].button.disabled=false;
+  assert.ok((await next).changed);
+  assert.deepEqual(clicks,['9','7']);
+});
+
+for (const index of [0,1]) test('a late automatic restore cannot override a manual pick after reload, row '+index,async t=>{
+  const {clicks,rows,pick,clock,wc}=await fixture(t);
+  assert.ok((await pick(1)).changed);
+  assert.ok((await clock({action:'reload',ifIdle:'9'})).waiting);
+  wc.emit('dom-ready');
+  await new Promise(resolve=>setImmediate(resolve));
+  rows[0].button.disabled=false;
+  assert.ok((await pick(index)).changed);
+  assert.deepEqual(await clock({action:'pick',track:'9',index:1,retryAfterReload:true}),{superseded:true});
+  assert.deepEqual(clicks,['9',index?'9':'7']);
 });
 
 test('Yandex lost acknowledgement after a click must not cause another activation',async t=>{

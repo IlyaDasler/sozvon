@@ -48,6 +48,25 @@ for (const mode of ['automatic','manual','other']) {
     }else assert.equal(after.receivingTrack,track);
   });
 }
+test('a frozen whole-second player label cannot confirm playback or retire the transfer deadline',async t=>{
+  const {tick}=await fixture(t);
+  for(const time of [292,598,1468,5290,20273,30265,36100]) {
+    const sample=await tick(time,1000,true);
+    assert.equal(sample.playing,false);
+    assert.equal(sample.position,0);
+    if(time===5290) assert.equal(sample.receivingTrack,'12');
+    if(time===36100) assert.equal(sample.expiredTrack,'12');
+  }
+  const late=await tick(36400,2000,true);
+  assert.ok(late.playing && late.position===2000 && !late.expiredTrack);
+});
+test('the first advancing fractional clock after a frozen label confirms the selected row',async t=>{
+  const {tick}=await fixture(t);
+  assert.equal((await tick(300,1000,true)).playing,false);
+  assert.equal((await tick(570,0,false)).position,0);
+  const started=await tick(800,120,true);
+  assert.ok(started.playing && started.position===120);
+});
 test('a delayed correction never toggles a row that already started',async t=>{
   const {clock,tick}=await fixture(t);
   await tick(850,320,true);
@@ -112,7 +131,8 @@ test('a late response to the duplicate protects playback, even when the preload 
   assert.ok((await tick(4650,0,false)).receiving);
   assert.ok((await clock({action:'reload',ifIdle:'12'})).superseded);
 });
-test('a later speculative range cannot hide a delayed start or reset the header budget',async t=>{
+for(const mode of ['preload','continuation','same resource','other resource'])
+test('header protection after a pre-header reset: '+mode,async t=>{
   const {tick,sent,complete,fail,clock}=await fixture(t);
   fail({webContentsId:1,id:10,error:'net::ERR_ABORTED'});
   sent(11,'current');
@@ -120,14 +140,33 @@ test('a later speculative range cannot hide a delayed start or reset the header 
   sent(12,'prefetch');
   complete({webContentsId:1,id:12,statusCode:206,error:'net::OK'});
   assert.ok((await tick(4100,0,false)).streamDelayed);
+  if(mode==='preload') sent(13,'prefetch-2');
   await tick(19300,0,false);
   fail({webContentsId:1,id:11,error:'net::ERR_CONNECTION_RESET'});
-  sent(13,'provider-retry');
+  if(mode!=='preload') sent(13,mode==='same resource'?'current':'provider-retry',mode==='continuation'?2048:0);
   const retry=await tick(19350,0,false);
   assert.ok(retry.receiving && retry.streamDelayed);
   assert.ok((await clock({action:'reload',ifIdle:'12'})).superseded);
   const blocked=await tick(25300,0,false);
+  if(mode==='same resource' || mode==='other resource') {
+    assert.ok(blocked.streamTimeout && blocked.streamDelayed && blocked.receiving);
+    assert.ok((await clock({action:'reload',ifIdle:'12'})).superseded);
+    assert.equal((await tick(36000,0,false)).expiredTrack,'12');
+    return;
+  }
   assert.ok(blocked.streamTimeout && !blocked.receiving);
+  assert.ok((await clock({action:'reload',ifIdle:'12'})).waiting);
+});
+test('a fresh start after reset expires at its own header budget if earlier than the deadline',async t=>{
+  const {tick,sent,fail,clock}=await fixture(t);
+  fail({webContentsId:1,id:10,error:'net::ERR_ABORTED'});
+  sent(11,'current');
+  await tick(4000,0,false);
+  fail({webContentsId:1,id:11,error:'net::ERR_CONNECTION_RESET'});
+  sent(12,'current');
+  assert.equal((await tick(28999,0,false)).receivingTrack,'12');
+  const expired=await tick(29000,0,false);
+  assert.ok(expired.streamTimeout && !expired.receiving);
   assert.ok((await clock({action:'reload',ifIdle:'12'})).waiting);
 });
 for(const order of ['RHC','HRC','HCR']){

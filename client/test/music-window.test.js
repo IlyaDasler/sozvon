@@ -76,6 +76,54 @@ test('Mover uses its same-origin player only for validated public IDs',()=>{
   assert.equal(links.publicPage(source.replace('mover.uz','mover.uz.example.org')).playerUrl,undefined);
 });
 
+const publicVideos=[
+  'https://mover.uz/watch/Mcjx7eaI','https://mover.uz/video/embed/Mcjx7eaI/',
+  'https://vimeo.com/123456789','https://player.vimeo.com/video/123456789',
+  'https://www.dailymotion.com/video/x987abc'
+];
+test('Room dialog opens only the canonical public video, never a tagged wire resource',async()=>{
+  const links=require('../renderer/music-links');
+  const read=file=>require('node:fs').readFileSync(require.resolve('../renderer/'+file),'utf8');
+  const playlist=read('studio/playlist.js');
+  const dialog=playlist.slice(playlist.indexOf('const youtube ='),playlist.indexOf('const personal='))+
+    playlist.slice(playlist.indexOf('async function chooseLink('),playlist.indexOf('function playListItem('));
+  const voice={roomVideo:true,joined:true,owlInvited:true};
+  let opened;
+  const choose=require('node:vm').runInNewContext(read('url-policy.js')+'\n'+dialog+'\nchooseLink',{
+    URL,URLSearchParams,Api:{},state:{room:voice},current:null,watching:false,show(){},panel:{querySelector:()=>({})},
+    window:{MusicLinks:links,desktop:{roomVideoSource:true,screen:true},RoomVideoCapture:{},
+      ChannelOwl:{allowed:()=>true},OwlOnline:{together:(room,item)=>{opened=item;}}},
+    askText:async(_,raw,options)=>{
+      assert.equal(options.actionLabel(raw),'Открыть для комнаты',raw);
+      assert.equal(await options.validate(raw),'');
+      return raw;
+    }
+  });
+  for(const url of publicVideos) for(const suffix of ['?t=21','?utm_source=share&utm_medium=social&t=3s']){
+    const raw=url+suffix;
+    opened=undefined;
+    assert.equal(links.fromResource('web:'+raw),undefined);
+    await choose(raw);
+    assert.deepEqual(opened,links.publicPage(url));
+    assert.equal(opened.resource,'web:'+url);
+    assert.deepEqual(links.fromResource(opened.resource),opened);
+  }
+});
+
+test('Video tag cleanup rejects unknown hosts, private paths, hidden data and ambiguous markers',()=>{
+  const links=require('../renderer/music-links');
+  for(const url of publicVideos) for(const suffix of [
+    '?t=1&token=abc','?utm_source=share&h=private','?utm_key=private','?utm_source=a%26token=b',
+    '?t=1#private','?t=1&t=2','?t=secret','?t=1&','/private?t=2'
+  ]) assert.equal(links.parse(url+suffix),undefined,url+suffix);
+  for(const raw of ['https://vimeo.com/123/private?t=1','https://vimeo.com/123?h=abc',
+    'https://127.0.0.1/video/x987abc?t=1','https://user@vimeo.com/123?t=3','https://vimeo.com:443/123?t=3',
+    'https://mover.uz/watch/кино?t=3','https://mover.uz/watch/%D0%BA?t=3',
+    'https://mover.uz/watch/login?t=3','https://mover.uz.example.org/watch/abcd?t=3',
+    'https://example.org/video/x987abc?utm_source=share','javascript:alert(1)?t=2'
+  ]) assert.equal(links.parse(raw),undefined,raw);
+});
+
 test('Only canonical public MusicPage resources can open a player', () => {
   for (const path of ['playlists/12345678-2222-aaaa-bbbb-222222222222','playlists/lk.123','users/demo/playlists/12','album/123/track/32']) {
     const url='https://music.yandex.ru/'+path;

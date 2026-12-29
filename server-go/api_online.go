@@ -25,9 +25,11 @@ type onlinePlayback struct {
 	Position    int64      `json:"position"`
 	Playing     bool       `json:"playing"`
 	Buffering   bool       `json:"buffering,omitempty"`
+	RetryID     int64      `json:"retryId,omitempty"`
 	StartFailed bool       `json:"startFailed,omitempty"`
 	Audio       bool       `json:"roomAudio,omitempty"`
 	RoomVideo   bool       `json:"roomVideo,omitempty"`
+	BrowserTab  bool       `json:"browserTab,omitempty"`
 	Duration    int64      `json:"duration,omitempty"`
 	Card        *trackCard `json:"card,omitempty"`
 	Cover       string     `json:"cover,omitempty"`
@@ -147,7 +149,16 @@ func (a *server) requestTrack(c *realtime.Conn, u *store.User, m map[string]any)
 	}
 	msg := map[string]any{"type": "room:pick", "roomId": id,
 		"resource": resource, "track": track, "next": next}
-	if m["index"] != nil {
+	if raw, retry := m["retryId"]; retry {
+		p := room.online
+		index, ok := queueNumber(m["index"])
+		id, valid := transportNumber(raw)
+		if !ok || index >= queueLimit || p.ActiveIndex == nil || index != *p.ActiveIndex ||
+			next != track || !valid || id != p.RetryID || !p.acceptsRetry(id) {
+			return
+		}
+		msg["index"], msg["retryId"] = index, id
+	} else if m["index"] != nil {
 		index, ok := queueNumber(m["index"])
 		if !ok || index >= queueLimit || !room.online.validIndex(index, next) {
 			return
@@ -157,6 +168,13 @@ func (a *server) requestTrack(c *realtime.Conn, u *store.User, m map[string]any)
 		return
 	}
 	room.parts[host].conn.Send(msg)
+}
+
+// Retry is scoped to the publisher's current attempt. It must not be
+// interpreted as a normal queue pick, including for duplicate track IDs.
+func (p *onlinePlayback) acceptsRetry(id int64) bool {
+	return id >= 1 && id <= 2147483647 && strings.HasPrefix(p.Resource, "sync:ya:") &&
+		p.Audio && p.Track != "" && p.Buffering && !p.Playing && p.Position == 0
 }
 
 func (r *voiceRoom) allowPick(user, host int64, c *realtime.Conn, resource, track, next string) bool {
@@ -292,6 +310,10 @@ func (a *server) controlOnline(c *realtime.Conn, u *store.User, m map[string]any
 			if d, ok := transportNumber(m["duration"]); ok && d > 0 && d <= 86400000 {
 				next.Duration = d
 			}
+			if next.Audio && next.Duration == 0 &&
+				(strings.HasPrefix(resource, "sync:web:") || strings.HasPrefix(resource, "sync:vkv:")) {
+				next.BrowserTab, _ = m["browserTab"].(bool)
+			}
 		} else if track != "" {
 			next.Audio, _ = m["roomAudio"].(bool)
 			if next.Audio && !playing {
@@ -314,6 +336,14 @@ func (a *server) controlOnline(c *realtime.Conn, u *store.User, m map[string]any
 				next.After = after
 			}
 		}
+	}
+	if raw, retry := m["retryId"]; retry {
+		retryID, valid := transportNumber(raw)
+		_, whole := transportNumber(m["position"])
+		if !valid || !whole || next == nil || !next.acceptsRetry(retryID) {
+			return
+		}
+		next.RetryID = retryID
 	}
 	if !a.voice.setOnline(id, u.ID, c, next) && !stop {
 		c.Send(map[string]any{"type": "room:online:denied", "roomId": id})

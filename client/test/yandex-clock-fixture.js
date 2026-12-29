@@ -32,11 +32,12 @@ module.exports=async function yandexClock(t,sample){
   const clock=(cmd={})=>api.clock(id,cmd);
   const tick=(ms,position,playing,duration=181000)=>{now=10000+ms;Object.assign(sample,{position,playing,duration});return clock();};
   const range=id=>before({url:'https://media.strm.yandex.net/example',resourceType:'xhr',method:'GET',id,webContentsId:1},()=>{});
-  const sent=(id,path,offset=0)=>{
+  const begin=(id,path,offset=0)=>{
     const url='https://media.strm.yandex.net/'+path;
     const r={url,resourceType:'xhr',method:'GET',id,webContentsId:1};
     before(r,()=>{});
-    send({...r,requestHeaders:{Range:'bytes='+offset+'-'}},()=>{});
+    return ()=>send({...r,requestHeaders:{Range:'bytes='+offset+'-'}},reply=>assert.equal(reply.cancel,false));
   };
-  return {sample,clock,tick,range,sent,headers,complete,fail,wc};
+  const sent=(...args)=>begin(...args)();
+  return {sample,clock,tick,range,begin,sent,headers,complete,fail,wc};
 };

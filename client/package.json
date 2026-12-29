@@ -1,7 +1,7 @@
 {
   "name": "sozvon",
   "productName": "Sozvon",
-  "version": "4.0.1",
+  "version": "4.0.2",
   "description": "Созвон — голосовые звонки и чат с друзьями",
   "author": "IlyaDasler",
   "license": "MIT",
@@ -33,6 +33,7 @@
     "npmRebuild": false,
     "files": [
       "*.js",
+      "browser-tab.css",
       "renderer/**/*",
       "assets/**/*",
       "native/capture/index.js",
@@ -120,6 +121,7 @@
     "electron-updater": "^6.8.11",
     "hash-wasm": "4.13.0",
     "js-yaml": "4.3.2",
+    "playwright-core": "1.66.1",
     "uiohook-napi": "^1.5.5"
   },
   "overrides": {

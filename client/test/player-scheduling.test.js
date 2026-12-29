@@ -9,12 +9,50 @@ const vm = require('node:vm');
 const { createMusicPage } = require('../music-window');
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
-function studio(file, desktop = {}) {
+function studio(file, desktop = {}, environment = {}) {
   const window = { desktop };
   const filename = path.join(__dirname, '../renderer/studio', file);
-  vm.runInNewContext(readFileSync(filename, 'utf8'), { window, setTimeout, clearTimeout, Date }, { filename });
+  vm.runInNewContext(readFileSync(filename, 'utf8'), { window, setTimeout, clearTimeout, Date, ...environment }, { filename });
   return window;
 }
+
+test('media profile selector shows installed Edge, restores a rejected change and forgets stale profile settings', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const selector = { options: ['builtin', 'edge', 'chrome'].map(value => ({ value })) };
+  const note = {}, messages = [], fields = {
+    'media-browser': selector, 'media-browser-note': note,
+    'media-browser-settings': { classList: { toggle(_name, hidden) { selector.hidden = hidden; } } }
+  };
+  const state = { me: { id: 1 } }, selection = Promise.withResolvers();
+  let info = { engine: 'edge', available: ['edge'] };
+  const { OwlSurface } = studio('stream-view.js', {
+    musicServiceStatus: async () => ({}), mediaBrowsers: async () => info,
+    selectMediaBrowser: () => selection.promise
+  }, { $: id => fields[id], state, Api: { base: 'local' }, toast: text => messages.push(text) });
+  await OwlSurface.refreshServices();
+  assert.equal(selector.value, 'edge');
+  assert.equal(selector.hidden, false);
+  assert.deepEqual(selector.options.map(option => option.hidden), [false, false, true]);
+  assert.match(note.textContent, /Edge/);
+  selector.value = 'builtin';
+  const change = selector.onchange();
+  assert.equal(selector.disabled, true);
+  selection.resolve(false);
+  await change;
+  assert.equal(selector.value, 'edge');
+  assert.match(messages[0], /Закрой плеер/);
+  info = { engine: 'chrome', available: ['chrome'] };
+  state.me.id = 2;
+  await OwlSurface.refreshServices();
+  assert.equal(selector.value, 'chrome');
+  assert.match(note.textContent, /Chrome/);
+  info = null;
+  await OwlSurface.refreshServices();
+  assert.equal(selector.hidden, true);
+  info = { engine: 'builtin', available: [] };
+  await OwlSurface.refreshServices();
+  assert.equal(selector.hidden, true);
+});
 
 test('clock coalesces media events during IPC, accelerates near the end and stops cleanly', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

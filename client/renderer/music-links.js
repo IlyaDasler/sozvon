@@ -8,6 +8,25 @@
   const sections = {tracks:'Треки',albums:'Альбомы',releases:'Релизы',popular:'Популярное',
     singles:'Синглы',similar:'Похожие исполнители',compilations:'Сборники',videos:'Клипы',also:'Участие'};
   const opaque = /^(?:token|access_token|auth|key|password|code|signature|access_key|hash|secret|oauth_token)$/i;
+  // Paste only. Neither the shared resource nor a restored link may carry a query.
+  function taggedVideo(raw,u) {
+    if (!u.search || raw!==u.href) return;
+    const host=u.hostname, path=u.pathname;
+    if (!(host==='mover.uz' && /^\/(?:watch|video\/embed)\/[\w-]{4,39}\/?$/.test(path) ||
+          /^(?:www\.)?vimeo\.com$/.test(host) && /^\/[1-9]\d{0,14}\/?$/.test(path) ||
+          host==='player.vimeo.com' && /^\/video\/[1-9]\d{0,14}\/?$/.test(path) ||
+          /^(?:www\.)?dailymotion\.com$/.test(host) && /^\/video\/x[a-z0-9]{3,15}\/?$/.test(path))) return;
+    const seen=new Set();
+    for (const tag of u.search.slice(1).split('&')) {
+      if (!/^(?:t=\d{1,5}s?|utm_(?:source|medium|campaign|term|content)=[\w.-]{1,39})$/.test(tag)) return;
+      const key=tag.split('=')[0];
+      if (seen.has(key)) return;
+      seen.add(key);
+    }
+    const page=publicPage(u.origin+path);
+    // Generic pages must still pass the room dialog's public page check.
+    if (page) return page.playerUrl ? page : {site:page.site,url:page.url};
+  }
   function parse(raw) {
     if (typeof raw!=='string' || raw.length>2048 || !/^https:\/\//i.test(raw) ||
         /[\\#\s\u0000-\u001f]|\/\.{1,2}(?:[/?]|$)|%2e/i.test(raw)) return;
@@ -17,6 +36,8 @@
     const host=u.hostname;
     let path=u.pathname.slice(1).replace(/\/$/,'');
     if (!path || path.length>380) return;
+    const video=taggedVideo(raw,u);
+    if (video) return video;
     if (/^(?:(?:www|m)\.)?rutube\.ru$/.test(host)) {
       const clip=/^(?:video|shorts|play\/embed)\/([a-f0-9]{32})$/i.exec(path);
       if (!clip || [...u.searchParams.keys()].some(k=>!/^(?:utm_\w+|t|start|r|from|ref|autoplay)$/i.test(k))) return;

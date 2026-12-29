@@ -4,31 +4,53 @@
 // socket. The caller publishes the received tracks after the server ack.
 window.RoomVideoCapture=(()=>{
   const failure=code=>Object.assign(new Error(code),{code});
-  async function start(id,onEnded=()=>{}) {
+  function start(id,onEnded=()=>{}) {return receive(id,onEnded,false);}
+  // Only the explicit browser-tab command can request this source. It is
+  // never tried automatically when the embedded player fails.
+  function browser(id,onEnded=()=>{}) {return receive(id,onEnded,true);}
+  async function receive(id,onEnded,browserTab) {
+    if (browserTab && !['browserTabSource','stopBrowserTab','onBrowserTabEnded']
+      .every(name=>typeof window.desktop?.[name]==='function')) throw failure('video-source');
     const key=crypto.randomUUID();
     const stream=new MediaStream();
     const pc=new RTCPeerConnection({iceServers:[],bundlePolicy:'max-bundle'});
-    let closed=false,started=false,timer,iceTimer,rejectStartup,unsubscribe;
+    let closed=false,started=false,timer,finishIce,rejectStartup,unsubscribe,releaseWait;
+    function stopSource() {
+      if (!browserTab) return window.desktop.stopRoomVideo(id,key);
+      // The IPC endpoint can already be gone during page teardown.
+      try {window.desktop.stopBrowserTab(id,key)?.catch?.(()=>{});} catch {}
+    }
     function close() {
       if (closed) return;
       closed=true;
-      unsubscribe?.();
       clearTimeout(timer);
-      clearTimeout(iceTimer);
+      finishIce?.();
+      releaseWait?.();
+      if (browserTab) window.removeEventListener?.('pagehide',cancel);
+      pc.onconnectionstatechange=null;
+      pc.ontrack=({track})=>track.stop();
       pc.close();
-      stream.getTracks().forEach(t=>t.stop());
-      window.desktop.stopRoomVideo(id,key);
+      for (const track of stream.getTracks()) {
+        track.removeEventListener('ended',ended);
+        track.stop();
+      }
+      unsubscribe?.();
+      stopSource();
     }
-    function ended() {
+    function cancel() {end('video-cancelled');}
+    function ended() {end('video-source');}
+    function end(code) {
       if (closed) return;
       close();
       if (started) onEnded();
-      else rejectStartup(failure('video-source'));
+      else rejectStartup(failure(code));
     }
     async function negotiate() {
+      if (closed) return;
       pc.addTransceiver('video',{direction:'recvonly'});
       pc.addTransceiver('audio',{direction:'recvonly'});
       const connected=new Promise(resolve=>{
+        releaseWait=resolve;
         const check=()=>{
           if (pc.connectionState==='connected' && stream.getVideoTracks().length===1 &&
               stream.getAudioTracks().length===1) resolve();
@@ -39,36 +61,71 @@ window.RoomVideoCapture=(()=>{
         };
         pc.ontrack=({track})=>{
           if (closed) return track.stop();
+          if (!['audio','video'].includes(track.kind) || track.readyState!=='live' ||
+              stream.getTracks().some(t=>t.kind===track.kind)) {
+            if (!stream.getTracks().includes(track)) track.stop();
+            return end('video-tracks');
+          }
           track.addEventListener('ended',ended,{once:true});
           stream.addTrack(track);
           check();
         };
       });
-      await pc.setLocalDescription(await pc.createOffer());
+      const offer=await pc.createOffer();
+      if (closed) return;
+      await pc.setLocalDescription(offer);
+      if (closed) return;
       if (pc.iceGatheringState!=='complete') await new Promise(resolve=>{
-        iceTimer=setTimeout(resolve,1200);
+        finishIce=()=>{
+          clearTimeout(iceTimer);
+          pc.onicegatheringstatechange=null;
+          finishIce=null;
+          resolve();
+        };
+        const iceTimer=setTimeout(finishIce,1200);
         pc.onicegatheringstatechange=()=>{
-          if (pc.iceGatheringState==='complete') {clearTimeout(iceTimer);resolve();}
+          if (pc.iceGatheringState==='complete') finishIce?.();
         };
       });
-      if (closed) throw failure('video-source');
-      const answer=await window.desktop.roomVideoSource(id,key,pc.localDescription.sdp);
-      if (closed || !answer) throw failure('video-source');
-      if (typeof answer!=='string') throw failure(answer.error || 'video-source');
+      if (closed) return;
+      let answer;
+      if (browserTab) {
+        try {answer=await window.desktop.browserTabSource(id,key,pc.localDescription.sdp);}
+        catch {throw failure('video-negotiation');}
+      } else answer=await window.desktop.roomVideoSource(id,key,pc.localDescription.sdp);
+      if (closed) {
+        if (browserTab && typeof answer==='string' && answer.trim()) stopSource();
+        return;
+      }
+      if (browserTab && (typeof answer!=='string' || !answer.trim())) throw failure('video-cancelled');
+      if (typeof answer!=='string') throw failure(answer?.error || 'video-source');
+      if (!answer) throw failure('video-source');
       await pc.setRemoteDescription({type:'answer',sdp:answer});
       await connected;
     }
     try {
       const deadline=new Promise((_,reject)=>{
         rejectStartup=reject;
-        timer=setTimeout(()=>reject(failure('video-timeout')),8000);
+        timer=setTimeout(()=>end('video-timeout'),browserTab?130000:8000);
       });
-      unsubscribe=window.desktop.onRoomVideoEnded(id,key,ended);
+      if (browserTab) {
+        window.addEventListener?.('pagehide',cancel,{once:true});
+        unsubscribe=window.desktop.onBrowserTabEnded(id,key,cancel);
+      } else unsubscribe=window.desktop.onRoomVideoEnded(id,key,ended);
+      if (closed) {
+        unsubscribe?.();
+        await deadline;
+      }
       await Promise.race([negotiate(),deadline]);
       clearTimeout(timer);
-      if (closed || stream.getTracks().some(t=>t.readyState!=='live')) throw failure('video-source');
+      if (closed || stream.getTracks().length!==2 || stream.getVideoTracks().length!==1 ||
+          stream.getAudioTracks().length!==1 || stream.getTracks().some(t=>t.readyState!=='live'))
+        throw failure('video-source');
       started=true;
-      return {stream,close};
+      const capture={stream,close};
+      if (browserTab && window.desktop.browserTabPlaying)
+        capture.setPlaying=playing=>!closed && window.desktop.browserTabPlaying(id,key,playing);
+      return capture;
     } catch (error) {
       close();
       throw typeof error?.code==='string' && error.code.startsWith('video-') ? error : failure('video-negotiation');
@@ -136,5 +193,5 @@ window.RoomVideoCapture=(()=>{
       throw failure('video-source');
     }
   }
-  return {start,present};
+  return {start,present,browser};
 })();

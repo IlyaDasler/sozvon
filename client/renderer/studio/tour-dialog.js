@@ -17,12 +17,24 @@
   let index, saved, target;
   function place() {
     if (!dialog.open || !target) return;
-    const rect=target.getBoundingClientRect();
-    const x=Math.max(5,rect.left-5), y=Math.max(5,rect.top-5);
-    const w=Math.min(innerWidth-5,rect.right+5)-x;
-    const h=Math.min(innerHeight-5,rect.bottom+5)-y;
-    Object.assign(focus.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px'});
+    // A tall list can extend under the sticky settings footer. Reveal it
+    // within its own scroller and never frame the footer as part of the list.
+    const pane=target.closest('.set-body,#sovon-form');
+    const clip=pane?.getBoundingClientRect();
+    let rect=target.getBoundingClientRect();
     const cw=card.offsetWidth, ch=card.offsetHeight;
+    if (pane) {
+      // Use the pane's bounds rather than the previous scroll offset. Otherwise
+      // successive ResizeObserver frames can alternate between two positions.
+      const start=clip.bottom>ch+100 ? Math.max(clip.top,ch+33) : clip.top;
+      const available=clip.bottom-start-rect.height;
+      pane.scrollTop+=rect.top-start-Math.max(0,available/2);
+      rect=target.getBoundingClientRect();
+    }
+    const x=Math.max(5,rect.left-5), y=Math.max(5,rect.top-5,clip?.top ?? 0);
+    const w=Math.min(innerWidth-5,rect.right+5)-x;
+    const h=Math.min(innerHeight-5,rect.bottom+5,clip?.bottom ?? innerHeight)-y;
+    Object.assign(focus.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px'});
     const clamp=(n,max)=>Math.max(10,Math.min(n,max-10));
     let left=x+(w-cw)/2, top=y+h+16;
     if (top+ch>innerHeight-10) {
@@ -66,6 +78,12 @@
     observer.disconnect();
     observer.observe(card);
     observer.observe(target);
+    const pane=target.closest('.set-body,#sovon-form');
+    if (pane) observer.observe(pane);
+    // The browser selector may appear above the services after IPC returns.
+    const section=target.closest('.set-pane');
+    if (section) observer.observe(section);
+    card.scrollTop=0;
     place();
     requestAnimationFrame(place);
   }
@@ -87,6 +105,7 @@
     saved=target=null;
     if (!state.me || previous.user!==state.me.id) return;
     for(const [node,hidden] of previous.panels) node.classList.toggle('hidden',hidden);
+    $('sovon-form').scrollTop=previous.formScroll;
     $('settings').classList.toggle('hidden',!previous.settings);
     if (previous.settings) {
       showSettingsTab(previous.tab);
@@ -98,7 +117,7 @@
     if (saved || !state.me) return;
     saved={user:state.me.id,trigger:document.activeElement,settings:settingsOpen(),
       tab:document.querySelector('#set-nav [data-tab].active')?.dataset.tab,
-      scroll:$('settings').querySelector('.set-body').scrollTop,
+      scroll:$('settings').querySelector('.set-body').scrollTop,formScroll:$('sovon-form').scrollTop,
       panels:['empty-state','sovon-dialog','chat','room-view','personal-player'].map(id=>[$(id),$(id).classList.contains('hidden')])};
     dialog.showModal();
     window.addEventListener('resize',place);

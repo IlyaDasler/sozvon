@@ -106,7 +106,12 @@ function bindCatalogueClock(wc,bucket,channel='catalogue:clock') {
     });
   };
 }
-function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPresentation }) {
+function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPresentation, startBrowserTab, browser }) {
+  const browserProfiles=()=>browser?.choices() || {engine:'builtin',available:[]};
+  function selectBrowser(key) {
+    if (!owner || player || standby || clearing.size || [...sessions.values()].some(s=>s.login)) return false;
+    return browser?.select(key) || false;
+  }
   const sessions=new Map();
   const caches=new Map(),pendingClears=new Map();
   function musicSession(name,code) {
@@ -142,7 +147,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
   }
   function shutdown() {
     reset();
-    return Promise.all([...pendingClears.values()]);
+    return Promise.all([...pendingClears.values(),browser?.reset()]);
   }
   let player,owner,standby,verifiedSite;
   function forgetSite() {
@@ -166,6 +171,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     if (owner===next) return;
     reset();
     owner=next;
+    browser?.account(owner);
     if (owner && WebContentsView) {
       // Start the existing muted, media-blocked login check early for linked
       // accounts. Cache the provider's application shell in its own partition.
@@ -173,6 +179,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     }
   }
   async function primeLinked(profile,code) {
+    if (browser?.active(code)) return;
     const generation=warmGeneration,name=partition(code);
     if (clearing.has(name)) return;
     try {
@@ -316,6 +323,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     if (!owner) return {};
     const profile=owner;
     const entries=await Promise.all([...services.values()].map(async code=>{
+      if (browser?.active(code)) return [code,browser.status(code)];
       const name=partition(code);
       const bucket=sessions.get(name);
       if (clearing.has(name)) return [code,'checking'];
@@ -355,6 +363,13 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     const service=[...services].find(([,id])=>id===code)[0];
     const bucket=bucketFor({service},home);
     if (!bucket) return false;
+    if (browser?.active(code)) {
+      if (player?.external && player.serviceCode===code) close();
+      const probe='('+(code==='zv'?zvukLoginState:serviceLoginState).toString()+')(('+profileVisible.toString()+'))';
+      return browser.connect(code,bucket,homes.get(code),probe,()=>{
+        if (!parent.isDestroyed() && !parent.webContents.isDestroyed()) parent.webContents.send('music-page:connected');
+      });
+    }
     bucket.stopProbe?.();
     if (bucket.login) {
       if (bucket.login.isMinimized?.()) bucket.login.restore();
@@ -549,7 +564,11 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     warmGeneration++;
     clearing.add(name);
     try {
-      if (player?.bucket.name===name || (player?.ephemeral && player.catalogueResource?.startsWith(code+':'))) close();
+      if (player?.bucket.name===name || (player?.external && player.serviceCode===code) ||
+          (code==='vk' && player?.vkVideo) || (player?.ephemeral && player.catalogueResource?.startsWith(code+':'))) close();
+      // Sign out only in the selected browser. Other engines and the embedded
+      // player have independent sessions, including on the same VK account.
+      if (browser?.active(code)) return await browser.forget(code);
       if (standby?.bucket.name===name || (code==='vk' && standby?.temporary)) discardStandby();
       sessions.get(name)?.stopProbe?.();
       sessions.get(name)?.login?.destroy();
@@ -604,6 +623,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
       standby.expiry=setTimeout(discardStandby,1500);
     } else discardStandby();
     if (!p) return;
+    revokeBrowser(p);
     revokeVideo(p);
     player=null;
     clearTimeout(p.wake);
@@ -615,6 +635,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     if (p.background) for (const event of ['minimize','hide']) p.parent.removeListener(event,p.background);
     if (p.full && !p.wasFull && !p.parent.isDestroyed()) p.parent.setFullScreen(false);
     if (p.popup && !p.popup.isDestroyed()) p.popup.destroy();
+    if (p.external) {p.wc.close();return;}
     if (!p.parent.isDestroyed()) p.parent.contentView.removeChildView(p.view);
     if (!p.wc.isDestroyed()) p.wc.close({waitForBeforeUnload:false});
     if (p.ephemeral && p.bucket!==verifiedSite) release(p.bucket);
@@ -622,6 +643,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
   function reset() {
     warmGeneration++;
     close();
+    browser?.reset();
     forgetSite();
     for (const bucket of sessions.values()) release(bucket);
     sessions.clear();
@@ -633,6 +655,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
   function place(id,rect) {
     const p=player;
     if (!p || p.id!==id || p.parent.isDestroyed() || p.wc.isDestroyed()) return;
+    if (p.browserTab || p.external) return;
     const [maxW,maxH]=p.parent.getContentSize();
     if (p.full) {
       p.view.setBounds({x:0,y:0,width:maxW,height:maxH});
@@ -672,6 +695,8 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     p.streamTimeout=false;
     p.streamRequests=new Map();
     p.albumTransfers=new AlbumTransfers();
+    p.retryCandidate=null;
+    if (p.catalogueResource?.startsWith('ya:')) p.albumStarts=new Set();
     // A renderer reload is not a new selection. Personal pause belongs to
     // this player, which open() replaces when another resource is chosen.
     if (!p.config.personal) p.pausedAlbumTrack=null;
@@ -698,7 +723,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     // Keep only the last manually verified website, in memory. Never share
     // a partition across origins, user accounts or temporary service views.
     if (info.website && !temporary && owner && verifiedSite?.origins.has(origin)) return verifiedSite;
-    const group=info.website ? '' : info.vkVideo ? 'vkv' : info.resource?.startsWith('sp:')?'Spotify':info.service;
+    const group=info.website ? '' : info.vkVideo ? 'VK Музыка' : info.resource?.startsWith('sp:')?'Spotify':info.service;
     const service=services.get(group);
     const name=!temporary && owner && service ? partition(service) : null;
     if (name && clearing.has(name)) return null;
@@ -707,7 +732,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     const origins=new Set([origin]);
     const auth=new Set();
     if (origin==='https://vk.ru' || origin==='https://vkvideo.ru') {
-      if (!info.vkVideo) for (const h of ['vk.com','www.vk.ru','m.vk.ru','www.vk.com','m.vk.com']) origins.add('https://'+h);
+      // One VK partition for this account, regardless of which surface opens first.
+      // Cookies stay scoped to the issuer. VK ID handles any cross-site sign-in.
+      for (const h of ['vkvideo.ru','vk.ru','vk.com','www.vk.ru','m.vk.ru','www.vk.com','m.vk.com']) origins.add('https://'+h);
       auth.add('https://id.vk.com');auth.add('https://id.vk.ru');
       auth.add('https://login.vk.com');auth.add('https://login.vk.ru');
     } else if (origin.startsWith('https://music.yandex.')) {
@@ -785,6 +812,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     }
     const streamDone=(request,failed=false,ignore=false,headersOnly=false)=>{
       if (player?.bucket!==bucket || request.webContentsId!==player.wc.id) return;
+      player.albumStarts?.delete(request.id);
       const transfer=player.streamRequests?.get(request.id);
       if (service==='ya' && request.statusCode>=400) failed=true;
       // Electron can populate the error field even on a completed range.
@@ -830,7 +858,10 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         if (!key) streamDone(r,false,true);
         else if (player?.bucket===bucket && r.webContentsId===player.wc.id) {
           const transfer=player.streamRequests?.get(r.id);
-          player.albumTransfers?.sent(r,r.requestHeaders[key],transfer,player.albumPick,Date.now());
+          // A reload keeps the webContents ID. Only a request begun in
+          // this document can count as a preload for the next selection.
+          if (player.albumStarts?.delete(r.id) || transfer)
+            player.albumTransfers?.sent(r,r.requestHeaders[key],transfer,player.albumPick,Date.now());
         }
         done({cancel:false});
       });
@@ -909,6 +940,11 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
            service==='zv' && /^cdn(?:-hls-slicer|\d+)\.zvuk\.com$/.test(target.hostname))) {
         const track=player.requestedTrack || (service==='zv' && player.lastTrack);
         const requests=player.streamRequests ??= new Map();
+        if (service==='ya' && player.albumStarts) {
+          const starts=player.albumStarts;
+          if (starts.size>=32) starts.delete(starts.values().next().value);
+          starts.add(request.id);
+        }
         if (track && requests.size<32) {
           requests.set(request.id,{track,at:Date.now(),origin:target.origin+'/'});
         }
@@ -932,6 +968,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
   // One catalogue ahead, in the same profile. No media, login popups or
   // playback commands until the view is promoted to the active player.
   function prepare(p,raw,temporary=false,retry=false) {
+    if (p.external || browser?.active(services.get(musicLinks.parse(raw)?.service))) return false;
     if (!p.catalogueResource || p.viewer || p.profile!==owner || !musicPageUrl(raw)) return false;
     if (!retry && !temporary && standby?.url===raw) {
       standby.expiry.refresh();
@@ -1004,6 +1041,41 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     return value?.waiting && !value.denied && !value.auth && !value.challenge &&
       !value.playing && !value.selecting && !value.queue?.length;
   }
+  async function openBrowserPlayer({id,url,raw,parent,bucket,info,config,serviceCode}) {
+    const p={id,url,originalLink:raw,profile:owner,parent,config,serviceCode,external:true,
+      viewer:false,roomAudio:!config.personal && config.roomAudio===true,
+      catalogueResource:info.resource || info.publicCopy || serviceCode+':',
+      bucket:{...bucket,name:undefined,state:browser.status(serviceCode)},
+      wc:{isDestroyed:()=>true,close:()=>browser.cancelPlayer(serviceCode)},
+      dispose:()=>{if(player===p)close(id);}};
+    player=p;
+    parent.once('closed',p.dispose);
+    const view=await browser.player(serviceCode,bucket,url,p.dispose);
+    if (player!==p || !view || p.profile!==owner || parent.isDestroyed()) {
+      view?.webContents.close();
+      p.dispose();
+      return false;
+    }
+    p.view=view;
+    p.wc=view.webContents;
+    startLoading(p);
+    view.observeAlbum?.(p);
+    p.wc.on('dom-ready',()=>{p.loadingSince=0;p.restoring=false;p.failed=false;});
+    p.wc.loadURL(url).catch(()=>{p.failed=true;});
+    return {roomAudio:p.roomAudio,browserAudio:true};
+  }
+  async function browserMusicSource(id,requester,offer) {
+    const p=player;
+    const valid=()=>p && player===p && p.external && p.profile===owner && p.id===id &&
+      p.parent.webContents===requester && !requester.isDestroyed() && !p.wc.isDestroyed() &&
+      !p.signingIn && !p.challenge && !p.failed && p.playing && !p.viewer &&
+      p.bucket.origins.has(new URL(p.wc.getURL()).origin);
+    if (!valid() || typeof offer!=='string' || offer.length>65536 || !offer.startsWith('v=0\r\n') ||
+        (offer.match(/^m=/gm)||[]).length!==1 || !/^m=audio /m.test(offer) || !/^a=recvonly\r?$/m.test(offer)) return null;
+    const code='('+require('./browser-audio').send.toString()+')('+JSON.stringify(offer)+')';
+    const answer=await p.view.readCatalogue(code,false).catch(()=>null);
+    return valid() && typeof answer==='string' && answer.startsWith('v=0\r\n') && answer.length<=65536 ? answer : null;
+  }
   async function open(raw,parent,config,temporary=false) {
     const info=youtubeVideo(raw,config) || musicLinks.parse(raw) || musicLinks.publicPage(raw);
     const id=config?.id;
@@ -1038,9 +1110,14 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
       standby=null;
     }
     close();
-    const bucket=reuse ? next.bucket : bucketFor(info,url,temporary || !!info.youtube);
+    const guestVideo=!!(info.vkVideo && (config.viewer || browser?.active('vk')));
+    const bucket=reuse ? next.bucket : bucketFor(info,url,temporary || !!info.youtube || guestVideo);
     if (!bucket) return false;
     if (!bucket.probeScripts?.size) bucket.stopProbe?.();
+    const serviceCode=services.get(info.service);
+    if (!temporary && !config.viewer && (config.personal || config.roomAudio) && browser?.active(serviceCode)) {
+      return openBrowserPlayer({id,url,raw,parent,bucket,info,config,serviceCode});
+    }
     const webPreferences=pagePreferences(bucket);
     const view=reuse ? next.view : makeView(bucket,info.service);
     const wc=view.webContents;
@@ -1067,6 +1144,8 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     const p=player={id,url,catalogueResource,originalLink:raw,profile:owner,parent,view,wc,bucket,config,viewer:!!config.viewer,ephemeral:temporary || !!info.website,website:!!info.website && !temporary,dispose:()=>{if(player===p)close(id);}};
     p.roomAudio=!!(sync && !p.viewer && catalogueResource && config.roomAudio===true);
     p.roomVideo=roomVideo;
+    if (guestVideo) p.ephemeral=true;
+    if (info.vkVideo) p.vkVideo=info.url;
     if (!p.viewer && !catalogueResource && (roomVideo || info.vkVideo || info.website) &&
         Number.isFinite(config.videoLevel) && config.videoLevel>=0 && config.videoLevel<=1) {
       p.videoLevel=config.videoLevel;
@@ -1142,11 +1221,18 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         if (committed===url || committed===url.replace(/\/$/,'')) p.url=committed;
       }
       if (p.website) {
+        p.checkDocument=(p.checkDocument || 0)+1;
         p.challengeLoading=p.challengeRepeated=p.promptSeen=false;
+        p.checkReloadAt=null;
         // Only a new main document at the exact public URL counts. An
         // anti-bot widget's own HTTP 200 response is not a navigation.
         const original=destination===p.url && wc.getURL()===p.url;
-        p.siteReturn=!!(original && status===200 && p.siteDenied && p.challenge);
+        // Verification can visit intermediate same-site documents. Keep
+        // the original denial separate from this document's HTTP status.
+        // A widget response or history change cannot complete the chain.
+        p.checkRedirect=p.challenge && !original;
+        p.siteReturn=!!(original && status===200 && p.checkFromDenied && p.challenge);
+        if (original) p.checkFromDenied=false;
         p.siteDenied=original && status===403;
         // A widget can submit several successful XHRs while the top-level
         // document is still an error page. Only a new successful commit
@@ -1161,6 +1247,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     });
     wc.on('did-fail-load',(_e,code,_desc,_url,main)=>{
       if (main && code!==-3) {
+        if (p.website) p.checkReloadAt=null;
         p.failed=true;
         if (catalogueResource) {
           // Only transient failures of the initial public page. Never retry
@@ -1251,9 +1338,17 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     } finally {clearTimeout(timer);}
     return player===p && (roomVideo ? {roomVideo:true} : true);
   }
+  function manualAlbumRetry(p,track,now) {
+    return !!track && p.requestedTrack===track && p.lastTrack===track && p.lastPosition===0 &&
+      !p.playing && !p.nativePlaying && !p.pausedAlbumTrack && !p.probe && !p.userCommand &&
+      !p.challenge && !p.signingIn && !p.popup && !p.bucket.login && !p.loadingSince &&
+      !p.restoring && !p.failed && !p.wc.isLoadingMainFrame() && p.wc.getURL()===p.url &&
+      p.albumTransfers.manualRetry(p,now);
+  }
   async function clock(id,command) {
     const p=player;
     if (!p || p.id!==id || p.wc.isDestroyed()) return null;
+    if (p.browserTab) return {superseded:true};
     const {wc,bucket}=p;
     try {
       const resource=p.catalogueResource;
@@ -1263,6 +1358,14 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         return {waiting:true,failed:true};
       }
       const follow=resource && p.viewer;
+      const manualRetry=command?.action==='reload' && command.manualRetry===true;
+      if (manualRetry && (!resource?.startsWith('ya:') || follow ||
+          p.retryCandidate!==command.ifIdle || !manualAlbumRetry(p,command.ifIdle,Date.now())))
+        return {superseded:true,receivingTrack:command.ifIdle};
+      // Recheck at IPC delivery, before a stale click can mute or reload
+      // a page that has just started submitting a manual verification.
+      const submittingCheck=()=>p.website && !p.failed && p.checkReloadAt>Date.now();
+      if (command?.action==='reload' && submittingCheck()) return {superseded:true};
       if (command?.action==='monitorLevel') {
         if (!p.presentation || !Number.isFinite(command.volume) || command.volume<0 || command.volume>1) return null;
         p.levelRevision=(p.levelRevision || 0)+1;
@@ -1277,7 +1380,24 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
            p.albumPick?.track!==command.track || p.requestedTrack!==command.track)) return {superseded:true};
       // Re-check at IPC delivery. A new range or a new selection may have
       // arrived between the UI clock sample and an automatic recovery.
-      if (resource?.startsWith('ya:') && command?.ifIdle &&
+      // Check *before* cancelRead: even a rejected recovery must not abort
+      // a newer manual pick while its row is still being mounted.
+      if (resource?.startsWith('ya:') && !follow) {
+        if (command?.action==='resume' && command.silentStart===true) {
+          const now=Date.now();
+          if (!p.streamTimeout || p.requestedTrack!==command.track || p.playing ||
+              now>=p.albumTransfers.deadline || p.albumTransfers.inFlight(p,now))
+            return {superseded:true};
+        }
+        if (command?.action==='pick' && command.retryAfterReload===true) {
+          // A manual command consumes the pending restore, even for the
+          // same row. Its late automatic click would toggle playback.
+          if (!p.albumRetry) return {superseded:true};
+          if (p.albumRetry.track===command.track && Date.now()>=p.albumRetry.deadline)
+            return {superseded:true,expired:true};
+        }
+      }
+      if (!manualRetry && resource?.startsWith('ya:') && command?.ifIdle &&
           (command.action==='reload' || command.action==='resume' ||
            command.action==='pick' && command.ifCurrent && command.ifPaused===true)) {
         if (p.requestedTrack!==command.ifIdle || p.playing) return {superseded:true};
@@ -1299,12 +1419,12 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         if (bucket.auth.has(origin) && !p.popup) returnToItem(p);
         return {waiting:!!p.restoring};
       }
-      if (p.roomAudio) p.volume=1; // Tab is muted. The host monitors the captured track locally.
+      if (p.roomAudio || p.external) p.volume=1; // The app monitors the muted source locally.
       else if (resource && Number.isFinite(command?.volume) && command.volume>=0 && command.volume<=1) p.volume=command.volume;
       // A fader change is strictly local. It must not issue a transport command,
       // change the host state or wait for the next catalogue refresh.
       if (resource && command?.action==='level') {
-        if (p.roomAudio) return {changed:true};
+        if (p.roomAudio || p.external) return {changed:true};
         if (p.volume!==command.volume || !Number.isFinite(p.volume)) return null;
         if (p.volume===0) wc.setAudioMuted(true);
         if (!bucket.origins.has(new URL(wc.getURL()).origin)) return {waiting:true};
@@ -1333,7 +1453,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         p.failed=false;
         // A guarded reload creates a new document and transfer observer.
         // Carry only the selection's deadline and reset, never open requests.
-        p.albumRetry=resource?.startsWith('ya:') && command.ifIdle && p.albumTransfers.deadline
+        p.albumRetry=!manualRetry && resource?.startsWith('ya:') && command.ifIdle && p.albumTransfers.deadline
           ? {track:command.ifIdle,deadline:p.albumTransfers.deadline,resetAt:p.albumTransfers.resetAt} : null;
         if (resource) returnToItem(p);
         else wc.reload();
@@ -1375,6 +1495,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
             command.position<0 || command.position>86500000) return null;
         if (follow && command.track && !musicLinks.validTrack(resource,command.track)) return null;
         target={playing:command.playing,position:command.position,track:command.track || ''};
+      } else if (command?.action==='startInline' && p.website && !p.siteBlocked && !p.presentation &&
+          videoAllowed(p,p.parent.webContents)) {
+        target={startInline:true};
       } else if (command?.action==='transport' && typeof command.playing==='boolean' &&
           (!resource || musicLinks.validTrack(resource,command.track))) {
         target={desired:command.playing,expected:command.track};
@@ -1386,12 +1509,8 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
       else if (resource?.startsWith('ya:') && command?.action==='resume' && musicLinks.validTrack(resource,command.track)) {
         target={resumeId:command.track};
         if (command.silentStart===true) {
-          const now=Date.now();
-          if (!p.streamTimeout || p.requestedTrack!==command.track || p.playing ||
-              now>=p.albumTransfers.deadline || p.albumTransfers.inFlight(p,now))
-            return {superseded:true};
           target.silentStart=true;
-          target.expiresAt=now+800;
+          target.expiresAt=Date.now()+800;
         }
       }
       else if (resource && ['previous','next'].includes(command?.action)) target={move:command.action};
@@ -1401,8 +1520,6 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
       else if (command?.action) return null;
       const albumPick=resource?.startsWith('ya:') && target?.move==='pick';
       const correcting=albumPick && command.ifCurrent;
-      if (albumPick && command.retryAfterReload===true && p.albumRetry?.track===target.track &&
-          Date.now()>=p.albumRetry.deadline) return {superseded:true,expired:true};
       if (!target?.silentStart && !correcting && /^(ya|zv):/.test(resource) && (target?.move || target?.resumeId || target?.desired!=null || target?.seek!=null)) {
         // A pause before the first byte can leave the provider's original
         // request running. The next click may reuse it without a new GET.
@@ -1472,11 +1589,14 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
           JSON.stringify(videoBridge.permittedFrames(wc))+','+(p.url.startsWith('https://mover.uz/video/embed/')?
             '('+videoBridge.presentationSafe.toString()+')':'null')+','+!!presenting+','+Boolean(p.restoreMonitor && !presenting)
           : verifying ? ',null,null,null,null,false,false' : '')+
-        (verifying ? ',true' : '')+')';
+        (p.roomVideo ? ','+!!verifying+','+!!(p.website && !p.siteBlocked && !p.signingIn &&
+          !p.challenge && !p.popup && current.href===p.url && p.view.getVisible()) :
+          verifying ? ',true' : '')+')';
       const observedKey=p.videoActive;
       let value;
       if (resource) {
         if (p.probe && !command?.action) return {superseded:true};
+        p.retryCandidate=null;
         const gesture=!!(target?.move || target?.toggle || target?.gesture || target?.resumeId);
         const opening=!target && !command?.action && !p.signingIn && !p.challenge && !p.popup &&
           !p.playing && !p.nativePlaying && !p.userCommand && !p.lastTrack && !p.remembered && !p.cdnError && !p.failed;
@@ -1547,7 +1667,8 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         // A verification redirect can hold executeJavaScript until the next
         // document loads. Do not lose the active session to the 8 s deck
         // watchdog, or accept a previous document's result after navigation.
-        const loading=()=>({waiting:true,loading:true,challenge:!!p.challenge});
+        const loading=()=>({waiting:true,loading:true,challenge:!!p.challenge,
+          ...(submittingCheck()?{checkSubmitting:true}:{})});
         if (wc.isLoadingMainFrame()) return loading();
         p.cancelRead?.();
         let cancel,timer;
@@ -1557,7 +1678,9 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         });
         p.cancelRead=cancel;
         try {
-          value=await Promise.race([wc.executeJavaScriptInIsolatedWorld(997,[{code:clockCode()}]),cancelled]);
+          const watch=p.siteDenied && current.href===p.url && !p.challengeRepeated && !p.challengeLoading;
+          const code=watch ? '('+watchDeniedCheck.toString()+')('+clockCode()+','+p.checkDocument+')' : clockCode();
+          value=await Promise.race([wc.executeJavaScriptInIsolatedWorld(997,[{code}],!!target?.startInline),cancelled]);
           if (player!==p) return null;
           if (!value || wc.isLoadingMainFrame() || current.href!==wc.getURL()) return loading();
           // Keep the manual prompt actionable, but never treat a video or
@@ -1565,9 +1688,17 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
           if (p.siteBlocked) {
             if (value.challenge) p.promptSeen=true;
             const submitting=value.checkLoading && p.promptSeen;
-            if (submitting) p.challengeLoading=true;
-            if (value.challenge && p.challengeLoading) p.challengeRepeated=true;
+            if (submitting) {
+              p.challengeLoading=true;
+              // Never extend this deadline just because the label is stuck.
+              p.checkReloadAt??=Date.now()+8000;
+            } else p.checkReloadAt=null;
+            if (value.challenge && (p.challengeLoading || watch && value.briefLoading)) p.challengeRepeated=true;
             if (!value.challenge) value=submitting ? {waiting:true,checkLoading:true} : {waiting:true};
+          } else if (p.challenge && (p.checkRedirect || current.href!==p.url) && !value.challenge) {
+            // Intro videos and fullscreen frames on the verification page
+            // must not dismiss the dialog or authorize reuse of its session.
+            value={waiting:true};
           }
         } finally {
           clearTimeout(timer);
@@ -1582,14 +1713,24 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
       // The service can update the album label first, then expose the old
       // song's clock (even playing=true) before its new media loads. Filter
       // this before acknowledging a pick or retiring outstanding transfers.
+      const observedZero=value?.position===0;
       const pick=p.albumPick;
       if (pick && (value?.challenge || value?.auth || value?.ended===pick.track ||
           albumPick && !value?.changed)) p.albumPick=null;
       if (pick && !target && pick.track===value?.track && !value.waiting &&
           !value.auth && !value.challenge && value.ended!==pick.track && Number.isFinite(value.position)) {
         const elapsed=Date.now()-pick.at;
-        if (value.position>elapsed+1100) pick.stale=value.position;
-        if (pick.stale && (!value.position || Math.abs(value.position-pick.stale)<Math.min(1000,pick.stale/2))) {
+        // The mini-player can show a frozen whole-second label and Pause
+        // even on the first *late* poll. media-started-playing may be a cover
+        // animation. Wait for a change in the bar, not a particular poll time.
+        // A real media clock or a fractional tick need no extra poll.
+        if (value.barClock && value.position>0 && value.position%1000===0)
+          pick.firstLabel ??= value.position;
+        const earlyLabel=value.position>0 && value.position%1000===0 &&
+          value.position>elapsed+400 && !p.nativePlaying;
+        if (value.position>elapsed+1100 || earlyLabel) pick.stale=value.position;
+        if (value.barClock && pick.firstLabel===value.position ||
+            pick.stale && (!value.position || Math.abs(value.position-pick.stale)<Math.min(1000,pick.stale/2))) {
           const duration=value.queue?.find(row=>row.id===pick.track)?.duration;
           value={...value,playing:false,position:0,duration:duration || 0,seekable:false};
         } else if (value.playing && value.position>0) p.albumPick=null;
@@ -1618,7 +1759,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
             p.cdnError=false;
             p.scriptTimeouts=0;
           }
-          if (!p.viewer) warmTransport(bucket,resource.slice(0,2));
+          if (!p.viewer && !p.external) warmTransport(bucket,resource.slice(0,2));
           if (!p.requestedTrack || p.requestedTrack===value.track) p.streamTimeout=false;
           if (p.requestedTrack===value.track) {
             p.requestedTrack=null;
@@ -1629,7 +1770,13 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         if(!target) p.userCommand=false;
       }
       if (resource && (value?.auth || value?.challenge)) p.playing=false;
-      if (resource && value?.connection) {
+      if (p.external) {
+        const state=value?.auth?'auth':value?.connection;
+        if (['guest','connected','auth'].includes(state)) {
+          p.bucket.state=state;
+          browser.mark(p.serviceCode,state);
+        }
+      } else if (resource && value?.connection) {
         if (resource.startsWith('zv:') && bucket.name && value.connection==='connected' && bucket.state!=='connected')
           zvukHint(bucket.session,true);
         if (resource.startsWith('ya:') && value.connection==='connected' && bucket.state!=='connected') {
@@ -1654,11 +1801,12 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
       if (value?.challenge) {
         p.challenge=true;
         if (p.website) {
+          if (p.siteDenied) p.checkFromDenied=true;
           p.lastChallenge=Date.now();
-          // A new challenge can invalidate a previously verified site.
-          // Keep this window's storage through redirects, but don't reuse
-          // it after closing an unfinished check on a denied document.
-          if (p.siteBlocked && p.bucket===verifiedSite) forgetSite();
+          // A new challenge, including one served with HTTP 200, invalidates
+          // the previous grant. Keep this window's storage through redirects
+          // but never carry an unfinished check into another window.
+          if (p.bucket===verifiedSite) forgetSite();
         }
       }
       if (value?.auth) p.signingIn=true;
@@ -1725,7 +1873,10 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
           verifiedSite=p.bucket;
         }
       }
-      if (returned) p.challenge=p.signingIn=p.restoreReady=false;
+      if (returned) {
+        p.challenge=p.signingIn=p.restoreReady=false;
+        if (p.website) p.checkFromDenied=p.checkRedirect=false;
+      }
       if (follow) {
         p.audible=value?.track && value.track===target.track && !value.waiting ? target.track : '';
         wc.setAudioMuted(muted || !p.audible || !target.playing);
@@ -1740,7 +1891,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
       // Speculative loads for the next song must not hide a stalled request.
       const delayed=inFlight && !value?.playing && !value?.position &&
         [...p.streamRequests.values()].some(r=>r.track===p.requestedTrack && p.albumTransfers.phaseAge(r,now)>=4000);
-      if (delayed) warmTransport(bucket,'ya');
+      if (delayed && !p.external) warmTransport(bucket,'ya');
       let awaiting=false,late=false;
       if (album && value?.track===p.requestedTrack && !value.playing) {
         awaiting=!!inFlight;
@@ -1762,7 +1913,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
       if (late && !awaiting && !p.streamTimeout) {
         p.streamTimeout=true;
         bucket.transportAt=0;
-        warmTransport(bucket,resource.slice(0,2));
+        if (!p.external) warmTransport(bucket,resource.slice(0,2));
       }
       const details=resource ? {returned,
         ...(expired ? {expiredTrack:p.requestedTrack}:{}),
@@ -1774,7 +1925,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         ...(value?.buffering || awaiting || late && resource.startsWith('ya:') ? {buffering:true}:{}),
         ...(p.streamTimeout?{streamTimeout:true}:{}),...(awaiting || late?{receiving:awaiting}:{}),
         ...(musicLinks.validTrack(resource,value?.ended)?{ended:value.ended}:{}),denied:!!value?.denied,cdnError:!!p.cdnError,auth:!!value?.auth,guest:bucket.state==='guest',
-        linked:!!bucket.name && bucket.state==='connected' && !value?.auth && !value?.challenge,
+        linked:!!(bucket.name || p.external) && bucket.state==='connected' && !value?.auth && !value?.challenge,
         queue:Array.isArray(value?.queue)?value.queue.filter(r=>musicLinks.validTrack(resource,r?.id))
           .map(r=>({id:r.id,...(r.current?{current:true}:{}),...(Number.isSafeInteger(r.duration) && r.duration>0 && r.duration<=86400000?{duration:r.duration}:{}),title:label(r.title),artist:label(r.artist),album:label(r.album)})):[],
         ...(value?.seekable===false?{seekable:false}:{}),
@@ -1793,10 +1944,15 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         // A personal cross-origin player owns its own slider. A click inside
         // that player is required before using its audio. Never relay it.
         p.levelReady=applied || (!!p.config.personal && !p.roomVideo && value?.nativeFrame===true);
-        wc.setAudioMuted(!!presenting || !p.levelReady || p.levelDeafened || p.videoLevel===0);
+        wc.setAudioMuted(!!p.browserTab || !!presenting || !p.levelReady || p.levelDeafened || p.videoLevel===0);
       }
       if (p.roomVideo) {
         if (value?.startPoster===true) details.startPoster=true;
+        if (value?.inlinePoster && !p.siteBlocked && videoAllowed(p,p.parent.webContents)) {
+          details.inlinePoster=true;
+          if (value.canStartInline) details.canStartInline=true;
+        }
+        if (value?.externalPlayer && !p.siteBlocked && videoAllowed(p,p.parent.webContents)) details.externalPlayer=true;
         details.videoReady=!!(value?.videoReady && !value.waiting && videoAllowed(p,p.parent.webContents));
         if (details.videoReady && value.playing && value.presentationSafe && !presenting && presentationFrames(wc))
           details.canPresent=true;
@@ -1830,8 +1986,15 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         const redraw=p.website && p.challenge && !value.auth && Date.now()-p.lastChallenge<1500;
         // An explicit loading label after a check on this same denied document
         // keeps the controls visible without renewing the last prompt time.
-        const checking=p.website && p.siteBlocked && p.promptSeen && value.checkLoading;
+        const unresolved=p.website && ((p.siteBlocked && p.promptSeen) ||
+          (p.challenge && !value.auth && (p.checkRedirect || current.href!==p.url)));
+        const checking=unresolved && value.checkLoading;
+        // A widget can disappear without a successful main-frame navigation.
+        // Keep manual options available without claiming the prompt is visible.
+        const pending=unresolved && !checking && !value.challenge && !redraw;
         return {...details,waiting:true,challenge:!!(value.challenge || redraw || checking),
+          ...(pending?{checkPending:true}:{}),
+          ...(submittingCheck()?{checkSubmitting:true}:{}),
           ...(checking?{checkLoading:true}:{}),selecting:!!value.selecting,unmatched:!!value.unmatched};
       }
       if (!value || typeof value.playing!=='boolean' || !Number.isSafeInteger(value.position) ||
@@ -1887,6 +2050,11 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         }
         p.lastTrack=track;
         p.lastPosition=value.position;
+        if (delayed && observedZero && !value.selecting && !value.denied && !value.ended && !value.blocked &&
+            !value.buffering && manualAlbumRetry(p,track,now)) {
+          p.retryCandidate=track;
+          details.manualRetry=true;
+        }
       }
       return {...details,playing:value.playing,position:value.position,blocked:value.blocked===true,
         ...(value.selecting?{selecting:true}:{}),
@@ -1899,7 +2067,7 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
   }
   function audioSource(id,requester) {
     const p=player;
-    if (!p?.roomAudio || p.id!==id || p.profile!==owner || p.parent.webContents!==requester ||
+    if (!p?.roomAudio || p.external || p.id!==id || p.profile!==owner || p.parent.webContents!==requester ||
         p.wc.isDestroyed() || !p.wc.isAudioMuted() || p.signingIn || p.challenge ||
         !p.bucket.origins.has(new URL(p.wc.getURL()).origin)) return null;
     const token=p.wc.getMediaSourceId(requester);
@@ -1907,11 +2075,60 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     return token;
   }
   function videoAllowed(p,requester) {
-    return player===p && p.roomVideo && !p.viewer && owner && p.profile===owner &&
+    return player===p && p.roomVideo && !p.viewer && !p.browserTab && owner && p.profile===owner &&
       !p.parent.isDestroyed() && p.parent.webContents===requester && !requester.isDestroyed() &&
       !p.wc.isDestroyed() && p.view.getVisible() && !p.signingIn && !p.challenge &&
       !p.failed && !p.restoring && !p.popup && p.wc.getURL()===p.url &&
       p.bucket.origins.has(new URL(p.url).origin);
+  }
+  function revokeBrowser(p) {
+    const tab=p.browserTab;
+    if (!tab) return;
+    p.browserTab=null;
+    tab.server?.close();
+    if (!tab.requester.isDestroyed()) tab.requester.send('music-page:browser-ended',p.id,tab.key);
+  }
+  function stopBrowser(id,requester,key) {
+    if (player?.id===id && player.browserTab?.key===key && player.browserTab?.requester===requester)
+      revokeBrowser(player);
+  }
+  async function browserPlaying(id,requester,key,playing) {
+    const p=player, tab=p?.browserTab;
+    const valid=()=>!!tab && player===p && p.browserTab===tab && p.profile===owner && p.id===id &&
+      tab.key===key && tab.requester===requester && !requester.isDestroyed() && !p.viewer && p.roomVideo;
+    if (!valid() || typeof playing!=='boolean' || !tab.server?.setPlaying || tab.pending) return false;
+    tab.pending=true;
+    try {return await tab.server.setPlaying(playing)===true && valid();}
+    catch {return false;}
+    finally {tab.pending=false;}
+  }
+  async function browserSource(id,requester,key,offer) {
+    const p=player;
+    // The local page never sees the provider URL, verification state, account or room.
+    const vk=!!(p?.vkVideo && browser?.active('vk') && p.config.resource?.startsWith('vkv:'));
+    if (!startBrowserTab || !p || p.id!==id || !p.roomVideo || !(vk || p.website) || p.viewer ||
+        !owner || p.profile!==owner || p.parent.isDestroyed() || requester!==p.parent.webContents ||
+        requester.isDestroyed() || p.wc.isDestroyed() || !p.view.getVisible() || p.full ||
+        p.signingIn || p.popup || p.videoKey || p.browserTab || !(vk || p.config.resource?.startsWith('web:')) ||
+        typeof key!=='string' || !/^[a-f0-9-]{36}$/.test(key)) return null;
+    const tab=p.browserTab={key,requester};
+    try {
+      p.cancelRead?.();
+      p.wc.setAudioMuted(true);
+      p.view.setVisible(false);
+      const {engine}=browserProfiles();
+      const start=()=>p.browserTab===tab && p.profile===owner ?
+        startBrowserTab(offer,()=>stopBrowser(id,requester,key),...(engine==='builtin'?[]:[vk?p.vkVideo:p.originalLink,p.profile,engine])) : null;
+      const server=await (vk?browser.reserveVideo(start):start());
+      if (!server) throw Error('Profile in use');
+      if (p.browserTab!==tab) {server.close();return null;}
+      tab.server=server;
+      const answer=await server.answer;
+      if (answer && player===p && p.browserTab===tab && p.profile===owner && !requester.isDestroyed())
+        return answer;
+    } catch { /* Do not report the pairing URL in logs or in the renderer. */ }
+    if (p.browserTab===tab) revokeBrowser(p);
+    return null;
   }
   function revokeVideo(p,notify=true) {
     p.videoReadyUntil=0;
@@ -2002,9 +2219,10 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
     return {error};
   }
   function linked(code) {
+    if (browser?.active(code)) return browser.status(code)==='connected';
     return !!owner && typeof code==='string' && sessions.get(partition(code))?.state==='connected';
   }
-  return {open,close,reset,shutdown,clearCache,clock,place,account,forget,status,connect,lastPlaylist,library,audioSource,videoSource,presentVideo,stopVideo,linked};
+  return {open,close,reset,shutdown,clearCache,clock,place,account,forget,status,connect,lastPlaylist,library,audioSource,videoSource,presentVideo,stopVideo,browserSource,stopBrowser,browserPlaying,linked,browserProfiles,selectBrowser,browserMusicSource};
 }
 
 function serviceLoginState(profile) {
@@ -2087,8 +2305,40 @@ function applyLevel(level) {
   if(media && media.volume!==level) media.volume=level;
 }
 
+// Isolated world, only on the original public page after HTTP 403. The
+// submission label may disappear before the next clock. Keep only a bit,
+// never a form value or page text. Only a new prompt can consume the bit.
+function watchDeniedCheck(sample,epoch) {
+  const previous=globalThis.deniedCheck;
+  if (previous && (previous.epoch!==epoch || sample?.checkLoading)) {
+    previous.observer.disconnect();
+    globalThis.deniedCheck=null;
+  }
+  if (!sample?.challenge || !document.body || typeof MutationObserver!=='function') return sample;
+  if (globalThis.deniedCheck) {
+    if (globalThis.deniedCheck.loading) sample.briefLoading=true;
+    return sample;
+  }
+  const page=location.href;
+  const state={epoch,loading:false};
+  state.observer=new MutationObserver(()=>{
+    if (location.href!==page || globalThis.deniedCheck!==state) {
+      state.observer.disconnect();
+      if (globalThis.deniedCheck===state) globalThis.deniedCheck=null;
+      return;
+    }
+    if (/^\s*(?:ид[её]т загрузка|loading)(?:\.{3}|…)/i.test(document.body?.innerText?.slice(0,1200))) {
+      state.loading=true;
+      state.observer.disconnect();
+    }
+  });
+  globalThis.deniedCheck=state;
+  state.observer.observe(document.body,{childList:true,characterData:true,subtree:true});
+  return sample;
+}
+
 // Only explicit music transport clicks receive activation. Polls and followers never do.
-function pageClock(target,service,identify,level,profile,nativePlaying,eligible,expected,frames,canShare,presenting,restoreMonitor,verifying) {
+function pageClock(target,service,identify,level,profile,nativePlaying,eligible,expected,frames,canShare,presenting,restoreMonitor,verifying,locateVideo) {
   if (service==='ya' && target?.transportSerial) {
     if (target.transportSerial<=globalThis.lastTransportSerial ||
         (target.expiresAt && Date.now()>=target.expiresAt)) return {changed:false};
@@ -2097,7 +2347,7 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
   const documents=[document];
   if (!service) for (const frame of document.querySelectorAll('iframe')) {
     if (frame.contentDocument && frame.clientWidth>=200 && frame.clientHeight>=100 &&
-        (!eligible || frames.includes(frame.contentDocument.URL))) documents.push(frame.contentDocument);
+        (!eligible || eligible.permittedDocument?.(frame,expected,frames))) documents.push(frame.contentDocument);
   }
   if (!service) {
     // The main VK video lives in an open shadow root. Its recommendation
@@ -2193,6 +2443,25 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
   if (checkVisible || (promptText && checkPrompt.test(promptText))) {
     return {waiting:true,challenge:true};
   }
+  // Some pages mount the video only when the poster enters the viewport.
+  // Reveal one unambiguous player once. Never click, play, or scroll back
+  // after user interaction, including a manual verification.
+  if (locateVideo && !verifying && !globalThis.playerLocated && !globalThis.roomVideoPeer &&
+      !globalThis.videoInputTime && frames?.includes('about:blank') && location.href===expected &&
+      document.readyState!=='loading' && document.defaultView?.scrollY===0 &&
+      !document.defaultView.navigator?.userActivation?.hasBeenActive &&
+      !visible('input[type="password"],input[autocomplete="one-time-code"],dialog[open],[aria-modal="true"]')) {
+    const posters=Array.from(document.querySelectorAll('iframe')).filter(f=>
+      f.clientWidth>=320 && f.clientHeight>=180 && f.hasAttribute('allowfullscreen') &&
+      !f.hasAttribute('src') && !f.hasAttribute('srcdoc') && f.contentDocument &&
+      (f.contentDocument.URL==='about:blank' || f.contentDocument.URL===expected) && visiblePlayer(f));
+    if (posters.length===1 && !Array.from(document.querySelectorAll('video')).some(visiblePlayer)) {
+      const f=posters[0], rect=f.getBoundingClientRect();
+      globalThis.playerLocated=true;
+      if (rect.bottom>document.defaultView.innerHeight)
+        f.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+    }
+  }
   let connection;
   if (service) {
     if (service==='vk' && visible('[data-testid="MusicPlaylistPage_Fallback_AccessDenied"]'))
@@ -2209,7 +2478,8 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
   }
   // Animated covers on music pages are not the audio transport.
   const available=service ? candidates.filter(m=>m.tagName==='AUDIO') : candidates;
-  const videos=service ? [] : available.filter(m=>m.tagName==='VIDEO' && m.clientWidth>=200 && m.clientHeight>=100);
+  const videos=service ? [] : available.filter(m=>m.tagName==='VIDEO' && m.clientWidth>=200 && m.clientHeight>=100 &&
+    (!eligible || !m.ownerDocument?.defaultView?.frameElement || visiblePlayer(m)));
   const primary=videos.find(m=>m.classList.contains('player-media')) ||
     videos.sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight || Number(a.paused)-Number(b.paused))[0];
   // Metadata may arrive under a manual verification overlay. A footer
@@ -2234,6 +2504,7 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
     }
   }
   const media=primary || available.find(m=>!m.paused && !m.ended) || available.find(m=>!m.ended);
+  if (service) globalThis.sozvonMusicElement=media || null;
   if (eligible && expected.startsWith('https://vkvideo.ru/video_ext.php?') && location.href===expected &&
       !globalThis.roomVideoPeer && !document.querySelector('input[type="password"],dialog[open],[aria-modal="true"]')) {
     // The VK poster can report a playing preview before the movie starts.
@@ -2250,7 +2521,13 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
   }
   if (eligible) {
     globalThis.roomVideoElement=eligible(primary,expected,frames) ? primary : null;
-    if (!globalThis.roomVideoElement && globalThis.roomVideoPeer) globalThis.roomVideoPeer.close();
+    // Keep source identity in the isolated world. A media element can be
+    // reused for a different movie or adopted into another document.
+    const video=globalThis.roomVideoElement;
+    globalThis.roomVideoSample=video ? {video,doc:video.ownerDocument,src:video.currentSrc} : null;
+    const peer=globalThis.roomVideoPeer;
+    if (peer && (!video || peer.video!==video || peer.doc!==video.ownerDocument || peer.src!==video.currentSrc))
+      peer.close();
     if (expected.startsWith('https://www.youtube-nocookie.com/embed/') && !globalThis.roomVideoElement)
       return {waiting:true};
   }
@@ -2355,6 +2632,19 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
       target=null;
     }
   }
+  // Metadata may arrive between rendering the start button and clicking it.
+  // Re-check the exact video, its source and current visibility in either case.
+  if (target?.startInline) {
+    const previous=globalThis.inlineStart;
+    globalThis.inlineStart=null;
+    const v=previous?.video;
+    if (locateVideo && !verifying && v && (!media || media===v) && v.paused &&
+        previous.doc===v.ownerDocument && previous.src===v.currentSrc && performance.now()-previous.at<3000 &&
+        !globalThis.roomVideoPeer && eligible(v,expected,frames,null,true) &&
+        documents.flatMap(doc=>Array.from(doc.querySelectorAll('video'))).filter(visiblePlayer).length===1)
+      v.play().catch(()=>{});
+    return {waiting:true};
+  }
   if (!media) {
     let nativeFrame=false;
     if (!service && !eligible && typeof level==='number') {
@@ -2373,7 +2663,29 @@ function pageClock(target,service,identify,level,profile,nativePlaying,eligible,
       Array.from(document.querySelectorAll('video,audio,iframe[allowfullscreen],iframe[allow*="fullscreen" i]')).some(visiblePlayer);
     const cleanDocument=!service && !!document.body && !document.querySelector(
       'input[type="password"],input[autocomplete="one-time-code"],form[action*="login"],[aria-modal="true"],dialog[open]');
-    return {waiting:true,track,queue,ended,connection,nativeFrame,hasPlayer,cleanDocument};
+    const inspectPlayer=locateVideo && !verifying &&
+      !visible('input[type="password"],input[autocomplete="one-time-code"],dialog[open],[aria-modal="true"]');
+    const posters=inspectPlayer && frames?.includes('about:blank') ?
+      documents.filter(doc=>doc!==document && doc.URL===expected)
+        .flatMap(doc=>Array.from(doc.querySelectorAll('video')).filter(v=>!v.mediaKeys && !v.error && visiblePlayer(v))) : [];
+    const inlinePoster=posters.length>0;
+    // The host can explicitly start a unique, visible inline movie even if
+    // a third-party overlay intercepts the site's pointer events. Never
+    // synthesize clicks. A poster alone cannot authorize capture.
+    const poster=posters.length===1 && posters[0];
+    const canStartInline=!!(poster && poster.paused && !globalThis.roomVideoPeer &&
+      eligible(poster,expected,frames,null,true));
+    globalThis.inlineStart=canStartInline ? {video:poster,doc:poster.ownerDocument,src:poster.currentSrc,at:performance.now()} : null;
+    // A fullscreen-capable foreign frame is only a hint for the host.
+    // Never inspect its contents or start capture from this signal.
+    const externalPlayer=inspectPlayer && !inlinePoster && Array.from(document.querySelectorAll('iframe')).some(f=>{
+      if (f.contentDocument || !f.matches?.('iframe[allowfullscreen],iframe[allow*="fullscreen" i]') ||
+          f.clientWidth<320 || f.clientHeight<180 || !visiblePlayer(f)) return false;
+      const r=f.getBoundingClientRect(), view=document.defaultView;
+      return Math.min(r.right,view.innerWidth)-Math.max(r.left,0)>=200 &&
+        Math.min(r.bottom,view.innerHeight)-Math.max(r.top,0)>=100;
+    });
+    return {waiting:true,track,queue,ended,connection,nativeFrame,hasPlayer,cleanDocument,inlinePoster,canStartInline,externalPlayer};
   }
   // Only persist changes made in this user's player. Do not copy the site's
   // default volume, mute on autoplay, or the voice session's deafen state.
@@ -2516,6 +2828,12 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
     if (vk && /^\/(?:music|audios-?\d+)?\/?$/.test(u.pathname)) {
       const match=/^audio(-?\d{1,20}_\d{1,20})(?:_[\w-]+)?(?:\/|$)/.exec(u.searchParams.get('z'));
       if (match) return match[1];
+    }
+    // Yandex also links a recording through its playlist instead of its album.
+    // As with pasted links, use only the recording ID, never the playlist slug.
+    if (service==='ya') {
+      const entry=/^\/playlists?\/[\w.-]{1,128}\/track\/(\d{1,20})\/?$/.exec(u.pathname);
+      if (entry) return entry[1];
     }
     const match=vk ? /^\/(?:audio|music\/track\/)(-?\d{1,20}_\d{1,20})(?:_[\w-]+)?\/?$/.exec(u.pathname)
       : /^\/(?:album\/\d{1,20}\/)?track\/(\d{1,20})\/?$/.exec(u.pathname);
@@ -2936,6 +3254,7 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
         }
       }
       return {track:id,queue,playing,position:Math.round(time),duration,seekable:!!range,blocked:!!target?.playing && !playing,
+        ...(service==='ya' && range && Number.isFinite(value)?{barClock:true}:{}),
         ...(service==='ya' && !target && !playing && !time && idlePlay()?{canResume:true}:{})};
     }
   }

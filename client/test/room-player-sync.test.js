@@ -8,7 +8,7 @@ const online = readFileSync(require.resolve('../renderer/studio/online'), 'utf8'
 
 // Two independent renderers. Only the host owns a synthetic catalogue and
 // capture. A missing roomAudio flag would make the listener open the service.
-async function room(resource = 'ya:album/1', hostDeck) {
+async function room(resource = 'ya:album/1', hostDeck, browserAudio = false) {
   const item = MusicLinks.fromResource(resource);
   const track = { readyState: 'live', stop() {} };
   const changes = [], commands = [], chunks = [], timers = [], picks = [];
@@ -30,14 +30,16 @@ async function room(resource = 'ya:album/1', hostDeck) {
       PersonalPlayer: { close() {} },
       desktop: {
         linkedMusicService: assert.fail,
-        openMusicPage: id === 1 ? async () => ({ roomAudio: true }) : assert.fail,
-        roomMusicSource: id === 1 ? async () => 'synthetic' : assert.fail,
+        openMusicPage: id === 1 ? async () => ({ roomAudio: true, browserAudio }) : assert.fail,
+        closeMusicPage: id === 1 ? () => { c.closed=true; } : assert.fail,
+        roomMusicSource: id === 1 && !browserAudio ? async () => 'synthetic' : assert.fail,
         musicPageClock: id === 1 ? async (_page, command) => {
           if (!command.action) return sample;
           commands.push(command);
           return c.onCommand?.(command) ?? { changed: true };
         } : assert.fail,
       },
+      BrowserMusicAudio: { start: id===1 && browserAudio ? (...args)=>c.start(...args) : assert.fail },
       OwlSurface: {
         action() {}, broadcasting() {}, toolbar() {}, serviceBrand: node,
         mount(_node, _id, options) {
@@ -51,7 +53,7 @@ async function room(resource = 'ya:album/1', hostDeck) {
             selectTrack(track,index) { picks.push([track,index]); },
             remove() { c.last = null; }, cancelStart() { c.cancelled = true; } };
         },
-        watchClock(_id, tick) { c.tick = tick; return { wake() {} }; },
+        watchClock(_id, tick) { c.tick = tick; return { wake() {},stop() {} }; },
       },
     };
     vm.runInNewContext(online, {
@@ -63,8 +65,9 @@ async function room(resource = 'ya:album/1', hostDeck) {
       state: { room: voice, me: { id }, selectedRoomId: 5 }, roomById: () => ({ hubId: 2 }),
       performance: { now: () => now }, socket: { send(msg) { c.send(msg); } },
       setTimeout(fn,ms) { if (ms===16) timers.push(fn); }, clearTimeout() {}, setInterval() {}, clearInterval() {},
-      Audio: class { async play() {} }, navigator: { mediaDevices: {
-        getUserMedia: async () => ({ getAudioTracks: () => [track] }),
+      toast(s) { c.toast=s; },
+      Audio: class { async play() { c.monitor=this; } pause() {} }, navigator: { mediaDevices: {
+        getUserMedia: browserAudio ? assert.fail : async () => ({ getAudioTracks: () => [track] }),
       } },
     });
     c.online = window.OwlOnline;
@@ -104,6 +107,52 @@ const queue = [
   { id: '2', title: 'Two', artist: 'B', album: 'Y', duration: 45000 },
 ];
 const first = { queue, playing: true, track: '1', duration: 60000, position: 100, thumbnail: '/9j/AAAA' };
+
+test('browser music waits for an audible source, keeps personal volume and drops a lost relay', async()=>{
+  const {host,listener,changes,tick,track}=await room(undefined,undefined,true);
+  let connect,lost,closed=false,starts=0;
+  const playing=[];
+  host.start=(_id,onLost)=>{
+    starts++;
+    lost=onLost;
+    return {ready:new Promise(resolve=>{connect=resolve;}),close(){closed=true;},playing:v=>playing.push(v)};
+  };
+  await tick({...first,playing:false});
+  assert.equal(starts,0);
+  const pending=tick(first);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(changes.length,0);
+  connect({getAudioTracks:()=>[track]});
+  await pending;
+  assert.equal(changes[0].roomAudio,true);
+  assert.equal(host.voice.session.local.tracks.roomMusic,track);
+  host.controls.localLevel(0.27);
+  listener.controls.localLevel(0.64);
+  assert.equal(host.monitor.volume,0.27);
+  assert.equal(listener.voice.session.level,0.64);
+  await tick({...first,playing:false});
+  assert.equal(track.enabled,false);
+  await tick(first);
+  assert.equal(track.enabled,true);
+  assert.deepEqual(playing,[true,false,true]);
+  assert.equal(starts,1);
+  lost();
+  assert.ok(closed && host.closed);
+  assert.equal(host.monitor.srcObject,null);
+  assert.equal(host.voice.session.local.tracks.roomMusic,null);
+  assert.equal(changes.at(-1).stop,true);
+});
+
+test('browser music never announces a silent source or falls back to local capture', async()=>{
+  const {host,changes,tick}=await room(undefined,undefined,true);
+  let closed=false;
+  host.start=()=>({ready:Promise.reject(Error('no signal')),close(){closed=true;}});
+  await tick(first);
+  assert.ok(closed && host.closed);
+  assert.match(host.toast,/звук/);
+  assert.equal(changes.length,0);
+  assert.equal(host.voice.session.local.tracks.roomMusic,undefined);
+});
 
 for (const loading of [{buffering:true},{receivingTrack:'2'}]) {
   test('Yandex listener distinguishes zero-clock loading ('+Object.keys(loading)[0]+') from a real pause',async()=>{
@@ -749,6 +798,58 @@ test('guest replay after a paused cold start retains album recovery and publishe
   assert.equal(retry.hidden,false);
 });
 
+for(const next of ['retry','pause','playback','selection','same row again'])
+test('a guest may retry only the same stalled Yandex request: '+next,async()=>{
+  const {host,listener,commands,tick,changes}=await room('ya:album/1',makeDeck());
+  await tick(first);
+  host.deck.selectTrack('2',1);
+  const loading={...first,playing:false,position:0,track:'2',receivingTrack:'2',buffering:true,streamDelayed:true};
+  await tick(loading);
+  assert.equal(listener.last.retryId,undefined);
+  await tick({...loading,manualRetry:true},5000);
+  const id=changes.at(-1).retryId;
+  assert.ok(Number.isInteger(id) && id>0);
+  assert.equal(listener.last.retryId,id);
+  const guest=makeDeck()(listener.controls);
+  guest.update(listener.last);
+  const retry=guest.root.children.find(n=>n.className==='owl-retry');
+  assert.equal(retry.hidden,false);
+  assert.equal(guest.root.firstChild.children[1].children[1].ariaLabel,'Пауза для всех');
+  retry.onpointerdown();
+  await tick({...loading,manualRetry:true},4200);
+  assert.equal(listener.last.retryId,id);
+  const stale={type:'room:pick',resource:'sync:ya:album/1',track:'2',next:'2',index:1,retryId:id};
+  if(next==='pause')listener.controls.roomToggle();
+  if(next==='selection')host.deck.selectTrack('1',0);
+  if(next==='playback')await tick({...first,track:'2'});
+  if(next==='same row again'){
+    await tick(loading);
+    await tick({...loading,manualRetry:true},5100);
+    assert.notEqual(listener.last.retryId,id);
+    guest.update(listener.last);
+  }
+  const count=commands.length;
+  await retry.onclick({detail:1});
+  if(next==='same row again')assert.equal(commands.length,count,'stale pointer release');
+  await retry.onclick();
+  host.receive(stale);
+  if(next==='same row again'){
+    // The second keyboard click belongs to the new offer.
+    assert.equal(commands.length,count+1);
+  } else if(next==='retry'){
+    assert.equal(commands.length,count+1);
+    assert.equal(commands.at(-1).action,'reload');
+    assert.equal(commands.at(-1).ifIdle,'2');
+    assert.equal(commands.at(-1).manualRetry,true);
+    await tick({...first,playing:false,returned:true});
+    assert.equal(commands.at(-1).action,'pick');
+    assert.equal(commands.at(-1).track,'2');
+    assert.equal(commands.at(-1).retryAfterReload,undefined);
+    await tick({...loading,manualRetry:true},5100);
+    assert.equal(listener.last.retryId,undefined,'no repeat loop on an already retried selection');
+  } else assert.equal(commands.length,count);
+});
+
 for(const next of ['play','current row','other row','late arrival'])
 test('listener sees a failed album start after 37 seconds and can recover: '+next,async()=>{
   let time=1000;
@@ -766,6 +867,13 @@ test('listener sees a failed album start after 37 seconds and can recover: '+nex
   await advance(27850,{...old,returned:true});
   for(let i=27900;i<36000;i+=420)await advance(i,loading);
   assert.equal(listener.hint.textContent,'Загружаю музыку…');
+  const guest=makeDeck()(listener.controls);
+  guest.root.isConnected=true;
+  guest.update(listener.last);
+  const toggle=guest.root.firstChild.children[1].children[1];
+  assert.equal(toggle.ariaLabel,'Пауза для всех');
+  assert.equal(toggle.dataset.retry,undefined);
+  const pendingCount=commands.length;
   const exhausted={...selected,expiredTrack:'3',streamTimeout:true};
   await advance(36100,exhausted);
   await advance(37069,exhausted);
@@ -776,30 +884,50 @@ test('listener sees a failed album start after 37 seconds and can recover: '+nex
   assert.equal(listener.hint.textContent,'Не удалось запустить трек. Попробуй ещё раз или выбери другой');
   assert.equal(changes.at(-1).startFailed,true);
   assert.ok(!changes.at(-1).buffering);
-  const guest=makeDeck()(listener.controls);
-  guest.root.isConnected=true;
   guest.update(listener.last);
-  const toggle=guest.root.firstChild.children[1].children[1];
+  assert.equal(commands.length,pendingCount,'rendering the failure must not submit Retry');
   assert.equal(toggle.dataset.icon,'play');
+  assert.equal(toggle.dataset.retry,'true');
+  assert.equal(toggle.ariaLabel,'Повторить для всех');
+  assert.equal(toggle.title,toggle.ariaLabel);
+  assert.equal(guest.root.children.find(n=>n.className==='owl-retry').hidden,true);
   assert.equal(toggle.disabled,false);
   assert.equal(guest.root.children[1].inert,false);
   const target=next==='other row'?'1':'3';
   const count=commands.length;
   if(next!=='late arrival'){
-    if(next==='play')await toggle.onclick();
+    if(next==='play'){
+      await toggle.onclick();
+      await toggle.onclick(); // still looking at the same failure snapshot
+      host.receive({type:'room:transport',playing:true,resource:'sync:ya:album/1',track:target});
+    }
     else await guest.root.children[1].children[Number(target)-1].firstChild.onclick();
     assert.deepEqual(commands.slice(count).map(c=>[c.action,c.track,c.retryAfterReload]),[['pick',target,undefined]]);
     await advance(37200,{...selected,track:target});
     assert.equal(listener.hint.textContent,'Загружаю музыку…');
     assert.ok(!('startFailed' in changes.at(-1)));
   }
+  if(next==='late arrival')toggle.onpointerdown?.();
   await advance(37600,{...selected,track:target,playing:true,position:120});
   assert.equal(listener.last.track,target);
   assert.equal(listener.last.playing,true);
   assert.equal(track.enabled,true);
   assert.ok(!('startFailed' in changes.at(-1)));
+  if(next==='late arrival'){
+    listener.controls.roomToggle(target);
+    assert.equal(commands.length,count,'stale Retry must not turn into Pause');
+  }
+  guest.update(listener.last);
+  assert.equal(toggle.ariaLabel,'Пауза для всех');
+  assert.equal(toggle.dataset.retry,undefined);
+  if(next==='late arrival'){
+    await toggle.onclick({detail:1});
+    assert.equal(commands.length,count,'pointer release after repaint still belongs to Retry');
+  }
   await advance(38000,{...selected,track:target,position:210});
   assert.equal(listener.hint.textContent,'На паузе');
+  guest.update(listener.last);
+  assert.equal(toggle.ariaLabel,'Воспроизвести для всех');
 });
 
 test('a guest sees only an actual start failure, not a rejected seek or a stale flag during playback',async()=>{
@@ -1056,6 +1184,118 @@ test('local vinyl in private chat and the room mascot stay mounted through pause
       }
     }
   }
+});
+
+// ytac2R: only the initial selection was requested. At the end of row 2 the
+// provider itself displayed row 3, with no pending pick or loading indicator.
+async function naturalRoom(){
+  let time=1000;
+  const context=await room('ya:album/1',makeDeck({now:()=>time}));
+  const rows=['1','2','3','4','5'].map(id=>({id,title:'Row '+id,duration:205000}));
+  async function poll(delta,track='3',position=0,playing=false,extra={}){
+    time+=delta;
+    await context.tick({queue:rows,position,playing,track,duration:205000,...extra},delta);
+  }
+  await poll(100,'2',203170,true);
+  return {...context,poll,rows,button:context.host.deck.root.firstChild.children[1].children[1],
+    retry:context.host.deck.root.children.find(n=>n.className==='owl-retry')};
+}
+
+for(const next of ['guest retry','host retry','host play','other row','late start'])
+test('ytac2R: an idle next song offers explicit retry without automatic controls, '+next,async()=>{
+  const {poll,host,listener,button,retry,track,commands}=await naturalRoom();
+  await poll(1757);
+  assert.equal(listener.last.track,'3');
+  assert.equal(listener.last.roomPlaying,true);
+  assert.equal(listener.hint.textContent,'Загружаю музыку…');
+  assert.equal(button.ariaLabel,'Пауза для всех');
+  assert.equal(track.enabled,false);
+  for(let i=0;i<8;i++)await poll(4000);
+  await poll(3999);
+  assert.equal(listener.last.roomPlaying,true);
+  await poll(1);
+  assert.equal(host.deck.startFailed,true);
+  assert.equal(listener.last.startFailed,true);
+  assert.equal(retry.hidden,false);
+  assert.equal(listener.last.roomPlaying,false);
+  assert.equal(track.enabled,false);
+  assert.equal(commands.length,0);
+  if(next==='guest retry') {
+    const guest=makeDeck()(listener.controls);
+    guest.root.isConnected=true;
+    guest.update(listener.last);
+    const toggle=guest.root.firstChild.children[1].children[1];
+    assert.equal(toggle.ariaLabel,'Повторить для всех');
+    await toggle.onclick();
+    await toggle.onclick();
+  }
+  if(next==='host retry')await retry.onclick();
+  if(next==='host play')await button.onclick();
+  if(next==='other row')await listener.controls.control('pick',{track:'4',index:3});
+  const target=next==='other row'?'4':'3';
+  assert.deepEqual(commands.map(c=>[c.action,c.track,c.index]),next==='late start'?[]:[['pick',target,Number(target)-1]]);
+  await poll(400,target,210,true);
+  assert.equal(listener.last.playing,true);
+  assert.equal(listener.last.track,target);
+  assert.equal(listener.last.startFailed,false);
+  assert.equal(retry.hidden,true);
+  assert.equal(track.enabled,true);
+  if(next==='late start'){
+    await retry.onclick();
+    assert.equal(commands.length,0);
+  }
+});
+
+test('a provider end and a brief selecting state can precede the idle next row',async()=>{
+  const {poll,listener,commands}=await naturalRoom();
+  await poll(1757,'2',205000,false,{ended:'2'});
+  await poll(100,'3',0,false,{selecting:true});
+  await poll(1600);
+  assert.equal(listener.last.roomPlaying,true);
+  await poll(600,'3',250,true);
+  assert.equal(listener.last.playing,true);
+  assert.equal(listener.last.startFailed,false);
+  assert.equal(commands.length,0);
+});
+
+for(const cause of ['pause','same row','skip','late switch','different queue','clock','auth','challenge','reload'])
+test('an album boundary does not infer a failed start after '+cause,async()=>{
+  const {poll,listener,host,commands,retry,rows}=await naturalRoom();
+  if(cause==='pause')listener.controls.roomToggle();
+  if(cause==='same row')await poll(500,'2',204000);
+  if(cause==='skip')await poll(500,'4');
+  if(cause==='different queue')await poll(500,'3',0,false,{queue:[rows[1],rows[0],...rows.slice(2)]});
+  if(cause==='clock')await poll(500,'3',400);
+  if(cause==='auth' || cause==='challenge' || cause==='reload') {
+    await poll(500);
+    await poll(100,'3',0,false,{[cause==='reload'?'returned':cause]:true});
+  }
+  await poll(cause==='late switch'?5000:500);
+  assert.equal(listener.last.roomPlaying,false);
+  for(let i=0;i<10;i++)await poll(4000);
+  assert.equal(host.deck.startFailed,false);
+  assert.equal(listener.last.startFailed,false);
+  assert.equal(retry.hidden,true);
+  assert.equal(commands.length,cause==='pause'?1:0);
+});
+
+for(const side of ['guest','host'])test('a real pause during a natural album start survives late playback: '+side,async()=>{
+  const {poll,host,listener,button,retry,track,commands}=await naturalRoom();
+  await poll(1757);
+  if(side==='guest')listener.controls.roomToggle();
+  else await button.onclick();
+  assert.deepEqual(commands.map(c=>[c.action,c.track,c.playing]),[['transport','3',false]]);
+  for(let i=0;i<10;i++)await poll(4000);
+  await poll(900,'3',100,true);
+  assert.equal(host.deck.startFailed,false);
+  assert.equal(listener.last.roomPlaying,false);
+  assert.equal(listener.hint.textContent,'На паузе');
+  assert.equal(retry.hidden,true);
+  assert.equal(track.enabled,false);
+  assert.ok(commands.every(c=>c.action==='transport' && c.playing===false));
+  listener.controls.roomToggle();
+  assert.equal(commands.at(-1).action,'pick');
+  assert.equal(commands.at(-1).track,'3');
 });
 
 test('a listener pause in the last 50 ms does not advance the playlist, a real end still does', () => {

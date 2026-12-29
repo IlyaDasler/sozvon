@@ -149,6 +149,8 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .owl-dragging :is(iframe,video) { pointer-events:none }
 #owl-tour { position:fixed;inset:0;width:100vw;height:100vh;max-width:none;max-height:none;overflow:hidden;padding:0;margin:0;border:0;border-radius:0;background:transparent;color:#fff;box-shadow:none }
 #owl-tour::backdrop {background:transparent}
+/* The guide measures the live panel before its entrance animation would finish. */
+body:has(#owl-tour[open]) :is(#settings,#settings-form,#settings .set-pane) {animation:none}
 #owl-tour .tour-focus {position:absolute;border:2px solid #8cebd9;box-sizing:border-box;box-shadow:0 0 0 300vmax #090a18b0;border-radius:16px}
 #owl-tour .tour-card {position:absolute;width:min(460px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow:auto;box-sizing:border-box;background:linear-gradient(135deg,#313946,#211e31);border:1px solid #ffffff29;box-shadow:0 16px 42px #12132777;border-radius:22px;padding:20px}
 #owl-tour .tour-body {display:grid;grid-template-columns:22% 1fr;gap:14px;align-items:center}
@@ -158,6 +160,14 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 #owl-tour p {font-size:14px;line-height:1.5;margin:0;color:#e3dfed}
 #owl-tour .tour-controls {display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
 #owl-tour .tour-controls button:first-child {margin-right:auto}
+@media (max-height:575px) {
+  #owl-tour .tour-card {width:min(540px,calc(100vw - 24px));padding:12px 16px}
+  #owl-tour .tour-body {grid-template-columns:66px 1fr;gap:12px}
+  #owl-tour h2 {font-size:17px;margin:2px 0}
+  #owl-tour p {font-size:13px;line-height:1.35}
+  #owl-tour .tour-controls {margin-top:8px}
+  #owl-tour .tour-controls button {height:30px;min-height:30px;padding:4px 12px}
+}
 .owl-delegate { display:grid; grid-template-columns: minmax(0,1fr) minmax(0,1.3fr); gap:12px; align-items:center; font-size:14px }
 .owl-delegate > * { min-width:0 }
 .owl-role section { min-width:0 }
@@ -218,7 +228,8 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .music-row .btn,.mixes .mix-line .btn {display:inline-flex;align-items:center;justify-content:center;gap:7px;line-height:1.2;min-height:36px}
 .music-action svg,.mix-play svg {width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .music-body section {min-width:0}
-.music-body .music-row > input[hidden] {display:none}
+.music-edit-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.music-edit-actions > input[hidden] {display:none}
 .music-links {border-top:1px solid var(--line);margin-top:12px;padding-top:10px}
 .music-links summary {display:flex;gap:8px;align-items:center;cursor:pointer;font-weight:650;font-size:14px;min-height:32px}
 .music-links summary svg {width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round}
@@ -228,10 +239,14 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .music-link-editor .mix-note:empty {display:none}
 .music-link-editor .mix-note {color:var(--accent)}
 .music-link-editor .mix-entry.mix-readonly {grid-template-columns:26px minmax(0,1fr)}
-.music-body .music-list-head:has(.music-online-play) > b {flex:1 1 60px;max-width:100%}
+.music-body .music-list-head > b {flex:1 1 max-content;max-width:100%}
 .music-list-head .music-online-play {margin-right:auto}
 .music-list-head + .mix-note:not(:empty) {margin-top:8px;font-size:13px;color:var(--accent)}
-.music-body .music-list-head:has(.music-online-play):has(.music-file-play) > b {flex-basis:calc(100% - 340px)}
+.music-body .music-list-head:has(.music-online-play):has(.music-file-play) > b {flex-basis:100%}
+@media (max-width:620px) {
+  .music-body .music-list-head > b {flex-basis:100%}
+  #music-library {padding:14px}
+}
 .music-links:not([open]) > .music-link-editor {display:none}
 .music-body .music-list-head:has(.music-online-play) .muted {font-size:12px}
 .music-link-editor .mix-line {display:flex}
@@ -481,6 +496,10 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 .owl-web-controls .owl-check-browser {text-decoration:none}
 .owl-present-status:not([hidden]) {display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-secondary,inherit)}
 .owl-present-status input {width:112px}
+.owl-screen:has(.owl-browser-preview) {display:block;position:relative;overflow:hidden;background:#080911}
+.owl-browser-preview {position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.owl-browser-paused {visibility:hidden}
+.owl-screen:has(.owl-browser-paused)::after {content:"Эфир на паузе";display:grid;height:100%;place-items:center}
 .owl-service-row {display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:14px 0;border-bottom:1px solid var(--line)}
 .owl-service-actions {display:flex;gap:8px;align-items:center;margin-left:auto;flex-wrap:wrap}
 .owl-brand {display:block;flex:none;width:38px;height:38px;border-radius:10px;object-fit:contain}
@@ -511,6 +530,15 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 #sovon-free-empty {font-size:13px;color:#ffd2af}
 #sovon-reset {position:fixed;inset:auto;margin:0;padding:9px 13px;border:1px solid #ffffff25;border-radius:11px;background:#17192a;color:#ecf5fa;box-shadow:0 6px 24px #0004;max-width:min(300px,calc(100vw - 42px));font-size:13px;font-weight:600;line-height:1.4;font-variant-numeric:tabular-nums;pointer-events:none}
 @container sovon-chat (max-width:560px) {#sovon-quota {margin:0} .perch-caption {display:none}}
+@media (max-height:520px) {
+  #sovon-scroll {padding:6px 12px}
+  #sovon-feed {gap:6px;padding-inline:0}
+  #sovon-feed > div {padding:6px 10px}
+  #sovon-form {padding:4px 12px 8px;gap:4px}
+  #sovon-form .sovon-entry {padding:4px 6px}
+  #sovon-input {height:36px}
+  #sovon-meter {height:28px;width:112px}
+}
 @media (min-height:640px) {
   @container sovon-chat (min-width:1120px) {
     #sovon-dialog:has(#sovon-intro.hidden) {

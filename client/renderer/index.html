@@ -741,15 +741,25 @@
             </div>
           </div>
           <div class="set-pane hidden" data-pane="services">
+            <div class="set-block hidden" id="media-browser-settings">
+              <label class="field"><span>Плеер ведущего</span>
+                <select id="media-browser">
+                  <option value="builtin">Встроенный плеер</option>
+                  <option value="edge">Microsoft Edge</option>
+                  <option value="chrome">Google Chrome</option>
+                </select>
+              </label>
+              <p class="muted small" id="media-browser-note"></p>
+            </div>
             <div class="set-block">
               <h4>Вход на этом устройстве</h4>
-              <p class="muted small">Чтобы открыть личные плейлисты, нажми «Подключить» и войди на странице сервиса. Для публичных записей вход может не понадобиться.</p>
+              <p class="muted small">Для личных плейлистов нажми «Подключить». VK Музыка и VK Видео используют один профиль. Публичные записи можно открыть без входа, если сервис разрешает.</p>
               <div id="music-services-list"></div>
               <p class="muted small">Созвон запоминает вход для твоего профиля на этом устройстве. Статус «Подключено» появляется, когда сервис подтверждает вход.</p>
             </div>
             <div class="set-block hidden" id="music-cache">
               <h4>Кэш плеера</h4>
-              <p class="muted small">Временные файлы ускоряют повторную загрузку музыки. Они удаляются при полном выходе из приложения. Аккаунты и плейлисты сохраняются.</p>
+              <p class="muted small">Кэш встроенного плеера очищается при полном выходе из приложения. Аккаунты и плейлисты сохраняются. У Edge и Chrome свой кэш.</p>
               <button type="button" class="btn" id="music-cache-clear">Очистить кэш плеера</button>
             </div>
           </div>
@@ -1645,6 +1655,7 @@
   <script src="studio/stream-view.js"></script>
   <script src="studio/personal-player.js"></script>
   <script src="studio/video-capture.js"></script>
+  <script src="studio/browser-audio.js"></script>
   <script src="studio/room-film.js"></script>
   <script src="studio/online.js"></script>
   <script src="studio/music-lists.js"></script>

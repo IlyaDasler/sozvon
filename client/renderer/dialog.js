@@ -30,7 +30,7 @@ $('dialog').onclick = (e) => { if (e.target === $('dialog')) closeDialog(false);
 
 // Вопрос с полем ввода: Promise<string|null> — текст или отмена.
 // Ввод однострочный и в том же оформлении, что остальные окна приложения
-function askText(title, value = '', { hint = '', maxlength = 120, type = 'text', autocomplete = 'off', label = 'Название', validate, describe, recent } = {}) {
+function askText(title, value = '', { hint = '', maxlength = 120, type = 'text', autocomplete = 'off', label = 'Название', validate, describe, recent, actionLabel } = {}) {
   return new Promise((resolve) => {
     const wrap = document.createElement('dialog');
     wrap.className = 'modal';
@@ -56,8 +56,10 @@ function askText(title, value = '', { hint = '', maxlength = 120, type = 'text',
     input.maxLength = maxlength;
     input.value = value;
     const note = wrap.querySelector('.ask-text-hint');
+    const save=wrap.querySelector('[data-ok]');
     const explain = () => {
       input.removeAttribute('aria-invalid');
+      if (actionLabel) save.textContent=actionLabel(input.value.trim()) || 'Сохранить';
       note.textContent = describe?.(input.value.trim()) || hint || 'Enter — сохранить, Esc — отмена';
     };
     if (validate || describe) {
@@ -65,7 +67,6 @@ function askText(title, value = '', { hint = '', maxlength = 120, type = 'text',
       input.oninput = explain;
     }
     explain();
-    const save=wrap.querySelector('[data-ok]');
     const finish = async (result) => {
       let error;
       if (result !== null && validate) {

@@ -7,17 +7,21 @@ async function checkThreadSpacing(win) {
     await waitFor(win, `document.querySelector('#thread-list > .msg:last-child .msg-text')?.textContent.trim() === '${text}'`, 'короткий ответ');
   }
   await sleep(350);
+  let narrowWidth;
   for (const mode of ['narrow', 'full']) {
     const measure = `(() => {
-      const rows = [...document.querySelectorAll('#thread-list > .msg.cont')].slice(-3);
-      return rows.map(row => {
+      // The last eight replies contain four from Boris and four from Anna.
+      // Select by order: filtering by .cont would hide a broken author boundary.
+      const list = document.getElementById('thread-list');
+      const rows = [...list.querySelectorAll(':scope > .msg')].slice(-8);
+      return { width: list.clientWidth, rows: rows.map(row => {
         const bounds = row.getBoundingClientRect();
         const text = row.querySelector('.msg-text').getBoundingClientRect();
         const tools = row.querySelector('.msg-tools');
-        return { top: bounds.top, height: bounds.height, text: text.height,
-          time: !!row.closest('#thread-list').querySelector('.msg-head time')?.offsetWidth,
+        return { top: bounds.top, height: bounds.height, text: text.height, left: text.left,
+          cont: row.classList.contains('cont'), time: !!row.querySelector('.msg-head time')?.offsetWidth,
           actions: tools?.children.length, opacity: getComputedStyle(tools).opacity };
-      });
+      }) };
     })()`;
     const before = await js(win, measure);
     const at = await js(win, `(() => {
@@ -29,11 +33,19 @@ async function checkThreadSpacing(win) {
     await sleep(280);
     await screenshot(win, 'thread-' + mode);
     const after = await js(win, measure);
-    if (before.length !== 3 || after.some((r,i) => r.height > r.text + 6 || !r.time || !r.actions ||
-        Math.abs(r.height - before[i].height) > 1 || (i && r.top - after[i-1].top > after[i-1].height + 1))) {
+    if (mode === 'narrow') narrowWidth = after.width;
+    if (!narrowWidth || (mode === 'full' && after.width <= narrowWidth) ||
+        before.rows.length !== 8 || after.rows.length !== 8 || after.rows.some((r, i, rows) => {
+          const gap = i ? r.top - rows[i-1].top - rows[i-1].height : 0;
+          if (!r.text || Math.abs(r.height - before.rows[i].height) > 1 ||
+              Math.abs(r.left - rows[4].left) > 1 || gap < -1) return true;
+          if (i === 4) return r.cont || !r.time || gap < 4 || gap > 12;
+          return !r.cont || r.height > r.text + 6 || gap > 1;
+        }) || !after.rows[7].actions || Number(after.rows[7].opacity) < 0.9) {
       throw new Error(mode + ' отступы обсуждения ' + JSON.stringify({before,after}));
     }
-    console.log(mode, 'высота реплики', after[2].height, 'действий', after[2].actions, 'видимость', after[2].opacity);
+    const last = after.rows[7];
+    console.log(mode, 'ширина списка', after.width, 'высота реплики', last.height, 'действий', last.actions, 'видимость', last.opacity);
     await js(win, "$('thread-expand').click();true");
     await sleep(280);
   }

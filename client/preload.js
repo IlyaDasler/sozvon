@@ -74,6 +74,9 @@ contextBridge.exposeInMainWorld('desktop', {
   lastMusicPlaylist: () => ipcRenderer.invoke('music-page:last'),
   musicLibrary: change => ipcRenderer.invoke('music-page:library', change),
   musicServiceStatus: () => ipcRenderer.invoke('music-page:status'),
+  mediaBrowsers: () => ipcRenderer.invoke('music-page:browsers'),
+  selectMediaBrowser: key => ipcRenderer.invoke('music-page:select-browser',key),
+  browserMusicSource: (id,offer) => ipcRenderer.invoke('music-page:browser-audio',id,offer),
   clearMusicCache: () => ipcRenderer.invoke('music-page:clear-cache'),
   connectMusicService: code => ipcRenderer.invoke('music-page:connect', code),
   onMusicConnected: callback => {
@@ -94,6 +97,14 @@ contextBridge.exposeInMainWorld('desktop', {
   roomMusicSource: id => ipcRenderer.invoke('music-page:audio',id),
   roomVideoSource: (id,session,offer) => ipcRenderer.invoke('music-page:video',id,session,offer),
   presentRoomVideo: (id,key) => ipcRenderer.invoke('music-page:present',id,key),
+  browserTabSource: (id,key,offer) => ipcRenderer.invoke('music-page:browser',id,key,offer),
+  browserTabPlaying: (id,key,playing) => ipcRenderer.invoke('music-page:browser-playing',id,key,playing),
+  stopBrowserTab: (id,key) => ipcRenderer.send('music-page:stop-browser',id,key),
+  onBrowserTabEnded: (id,key,callback) => {
+    const ended=(_event,source,session)=>{if (source===id && key===session) callback();};
+    ipcRenderer.on('music-page:browser-ended',ended);
+    return ()=>ipcRenderer.removeListener('music-page:browser-ended',ended);
+  },
   stopRoomVideo: (id,session) => ipcRenderer.send('music-page:stop-video',id,session),
   onRoomVideoEnded: (id,session,callback) => {
     const ended=(_event,source,key)=>{if (source===id && key===session) callback();};

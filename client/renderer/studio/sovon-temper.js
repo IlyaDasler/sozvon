@@ -51,7 +51,6 @@
         </div>
       </div>
       <svg class="st-burst" viewBox="-120 -120 240 240">${Array.from({length:16},(_,i)=>`<path transform="rotate(${i*22.5})" d="M-6 -19L${i%2?7:-5} -${i%2?110:74}L6 -19Z" fill="${i%2?'#ffcd70':'#efffb2'}"/>`).join('')}<circle r="26" fill="#ffffdf"/></svg>`;
-    (document.querySelector('dialog:modal') || document.body).append(layer);
     return layer;
   }
   let layer,source,box,raf,hit,taps=0,heat=0,last=0,finalAt=0,fired=false,epoch=0;
@@ -84,7 +83,10 @@
     last=now;
     if (!finalAt && (dt>=4200 || !source.isConnected || !source.getClientRects().length)) return cleanup();
     if (!finalAt) box=rect(source);
-    if (!layer.isConnected) document.body.append(layer);
+    // Closing a dialog leaves it in the DOM but hides its descendants. Keep
+    // the final strike visible if the tour closes or another panel opens.
+    const host=document.querySelector('dialog:modal') || document.body;
+    if (layer.parentNode!==host) host.append(layer);
     if (!box?.size || document.hidden) return cleanup();
     const q=s=>layer.querySelector(s),all=s=>layer.querySelectorAll(s);
     const at=(x,y)=>'translate3d('+x+'px,'+y+'px,0)';

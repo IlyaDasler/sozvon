@@ -20,7 +20,7 @@ const track = kind => ({kind, enabled:true, readyState:'live', stop() { this.rea
 
 // Host and guest have separate renderers. Only the server echo can authorize
 // publication. No provider, browser, microphone or real timer is needed.
-function fixture(embedded=false) {
+function fixture(embedded=false, guestAway=false) {
   let now = 1000;
   const picture = track('video'), sound = track('audio');
   const frame = Object.assign(new EventTarget(), {
@@ -35,7 +35,7 @@ function fixture(embedded=false) {
     const nodes = [], sent = [], timers = new Set(), notices = [];
     const el = (tag,props={},...children) => {
       assert.notEqual(tag,'iframe');
-      const n = {tag,...props,children,dataset:{},classList:{add(){},toggle(){}},
+      const n = {tag,...props,children,dataset:{},classList:{add(){},remove(){},toggle(){}},
         append(...items) { this.children.push(...items); },
         replaceChildren(...items) { this.children=items; },
         remove() { this.removed=true; }, querySelector:s=>s==='button'?{}:null,
@@ -60,14 +60,18 @@ function fixture(embedded=false) {
       OwlPlaylist:{watch:assert.fail,watchOffer:assert.fail,parse:assert.fail,close:()=>window.detach()},
       desktop:{openMusicPage:assert.fail,musicPageClock:assert.fail},
     };
+    const away=guestAway && id===2;
+    if (away) window.OwlPlaylist.popout=()=>window.pop={
+      open:false,show(value){this.open=value;},dispose(){this.open=false;}
+    };
     function schedule(fn) { timers.add(fn); return fn; }
     const cancel = fn => timers.delete(fn);
     vm.runInNewContext((embedded?surfaceCode+'\n':'')+code,{
-      window,el,$:()=>el('div'),document:{body:{},createElementNS:(_,tag)=>el(tag)},MediaStream:Stream,
+      window,el,$:()=>el('div'),document:{body:away?{moveBefore(){}}:{},createElementNS:(_,tag)=>el(tag)},MediaStream:Stream,
       Audio:class {play(){} pause(){}},paintRange(){},
       URL,requestAnimationFrame(){},cancelAnimationFrame(){},
       smallButton:(textContent,className,onclick)=>el('button',{className,onclick,textContent}),
-      state:{me:{id},room:voice,selectedRoomId:7},socket:{send:m=>sent.push(m)},
+      state:{me:{id},room:voice,selectedRoomId:away?8:7},socket:{send:m=>sent.push(m)},
       activeSession:()=>session,noVideoRight:()=>!!session.noVideo,
       openScreenPicker:options=>pickers.push(options),
       settingsOpen:()=>false,roomById:()=>({hubId:8}),performance:{now:()=>now},crypto:{randomUUID},
@@ -226,6 +230,58 @@ test('a late viewer receives one pending relay after join and never opens a prov
   detach();
 });
 
+test('a late viewer away from the voice room sees the first live frame after an inline poster',()=>{
+  const {guest,tracks,picture}=fixture(true,true);
+  const poster={host:1,roomVideo:true,roomAudio:false,playing:false,position:0,duration:0,
+    resource:'sync:web:https://films.example.org/episode-1/'};
+  guest.voice.joined=false;
+  guest.snapshot(poster);
+  guest.voice.joined=true;
+  guest.online.resume(guest.voice);
+  const pop=guest.window.pop;
+  const video=guest.nodes.find(n=>n.tag==='video');
+  assert.equal(pop.open,false);
+  assert.equal(video.srcObject,null);
+  tracks.roomVideo=picture;
+  guest.snapshot({...poster,roomAudio:true,playing:true,duration:90000});
+  assert.equal(guest.session.level,.29);
+  assert.equal(video.srcObject.getVideoTracks()[0],picture);
+  assert.equal(pop.open,true);
+  guest.snapshot(null);
+  assert.equal(pop.open,false);
+  assert.equal(video.srcObject,null);
+  assert.equal(guest.timers.size,0);
+});
+
+test('replacement poster closes the empty floating shell and a new track restores the same viewer',()=>{
+  const {guest,tracks,picture}=fixture(true,true);
+  const poster={host:1,roomVideo:true,roomAudio:false,playing:false,position:0,duration:0,
+    resource:'sync:web:https://films.example.org/episode-1/'};
+  const live={...poster,roomAudio:true,playing:true,duration:90000};
+  tracks.roomVideo=picture;
+  guest.snapshot(live);
+  const pop=guest.window.pop;
+  const video=guest.nodes.find(n=>n.tag==='video');
+  assert.equal(pop.open,true);
+  guest.snapshot({...live,playing:false});
+  assert.equal(pop.open,true,'shared pause keeps the picture');
+  guest.snapshot(poster);
+  assert.equal(guest.session.level,0);
+  assert.equal(video.srcObject,null);
+  assert.equal(pop.open,false);
+  tracks.roomVideo=track('video');
+  guest.snapshot(live);
+  assert.equal(pop.open,true);
+  assert.equal(video.srcObject.getVideoTracks()[0],tracks.roomVideo);
+  assert.equal(guest.nodes.filter(n=>n.tag==='video').length,1);
+  guest.button('owl-close').click();
+  guest.snapshot(poster);
+  guest.snapshot(live);
+  assert.equal(pop.open,false,'do not reopen a locally dismissed broadcast');
+  assert.equal(guest.session.musicHost,null);
+  guest.online.reset();
+});
+
 test('a rejected or unsupported capture never opens a fallback player or publishes a track',()=>{
   for (const denied of [true,false]) {
     const {host,frame,play,tracks,picture,sound,detach}=fixture();
@@ -248,7 +304,7 @@ test('a rejected or unsupported capture never opens a fallback player or publish
 // Only the host has IPC and captures a pair of synthetic media tracks.
 const poster={waiting:true,startPoster:true};
 const live={waiting:false,playing:true,videoReady:true,position:1200,duration:45000};
-async function vkRoom(item) {
+async function vkRoom(item,allowTab=false) {
   const f=fixture(true);
   const {host,guest,picture,sound}=f;
   const {window,el}=host;
@@ -284,6 +340,10 @@ async function vkRoom(item) {
     if (failures.length) throw Object.assign(new Error(),{code:failures.shift()});
     return {stream:new Stream([picture,sound]),close(){}};
   }};
+  if (allowTab) {
+    window.desktop.browserTabSource=assert.fail;
+    window.RoomVideoCapture.browser=assert.fail;
+  }
   window.OwlSurface.watchClock=(_,read)=>{tick=read;return {stop(){},wake(){}};};
   await host.online.together(host.voice,vk,button,hint);
   return {...f,hint,attempts,commands,failures,
@@ -506,6 +566,155 @@ test('a late window handoff cannot stop a replacement room player',async()=>{
   assert.equal(host.online.sharing(),false);
 });
 
+test('a foreign embed offers a manual action only after stable detection, never captures or opens a guest site',async()=>{
+  const {host,poll,hint,attempts,echo,guest}=await vkRoom(MusicLinks.publicPage('https://example.org/watch/synthetic01'));
+  const foreign={waiting:true,externalPlayer:true};
+  const choose=host.button('owl-choose-window');
+  assert.deepEqual(await poll(foreign),[]);
+  assert.ok(choose.hidden);
+  await poll({waiting:true,loading:true});
+  await poll(foreign,3000);
+  assert.ok(choose.hidden);
+  assert.deepEqual(await poll(foreign,2600),[]);
+  assert.equal(choose.hidden,false);
+  assert.match(hint.textContent,/вложенном/);
+  assert.equal(host.pickers.length,0);
+  assert.equal(attempts.length,0);
+  const [start]=await poll({waiting:true,inlinePoster:true});
+  assert.ok(choose.hidden && start.roomVideo && !start.roomAudio && !start.playing);
+  echo(start);
+  assert.equal(guest.button('owl-meta').children[1].textContent,'Ведущий запускает видео…');
+  const [stop]=await poll(foreign);
+  assert.ok(stop.stop);
+  assert.equal(attempts.length,0);
+  host.online.endShared();
+});
+
+test('a failed direct capture still offers a browser tab, cancellation only resumes the host view',async()=>{
+  const page=MusicLinks.publicPage('https://example.org/watch/synthetic01');
+  const {host,guest,poll,failures,attempts,tracks,detach}=await vkRoom(page,true);
+  const button=host.button('owl-tab-browser');
+  failures.push('video-restricted');
+  await poll(live);
+  assert.ok(!button.hidden);
+  let decline;
+  host.window.RoomVideoCapture.browser=()=>new Promise((_,reject)=>{decline=reject;});
+  const pending=button.click();
+  assert.ok(button.disabled);
+  assert.deepEqual(await poll(live),[]);
+  decline({code:'video-cancelled'});
+  await pending;
+  assert.ok(!button.disabled);
+  assert.deepEqual(await poll({waiting:true,challenge:true}),[]);
+  assert.equal(guest.nodes.filter(n=>n.tag==='video').length,0);
+  assert.equal(attempts.length,1);
+  assert.ok(!tracks.roomVideo && !tracks.roomMusic);
+  detach();
+});
+test('a stale same-URL page echo must not publish the host browser tab before its own acknowledgement',async()=>{
+  const page=MusicLinks.publicPage('https://example.org/watch/synthetic01');
+  const {host,guest,picture,sound,tracks,poll,echo,detach}=await vkRoom(page,true);
+  host.window.RoomVideoCapture.browser=async()=>({stream:new Stream([picture,sound]),close(){}});
+  assert.deepEqual(await poll({waiting:true,challenge:true}),[]);
+  await host.button('owl-tab-browser').click();
+  const [offer]=await poll();
+  assert.ok(offer.browserTab);
+  assert.equal(offer.resource,'sync:web:'+page.url);
+  const previous={...offer,host:1,duration:45000};
+  delete previous.browserTab;
+  host.snapshot(previous);
+  assert.ok(!tracks.roomVideo && !tracks.roomMusic);
+  echo(offer);
+  assert.equal(tracks.roomVideo,picture);
+  assert.equal(tracks.roomMusic,sound);
+  assert.equal(guest.nodes.find(n=>n.tag==='video').srcObject.getVideoTracks()[0],picture);
+  detach();
+  assert.ok(!tracks.roomVideo && !tracks.roomMusic);
+});
+test('a guest can pause the matching browser video and resume after source acknowledgment',async()=>{
+  const page=MusicLinks.publicPage('https://example.org/watch/synthetic01');
+  const {host,guest,picture,sound,poll,echo,detach}=await vkRoom(page,true);
+  const commands=[];
+  let confirm;
+  host.window.RoomVideoCapture.browser=async()=>({stream:new Stream([picture,sound]),close(){},
+    setPlaying(playing){commands.push(playing);return new Promise(resolve=>{confirm=resolve;});}});
+  await poll({waiting:true,challenge:true});
+  await host.button('owl-tab-browser').click();
+  echo((await poll())[0]);
+  function toggle(){
+    guest.button('owl-room-toggle').click();
+    host.receive(guest.sent.pop());
+  }
+  toggle();
+  assert.deepEqual(commands,[false]);
+  assert.ok(!picture.enabled && !sound.enabled);
+  confirm(true);
+  await Promise.resolve();
+  echo((await poll())[0]);
+  toggle();
+  assert.deepEqual(commands,[false,true]);
+  assert.ok(!picture.enabled && !sound.enabled);
+  confirm(true);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(picture.enabled && sound.enabled);
+  detach();
+});
+test('a late live echo cannot leak browser-tab audio or video after a guest pause',async()=>{
+  const page=MusicLinks.publicPage('https://example.org/watch/synthetic01');
+  const {host,guest,picture,sound,poll,echo,detach}=await vkRoom(page,true);
+  host.window.RoomVideoCapture.browser=async()=>({stream:new Stream([picture,sound]),close(){}});
+  await poll({waiting:true,challenge:true});
+  await host.button('owl-tab-browser').click();
+  const [offer]=await poll();
+  const legacy={...offer};
+  delete legacy.browserTab;
+  delete legacy.duration;
+  echo(legacy);
+  guest.button('owl-room-toggle').click();
+  host.receive(guest.sent.pop());
+  assert.ok(!picture.enabled && !sound.enabled);
+  host.snapshot({...offer,host:1});
+  assert.ok(!picture.enabled && !sound.enabled);
+  const [paused]=await poll();
+  assert.equal(paused.playing,false);
+  echo(paused);
+  assert.equal(guest.session.level,0);
+  guest.button('owl-room-toggle').click();
+  host.receive(guest.sent.pop());
+  assert.ok(picture.enabled && sound.enabled);
+  const [resumed]=await poll();
+  assert.equal(resumed.playing,true);
+  echo(resumed);
+  assert.equal(guest.session.level,.29);
+  detach();
+});
+test('switching links during tab selection releases the late grant without touching the new check',async()=>{
+  const page=MusicLinks.publicPage('https://example.org/watch/synthetic01');
+  const next=MusicLinks.publicPage('https://example.org/watch/synthetic02');
+  const {host,guest,picture,sound,tracks,poll,detach}=await vkRoom(page,true);
+  let grant,ended,closed=0;
+  host.window.RoomVideoCapture.browser=(_,onEnded)=>new Promise(resolve=>{grant=resolve;ended=onEnded;});
+  await poll({waiting:true,challenge:true});
+  const pending=host.button('owl-tab-browser').click();
+  const panel=host.el('div'),button=host.el('button');
+  button.closest=s=>s.includes('.owl-playlist')?panel:null;
+  host.window.desktop.openMusicPage=async url=>{
+    assert.equal(url,next.url);
+    return {roomVideo:true};
+  };
+  host.window.desktop.musicPageClock=async()=>({waiting:true,challenge:true});
+  await host.online.together(host.voice,next,button,host.el('span'));
+  grant({stream:new Stream([picture,sound]),close(){closed++;picture.stop();sound.stop();}});
+  await pending;
+  ended();
+  assert.equal(closed,1);
+  assert.ok(host.online.sharing());
+  assert.deepEqual(await poll(),[]);
+  assert.equal(host.sent.length,0);
+  assert.equal(guest.nodes.filter(n=>n.tag==='video').length,0);
+  assert.ok(!tracks.roomVideo && !tracks.roomMusic);
+  detach();
+});
 test('a refused public embed offers an explicit window picker without starting capture',async()=>{
   const page=MusicLinks.publicPage('https://mover.uz/watch/SMmJDVGa');
   const {host,guest,poll,failures,attempts,tracks}=await vkRoom(page);

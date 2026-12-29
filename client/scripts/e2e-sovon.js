@@ -178,6 +178,7 @@ runTest(async () => {
     await sleep(120);
   }
   const {ipcMain}=require('electron');
+  ipcMain.handle('music-page:browsers',()=>({engine:'builtin',available:[]}));
   let connected=false;
   ipcMain.handle('music-page:connect',(_e,code)=>connected=code==='ya');
   ipcMain.handle('music-page:status',()=>({ya:connected?'connected':'guest',vk:'connected',zv:'offline',sp:'saved'}));

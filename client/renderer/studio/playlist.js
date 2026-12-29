@@ -315,20 +315,22 @@ window.OwlPlaylist = (() => {
         const volumeProfile=window.OwlDeck?.volumeProfile;
         const opened=window.desktop.openMusicPage(item.url,{id,personal:true,waitForViewport:!!privatePage,
           videoLevel:privatePage || item.vkVideo ? window.OwlDeck.savedLevel('video')/100 : undefined}).catch(()=>false);
-        let revision=0;
-        const surface=window.OwlSurface.mount(box,id,{url:item.url,sequence:item.sequence,website:!!privatePage,catalogue:!!item.service,
+        let revision=0,clock,browserCapture,monitor;
+        const options={url:item.url,sequence:item.sequence,website:!!privatePage,catalogue:!!item.service,
           refreshClock:()=>clock?.wake(),
           control:(action,details)=>{
             revision++;
             return window.desktop.musicPageClock(id,{...details,action});
-          }});
-        let clock;
+          }};
+        const surface=window.OwlSurface.mount(box,id,options);
         inVoice=voice;
         play.disabled=true;
         if (personalView) action(play,'busy','Открываю…');
         else play.textContent='Открываю…';
         const stop=closeEmbed=()=>{
           clock?.stop();
+          browserCapture?.close();
+          if (monitor) {monitor.pause();monitor.srcObject=null;}
           if (personalView) window.SovonCompanion?.media(id,null);
           surface.remove();
           window.desktop.closeMusicPage(id,surface.handoff);
@@ -345,21 +347,55 @@ window.OwlPlaylist = (() => {
           hint.textContent='Сайт не открылся. Проверь ссылку и доступ к записи.';
           return;
         }
+        options.browserAudio=!!ok.browserAudio;
+        const browserAudio=ok.browserAudio===true;
+        if (browserAudio) options.localLevel=level=>{if (monitor) monitor.volume=level;};
+        function lostAudio(){
+          if (closeEmbed!==stop) return;
+          stop();
+          hint.textContent='Не удалось получить звук из браузера. Попробуй открыть подборку ещё раз.';
+        }
         play.disabled=false;
         if (personalView) action(play,'close','Закрыть плеер');
         else play.textContent='Закрыть плеер';
         async function tick() {
           let sample;
           const requested=revision;
-          try {sample=await window.desktop.musicPageClock(id,{volume:surface.volume});} catch {}
+          try {sample=await window.desktop.musicPageClock(id,{volume:browserAudio?1:surface.volume});} catch {}
           if (closeEmbed!==stop || revision!==requested || sample?.superseded) return;
           if (!sample) return stop();
+          if (browserAudio) {
+            const playing=!!(sample.playing && !sample.waiting && !sample.auth && !sample.challenge && !sample.failed);
+            if (playing && !browserCapture) {
+              try {
+                browserCapture=window.BrowserMusicAudio.start(id,lostAudio);
+                const stream=await browserCapture.ready;
+                if (closeEmbed!==stop) return;
+                monitor=new Audio();
+                monitor.muted=true;
+                monitor.volume=surface.volume;
+                monitor.srcObject=stream;
+                if (state.settings.speakerId && monitor.setSinkId) await monitor.setSinkId(state.settings.speakerId);
+                if (closeEmbed!==stop) return;
+                await monitor.play();
+                if (closeEmbed!==stop || revision!==requested) return;
+              } catch {return lostAudio();}
+            }
+            if (monitor) {
+              monitor.muted=!playing;
+              browserCapture.playing(playing);
+            }
+          }
           if (Number.isFinite(sample.videoLevel)) window.OwlDeck.rememberLevel(sample.videoLevel*100,volumeProfile,'video');
           if (personalView) {
             const playing=sample.playing && !sample.waiting && !sample.failed && !sample.buffering && !sample.restoring;
             window.SovonCompanion?.media(id,playing?(item.service || spotify?'soundtrack':'cinema'):null);
           }
           if (surface.update(sample)) return;
+          if (sample.checkPending) {
+            hint.textContent='Сайт ещё не подтвердил доступ.';
+            return;
+          }
           if (sample.checkLoading) {
             hint.textContent='Жду результат проверки сайта…';
             return;
@@ -368,7 +404,8 @@ window.OwlPlaylist = (() => {
             hint.textContent='Сайт снова просит проверку. Можно открыть видео в браузере.';
             return;
           }
-          hint.textContent=sample.failed?'Страница не загрузилась. Нажми «Повторить».':sample.restoring?'Возвращаю запись…':item.service && sample.waiting ? (sample.auth?'Войди через настройки «Музыкальные сервисы».':sample.challenge?'Пройди проверку сервиса.':sample.queue?.length?'Выбери трек в очереди.':sample.loading?'Загружаю сервис…':sample.denied?'VK ограничил доступ к плейлисту.':'Проверяю доступ к трекам.') : sample.challenge?'Пройди проверку здесь или выбери «Окно проверки».':sample.auth?'Заверши вход у сервиса.':sample.waiting?'Выбери запись на странице. Если сервис запросит вход, войди у него.':'Личный плеер · Слышишь только ты';
+          hint.textContent=ok.browserAudio && (sample.auth || sample.challenge) ? 'Нажми «Проверить вход» в плеере.' :
+          sample.failed?'Страница не загрузилась. Нажми «Повторить».':sample.restoring?'Возвращаю запись…':item.service && sample.waiting ? (sample.auth?'Войди через настройки «Музыкальные сервисы».':sample.challenge?'Пройди проверку сервиса.':sample.queue?.length?'Выбери трек в очереди.':sample.loading?'Загружаю сервис…':sample.denied?'VK ограничил доступ к плейлисту.':'Проверяю доступ к трекам.') : sample.challenge?'Пройди проверку здесь или выбери «Окно проверки».':sample.auth?'Заверши вход у сервиса.':sample.waiting?'Выбери запись на странице. Если сервис запросит вход, войди у него.':'Личный плеер · Слышишь только ты';
         }
         clock=window.OwlSurface.watchClock(id,tick,()=>surface.nearEnd,600,stop);
       });
@@ -563,13 +600,23 @@ window.OwlPlaylist = (() => {
     const v = state.room;
     if (!v?.owlInvited || watching || !window.ChannelOwl.allowed(v,'playlists')) return;
     const previous=current;
-    let resolved;
+    let resolved,confirmedVideo;
+    // The address is public to the room. Only start from this dialog's
+    // explicit broadcast action, never a recent link or a silent edit.
     const canCheck=item=>item && !item.resource && !item.embed && !item.service && !item.film &&
       !/[?#]/.test(item.url) && !/\.(?:m3u8|mpd|mp4|webm|ogv|mov|m4v)$/i.test(item.url) &&
       !/(^|\.)(vk\.cc|vk\.me|ya\.cc|yandex\.ru|spoti\.fi|spotify\.link|zvuk\.com|vk\.com|vk\.ru)$/.test(item.site);
+    const directVideo=item=>v.roomVideo && window.desktop?.roomVideoSource &&
+      window.RoomVideoCapture && window.desktop.screen && item &&
+      (item.vkVideo || item.music ? item : (item.playerUrl || canCheck(item)) && window.MusicLinks.publicPage(item.url));
     async function validate(raw) {
       const item=parse(raw);
       resolved=null;
+      confirmedVideo=directVideo(item);
+      if (confirmedVideo) {
+        resolved=confirmedVideo;
+        return '';
+      }
       if (!canCheck(item)) return linkError(raw);
       let preview;
       try { preview=await window.desktop?.preview(item.url); } catch { /* A site may block metadata requests. */ }
@@ -581,15 +628,22 @@ window.OwlPlaylist = (() => {
     if (state.room!==v || current!==previous || user!==state.me?.id || base!==Api.base) return;
     const value=await askText(previous?'Заменить ссылку':'Онлайн-эфир',typeof prefill==='string'?prefill:previous?.url||'',{
       hint:v.roomVideo?'Вставь ссылку и нажми ▶ в плеере. Для общего потока достаточно доступа у ведущего. Защищённые записи не передаются.':'Вставь ссылку и нажми ▶ в плеере. На сайтах общая пауза доступна для совместимых записей. У каждого должен быть доступ к ним.',
-      recent,validate, describe:value=>canCheck(parse(value))?'При сохранении проверим, есть ли на странице открытое видео. Сайт увидит запрос с твоего устройства.':explain(parse(value)),
+      recent,validate,actionLabel:value=>directVideo(parse(value))?'Открыть для комнаты':'',
+      describe:value=>directVideo(parse(value))?'Участники увидят публичный адрес видео. Открывай только записи, которыми можно делиться. Если видео не начнётся само, нажми ▶ в плеере.':
+        canCheck(parse(value))?'При сохранении проверим, есть ли на странице открытое видео. Сайт увидит запрос с твоего устройства.':explain(parse(value)),
       maxlength:2048,label:'Видео, трек, альбом, исполнитель или плейлист'});
     if (!value || user!==state.me?.id || base!==Api.base || state.room!==v || !v.owlInvited || current!==previous || !window.ChannelOwl.allowed(v,'playlists')) return;
     const item=resolved || parse(value.trim());
     if (!item || (!item.embed && !item.service && !item.film && !item.website)) return;
-    if (item.url===previous?.url) return true;
-    if (item.website && !item.playerUrl && previous && !await ask('На странице нет прямой ссылки на видео. Открыть страницу в плеере вместо текущей записи?',{title:'Открыть страницу вместо плеера?',ok:'Заменить'})) return;
+    if (item.url===previous?.url && !confirmedVideo) return true;
+    if (!confirmedVideo && item.website && !item.playerUrl && previous && !await ask('На странице нет прямой ссылки на видео. Открыть страницу в плеере вместо текущей записи?',{title:'Открыть страницу вместо плеера?',ok:'Заменить'})) return;
     if (state.room===v && v.owlInvited && current===previous && window.ChannelOwl.allowed(v,'playlists')) {
       show(v,item);
+      if (confirmedVideo && v.joined && !v.reconnecting && v.roomVideo) {
+        const start=panel.querySelector('.owl-sync');
+        if (start && item.website) await window.OwlOnline.together(v,item,start,panel.querySelector('.owl-meta span'));
+        else start?.click();
+      }
       return true;
     }
   }
