@@ -757,6 +757,24 @@ body:has(#settings:not(.hidden)) #owl-listen.owl-docked { width:calc(clamp(218px
 :is(#owl-listen,#personal-online,#owl-offer,.player-pop) .owl-web-controls:not(:has(:is(button,.owl-present-status):not([hidden]))) {display:none}
 .owl-surface:fullscreen .owl-web-controls .owl-theater {display:inline-grid}
 :is(#owl-listen:not(.owl-floating),#sovon-dialog #personal-online,#owl-offer) .owl-surface:not(.owl-music,.owl-verifying) {min-height:258px}
+/* A native view is hidden when even one corner is clipped. Fit the public
+   page before its first navigation, then keep the target still while the
+   help links appear. The expanded dialog has its own viewport. */
+:is(#owl-listen:not(.owl-floating),#sovon-dialog #personal-online) .owl-playlist:has(> .owl-surface .owl-check-browser) {
+  margin-block:0; padding-block:6px; row-gap:6px;
+}
+:is(#owl-listen:not(.owl-floating),#sovon-dialog #personal-online) .owl-playlist:has(> .owl-surface .owl-check-browser) > .owl-meta :is(b,span) {
+  display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden;
+}
+:is(#owl-listen:not(.owl-floating),#sovon-dialog #personal-online) .owl-surface:not(.owl-music,:fullscreen):has(.owl-check-browser) {
+  min-height:0; max-height:clamp(164px,calc(52vh - 108px),520px);
+}
+.owl-verifying > .owl-web-controls:has(.owl-check-browser),
+.owl-verifying .owl-check[open] > .owl-web-controls:has(.owl-check-browser) {
+  flex:0 0 68px; align-content:start; overflow:auto; gap:4px 6px;
+}
+.owl-verifying .owl-web-controls:has(.owl-check-browser) .btn {padding:4px 7px;min-height:30px;height:30px}
+.owl-verifying .owl-web-controls:has(.owl-check-browser) .owl-check-note {font-size:11px;line-height:1.3}
 #personal-online,#owl-offer {container-type:inline-size}
 @container(max-width:450px) {
   .player-tools {gap:2px;padding:2px}

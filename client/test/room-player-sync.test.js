@@ -488,6 +488,39 @@ test('a guest can replace a pending row throughout a cold reload without losing 
   assert.equal(listener.last.track,'1');
 });
 
+test('a failed post-reload transfer never publishes a different paused album row',async()=>{
+  let time=1000;
+  const {host,listener,commands,tick,track}=await room('ya:album/1',makeDeck({now:()=>time}));
+  await tick(first);
+  host.deck.selectTrack('2',1);
+  await Promise.resolve();
+  const selected={...first,track:'2',position:0,playing:false};
+  time+=2500;
+  await tick({...selected,streamTimeout:true},2500);
+  assert.equal(commands.at(-1).action,'reload');
+  time+=2500;
+  await tick({...selected,track:undefined,returned:true},2500);
+  time+=300;
+  await tick({...selected,buffering:true,receivingTrack:'2'},300);
+  const stale={...first,playing:false,position:0,streamTimeout:true};
+  time+=11000;
+  await tick({...stale,streamDelayed:true,receivingTrack:'2'},11000);
+  for(const ms of [14000,7000]) {
+    time+=ms;
+    await tick(stale,ms);
+    assert.equal(host.deck.root.dataset.current,'2');
+    assert.equal(listener.last.track,'2');
+    assert.equal(listener.last.roomPlaying,false);
+    assert.equal(track.enabled,false);
+  }
+  listener.controls.roomToggle();
+  assert.equal(commands.at(-1).action,'pick');
+  assert.equal(commands.at(-1).track,'2');
+  await tick({...selected,playing:true,position:300});
+  assert.equal(listener.last.playing,true);
+  assert.equal(track.enabled,true);
+});
+
 test('a rejected seek for a previous Yandex row must not interrupt a new queue pick', async () => {
   const old=Promise.withResolvers();
   const calls=[];

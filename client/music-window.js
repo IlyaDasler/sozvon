@@ -1246,7 +1246,8 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         return {changed:true};
       }
       if (command?.action==='pick' && command.ifCurrent!=null &&
-          (follow || !resource?.startsWith('ya:') || !p.playing || p.lastTrack!==command.ifCurrent ||
+          (follow || !resource?.startsWith('ya:') || p.lastTrack!==command.ifCurrent ||
+           (command.ifPaused===true ? p.playing || p.nativePlaying || p.lastPosition || p.albumPick?.rollbackTried : !p.playing) ||
            !musicLinks.validTrack(resource,command.ifCurrent) || command.track===command.ifCurrent ||
            p.albumPick?.track!==command.track || p.requestedTrack!==command.track)) return {superseded:true};
       // Re-check at IPC delivery. A new range or a new selection may have
@@ -1382,6 +1383,10 @@ function createMusicPage({ WebContentsView, session, BrowserWindow, confirmPrese
         target.expiresAt=Date.now()+(correcting?800:4000);
         if (correcting) target.ifCurrent=command.ifCurrent;
         else p.albumPick={track:target.track,at:Date.now()};
+        if (correcting && command.ifPaused===true) {
+          target.ifPaused=true;
+          p.albumPick.rollbackTried=true;
+        }
       }
       else if (p.albumPick && target && target.resumeId!==p.albumPick.track) p.albumPick=null;
       const presenting=p.presentation;
@@ -2445,8 +2450,15 @@ function catalogue(service, media, wanted, action, nativePlaying, target, level)
   if (region) player.unshift(region);
   // Re-check the actual player in this document before either row lookup.
   // The intended recording may already have started since the last IPC.
-  if (target?.ifCurrent && (!region || inside(region)!==target.ifCurrent ||
-      !control(region,pauseSelector) || !nativePlaying)) return {changed:false};
+  if (target?.ifCurrent) {
+    if (!region || inside(region)!==target.ifCurrent) return {changed:false};
+    if (target.ifPaused) {
+      if (nativePlaying || media && (!media.paused || media.seeking || media.currentTime) ||
+          navigator.mediaSession?.playbackState==='playing' || control(region,pauseSelector) ||
+          region.querySelector('input[type="range"][aria-label*="таймкод"]')?.value!=='0' ||
+          !control(region,play)) return {changed:false};
+    } else if (!control(region,pauseSelector) || !nativePlaying) return {changed:false};
+  }
   // Keep the row handle only in the current document. Revalidate it on
   // every press because a virtual list can recycle a node for another ID.
   if ((service==='zv' || service==='ya' || vk) && action==='pick' && Number.isSafeInteger(target.index)) {

@@ -6,7 +6,7 @@ const {EventEmitter}=require('node:events');
 const vm=require('node:vm');
 const {createMusicPage}=require('../music-window');
 const url='https://music.yandex.ru/album/42';
-function makeDeck(t,onCommand){
+function makeDeck(t,onCommand,initial={}){
   const elements=[];
   const el=(_,props,...children)=>({
     ...props,children,dataset:{},classList:{toggle(){}},isConnected:true,
@@ -34,9 +34,9 @@ function makeDeck(t,onCommand){
   const commands=[];
   const deck=window.OwlSurface.mount(el(),randomUUID(),{url,catalogue:true,
     control:async(action,opts)=>{commands.push([action,opts.track,opts.silentStart]);return onCommand?.(action,opts) ?? {changed:true};}});
-  const base={queue:[{id:'4'},{id:'3'}],track:'4',playing:false,position:0,duration:190000};
-  const delayed={...base,track:'3',streamTimeout:true,buffering:true,receiving:false,canResume:true};
-  deck.update(base);deck.selectTrack('3',1);
+  const base={queue:[{id:'4'},{id:'3'}],track:'4',playing:false,position:0,duration:190000,...initial};
+  const delayed={...base,track:'3',position:0,playing:false,streamTimeout:true,buffering:true,receiving:false,canResume:true};
+  deck.update(base);deck.selectTrack('3',base.queue.findIndex(row=>row.id==='3'));
   return {commands,deck,element:name=>elements.findLast(node=>node.className===name),
     tick(ms,override={}){now=10000+ms;deck.update({...delayed,...override});}};
 }
@@ -75,6 +75,93 @@ test('slow open range keeps the new selection through missing and stale labels, 
   assert.deepEqual(commands.map(x=>x[0]),['pick']);
   assert.equal(element('owl-feedback').textContent,'');
   assert.equal(element('owl-retry').hidden,true);
+});
+test('a stale paused fourth row after cold reload cannot replace row three on timeout or manual Retry',async t=>{
+  const queue=['1','2','3','4','5'].map(id=>({id,title:'Row '+id}));
+  const calls=[];
+  const {tick,element}=makeDeck(t,(action,opts)=>{calls.push([action,opts.track,opts.index]);},
+    {queue,track:'4',playing:true,position:1500});
+  const selected=ms=>{
+    const card=element('owl-deck');
+    assert.equal(card.dataset.current,'3','selected track at '+ms+' ms');
+    assert.equal(card.dataset.index,'2');
+    assert.equal(element('owl-record').children[1].firstChild.textContent,'Row 3');
+  };
+  tick(20,{receiving:true,receivingTrack:'3',streamTimeout:false});
+  tick(2446,{canResume:false});
+  tick(2511,{waiting:true,loading:true,queue:[],track:undefined});
+  const restored={returned:true,streamTimeout:false,buffering:false,track:undefined};
+  tick(4912,restored);
+  const loading={receivingTrack:'3',receiving:true,streamTimeout:false,canResume:false};
+  tick(5158,loading);
+  tick(9494,{...loading,streamDelayed:true});
+  selected(9494);
+  const stale={track:'4',playing:false,position:0,buffering:false,receiving:false,canResume:false};
+  tick(10344,{...stale,streamDelayed:true,receivingTrack:'3',streamTimeout:false});
+  selected(10344);
+  tick(16292,{...stale,streamDelayed:true,receivingTrack:'3',streamTimeout:true});
+  selected(16292);
+  for (const ms of [30328,37048]) {
+    tick(ms,{...stale,streamTimeout:true});
+    selected(ms);
+  }
+  assert.deepEqual(calls,[['pick','3',2],['reload',undefined,undefined],['pick','3',2]]);
+  const retry=element('owl-retry');
+  assert.equal(retry.hidden,false);
+  assert.ok(!retry.disabled);
+  await retry.onclick();
+  if(calls.at(-1)[0]==='reload')tick(39600,{...restored,track:'4'});
+  const retried=calls.slice(3).filter(([action])=>action!=='reload');
+  assert.equal(retried.length,1);
+  assert.ok(['pick','resume'].includes(retried[0][0]));
+  assert.equal(retried[0][1],'3');
+  if(retried[0][0]==='pick')assert.equal(retried[0][2],2);
+  tick(40200,{playing:true,position:120,streamTimeout:false,buffering:false,canResume:false});
+  selected(40200);
+  assert.equal(retry.hidden,true);
+});
+test('a stable idle rollback after reload can be corrected once, before a transport failure',t=>{
+  const calls=[];
+  const {tick}=makeDeck(t,(action,opts)=>calls.push([action,opts.track,opts.ifCurrent,opts.ifPaused]));
+  tick(2450,{canResume:false});
+  tick(4912,{returned:true,streamTimeout:false,buffering:false,track:undefined});
+  tick(5140,{receivingTrack:'3',receiving:true,streamTimeout:false});
+  const old={track:'4',streamDelayed:true,receivingTrack:'3',streamTimeout:false,buffering:false};
+  tick(10344,old);
+  tick(10900,old);
+  assert.equal(calls.length,3);
+  tick(11200,old);
+  tick(13000,old);
+  assert.deepEqual(calls.slice(3),[['pick','3','4',true]]);
+});
+for(const pause of [false,true]) test('a late album start after timeout respects a room pause: '+pause,t=>{
+  const calls=[];
+  const {tick,deck,element}=makeDeck(t,(action,opts)=>calls.push([action,opts.track,opts.playing]));
+  tick(2450,{canResume:false});
+  tick(4912,{returned:true,streamTimeout:false,buffering:false,track:undefined});
+  tick(5140,{receivingTrack:'3',receiving:true,streamTimeout:false});
+  tick(10344,{track:'4',streamDelayed:true,receivingTrack:'3',streamTimeout:false,buffering:false});
+  tick(30328,{track:'4',streamTimeout:true,buffering:false,canResume:false});
+  assert.equal(element('owl-retry').hidden,false);
+  if(pause)deck.cancelStart();
+  const late={track:'3',playing:true,position:150,streamTimeout:false,buffering:false,canResume:false};
+  tick(31000,late);
+  tick(31500,{...late,position:650});
+  assert.deepEqual(calls.slice(3),pause?[['transport','3',false]]:[]);
+  assert.equal(element('owl-toggle').dataset.icon,pause?'play':'pause');
+});
+test('switching rows cancels a stale idle correction during album recovery',t=>{
+  const calls=[];
+  const {tick,deck}=makeDeck(t,(action,opts)=>calls.push([action,opts.track]));
+  tick(2450,{canResume:false});
+  tick(4912,{returned:true,streamTimeout:false,buffering:false,track:undefined});
+  tick(5140,{receivingTrack:'3',receiving:true,streamTimeout:false});
+  const old={track:'4',streamDelayed:true,receivingTrack:'3',streamTimeout:false,buffering:false};
+  tick(10344,old);
+  deck.selectTrack('4',0);
+  tick(11344,old);
+  tick(12344,{track:'4',playing:true,position:400,streamTimeout:false,buffering:false});
+  assert.deepEqual(calls.slice(3),[['pick','4']]);
 });
 test('automatic reload refused by a fresh range restores the pending selection',async t=>{
   const {commands,tick}=makeDeck(t,(action,opts)=>{
@@ -284,6 +371,18 @@ async function fixture(t){
   now+=25200;
   return {state,clock,range,wc,resume:()=>clock({action:'resume',silentStart:true,track:'3'})};
 }
+for(const mode of ['idle','moved','playing','switched'])test('paused rollback guard in the actual page, '+mode,async t=>{
+  const {state,clock}=await fixture(t);
+  state.id='4';
+  await clock();
+  if(mode==='moved')state.time='3';
+  if(mode==='playing')state.pausing=true;
+  if(mode==='switched')state.id='3';
+  const cmd={action:'pick',track:'3',index:1,ifCurrent:'4',ifPaused:true};
+  await clock(cmd);
+  await clock(cmd);
+  assert.equal(state.clicks,mode==='idle'?1:0);
+});
 for (const changed of [true,false]) test('album correction checks the live region before clicking, switched='+changed,async t=>{
   const {state,clock,wc}=await fixture(t);
   await clock({action:'pick',track:'3',index:1});

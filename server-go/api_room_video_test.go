@@ -138,6 +138,63 @@ func TestRoomVideoRelay(t *testing.T) {
 		music["roomAudio"], music["buffering"] = false, true
 		a.controlOnline(h, host, music)
 		check(false)
+		// 4.0.1 supports room video, but its music button only knows playing.
+		// Use the original wire shape and the same connected listener for
+		// both sides of the rolling update. Only the host confirms playback.
+		legacyToggle := func(playing bool) {
+			a.requestTransport(g, guest, map[string]any{
+				"roomId": float64(room.ID), "host": float64(host.ID), "resource": music["resource"],
+				"video": "", "track": music["track"], "playing": !playing,
+			})
+		}
+		expectTransport := func(t *testing.T, play bool) {
+			t.Helper()
+			got := read(hWS, "room:transport")
+			if got["playing"] != play || got["track"] != music["track"] || got["resource"] != music["resource"] {
+				t.Fatalf("unexpected legacy transport: %v", got)
+			}
+		}
+		t.Run("LegacyListenerDuringBuffering", func(t *testing.T) {
+			music["roomAudio"], music["buffering"], music["playing"] = true, true, false
+			a.controlOnline(h, host, music)
+			check(true)
+			legacyToggle(false)
+			// The next frame must be the unchanged snapshot on every socket.
+			// A forwarded Play would appear first on the host's ordered socket.
+			v.sendOnline(room.ID)
+			check(true)
+			music["playing"], music["buffering"] = true, false
+			a.controlOnline(h, host, music)
+			check(false)
+			legacyToggle(true)
+			expectTransport(t, false)
+			v.sendOnline(room.ID)
+			check(false)
+			music["playing"] = false
+			a.controlOnline(h, host, music)
+			check(false)
+			legacyToggle(false)
+			expectTransport(t, true)
+		})
+		t.Run("LegacyHostOmitsBuffering", func(t *testing.T) {
+			music["roomAudio"], music["buffering"], music["playing"] = true, true, false
+			a.controlOnline(h, host, music)
+			check(true)
+			// The same source and row must not inherit a previous loading flag.
+			delete(music, "buffering")
+			a.controlOnline(h, host, music)
+			check(false)
+			legacyToggle(false)
+			expectTransport(t, true)
+			music["playing"] = true
+			a.controlOnline(h, host, music)
+			check(false)
+			legacyToggle(true)
+			expectTransport(t, false)
+			music["playing"] = false
+			a.controlOnline(h, host, music)
+			check(false)
+		})
 		a.controlOnline(h, host, map[string]any{"roomId": float64(room.ID), "stop": true})
 		for _, socket := range []*websocket.Conn{hWS, gWS, oldWS} {
 			read(socket, "room:online")

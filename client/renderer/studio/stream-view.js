@@ -415,6 +415,8 @@ window.OwlSurface=(()=>{
       // A room pause at the very end is still a manual action. Discard the
       // previous boundary before the provider reports a stopped clock.
       follow?.manual();
+      // A timed-out selection can still start after pending has been cleared.
+      if (albumRestore?.awaitingLateStart) albumRestore.awaitingLateStart=false;
       if (zvuk && !viewer) {
         // A paused preload at zero can still report buffering for many ticks.
         // Cancel both the pending command and the independent stall watchdog.
@@ -441,6 +443,24 @@ window.OwlSurface=(()=>{
       sample=value || {};
       if (albumRestore && (sample.auth || sample.challenge || sample.denied)) {
         albumRestore=pending=lastAttempt=null;
+        notice='';
+      }
+      // The service can return to the outgoing, paused mini-player several
+      // seconds after acknowledging the reloaded row. Expiry of the last
+      // network request is a failed selection, not a change of song.
+      if (yandex && !viewer && !albumRestore && pending?.recovered && pending.action==='pick' &&
+          pending.playing && pending.track && pending.bufferedAt && sample.track!==pending.track &&
+          sample.streamTimeout && !sample.receivingTrack && !sample.receiving && !sample.playing &&
+          !sample.position && !sample.selecting && !sample.waiting && !sample.loading &&
+          !sample.restoring && !sample.auth && !sample.challenge && !sample.denied &&
+          !sample.failed && !sample.ended && sample.queue?.some(r=>r.id===pending.track)) {
+        albumRestore={request:pending,rows:sample.queue,ready:true,failed:true,awaitingLateStart:true};
+        pending=null;
+        notice='Не удалось загрузить выбранный трек. Повтори запуск или выбери другой трек.';
+      }
+      if (albumRestore?.awaitingLateStart && sample.track===albumRestore.request.track &&
+          sample.playing && sample.position>0 && !sample.waiting && !sample.failed) {
+        albumRestore=null;
         notice='';
       }
       if (albumRestore) {
@@ -502,6 +522,23 @@ window.OwlSurface=(()=>{
               options.control('pick',{track:pending.track,index,ifCurrent:other}).catch(()=>{});
               return true;
             }
+          }
+        }
+        // After a recovery the service can silently return to the previous
+        // paused row while continuing its own speculative requests. Only
+        // correct a stable rollback after the requested row was observed.
+        if (pending?.recovered && pending.action==='pick' && pending.playing && !pending.reloading &&
+            !pending.rollbackTried && pending.track && !sample.waiting && !sample.selecting) {
+          if (sample.track===pending.track) pending.observed=true;
+          if (!pending.observed || !sample.track || sample.track===pending.track || sample.playing ||
+              sample.position || sample.ended || sample.denied || sample.loading || sample.restoring ||
+              sample.streamTimeout || !sample.streamDelayed || sample.receivingTrack!==pending.track ||
+              sample.queue?.[pending.index]?.id!==pending.track) pending.rollback=null;
+          else if (pending.rollback?.track!==sample.track) pending.rollback={track:sample.track,at:Date.now()};
+          else if (Date.now()-pending.rollback.at>=800) {
+            pending.rollbackTried=true;
+            options.control('pick',{track:pending.track,index:pending.index,ifCurrent:sample.track,ifPaused:true}).catch(()=>{});
+            return true;
           }
         }
         // During a confirmed transfer the previous bar can temporarily reappear.
