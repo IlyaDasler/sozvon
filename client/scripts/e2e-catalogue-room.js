@@ -121,8 +121,12 @@ runTest(async()=>{
   ipcMain.handle('music-page:linked',()=>false);
   // Simulate missing first bytes only in the clock response.
   // Navigation, row selection, audio capture and room delivery stay real.
-  let simulateTimeout=false,reloads=0;
+  let simulateTimeout=false,reloads=0,rejectPlay=false;
   ipcMain.handle('music-page:clock',async(e,id,cmd)=>{
+    if(rejectPlay && cmd?.action==='resume' && e.sender===host.webContents){
+      rejectPlay=false;
+      return {changed:false};
+    }
     if(simulateTimeout && cmd?.action==='reload'){
       reloads++;
       simulateTimeout=false;
@@ -416,6 +420,20 @@ runTest(async()=>{
         getComputedStyle(coverProbe.img).backgroundImage===coverProbe.src && coverProbe.changes===0`),true,code+' mascot must stay mounted through transport');
     }
     await js(listener,'coverProbe.observer.disconnect();delete window.coverProbe;true');
+    if(code==='ya'){
+      const guestPlay="document.querySelector('#owl-offer .owl-room-toggle:enabled[data-icon=play]')";
+      const failed="document.querySelector('#owl-offer').innerText.includes('Не удалось запустить трек')";
+      await run("document.querySelector('#owl-listen .owl-toggle').click();true");
+      await checkPair(read,'before rejected play',levels,true,'1');
+      rejectPlay=true;
+      await run("document.querySelector('#owl-listen .owl-toggle').click();true");
+      await waitFor(listener,failed+' && '+guestPlay,'Retry available to listener after rejected start',5500);
+      assert.equal(rejectPlay,false);
+      await js(listener,guestPlay+'.click();true');
+      await checkPair(read,'listener recovered from rejected play',levels,false,'1');
+      assert.equal(await js(listener,failed),false);
+      assert.equal(guestRequests,0);
+    }
     await guestTransport(code,levels);
     await run("document.querySelectorAll('#owl-listen .owl-tracks button')[1].click();true");
     await checkPair(read,code+' second tone',levels,false,'2');

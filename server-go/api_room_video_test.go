@@ -83,20 +83,24 @@ func TestRoomVideoRelay(t *testing.T) {
 			"resource": "sync:ya:album/1", "track": "12", "position": 0.0, "playing": false, "roomAudio": true, "buffering": true}
 		a.controlOnline(g, guest, music)
 		read(gWS, "room:online:denied")
-		check := func(buffering bool) {
+		check := func(t *testing.T, buffering bool) {
 			t.Helper()
 			for _, socket := range []*websocket.Conn{hWS, gWS, oldWS} {
 				data := read(socket, "room:online")["playback"].(map[string]any)
 				flag, present := data["buffering"]
+				wantFailure := music["startFailed"] == true && music["roomAudio"] == true && music["playing"] == false && !buffering
+				if failed, sent := data["startFailed"]; sent != wantFailure || sent && failed != true {
+					t.Fatalf("unexpected start failure: %v, want %v", data, wantFailure)
+				}
 				if present != buffering || present && flag != true || data["playing"] != music["playing"] || data["track"] != music["track"] {
 					t.Fatalf("unexpected music state: %v", data)
 				}
 			}
 		}
 		a.controlOnline(h, host, music)
-		check(true)
+		check(t, true)
 		v.sendOnline(room.ID) // The same snapshot is sent to late joiners.
-		check(true)
+		check(t, true)
 		control := map[string]any{"roomId": float64(room.ID), "host": float64(host.ID),
 			"resource": music["resource"], "video": "", "track": "11", "playing": false}
 		a.requestTransport(g, guest, control) // A late pause for the previous row.
@@ -115,7 +119,7 @@ func TestRoomVideoRelay(t *testing.T) {
 		}
 		music["buffering"] = false
 		a.controlOnline(h, host, music)
-		check(false)
+		check(t, false)
 		a.requestTransport(g, guest, control) // Now a duplicate pause.
 		control["playing"] = true
 		a.requestTransport(g, guest, control)
@@ -125,19 +129,19 @@ func TestRoomVideoRelay(t *testing.T) {
 		music["buffering"] = true
 		music["playing"] = true
 		a.controlOnline(h, host, music)
-		check(false)
+		check(t, false)
 		music["playing"] = false
 		for _, flag := range []any{false, "true", 1.0, true} {
 			music["buffering"] = flag
 			a.controlOnline(h, host, music)
-			check(flag == true)
+			check(t, flag == true)
 		}
 		delete(music, "buffering")
 		a.controlOnline(h, host, music)
-		check(false)
+		check(t, false)
 		music["roomAudio"], music["buffering"] = false, true
 		a.controlOnline(h, host, music)
-		check(false)
+		check(t, false)
 		// 4.0.1 supports room video, but its music button only knows playing.
 		// Use the original wire shape and the same connected listener for
 		// both sides of the rolling update. Only the host confirms playback.
@@ -154,46 +158,69 @@ func TestRoomVideoRelay(t *testing.T) {
 				t.Fatalf("unexpected legacy transport: %v", got)
 			}
 		}
+		t.Run("ListenerRetriesAfterFailedStart", func(t *testing.T) {
+			music["roomAudio"], music["buffering"], music["playing"] = true, false, false
+			music["startFailed"] = true
+			a.controlOnline(h, host, music)
+			check(t, false)
+			v.sendOnline(room.ID)
+			check(t, false)
+			legacyToggle(false)
+			expectTransport(t, true)
+			music["buffering"] = true
+			a.controlOnline(h, host, music)
+			check(t, true)
+			music["buffering"], music["playing"] = false, true
+			a.controlOnline(h, host, music)
+			check(t, false)
+			music["playing"], music["roomAudio"] = false, false
+			a.controlOnline(h, host, music)
+			check(t, false)
+			music["roomAudio"], music["startFailed"] = true, "true"
+			a.controlOnline(h, host, music)
+			check(t, false)
+			delete(music, "startFailed")
+		})
 		t.Run("LegacyListenerDuringBuffering", func(t *testing.T) {
 			music["roomAudio"], music["buffering"], music["playing"] = true, true, false
 			a.controlOnline(h, host, music)
-			check(true)
+			check(t, true)
 			legacyToggle(false)
 			// The next frame must be the unchanged snapshot on every socket.
 			// A forwarded Play would appear first on the host's ordered socket.
 			v.sendOnline(room.ID)
-			check(true)
+			check(t, true)
 			music["playing"], music["buffering"] = true, false
 			a.controlOnline(h, host, music)
-			check(false)
+			check(t, false)
 			legacyToggle(true)
 			expectTransport(t, false)
 			v.sendOnline(room.ID)
-			check(false)
+			check(t, false)
 			music["playing"] = false
 			a.controlOnline(h, host, music)
-			check(false)
+			check(t, false)
 			legacyToggle(false)
 			expectTransport(t, true)
 		})
 		t.Run("LegacyHostOmitsBuffering", func(t *testing.T) {
 			music["roomAudio"], music["buffering"], music["playing"] = true, true, false
 			a.controlOnline(h, host, music)
-			check(true)
+			check(t, true)
 			// The same source and row must not inherit a previous loading flag.
 			delete(music, "buffering")
 			a.controlOnline(h, host, music)
-			check(false)
+			check(t, false)
 			legacyToggle(false)
 			expectTransport(t, true)
 			music["playing"] = true
 			a.controlOnline(h, host, music)
-			check(false)
+			check(t, false)
 			legacyToggle(true)
 			expectTransport(t, false)
 			music["playing"] = false
 			a.controlOnline(h, host, music)
-			check(false)
+			check(t, false)
 		})
 		a.controlOnline(h, host, map[string]any{"roomId": float64(room.ID), "stop": true})
 		for _, socket := range []*websocket.Conn{hWS, gWS, oldWS} {

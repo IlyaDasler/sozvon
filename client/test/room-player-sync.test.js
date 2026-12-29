@@ -749,6 +749,83 @@ test('guest replay after a paused cold start retains album recovery and publishe
   assert.equal(retry.hidden,false);
 });
 
+for(const next of ['play','current row','other row','late arrival'])
+test('listener sees a failed album start after 37 seconds and can recover: '+next,async()=>{
+  let time=1000;
+  const {host,listener,commands,tick,track,changes}=await room('ya:album/1',makeDeck({now:()=>time}));
+  const rows=['1','2','3','4','5'].map(id=>({id,title:'Row '+id,duration:181000}));
+  const old={queue:rows,track:'4',position:0,playing:false};
+  const selected={...old,track:'3'};
+  const loading={...selected,receiving:true,receivingTrack:'3',streamDelayed:true};
+  const advance=async (ms,s)=>{const delta=1000+ms-time;time=1000+ms;await tick(s,delta);};
+  await tick({...old,position:2100,playing:true});
+  await host.deck.root.children[1].children[2].firstChild.onclick();
+  for(let i=100;i<25400;i+=420)await advance(i,loading);
+  await advance(25411,{...selected,streamTimeout:true});
+  await advance(26000,{loading:true,waiting:true,queue:[]});
+  await advance(27850,{...old,returned:true});
+  for(let i=27900;i<36000;i+=420)await advance(i,loading);
+  assert.equal(listener.hint.textContent,'Загружаю музыку…');
+  const exhausted={...selected,expiredTrack:'3',streamTimeout:true};
+  await advance(36100,exhausted);
+  await advance(37069,exhausted);
+  assert.equal(host.deck.startFailed,true);
+  assert.equal(listener.last.track,'3');
+  assert.equal(listener.last.roomPlaying,false);
+  assert.equal(track.enabled,false);
+  assert.equal(listener.hint.textContent,'Не удалось запустить трек. Попробуй ещё раз или выбери другой');
+  assert.equal(changes.at(-1).startFailed,true);
+  assert.ok(!changes.at(-1).buffering);
+  const guest=makeDeck()(listener.controls);
+  guest.root.isConnected=true;
+  guest.update(listener.last);
+  const toggle=guest.root.firstChild.children[1].children[1];
+  assert.equal(toggle.dataset.icon,'play');
+  assert.equal(toggle.disabled,false);
+  assert.equal(guest.root.children[1].inert,false);
+  const target=next==='other row'?'1':'3';
+  const count=commands.length;
+  if(next!=='late arrival'){
+    if(next==='play')await toggle.onclick();
+    else await guest.root.children[1].children[Number(target)-1].firstChild.onclick();
+    assert.deepEqual(commands.slice(count).map(c=>[c.action,c.track,c.retryAfterReload]),[['pick',target,undefined]]);
+    await advance(37200,{...selected,track:target});
+    assert.equal(listener.hint.textContent,'Загружаю музыку…');
+    assert.ok(!('startFailed' in changes.at(-1)));
+  }
+  await advance(37600,{...selected,track:target,playing:true,position:120});
+  assert.equal(listener.last.track,target);
+  assert.equal(listener.last.playing,true);
+  assert.equal(track.enabled,true);
+  assert.ok(!('startFailed' in changes.at(-1)));
+  await advance(38000,{...selected,track:target,position:210});
+  assert.equal(listener.hint.textContent,'На паузе');
+});
+
+test('a guest sees only an actual start failure, not a rejected seek or a stale flag during playback',async()=>{
+  const {host,listener,changes,tick}=await room('ya:album/1',makeDeck());
+  const idle={...first,playing:false,position:0};
+  await tick(idle);
+  host.onCommand=()=>({changed:false});
+  const button=host.deck.root.firstChild.children[1].children[1];
+  await button.onclick();
+  await tick(idle);
+  assert.equal(changes.at(-1).startFailed,true,'publish the error immediately even from an idle state');
+  const stale={...changes.at(-1),host:1};
+  const slider=host.deck.root.firstChild.children[2].firstChild;
+  slider.value=200;
+  slider.onchange();
+  await new Promise(resolve=>setImmediate(resolve));
+  await tick(idle);
+  assert.ok(!('startFailed' in changes.at(-1)));
+  assert.equal(listener.hint.textContent,'На паузе');
+  listener.receive({type:'room:online',playback:{...stale,buffering:true}});
+  assert.equal(listener.hint.textContent,'Загружаю музыку…');
+  listener.receive({type:'room:online',playback:{...stale,playing:true}});
+  assert.equal(listener.last.playing,true);
+  assert.doesNotMatch(listener.hint.textContent,/Не удалось/);
+});
+
 test('a failed post-reload transfer never publishes a different paused album row',async()=>{
   let time=1000;
   const {host,listener,commands,tick,track}=await room('ya:album/1',makeDeck({now:()=>time}));

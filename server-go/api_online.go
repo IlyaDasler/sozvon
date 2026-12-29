@@ -25,6 +25,7 @@ type onlinePlayback struct {
 	Position    int64      `json:"position"`
 	Playing     bool       `json:"playing"`
 	Buffering   bool       `json:"buffering,omitempty"`
+	StartFailed bool       `json:"startFailed,omitempty"`
 	Audio       bool       `json:"roomAudio,omitempty"`
 	RoomVideo   bool       `json:"roomVideo,omitempty"`
 	Duration    int64      `json:"duration,omitempty"`
@@ -295,6 +296,9 @@ func (a *server) controlOnline(c *realtime.Conn, u *store.User, m map[string]any
 			next.Audio, _ = m["roomAudio"].(bool)
 			if next.Audio && !playing {
 				next.Buffering, _ = m["buffering"].(bool)
+				if !next.Buffering {
+					next.StartFailed, _ = m["startFailed"].(bool)
+				}
 			}
 			if idx, ok := queueNumber(m["activeIndex"]); ok && idx < queueLimit && next.Audio {
 				next.ActiveIndex = &idx

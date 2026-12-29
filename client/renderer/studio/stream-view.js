@@ -365,6 +365,7 @@ window.OwlSurface=(()=>{
         if (result.challenge) showService(true);
       } else if (!result || result.changed===false || result.failed) {
         pending=null;
+        if (action==='seek') lastAttempt=null;
         notice=yandex && action==='pick' && result?.changed===false
           ? 'Кнопка воспроизведения трека пока недоступна. Нажми «Повторить».'
           : 'Не удалось управлять записью. Попробуй выбрать трек снова.';
@@ -482,7 +483,10 @@ window.OwlSurface=(()=>{
       if (albumRestore) options.refreshClock?.();
     }
     return {root,get volume(){return +volume.value/100;},
-    get startFailed(){return !!notice && !pending && !sample.playing;},
+    get startFailed(){
+      return !!(notice && !pending && !sample.playing && lastAttempt?.playing &&
+        lastAttempt.track && lastAttempt.track===sample.track);
+    },
     get bufferingTrack(){return bufferingTrack();},
     pendingRow,
     get nearEnd(){return (pending?.playing && !viewer && Date.now()-pending.at<2000) || follow?.nearEnd();},

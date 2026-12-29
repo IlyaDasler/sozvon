@@ -272,6 +272,7 @@ window.OwlOnline = (() => {
     source.partial=null;
     if (source===incoming && shared?.relay) renderListener(shared);
   }
+  const startFailureText='Не удалось запустить трек. Попробуй ещё раз или выбери другой';
   function renderListener(p) {
     if (p!==shared || !incoming || incoming.resource!==p.resource) return;
     const {host,playing,position,at,track,before,after,duration}=incoming;
@@ -281,7 +282,8 @@ window.OwlOnline = (() => {
     session.listenMusic(host,p.surface.volume);
     const audio=session.peers.get(host)?.audio.roomMusic;
     const receiving=audio?.srcObject?.getAudioTracks()[0]?.muted===false;
-    p.hint.textContent=incoming.buffering?'Загружаю музыку…':!playing?'На паузе':receiving?'Идёт эфир':'Подключаю звук…';
+    p.hint.textContent=incoming.startFailed?startFailureText:
+      incoming.buffering?'Загружаю музыку…':!playing?'На паузе':receiving?'Идёт эфир':'Подключаю звук…';
     p.companion?.play(playing && receiving);
     if (!incoming.displayRows) {
       const rows=incoming.queue;
@@ -625,6 +627,7 @@ window.OwlOnline = (() => {
               socket?.send({type:'room:online',roomId:voice.roomId,hub:roomById(voice.roomId)?.hubId,
                 resource:p.resource,video:'',roomAudio:!!p.stream,track:p.track,playing:p.playing,
                 ...(p.buffering?{buffering:true}:{}),
+                ...(p.startFailed?{startFailed:true}:{}),
                 position:Math.min(p.duration || 86400000,Math.round(p.position+(p.playing?now-p.last:0))),
                 activeIndex:p.activeIndex,before:p.before,after:p.after});
             }
@@ -728,8 +731,8 @@ window.OwlOnline = (() => {
         if (heldCheck || embedded || now-p.gap<12000) {
           hint.textContent=heldCheck?(sample.auth?'Войди через настройки «Музыкальные сервисы».':'Пройди проверку сервиса.'):
             embedded?'Нажми ▶ на видео. Если оно не загрузилось, нажми «Повторить».':'Жду загрузки следующего трека…';
-          if (p.playing || p.buffering || now-p.last>3500) {
-            p.last=now;p.playing=false;p.buffering=false;
+          if (p.playing || p.buffering || p.startFailed || now-p.last>3500) {
+            p.last=now;p.playing=false;p.buffering=p.startFailed=false;
             socket?.send({type:'room:online',roomId:voice.roomId,hub:roomById(voice.roomId)?.hubId,
               resource:p.resource,video:'',roomAudio:!!p.stream,track:p.track,position:p.position,playing:false,
               activeIndex:p.activeIndex,before:p.before,after:p.after});
@@ -755,14 +758,16 @@ window.OwlOnline = (() => {
       // The service can acknowledge the row seconds before it issues a
       // range request. Until playback or cancellation, both clients need
       // Pause even when the provider's buffering flag is still false.
+      const startFailed=!!(track && catalogue && p.stream && p.surface.startFailed && !p.hold &&
+        !sample.playing && !sample.auth && !sample.challenge && !sample.failed && !sample.denied);
       const buffering=!!(track && !p.surface.startFailed && !sample.playing && !sample.auth && !sample.failed && !sample.challenge &&
         (sample.buffering || sample.receivingTrack===track || !p.hold && p.surface.bufferingTrack===track));
-      hint.textContent=buffering?'Загружаю музыку…':!p.ack?'Подключаю комнату…':sample.playing?'Идёт эфир':'На паузе';
+      hint.textContent=startFailed?'Трек не запущен':buffering?'Загружаю музыку…':!p.ack?'Подключаю комнату…':sample.playing?'Идёт эфир':'На паузе';
       if (catalogue && !track) {
         hint.textContent=p.surface.startFailed?'Трек не запущен':'Жду выбранный трек от сервиса…';
         if (!p.sent || !p.track) return;
-        if (!p.playing && !p.buffering && now-p.last<3500) return;
-        p.last=now;p.playing=false;p.buffering=false;
+        if (!p.playing && !p.buffering && !p.startFailed && now-p.last<3500) return;
+        p.last=now;p.playing=false;p.buffering=p.startFailed=false;
         socket?.send({type:'room:online',roomId:voice.roomId,hub:roomById(voice.roomId)?.hubId,
           resource:p.resource,video:'',roomAudio:!!p.stream,track:p.track,position:p.position,playing:false,
           activeIndex:p.activeIndex,before:p.before,after:p.after});
@@ -780,16 +785,17 @@ window.OwlOnline = (() => {
       const stamp=JSON.stringify(card);
       const changed=!p.sent || p.preparing || p.track!==track || p.stamp!==stamp || queue!==p.queue || p.activeIndex!==activeIndex;
       p.preparing=false;
-      if (!changed && p.buffering===buffering && p.duration===duration && p.last && p.before===before && p.after===after && now-p.last<4000 && p.playing===sample.playing &&
+      if (!changed && p.startFailed===startFailed && p.buffering===buffering && p.duration===duration && p.last && p.before===before && p.after===after && now-p.last<4000 && p.playing===sample.playing &&
           Math.abs(sample.position-p.position-(sample.playing?now-p.last:0))<1200) return;
       if (!p.sent) p.sent=now;
       p.before=before;p.after=after;p.activeIndex=activeIndex;
-      p.stamp=stamp;p.duration=duration;p.buffering=buffering;
+      p.stamp=stamp;p.duration=duration;p.buffering=buffering;p.startFailed=startFailed;
       p.last=now;p.track=track;p.position=sample.position;p.playing=sample.playing;
       if (p.videoMode) publishVideo(p);
       socket?.send({type:'room:online',roomId:voice.roomId,hub:roomById(voice.roomId)?.hubId,
         resource:item.youtubeId?'':p.resource,video:item.youtubeId || '',track,before,after,activeIndex,
         roomAudio:!!p.stream,roomVideo:p.videoMode,card,...(buffering && p.stream?{buffering:true}:{}),
+        ...(startFailed?{startFailed:true}:{}),
         duration,position:p.position,playing:p.playing});
       if (queue && queue!==p.queue) sendQueue(p,queue);
     }
@@ -834,6 +840,7 @@ window.OwlOnline = (() => {
     if (roomAudio && next.card) incoming.card=next.card;
     Object.assign(incoming,{track:next.track || '',activeIndex:next.activeIndex,before:next.before,after:next.after,playing:next.playing,position:next.position,at:performance.now()});
     incoming.buffering=!!(roomAudio && !next.playing && next.buffering===true);
+    incoming.startFailed=!!(roomAudio && !next.playing && !incoming.buffering && next.startFailed===true);
     incoming.duration=next.duration || incoming.duration || 0;
     if (shared?.relay) renderListener(shared);
     refreshInvite(voice);
