@@ -240,6 +240,33 @@ test('Apple signing secrets are not required by the unsigned macOS release build
   );
 });
 
+test('only a manual stage build exports tested Mac installers for QA', () => {
+  const build = workflow('workflows/build.yml');
+  for (const trigger of ['push', 'pull_request']) {
+    assert.deepEqual(build.on[trigger].branches.slice().sort(), ['master', 'stage']);
+  }
+  assert.equal(build.permissions.contents, 'read');
+  const steps = build.jobs['mac-builder'].steps;
+  const qa = steps.at(-1);
+  assert.match(qa.uses, /^actions\/upload-artifact@/);
+  assert.equal(qa.with.name, 'macos-stage-${{ matrix.arch }}');
+  assert.equal(qa.if, "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/stage'");
+  assert.equal(qa.with['if-no-files-found'], 'error');
+  assert.ok(steps.slice(0, -1).some(step => step.run === 'node scripts/e2e-mac-update.js' && !step['continue-on-error']));
+});
+
+test('README links use an exact release version and match the installer names', () => {
+  const readme = fs.readFileSync(path.resolve(__dirname, '../../README.md'), 'utf8');
+  const v = readme.match(/^# Созвон (\d+\.\d+\.\d+)\r?$/m)?.[1];
+  assert.ok(v && fs.existsSync(path.resolve(__dirname, `../../docs/release-${v}.md`)));
+  const repo = 'https://github.com/IlyaDasler/sozvon/releases';
+  assert.ok(readme.includes(`[Что нового в ${v}](${repo}/tag/v${v})`));
+  assert.ok(readme.includes(`| Установщик ${v} |`));
+  for (const file of [`Sozvon-Setup-${v}.exe`, `Sozvon-${v}-arm64.dmg`, `Sozvon-${v}-x64.dmg`]) {
+    assert.ok(readme.includes(`(${repo}/download/v${v}/${file})`));
+  }
+});
+
 test('Intel and Apple Silicon both exercise the updater before feed publication', () => {
   const build = workflow('workflows/build.yml').jobs['mac-builder'];
   assert.deepEqual(build.strategy.matrix.include.map(row => row.arch).sort(), ['arm64', 'x64']);
@@ -312,7 +339,7 @@ test('production release publishes only after verified platform builds and updat
 
   const version = require('../package.json').version;
   assert.match(publisher, /needs: \[release-source, go-tests, e2e, mac-builder, windows-installer, publish-update-feeds\]/);
-  assert.match(publisher, /name=Sozvon \$version/);
+  assert.match(publisher, /name=Созвон \$version"/);
   assert.match(publisher, /body_path: \$\{\{ steps\.release\.outputs\.body_path \}\}/);
   assert.ok(fs.existsSync(path.resolve(__dirname, `../../docs/release-${version}.md`)));
   assert.match(publisher, /draft: true/);

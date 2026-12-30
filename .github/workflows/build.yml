@@ -217,11 +217,11 @@ jobs:
         working-directory: client/dist
         run: shasum -a 256 *.dmg *.zip > SHA256SUMS-mac.txt
 
-      - name: Save QA packages after macOS updater verification
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/qa/desktop-4.0.2-20261229'
+      - name: Сохранить проверенный пакет macOS для тестирования
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/stage'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: macos-qa-${{ matrix.arch }}
+          name: macos-stage-${{ matrix.arch }}
           if-no-files-found: error
           retention-days: 3
           compression-level: 0

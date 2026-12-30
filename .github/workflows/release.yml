@@ -522,7 +522,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           version="${RELEASE_TAG#v}"
-          echo "name=Sozvon $version" >> "$GITHUB_OUTPUT"
+          echo "name=Созвон $version" >> "$GITHUB_OUTPUT"
           if [[ -f "docs/release-$version.md" ]]; then
             echo "body_path=docs/release-$version.md" >> "$GITHUB_OUTPUT"
           fi
