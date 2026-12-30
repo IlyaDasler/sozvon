@@ -1358,11 +1358,18 @@ runTest(async () => {
   await run("$('owl-library').click();true");
   await wait("$('music-library').querySelector('input[type=file]')");
   await run("const picker=$('music-library').querySelector('input[type=file]');picker.files=window.testAudio();picker.dispatchEvent(new Event('change'));true");
-  await wait("$('music-library').textContent.includes('После дождя')");
-  await sleep(300);
+  // The progress message includes the filename before upload finishes. Only
+  // click the new picker once both rows are rendered and perform() unlocks it.
+  await wait(`(() => {
+    const body = document.querySelector('#music-library[open] .music-body');
+    if (!body || body.inert) return false;
+    const tracks = body.querySelectorAll('button.music-file-name');
+    return tracks.length === 2 && tracks[1].textContent === 'После дождя.wav' &&
+      !!body.querySelector('.music-import summary');
+  })()`);
   await screenshot(win,'sovon-library');
-  await run("document.querySelector('.music-import summary').click();true");
-  await wait("!!document.querySelector('.music-import .music-copy:enabled')");
+  await run("document.querySelector('#music-library .music-import summary').click();true");
+  await wait("!!document.querySelector('#music-library .music-import[open] .music-copy:enabled')");
   assert.equal(await run("document.querySelectorAll('#music-library .music-file-play').length"),1);
   assert.equal(await run("document.querySelectorAll('#music-library button.music-file-name').length"),2);
   await screenshot(win,'channel-import');
